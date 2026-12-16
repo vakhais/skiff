@@ -1,0 +1,82 @@
+#![cfg_attr(not(feature = "smoke"), windows_subsystem = "windows")]
+use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+#[tauri::command]
+fn instance_id() -> u32 { std::process::id() }
+
+#[tauri::command]
+async fn open_tools(window: WebviewWindow, id: usize, at_cursor: bool) -> Result<(), String> {
+    if window.label() != "main" && !(id>=100000 && matches!(window.label(),"tools-3"|"tools-4"|"tools-6")) { return Err("workspace required".into()); }
+    let titles = ["작업", "Git", "브라우저", "터미널", "DB", "파일", "도구"];
+    let title = titles.get(if id>=100000 {id%10} else {id}).ok_or("unknown tool")?;
+    let label = format!("tools-{id}");
+    let app = window.app_handle();
+    if let Some(existing) = app.get_webview_window(&label) {
+        existing.unminimize().map_err(|e| e.to_string())?;
+        return existing.set_focus().map_err(|e| e.to_string());
+    }
+    let position = if at_cursor { window.cursor_position().ok() } else { None };
+    let offset = app.webview_windows().len() as i32 * 28;
+    let child = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+        .title(format!("Skiff · {title}")).inner_size(900., 640.).min_inner_size(510., 360.)
+        .visible(false).center().decorations(false).disable_drag_drop_handler()
+        .build().map_err(|e| e.to_string())?;
+    if let (Ok(origin), Ok(size)) = (window.inner_position(), child.outer_size()) {
+        let (x,y) = position.map(|p| (p.x as i32 - 90, p.y as i32 - 20))
+            .unwrap_or((origin.x + offset, origin.y + offset));
+        let monitor = position.and_then(|p| app.monitor_from_point(p.x,p.y).ok().flatten())
+            .or_else(|| window.current_monitor().ok().flatten());
+        if let Some(m) = monitor {
+            let area = m.work_area();
+            let clamp = |v: i32, start: i32, span: u32, len: u32| v.clamp(start, start + span.saturating_sub(len) as i32);
+            let _ = child.set_position(tauri::PhysicalPosition::new(
+                clamp(x,area.position.x,area.size.width,size.width),
+                clamp(y,area.position.y,area.size.height,size.height)));
+        }
+    }
+    child.show().map_err(|e| e.to_string())
+}
+
+// Use the destination monitor's scale when dragging across mixed-DPI displays.
+#[tauri::command]
+fn dock_point(window: WebviewWindow) -> Option<(f64,f64)> {
+    let main = window.get_webview_window("main")?;
+    if main.is_minimized().ok()? { return None; }
+    let p = main.cursor_position().ok()?;
+    let o = main.inner_position().ok()?;
+    let scale = main.scale_factor().ok()?;
+    Some(((p.x - o.x as f64)/scale,(p.y - o.y as f64)/scale))
+}
+
+#[tauri::command]
+fn focus_workspace(window: WebviewWindow) -> Result<(), String> {
+    let main = window.get_webview_window("main").ok_or("workspace unavailable")?;
+    main.unminimize().map_err(|e| e.to_string())?;
+    main.set_focus().map_err(|e| e.to_string())
+}
+
+fn main() {
+    let builder = tauri::Builder::default();
+    #[cfg(feature = "smoke")]
+    let builder = builder.setup(|app| {
+            use tauri::Listener;
+            let handle = app.handle().clone();
+            app.listen("smoke-result", move |e| {
+                println!("SKIFF {}", e.payload());
+                handle.exit(if e.payload() == "\"passed\"" { 0 } else { 1 });
+            });
+            Ok(())
+        });
+    builder
+        .invoke_handler(tauri::generate_handler![open_tools, focus_workspace, dock_point, instance_id])
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                if window.label() == "main" {
+                    window.app_handle().exit(0);
+                } else if window.label().starts_with("tools-") {
+                    use tauri::Emitter;
+                    let _ = window.emit("tools-destroyed", window.label());
+                }
+            }
+        })
+        .run(tauri::generate_context!()).expect("Skiff");
+}

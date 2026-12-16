@@ -1,0 +1,44 @@
+# Skiff
+
+Skiff는 여러 AI 코딩 세션을 한 작업 공간에서 관리하기 위한 로컬 개발 환경(ADE) 프로토타입입니다. 메인 세션에서 워커에게 일을 나누고, 대화 옆에서 변경 사항과 실행 결과를 확인하는 흐름을 실험합니다.
+
+![왼쪽 세션 트리, 가운데 대화, 오른쪽 작업 패널](docs/workspace.png)
+
+## 지금 해볼 수 있는 것
+
+- 세션 트리와 워커 흐름을 전환하고 대기열을 편집하거나 오류 원문을 확인합니다.
+- 브라우저 미리보기에 펜으로 표시하고 대화에 첨부합니다.
+- Windows에서 도구 패널, 셸 탭, SQL 편집기를 각각 새 창으로 분리하고 다시 도킹합니다.
+- 같은 연결에서 여러 SQL 문서를 열고 내장 SQLite 예제에 쿼리를 실행합니다.
+
+**에이전트 응답, Git 내역, SSH, 서버와 승인 요청은 예시 데이터입니다.** 실제 외부 서비스에 접속하지 않습니다. 로컬 저장소에 입력 내용이 남을 수 있으니 인증 정보나 실제 업무 데이터를 입력하지 마세요.
+
+## 빠른 실행
+
+Node.js가 설치된 환경에서 저장소 루트로 이동합니다. 별도 npm 패키지 설치는 필요 없습니다.
+
+```sh
+node prototype/bundle.cjs
+```
+
+생성된 `Skiff.html`을 브라우저에서 여세요. Windows 네이티브 창 기능은 아래 데스크톱 앱에서 사용할 수 있습니다.
+
+### Windows 데스크톱
+
+Node.js, Rust와 Cargo, 대상에 맞는 Windows 빌드 도구, Edge WebView2 런타임이 필요합니다. PowerShell에서 테스트와 빌드를 순서대로 실행합니다.
+
+```powershell
+./desktop.ps1 -Test
+./desktop.ps1
+./out/Skiff/Skiff.exe
+```
+
+배포본은 `out/Skiff-Windows-x64.zip`에 생성됩니다. 기존 실행 파일을 사용 중이라면 `./desktop.ps1 -SideBySide`로 `out/Skiff-Tabs/`에 빌드할 수 있습니다.
+
+## 문서
+
+- [창 분리와 도킹](desktop-guide.md) · [화면별 사용법](prototype/README.md)
+- [설계 노트](docs/README.md) · [로드맵](docs/10-roadmap.md)
+- [개발 세션 시작 지침](AGENTS.md) · [현재 구현과 다음 작업](docs/HANDOFF.md)
+
+아이콘은 [Lucide 라이선스](prototype/LICENSE-lucide.txt)를 따릅니다. 내장 sql.js의 MIT 라이선스와 저자 목록은 [배포 소스](prototype/vendor-sql.js)에 있습니다.
