@@ -1,0 +1,3703 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Skiff — Agent Development Environment (V3 Final)</title>
+  <style>
+    /* ==========================================================================
+       1. Reset & Definitive V3 Design Tokens
+       ========================================================================== */
+    *, *::before, *::after {
+      box-sizing: border-box;
+      min-width: 0;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #0a0b0d;
+      color: #E1E4EB;
+      font-family: 'Pretendard Variable', 'Pretendard', 'Segoe UI Variable Text', -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Segoe UI', sans-serif;
+      font-size: 13px;
+      line-height: 1.5;
+      letter-spacing: -0.011em;
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+
+    button, input, textarea, select {
+      font: inherit;
+      color: inherit;
+      letter-spacing: inherit;
+      background: transparent;
+      border: 0;
+      margin: 0;
+      padding: 0;
+    }
+
+    button {
+      cursor: pointer;
+      user-select: none;
+    }
+
+    code, pre, kbd, .mono {
+      font-family: 'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', ui-monospace, monospace;
+      letter-spacing: 0;
+      font-variant-numeric: tabular-nums;
+    }
+
+    #skiff-app {
+      /* Surfaces */
+      --bg-shell: #101114;
+      --bg-activity: #111216;
+      --bg-sidebar: #15171B;
+      --bg-canvas: #191B20;
+      --bg-elevated: #20232A;
+      --bg-user-msg: #232730;
+      --bg-code: #131519;
+      --bg-hover: rgba(225, 228, 235, 0.045);
+      --bg-active: rgba(225, 228, 235, 0.075);
+
+      /* Borders */
+      --border: #292D35;
+      --border-subtle: #21252C;
+      --border-strong: #373D48;
+
+      /* Verified High-Readability Foreground Hierarchy */
+      --fg-primary: #E1E4EB;     /* 13.3:1 on canvas */
+      --fg-secondary: #A0A7B3;   /*  7.0:1 on canvas */
+      --fg-muted: #858D9B;       /*  5.0:1 on canvas (WCAG AA for 11~12px) */
+      --fg-disabled: #555D69;    /*  Decorative / disabled only */
+      --fg-on-accent: #101114;
+
+      /* Semantic Colors (Strictly decoupled from Brand Theme) */
+      --sem-success: #72B394;
+      --sem-success-bg: rgba(114, 179, 148, 0.11);
+      --sem-success-line: rgba(114, 179, 148, 0.30);
+
+      --sem-warning: #D1AE72;
+      --sem-warning-bg: rgba(209, 174, 114, 0.11);
+      --sem-warning-line: rgba(209, 174, 114, 0.32);
+
+      --sem-error: #D97979;
+      --sem-error-bg: rgba(217, 121, 121, 0.11);
+      --sem-error-line: rgba(217, 121, 121, 0.32);
+
+      --sem-info: #7B9DBB;
+      --sem-info-bg: rgba(123, 157, 187, 0.12);
+
+      /* Structural Metrics */
+      --titlebar-h: 38px;
+      --statusbar-h: 23px;
+      --toolbar-h: 35px;
+      --activity-w: 44px;
+      --explorer-w: 248px;
+      --right-w: 368px;
+      --bottom-h: 210px;
+
+      --r-panel: 0px;
+      --r-ctrl: 5px;
+      --r-card: 6px;
+      --r-msg: 7px;
+      --r-composer: 8px;
+      --pane-gap: 0px;
+    }
+
+    /* ==========================================================================
+       2. Brand Color Themes (Limited to Focus, Active Indicator, Selection, CTA)
+       ========================================================================== */
+    #skiff-app[data-theme="slate"] {
+      --accent: #8294C4;
+      --accent-strong: #9BAAD4;
+      --selection: #262E40;
+      --accent-border: rgba(155, 170, 212, 0.38);
+    }
+    #skiff-app[data-theme="titanium"] {
+      --accent: #C4C9D2;
+      --accent-strong: #E0E3E9;
+      --selection: #292C33;
+      --accent-border: rgba(224, 227, 233, 0.34);
+    }
+    #skiff-app[data-theme="dusk"] {
+      --accent: #A397C5;
+      --accent-strong: #B9AED8;
+      --selection: #302C3D;
+      --accent-border: rgba(185, 174, 216, 0.36);
+    }
+    #skiff-app[data-theme="copper"] {
+      --accent: #C49A7C;
+      --accent-strong: #D6B399;
+      --selection: #352D28;
+      --accent-border: rgba(214, 179, 153, 0.36);
+    }
+
+    #skiff-app ::selection {
+      background: var(--selection);
+      color: var(--fg-primary);
+    }
+
+    #skiff-app[data-appearance="tiled"] {
+      --r-panel: 6px;
+      --pane-gap: 4px;
+    }
+
+    /* Container-Width Breakpoints */
+    #skiff-app[data-bp="compact"] {
+      --explorer-w: 232px;
+      --right-w: 344px;
+    }
+    #skiff-app[data-bp="standard"] {
+      --explorer-w: 248px;
+      --right-w: 368px;
+    }
+    #skiff-app[data-bp="wide"] {
+      --explorer-w: 256px;
+      --right-w: 408px;
+      --bottom-h: 226px;
+    }
+    #skiff-app[data-bp="ultrawide"] {
+      --explorer-w: 264px;
+      --right-w: 456px;
+      --bottom-h: 250px;
+    }
+
+    /* ==========================================================================
+       3. Viewport Simulator & Shell Frame
+       ========================================================================== */
+    #viewport-host {
+      width: 100vw;
+      height: 100vh;
+      overflow: auto;
+      display: flex;
+      align-items: flex-start;
+      justify-content: flex-start;
+      background: #090a0c;
+    }
+    #viewport-host.centered {
+      justify-content: center;
+      align-items: center;
+    }
+    #viewport-scaler {
+      transform-origin: top left;
+      flex: none;
+    }
+
+    #skiff-app {
+      display: flex;
+      flex-direction: column;
+      width: 100vw;
+      height: 100vh;
+      background: var(--bg-shell);
+      color: var(--fg-primary);
+      overflow: hidden;
+      position: relative;
+    }
+    #skiff-app.framed {
+      border: 1px solid #292D35;
+      box-shadow: 0 22px 64px rgba(0, 0, 0, 0.65);
+    }
+
+    .scroll-y { overflow-y: auto; overflow-x: hidden; }
+    .scroll-xy { overflow: auto; }
+    .scroll-y::-webkit-scrollbar,
+    .scroll-xy::-webkit-scrollbar { width: 6px; height: 6px; }
+    .scroll-y::-webkit-scrollbar-thumb,
+    .scroll-xy::-webkit-scrollbar-thumb {
+      background: rgba(160, 167, 179, 0.18);
+      border-radius: 3px;
+    }
+    .scroll-y::-webkit-scrollbar-thumb:hover,
+    .scroll-xy::-webkit-scrollbar-thumb:hover {
+      background: rgba(160, 167, 179, 0.34);
+    }
+
+    /* ==========================================================================
+       4. Simplified Global Title Bar (38px)
+       ========================================================================== */
+    .titlebar {
+      height: var(--titlebar-h);
+      background: var(--bg-activity);
+      border-bottom: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: minmax(140px, 1fr) minmax(150px, 320px) auto;
+      align-items: center;
+      padding-left: 12px;
+      gap: 12px;
+      flex: none;
+      user-select: none;
+      position: relative;
+      z-index: 40;
+    }
+
+    .tb-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .tb-center {
+      display: flex;
+      justify-content: center;
+      min-width: 0;
+    }
+    .tb-right {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      height: 100%;
+      min-width: 0;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 650;
+      font-size: 13.5px;
+      letter-spacing: -0.025em;
+      color: var(--fg-primary);
+      flex: none;
+    }
+    .brand svg { color: var(--accent-strong); }
+
+    .v-sep {
+      width: 1px;
+      height: 14px;
+      background: var(--border);
+      flex: none;
+    }
+
+    .tb-context {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-size: 12.5px;
+    }
+    .tb-project {
+      color: var(--fg-secondary);
+      font-weight: 500;
+      flex: none;
+    }
+    .tb-session {
+      color: var(--fg-primary);
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .search-trigger {
+      width: 100%;
+      height: 26px;
+      padding: 0 7px 0 9px;
+      background: var(--bg-sidebar);
+      border: 1px solid var(--border);
+      border-radius: var(--r-ctrl);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--fg-muted);
+      font-size: 12px;
+      transition: border-color 110ms ease, color 110ms ease;
+    }
+    .search-trigger:hover {
+      border-color: var(--border-strong);
+      color: var(--fg-secondary);
+    }
+    .search-trigger span {
+      flex: 1;
+      text-align: left;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    kbd {
+      font-size: 11px;
+      line-height: 1;
+      padding: 2px 5px;
+      border-radius: 3px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      color: var(--fg-secondary);
+      flex: none;
+    }
+
+    .tb-btn {
+      height: 26px;
+      padding: 0 8px;
+      border-radius: var(--r-ctrl);
+      border: 1px solid transparent;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--fg-secondary);
+      white-space: nowrap;
+      flex: none;
+      transition: background-color 100ms ease, color 100ms ease, border-color 100ms ease;
+    }
+    .tb-btn:hover, .tb-btn.open {
+      background: var(--bg-hover);
+      color: var(--fg-primary);
+      border-color: var(--border);
+    }
+    .tb-btn.host-danger {
+      color: var(--sem-warning);
+      border-color: var(--sem-warning-line);
+      background: var(--sem-warning-bg);
+    }
+    .tb-btn.approval-alert {
+      color: var(--sem-warning);
+      background: var(--sem-warning-bg);
+      border-color: var(--sem-warning-line);
+      font-weight: 500;
+    }
+
+    #skiff-app[data-bp="compact"] .tb-host-latency,
+    #skiff-app[data-bp="compact"] .tb-layout-prefix {
+      display: none;
+    }
+
+    .win-controls {
+      display: flex;
+      align-items: stretch;
+      height: 100%;
+      margin-left: 2px;
+      flex: none;
+    }
+    .win-btn {
+      width: 38px;
+      height: 100%;
+      display: grid;
+      place-items: center;
+      color: var(--fg-secondary);
+    }
+    .win-btn:hover { background: var(--bg-hover); color: var(--fg-primary); }
+    .win-btn.close:hover { background: #c42b1c; color: #ffffff; }
+
+    /* Titlebar Popover Menus (Layout Dropdown & Host Switcher) */
+    .dropdown-menu {
+      position: absolute;
+      top: 36px;
+      z-index: 85;
+      min-width: 224px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 4px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .dd-label {
+      padding: 5px 8px 3px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--fg-muted);
+    }
+    .dd-sep {
+      height: 1px;
+      background: var(--border);
+      margin: 4px 2px;
+    }
+    .dd-item {
+      height: 28px;
+      padding: 0 8px;
+      border-radius: 4px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--fg-secondary);
+      text-align: left;
+    }
+    .dd-item:hover {
+      background: var(--bg-hover);
+      color: var(--fg-primary);
+    }
+    .dd-item.active {
+      color: var(--fg-primary);
+      background: var(--selection);
+      font-weight: 500;
+    }
+    .dd-check {
+      width: 14px;
+      display: inline-grid;
+      place-items: center;
+      color: var(--accent-strong);
+      flex: none;
+    }
+    .dd-key {
+      margin-left: auto;
+      font-size: 11px;
+      color: var(--fg-muted);
+    }
+
+    /* ==========================================================================
+       5. Workspace Shell & Appearance Modes (Seamless vs Tiled)
+       ========================================================================== */
+    .workspace-shell {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      background: var(--bg-shell);
+      padding: var(--pane-gap);
+      gap: var(--pane-gap);
+    }
+
+    .pane-activity,
+    .pane-explorer,
+    .pane-center-col,
+    .pane-right {
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    #skiff-app[data-appearance="seamless"] .pane-activity { border-right: 1px solid var(--border); }
+    #skiff-app[data-appearance="seamless"] .pane-explorer { border-right: 1px solid var(--border); }
+    #skiff-app[data-appearance="seamless"] .pane-right { border-left: 1px solid var(--border); }
+
+    #skiff-app[data-appearance="tiled"] .pane-activity,
+    #skiff-app[data-appearance="tiled"] .pane-explorer,
+    #skiff-app[data-appearance="tiled"] .conv-pane,
+    #skiff-app[data-appearance="tiled"] .orch-main-pane,
+    #skiff-app[data-appearance="tiled"] .split-surface,
+    #skiff-app[data-appearance="tiled"] .pane-bottom-dock,
+    #skiff-app[data-appearance="tiled"] .pane-right {
+      border: 1px solid var(--border);
+      border-radius: var(--r-panel);
+      overflow: hidden;
+    }
+    #skiff-app[data-appearance="tiled"] .pane-stage-top {
+      background: transparent;
+      gap: var(--pane-gap);
+    }
+
+    /* ==========================================================================
+       6. Activity Bar (44px, Icon-Only, Restrained Active Indicator)
+       ========================================================================== */
+    .pane-activity {
+      width: var(--activity-w);
+      background: var(--bg-activity);
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 0;
+      flex: none;
+    }
+    .act-group {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      width: 100%;
+    }
+    .act-btn {
+      position: relative;
+      width: 32px;
+      height: 32px;
+      border-radius: var(--r-ctrl);
+      display: grid;
+      place-items: center;
+      color: var(--fg-muted);
+      transition: background-color 100ms ease, color 100ms ease;
+    }
+    .act-btn:hover {
+      background: var(--bg-hover);
+      color: var(--fg-primary);
+    }
+    .act-btn.active {
+      background: var(--selection);
+      color: var(--fg-primary);
+    }
+    .act-btn.active::before {
+      content: '';
+      position: absolute;
+      left: -6px;
+      top: 7px;
+      bottom: 7px;
+      width: 2px;
+      border-radius: 0 2px 2px 0;
+      background: var(--accent-strong);
+    }
+    .act-dot {
+      position: absolute;
+      top: 5px;
+      right: 5px;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--sem-warning);
+    }
+
+    /* ==========================================================================
+       7. Project Explorer (28~30px Tree Rows, Natural Korean Section Headers)
+       ========================================================================== */
+    .pane-explorer {
+      width: var(--explorer-w);
+      background: var(--bg-sidebar);
+      flex: none;
+    }
+    .pane-toolbar {
+      height: var(--toolbar-h);
+      padding: 0 8px 0 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex: none;
+    }
+    .pane-heading {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--fg-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .icon-btn {
+      width: 24px;
+      height: 24px;
+      border-radius: 4px;
+      display: inline-grid;
+      place-items: center;
+      color: var(--fg-muted);
+      flex: none;
+    }
+    .icon-btn:hover {
+      background: var(--bg-hover);
+      color: var(--fg-primary);
+    }
+
+    .tree-group {
+      padding: 6px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .tree-group:last-child { border-bottom: 0; }
+
+    .group-header {
+      height: 24px;
+      padding: 0 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--fg-muted);
+    }
+
+    .tree-row {
+      width: 100%;
+      height: 29px;
+      padding: 0 8px;
+      border-radius: 4px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+      color: var(--fg-secondary);
+      text-align: left;
+      transition: background-color 80ms ease, color 80ms ease;
+    }
+    .tree-row:hover {
+      background: var(--bg-hover);
+      color: var(--fg-primary);
+    }
+    .tree-row.selected {
+      background: var(--selection);
+      color: var(--fg-primary);
+      font-weight: 500;
+    }
+    .tree-row.proj-row {
+      color: var(--fg-primary);
+      font-weight: 600;
+      padding-left: 4px;
+    }
+    .row-title {
+      flex: 1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .row-meta {
+      font-size: 11px;
+      color: var(--fg-muted);
+      flex: none;
+    }
+
+    .tree-children {
+      margin: 1px 0 4px 13px;
+      padding-left: 7px;
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .tree-children .tree-row {
+      height: 28px;
+      padding: 0 7px;
+      font-size: 12.5px;
+    }
+    .w-code {
+      font-size: 11px;
+      color: var(--fg-muted);
+      width: 20px;
+      flex: none;
+    }
+    .tree-row.selected .w-code {
+      color: var(--accent-strong);
+      font-weight: 600;
+    }
+
+    /* Minimal Status Dots */
+    .st-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      display: inline-block;
+      flex: none;
+    }
+    .st-run { background: var(--sem-success); }
+    .st-warn { background: var(--sem-warning); }
+    .st-err { background: var(--sem-error); }
+    .st-wait { border: 1.5px solid var(--fg-muted); }
+
+    @keyframes calmPulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.38; }
+    }
+    .pulse { animation: calmPulse 2.2s ease-in-out infinite; }
+
+    .c-ok { color: var(--sem-success); }
+    .c-warn { color: var(--sem-warning); }
+    .c-err { color: var(--sem-error); }
+    .c-info { color: var(--sem-info); }
+
+    /* ==========================================================================
+       8. Conversational Session Workspace (User Right / Agent Left Node Timeline)
+       ========================================================================== */
+    .pane-center-col {
+      flex: 1;
+      min-width: 0;
+      gap: var(--pane-gap);
+    }
+    .pane-stage-top {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      background: var(--bg-canvas);
+    }
+
+    .conv-pane {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-canvas);
+      container-type: inline-size;
+      container-name: composer;
+    }
+
+    .conv-toolbar {
+      height: var(--toolbar-h);
+      padding: 0 12px 0 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex: none;
+    }
+    .conv-head-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .conv-head-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--fg-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .conv-head-sub {
+      font-size: 11.5px;
+      color: var(--fg-muted);
+      white-space: nowrap;
+      flex: none;
+    }
+
+    .conv-scroll {
+      flex: 1;
+      padding: 20px 24px 16px;
+    }
+    .conv-column {
+      max-width: 768px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    /* 1) Right-Aligned User Message (Borderless Graphite, 7px Radius, Fit-Content up to 82%) */
+    .msg-user-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+    }
+    .msg-user-bubble {
+      width: fit-content;
+      max-width: 82%;
+      background: var(--bg-user-msg);
+      border-radius: var(--r-msg);
+      padding: 10px 14px;
+      text-align: left;
+      font-size: 14px;
+      line-height: 1.64;
+      color: var(--fg-primary);
+      word-break: keep-all;
+      overflow-wrap: anywhere;
+    }
+    .msg-user-bubble p { margin: 0; }
+    .msg-user-bubble p + p { margin-top: 8px; }
+    .msg-user-bubble ul {
+      margin: 6px 0 0;
+      padding-left: 18px;
+    }
+    .msg-user-refs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-bottom: 6px;
+    }
+    .msg-user-time {
+      font-size: 11px;
+      color: var(--fg-muted);
+      padding-right: 2px;
+    }
+
+    /* 2) Left-Aligned Agent Turn with Node Timeline (Unboxed Prose + Inline Collapsible Traces) */
+    .msg-agent-turn {
+      position: relative;
+      padding-left: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .msg-agent-turn::before {
+      content: '';
+      position: absolute;
+      left: 3px;
+      top: 14px;
+      bottom: 4px;
+      width: 1px;
+      background: var(--border);
+    }
+    .agent-node {
+      position: absolute;
+      left: 0;
+      top: 5px;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+    .agent-node.warn {
+      background: var(--sem-warning);
+    }
+    .agent-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      line-height: 1.3;
+    }
+    .agent-name {
+      font-weight: 600;
+      color: var(--fg-primary);
+    }
+    .agent-time {
+      font-size: 11.5px;
+      color: var(--fg-muted);
+    }
+
+    /* Borderless Inline Tool Execution Row (Zero Box Noise at Rest) */
+    .inline-trace {
+      display: flex;
+      flex-direction: column;
+    }
+    .trace-trigger {
+      width: fit-content;
+      max-width: 100%;
+      min-height: 25px;
+      padding: 2px 7px 2px 4px;
+      margin-left: -4px;
+      border-radius: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--fg-muted);
+      text-align: left;
+    }
+    .trace-trigger:hover {
+      background: var(--bg-hover);
+      color: var(--fg-secondary);
+    }
+    .trace-log {
+      margin: 3px 0 2px 6px;
+      padding: 4px 0 4px 11px;
+      border-left: 1px solid var(--border);
+      font-size: 12px;
+      line-height: 1.65;
+      color: var(--fg-secondary);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    /* Agent 14px Markdown Prose */
+    .agent-body {
+      font-size: 14px;
+      line-height: 1.7;
+      color: var(--fg-primary);
+      word-break: keep-all;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .agent-body p { margin: 0; }
+    .agent-body h4 {
+      margin: 4px 0 -2px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--fg-primary);
+    }
+    .agent-body ul {
+      margin: 0;
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .code-span {
+      font-size: 12.5px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+      color: var(--fg-primary);
+    }
+    .ref-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 12px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.055);
+      color: var(--fg-primary);
+    }
+
+    /* 3) System Event — Ultra-Concise Inline Marker */
+    .sys-event {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--fg-muted);
+      padding: 2px 0;
+    }
+    .sys-event::before {
+      content: '';
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--border-strong);
+      flex: none;
+    }
+    .sys-event.warn::before { background: var(--sem-warning); }
+
+    /* 13px Code, Diff & Terminal Blocks */
+    .code-block {
+      border: 1px solid var(--border);
+      border-radius: var(--r-card);
+      background: var(--bg-code);
+      overflow: hidden;
+    }
+    .code-bar {
+      height: 30px;
+      padding: 0 10px;
+      background: var(--bg-sidebar);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--fg-secondary);
+    }
+    .code-filepath {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--fg-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .diff-body {
+      padding: 5px 0;
+      font-size: 13px;
+      line-height: 1.6;
+      overflow-x: auto;
+    }
+    .diff-row {
+      display: grid;
+      grid-template-columns: 34px 34px 18px minmax(0, 1fr);
+      padding-right: 14px;
+      border-left: 2px solid transparent;
+      min-width: max-content;
+    }
+    .diff-row .ln {
+      text-align: right;
+      padding-right: 8px;
+      font-size: 11.5px;
+      color: var(--fg-disabled);
+      user-select: none;
+    }
+    .diff-row .sg {
+      color: var(--fg-muted);
+      user-select: none;
+    }
+    .diff-row .tx {
+      white-space: pre;
+      color: var(--fg-primary);
+    }
+    .diff-row.add {
+      background: var(--sem-success-bg);
+      border-left-color: var(--sem-success);
+    }
+    .diff-row.add .sg, .diff-row.add .tx { color: #c0e7d3; }
+    .diff-row.del {
+      background: var(--sem-error-bg);
+      border-left-color: var(--sem-error);
+    }
+    .diff-row.del .sg, .diff-row.del .tx { color: #f0b8b8; }
+
+    /* Subtle Action Buttons */
+    .btn-subtle {
+      height: 26px;
+      padding: 0 9px;
+      border-radius: var(--r-ctrl);
+      border: 1px solid var(--border);
+      background: var(--bg-sidebar);
+      color: var(--fg-primary);
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    .btn-subtle:hover {
+      background: var(--bg-elevated);
+      border-color: var(--border-strong);
+    }
+    .btn-subtle.warn {
+      border-color: var(--sem-warning-line);
+      background: var(--sem-warning-bg);
+      color: var(--sem-warning);
+    }
+    .btn-subtle.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--fg-on-accent);
+      font-weight: 600;
+    }
+    .btn-subtle.primary:hover {
+      background: var(--accent-strong);
+      border-color: var(--accent-strong);
+    }
+
+    /* ==========================================================================
+       9. Message-First Conditional Composer + Panel Container Queries
+       ========================================================================== */
+    .composer-area {
+      padding: 6px 24px 12px;
+      background: var(--bg-canvas);
+      flex: none;
+    }
+    .composer-shell {
+      max-width: 768px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    /* Conditional Queue Strip (Hidden when queue is empty) */
+    .queue-drawer {
+      border: 1px solid var(--border);
+      border-radius: var(--r-card);
+      background: var(--bg-sidebar);
+      font-size: 12px;
+      overflow: hidden;
+    }
+    .queue-toggle {
+      width: 100%;
+      height: 27px;
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--fg-secondary);
+      text-align: left;
+    }
+    .queue-toggle:hover { background: var(--bg-hover); color: var(--fg-primary); }
+    .queue-items {
+      border-top: 1px solid var(--border-subtle);
+      padding: 4px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .queue-item {
+      height: 25px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .composer-surface {
+      border: 1px solid var(--border);
+      border-radius: var(--r-composer);
+      background: var(--bg-elevated);
+      overflow: hidden;
+      transition: border-color 110ms ease;
+    }
+    .composer-surface:focus-within {
+      border-color: var(--accent);
+    }
+
+    /* Conditional Target / Risk Banner (Shown ONLY for Worker, Remote Host, or Non-default Worktree) */
+    .composer-banner {
+      min-height: 27px;
+      padding: 3px 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: rgba(0, 0, 0, 0.16);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--fg-secondary);
+    }
+    .composer-banner.high-risk {
+      background: var(--sem-warning-bg);
+      border-bottom-color: var(--sem-warning-line);
+      color: var(--sem-warning);
+    }
+
+    .composer-chips {
+      padding: 7px 10px 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .chip {
+      height: 22px;
+      padding: 0 6px;
+      border-radius: 4px;
+      background: var(--bg-sidebar);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--fg-primary);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .chip button {
+      color: var(--fg-muted);
+      display: grid;
+      place-items: center;
+    }
+    .chip button:hover { color: var(--fg-primary); }
+
+    .composer-textarea {
+      width: 100%;
+      min-height: 54px;
+      max-height: 150px;
+      padding: 10px 12px 6px;
+      font-size: 14px;
+      line-height: 1.56;
+      color: var(--fg-primary);
+      resize: vertical;
+      outline: none;
+      display: block;
+    }
+    .composer-textarea::placeholder {
+      color: var(--fg-muted);
+    }
+
+    .composer-bar {
+      height: 34px;
+      padding: 0 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: nowrap;
+    }
+    .comp-left, .comp-right {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      flex-wrap: nowrap;
+    }
+    .comp-left { min-width: 0; }
+    .comp-right { flex: none; }
+
+    .comp-tool {
+      height: 25px;
+      padding: 0 7px;
+      border-radius: 4px;
+      font-size: 12px;
+      color: var(--fg-secondary);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+    }
+    .comp-tool:hover {
+      background: var(--bg-hover);
+      color: var(--fg-primary);
+    }
+    .comp-env-hint {
+      font-size: 11.5px;
+      color: var(--fg-muted);
+      padding-left: 4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .comp-model-label {
+      max-width: 155px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .send-action {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: var(--r-ctrl);
+      background: var(--accent);
+      color: var(--fg-on-accent);
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex: none;
+      margin-left: 2px;
+    }
+    .send-action:hover { background: var(--accent-strong); }
+
+    /* Composer Container Queries (Reacts to Actual Panel Width, Not Window Width!) */
+    @container composer (max-width: 560px) {
+      .conv-scroll { padding: 16px 14px 12px; }
+      .composer-area { padding: 6px 14px 10px; }
+      .comp-tool .tool-txt,
+      .comp-env-hint { display: none; }
+      .comp-tool { padding: 0 6px; }
+      .comp-model-label { max-width: 112px; }
+    }
+    @container composer (max-width: 410px) {
+      .comp-model-label { max-width: 78px; }
+      .send-action .send-txt { display: none; }
+      .send-action { padding: 0 8px; }
+    }
+
+    /* ==========================================================================
+       10. Dedicated Orchestration Layout (True Multi-Track DAG + 7~10 Workers)
+       ========================================================================== */
+    .orch-main-pane {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      background: var(--bg-canvas);
+      display: flex;
+      flex-direction: column;
+    }
+    .dag-board {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-code);
+      overflow-x: auto;
+    }
+    .dag-stages {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(200px, 1fr));
+      gap: 16px;
+      min-width: 640px;
+    }
+    .dag-col {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .dag-col-head {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--fg-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 4px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .dag-node {
+      padding: 8px 10px;
+      border-radius: 5px;
+      background: var(--bg-sidebar);
+      border: 1px solid var(--border);
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      transition: border-color 100ms ease, background-color 100ms ease;
+    }
+    .dag-node:hover {
+      border-color: var(--border-strong);
+      background: var(--bg-elevated);
+    }
+    .dag-node.inspected {
+      border-color: var(--accent-strong);
+      background: var(--selection);
+    }
+    .dag-node.upstream {
+      border-color: rgba(114, 179, 148, 0.45);
+    }
+    .dag-node.downstream {
+      border-color: rgba(209, 174, 114, 0.45);
+    }
+
+    .worker-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    .worker-table th {
+      height: 30px;
+      padding: 0 12px;
+      text-align: left;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--fg-muted);
+      background: var(--bg-sidebar);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+    }
+    .worker-table td {
+      height: 36px;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--border-subtle);
+      white-space: nowrap;
+    }
+    .worker-table tr { cursor: pointer; }
+    .worker-table tr:hover td { background: var(--bg-hover); }
+    .worker-table tr.inspected td { background: var(--selection); }
+
+    /* ==========================================================================
+       11. Right Work Panel (Intervention-First, Flat Lists, Zero Nested Cards)
+       ========================================================================== */
+    .pane-right {
+      width: var(--right-w);
+      background: var(--bg-sidebar);
+      flex: none;
+    }
+
+    .tab-bar {
+      height: var(--toolbar-h);
+      padding: 0 4px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: stretch;
+      gap: 1px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      flex: none;
+    }
+    .tab-bar::-webkit-scrollbar { display: none; }
+
+    .tab-item {
+      padding: 0 8px;
+      font-size: 12px;
+      color: var(--fg-secondary);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      position: relative;
+    }
+    .tab-item:hover {
+      color: var(--fg-primary);
+      background: var(--bg-hover);
+    }
+    .tab-item.active {
+      color: var(--fg-primary);
+      font-weight: 600;
+    }
+    .tab-item.active::after {
+      content: '';
+      position: absolute;
+      left: 6px;
+      right: 6px;
+      bottom: 0;
+      height: 2px;
+      background: var(--accent-strong);
+    }
+
+    .panel-section {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .panel-section:last-child { border-bottom: 0; }
+
+    .sec-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--fg-secondary);
+    }
+    .sec-toggle {
+      width: 100%;
+      height: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--fg-secondary);
+    }
+    .sec-toggle:hover { color: var(--fg-primary); }
+
+    /* Single-Level Highlight Container ONLY for Active Blockers / Scope Approvals */
+    .focus-container {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-left: 2px solid var(--sem-warning);
+      border-radius: var(--r-card);
+      padding: 10px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .focus-container.err {
+      border-left-color: var(--sem-error);
+    }
+
+    /* Flat Key-Value Grid (Zero Inner Card Border!) */
+    .kv-list {
+      display: grid;
+      grid-template-columns: 62px minmax(0, 1fr);
+      row-gap: 4px;
+      column-gap: 8px;
+      font-size: 12px;
+      line-height: 1.48;
+    }
+    .kv-k { color: var(--fg-muted); }
+    .kv-v { color: var(--fg-primary); word-break: keep-all; }
+
+    /* Flat List Rows for Normal Workers, Settled Approvals & Changed Files */
+    .flat-row {
+      width: 100%;
+      min-height: 28px;
+      padding: 3px 6px;
+      margin: 0 -6px;
+      width: calc(100% + 12px);
+      border-radius: 4px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12.5px;
+      color: var(--fg-secondary);
+      text-align: left;
+    }
+    .flat-row:hover {
+      background: var(--bg-hover);
+      color: var(--fg-primary);
+    }
+    .flat-row.selected {
+      background: var(--selection);
+      color: var(--fg-primary);
+    }
+
+    /* Secondary Split Surface (Browser Split) */
+    .split-surface {
+      flex: 1.08;
+      min-width: 0;
+      min-height: 0;
+      border-left: 1px solid var(--border);
+      background: var(--bg-sidebar);
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Bottom Dock */
+    .pane-bottom-dock {
+      height: var(--bottom-h);
+      background: var(--bg-sidebar);
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      flex: none;
+    }
+
+    /* Collapsed Edge Reopen Strips */
+    .edge-reopen {
+      background: var(--bg-activity);
+      border-right: 1px solid var(--border);
+      width: 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding-top: 6px;
+      flex: none;
+    }
+    .edge-reopen.right {
+      border-right: 0;
+      border-left: 1px solid var(--border);
+    }
+
+    /* ==========================================================================
+       12. Status Bar (23px, Branch Lives Here, Clean Telemetry)
+       ========================================================================== */
+    .statusbar {
+      height: var(--statusbar-h);
+      background: var(--bg-activity);
+      border-top: 1px solid var(--border);
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--fg-muted);
+      flex: none;
+      user-select: none;
+    }
+    .sb-side {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .sb-chip {
+      height: 19px;
+      padding: 0 5px;
+      border-radius: 3px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      color: var(--fg-secondary);
+    }
+    button.sb-chip:hover {
+      background: var(--bg-hover);
+      color: var(--fg-primary);
+    }
+
+    /* ==========================================================================
+       13. Tooltip, Ctrl+K Search Modal & Hideable Bottom Comparison HUD
+       ========================================================================== */
+    #tooltip {
+      position: fixed;
+      z-index: 100;
+      padding: 4px 8px;
+      background: #20232A;
+      border: 1px solid #373D48;
+      border-radius: 4px;
+      color: #E1E4EB;
+      font-size: 12px;
+      display: none;
+      align-items: center;
+      gap: 8px;
+      pointer-events: none;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.48);
+      white-space: nowrap;
+    }
+
+    #compare-hud {
+      position: fixed;
+      left: 50%;
+      bottom: 30px;
+      transform: translateX(-50%);
+      z-index: 90;
+      background: rgba(17, 18, 22, 0.95);
+      border: 1px solid #353A46;
+      border-radius: 7px;
+      padding: 4px 6px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58);
+      max-width: calc(100vw - 20px);
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    #compare-hud::-webkit-scrollbar { display: none; }
+    #compare-hud.hidden { display: none; }
+
+    .hud-group { display: inline-flex; align-items: center; gap: 2px; }
+    .hud-tag {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #858D9B;
+      padding: 0 4px;
+      white-space: nowrap;
+    }
+    .hud-btn {
+      height: 24px;
+      padding: 0 7px;
+      border-radius: 4px;
+      font-size: 11.5px;
+      color: #A0A7B3;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+    }
+    .hud-btn:hover { color: #E1E4EB; background: rgba(255, 255, 255, 0.05); }
+    .hud-btn.active { background: #282D37; color: #E1E4EB; font-weight: 500; }
+    .swatch { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+    #search-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 95;
+      background: rgba(8, 9, 12, 0.6);
+      display: none;
+      align-items: flex-start;
+      justify-content: center;
+      padding-top: 11vh;
+    }
+    #search-modal.open { display: flex; }
+    .modal-card {
+      width: min(560px, 92vw);
+      background: #191B20;
+      border: 1px solid #353A46;
+      border-radius: 8px;
+      box-shadow: 0 24px 56px rgba(0, 0, 0, 0.65);
+      overflow: hidden;
+    }
+
+    .data-grid {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    .data-grid th, .data-grid td {
+      padding: 5px 8px;
+      text-align: left;
+      border-bottom: 1px solid var(--border-subtle);
+      white-space: nowrap;
+    }
+    .data-grid th {
+      background: var(--bg-sidebar);
+      color: var(--fg-muted);
+      font-weight: 600;
+      font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <div id="viewport-host">
+    <div id="viewport-scaler">
+      <div id="skiff-app" data-theme="slate" data-appearance="seamless" data-layout="tree" data-bp="standard"></div>
+    </div>
+  </div>
+
+  <div id="tooltip"></div>
+
+  <!-- Ctrl+K Unified Search Modal -->
+  <div id="search-modal" onclick="if(event.target===this)closeSearch()">
+    <div class="modal-card">
+      <div style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #292D35;">
+        <span id="modal-ic" style="color:#A0A7B3;display:grid;place-items:center;"></span>
+        <input id="modal-input" type="text" placeholder="프로젝트, 세션, 워커, 파일 경로, 커밋 해시 검색..." style="flex:1;font-size:13px;outline:none;color:#E1E4EB;" />
+        <kbd>Esc</kbd>
+      </div>
+      <div style="padding:6px;display:flex;flex-direction:column;gap:2px;font-size:12.5px;">
+        <div style="padding:4px 8px;font-size:11px;font-weight:600;color:#858D9B;">활성 세션 및 하위 워커</div>
+        <button id="modal-first-row" type="button" onclick="closeSearch();openSession('coord-deploy')" class="tree-row" style="justify-content:space-between;color:#E1E4EB;">
+          <span>Harbor / API 배포 파이프라인 개선</span>
+          <span class="mono" style="font-size:11px;color:#A0A7B3;">코디네이터 · 워커 7</span>
+        </button>
+        <button type="button" onclick="closeSearch();openSession('w2')" class="tree-row" style="justify-content:space-between;">
+          <span>W2 · 타임아웃 폴트 인젝션 검증 (직접 대화 이동)</span>
+          <span class="mono" style="font-size:11px;color:#D1AE72;">재시도 1/3</span>
+        </button>
+        <button type="button" onclick="closeSearch();openSession('coord-webhook')" class="tree-row" style="justify-content:space-between;">
+          <span>Harbor / 결제 승인 웹훅 중복 수신 시 멱등성 키 검증 및 재시도 백오프 정책 정리</span>
+          <span class="mono" style="font-size:11px;color:#72B394;">완료</span>
+        </button>
+        <button type="button" onclick="closeSearch();setWorkspaceLayout('orchestration')" class="tree-row" style="justify-content:space-between;">
+          <span>워커 오케스트레이션 의존 관계 그래프 열기</span>
+          <span class="mono" style="font-size:11px;color:#858D9B;">레이아웃 전환</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Design Comparison HUD (Hideable via × or Alt+T) -->
+  <div id="compare-hud" role="toolbar" aria-label="디자인 시안 비교 스위치"></div>
+
+  <script>
+    /* ==========================================================================
+       Icons
+       ========================================================================== */
+    const GLYPHS = {
+      sail: '<path fill="currentColor" stroke="none" d="M11.5 2 4 15.5l7.5-2.1V2Zm1.6 3.8v7.6l7.4 2.1-7.4-9.7ZM3.2 17.2c6.2 1.7 12.6 1.2 18.1-.7l-3.8 4.5H7.2l-4-3.8Z"/>',
+      folders: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+      search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+      bot: '<rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 4v4M8 4h8M9 13v2M15 13v2"/>',
+      routine: '<path d="M17 2.1l4 4-4 4"/><path d="M3 12.2v-2a4 4 0 0 1 4-4h14"/><path d="m7 21.9-4-4 4-4"/><path d="M21 11.8v2a4 4 0 0 1-4 4H3"/>',
+      inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+      host: '<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>',
+      settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+      branch: '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+      repo: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
+      chevDown: '<path d="m6 9 6 6 6-6"/>',
+      chevRight: '<path d="m9 18 6-6-6-6"/>',
+      chevLeft: '<path d="m15 18-6-6 6-6"/>',
+      plus: '<path d="M12 5v14M5 12h14"/>',
+      check: '<polyline points="20 6 9 17 4 12"/>',
+      refresh: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0-6.74-2.74L21 16"/><path d="M16 16h5v5"/>',
+      shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4M12 16h.01"/>',
+      merge: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
+      file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+      terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
+      db: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/>',
+      layout: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18M9 14h12"/>',
+      panelLeft: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>',
+      panelRight: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/>',
+      paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+      at: '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>',
+      pen: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+      arrowUp: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+      arrowUpRight: '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
+      cornerUpLeft: '<polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/>',
+      stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+      close: '<path d="M18 6 6 18M6 6l12 12"/>',
+      min: '<line x1="5" x2="19" y1="12" y2="12"/>',
+      max: '<rect x="5" y="5" width="14" height="14" rx="1"/>'
+    };
+
+    function ic(name, size = 15) {
+      return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none">${GLYPHS[name] || ''}</svg>`;
+    }
+
+    function esc(v) {
+      return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    const THEMES = [
+      { id: 'slate', name: 'Slate', hex: '#8294C4' },
+      { id: 'titanium', name: 'Titanium', hex: '#C4C9D2' },
+      { id: 'dusk', name: 'Dusk', hex: '#A397C5' },
+      { id: 'copper', name: 'Copper', hex: '#C49A7C' }
+    ];
+
+    const LAYOUT_NAMES = {
+      tree: '세션 트리',
+      orchestration: '오케스트레이션',
+      devtools: '개발 도구',
+      browser: '브라우저 분할'
+    };
+
+    const HOSTS = [
+      { id: 'company', name: 'Company PC', latency: '로컬 · 24ms', remote: false, danger: false },
+      { id: 'macbook', name: 'MacBook Pro', latency: '원격 · 18ms', remote: true, danger: false },
+      { id: 'prod', name: 'prod-bastion', latency: '운영 게이트웨이', remote: true, danger: true }
+    ];
+
+    /* ==========================================================================
+       7 Workers with Real Parallel + Fan-Out + Fan-In Dependencies (Scalable to 10)
+       ========================================================================== */
+    const WORKERS = [
+      { id: 'W1', sessionKey: 'w1', stage: 1, deps: [], feeds: ['W2', 'W6'], name: '배포 스크립트 롤백 루프', provider: 'Claude Code', branch: 'fix/deploy-script', status: 'done', stateText: '완료', reason: '커밋 a8f3e9d (+14 −4)', tok: '1.8k', output: '✓ PREV_TAG 저장 및 3회 재시도 롤백 커밋 완료' },
+      { id: 'W2', sessionKey: 'w2', stage: 2, deps: ['W1'], feeds: ['W7'], name: '타임아웃 폴트 인젝션 검증', provider: 'Codex', branch: 'test/rollback-timeout', status: 'warn', stateText: '재시도 1/3', reason: 'restore_on_timeout 태그 불일치 (v2.4.1 ≠ v2.4.0)', tok: '3.4k', output: '✗ tests/rollback_timeout_integration.rs:45 재시도 중' },
+      { id: 'W3', sessionKey: 'w3', stage: 1, deps: [], feeds: [], name: '배포 이력 테이블 복구 배지', provider: 'agy', branch: 'ui/deploy-status-row', status: 'run', stateText: '실행 중', reason: '병렬 독립 작업 · 모바일 폭 검증 중', tok: '2.1k', output: '→ DeployRow.tsx 이전 태그 배지 간격 확인 중 (:3000)' },
+      { id: 'W4', sessionKey: 'w4', stage: 1, deps: [], feeds: ['W5'], name: '롤백 이벤트 DB 감사 기록', provider: 'Claude Code', branch: 'feat/audit-log', status: 'done', stateText: '완료', reason: '커밋 7c41d02 (+22 −0)', tok: '1.5k', output: '✓ deployment_audit_events 스키마 및 기록 로직 완료' },
+      { id: 'W5', sessionKey: 'w5', stage: 2, deps: ['W4'], feeds: ['W7'], name: '마이그레이션 역방향 호환성 검증', provider: 'Codex', branch: 'test/db-compat', status: 'run', stateText: '실행 중', reason: 'W4 완료 후 구버전 바이너리 읽기 호환 테스트 중', tok: '1.9k', output: '→ sqlx migrate revert 및 구버전 API 스냅샷 대조 (4/6 통과)' },
+      { id: 'W6', sessionKey: 'w6', stage: 2, deps: ['W1'], feeds: ['W7'], name: '운영/스테이징 알림 페이로드 정합성', provider: 'Claude Code', branch: 'feat/webhook-schema', status: 'hold', stateText: '승인 대기', reason: 'prod-api 샘플 로그 조회 요청 — 지시 범위 불일치 보류', tok: '1.2k', output: '⚠ 승인 보류: ssh://prod-api 읽기 요청이 차단됨' },
+      { id: 'W7', sessionKey: 'w7', stage: 3, deps: ['W2', 'W5', 'W6'], feeds: [], name: '통합 코드 리뷰 및 병합 준비', provider: 'Codex', branch: 'feat/deploy', status: 'wait', stateText: '선행 대기', reason: 'W2(재시도), W5(실행), W6(승인) 완료 대기', tok: '0.4k', output: '⏸ 선행 워커 3개 완료 조건 구독 중' }
+    ];
+
+    /* ==========================================================================
+       Isolated Per-Session Records (Coordinator, Long-Title, Workers, Bot, Routine)
+       ========================================================================== */
+    const SESSIONS = {
+      'coord-deploy': {
+        id: 'coord-deploy',
+        kind: 'coordinator',
+        project: 'Harbor',
+        parent: null,
+        title: 'API 배포 파이프라인 개선',
+        agent: 'agy',
+        model: 'Claude Code · Sonnet 4.5',
+        worktree: 'feat/deploy',
+        status: 'run',
+        draft: '',
+        refs: [],
+        queue: [
+          '모바일 375px 너비에서 복구됨 배지와 이전 버전 태그 줄바꿈 확인',
+          '롤백 발생 시 harbor-dev 감사 테이블에 실패 사유 코드 기록 여부 점검'
+        ],
+        turns: [
+          {
+            role: 'user',
+            time: '15:20',
+            refs: [],
+            html: `<p>배포 직후 헬스체크가 연속으로 실패하면 직전 안정 이미지 태그로 자동 복구하도록 파이프라인을 개선해줘. 프런트엔드 배포 이력 화면에서도 자동 복구된 배포가 명확히 구분되어야 해.</p>`
+          },
+          {
+            role: 'agent',
+            author: 'agy',
+            badge: '코디네이터',
+            time: '15:21',
+            traceKey: 't1',
+            traceSummary: '저장소 3개 탐색 및 하위 워커 7개 구성 — 파일 읽기 24건 · 검색 6건',
+            traceDur: '8.2s',
+            traceLines: [
+              'read   packages/harbor-api/scripts/deploy.sh (1–68)',
+              'read   packages/harbor-api/src/deployment/controllers/rollback_health_monitor.rs (84–172)',
+              'spawn  1단계 병렬: W1(배포 스크립트), W3(화면 배지), W4(DB 감사 로그)',
+              'spawn  2단계 선행 구독: W2·W6(←W1), W5(←W4) / 3단계 게이트: W7(←W2,W5,W6)'
+            ],
+            html: `
+              <p>현재 <code class="code-span mono">deploy.sh</code>는 롤아웃 시 <code class="code-span mono">latest</code> 태그를 덮어쓰기 때문에 헬스체크가 실패해도 직전 다이제스트로 즉시 되돌릴 기준점이 남아 있지 않습니다. 의존 관계를 분리해 3단계 워커 그래프로 작업을 배분했습니다.</p>
+              <ul>
+                <li><strong>기반 구현 (병렬):</strong> <code class="code-span mono">W1</code>이 직전 태그 보존 및 3회 재시도 롤백 루프를 작성했고, <code class="code-span mono">W4</code>가 DB 감사 스키마를, <code class="code-span mono">W3</code>가 배포 상태 행 UI를 동시에 수정합니다.</li>
+                <li><strong>검증 및 연동:</strong> <code class="code-span mono">W1</code> 커밋 직후 <code class="code-span mono">W2</code>(타임아웃 지연 주입 테스트)와 <code class="code-span mono">W6</code>(웹훅 스키마 검증)가 분기 실행되었습니다.</li>
+              </ul>
+            `,
+            diff: {
+              path: 'packages/harbor-api/src/deployment/controllers/rollback_health_monitor.rs',
+              stat: '+4 −2',
+              rows: [
+                ['118', '118', ' ', 'pub async fn verify_rollout(ctx: &DeployContext, target_tag: &str) -> Result<Outcome> {'],
+                ['', '119', '+', '    let previous_tag = ctx.registry.active_image_tag(ctx.env).await?;'],
+                ['119', '', '-', '    ctx.runtime.rollout_latest().await?;'],
+                ['120', '', '-', '    ctx.probe.check_once(Duration::from_secs(3)).await'],
+                ['', '120', '+', '    ctx.runtime.rollout_tagged(target_tag).await?;'],
+                ['', '121', '+', '    if let Err(err) = ctx.probe.check_with_retries(3, Duration::from_secs(5)).await {'],
+                ['', '122', '+', '        return ctx.runtime.rollback_to(&previous_tag, err).await; }']
+              ]
+            }
+          },
+          {
+            role: 'event',
+            warn: false,
+            text: 'W1(배포 스크립트) 및 W4(롤백 감사 DB) 완료 — 후속 검증 워커 W2, W5, W6 자동 시작됨 · 15:22'
+          },
+          {
+            role: 'user',
+            time: '15:23',
+            refs: ['@서버:dev-main', '@DB:harbor-dev'],
+            html: `
+              <p>운영 환경은 절대 건드리지 말고 개발 서버에서만 타임아웃을 재현해줘. 검증 기준은 아래 두 가지만 지켜줘.</p>
+              <ul>
+                <li>응답 지연 주입은 <code class="code-span mono">dev-main</code>에 8,000ms로 걸고 <code class="code-span mono">harbor-prod</code>나 <code class="code-span mono">prod-api</code>에는 읽기 요청도 보내지 말 것</li>
+                <li>롤백 직후 조회되는 활성 태그가 캐시 지연 없이 즉시 <code class="code-span mono">v2.4.0</code>으로 복귀하는지 확인할 것</li>
+              </ul>
+            `
+          },
+          {
+            role: 'event',
+            warn: true,
+            text: '권한 가드레일: W6의 ssh://prod-api 로그 조회 요청이 사용자 지시(개발 서버 전용)와 충돌하여 승인함으로 보류됨 · 15:24'
+          },
+          {
+            role: 'agent',
+            author: 'agy',
+            badge: '코디네이터',
+            time: '15:24',
+            warnNode: true,
+            traceKey: 't2',
+            traceSummary: 'dev-main 지연 프로브 실행 및 W2 실패 원인 수집',
+            traceDur: '3.1s',
+            traceLines: [
+              'ssh    ubuntu@dev-main (Auto): fault_inject --delay-ms 8000 /health',
+              'sql    harbor-dev (Auto): SELECT id, tag, prev_tag, status FROM deployments LIMIT 3',
+              'catch  W2 restore_on_timeout assertion failed (expected v2.4.0, actual v2.4.1)'
+            ],
+            html: `<p><code class="code-span mono">dev-main</code>에서 8초 지연을 주입해 롤백 트리거까지는 확인했습니다. 현재 두 가지 판단/확인이 진행 중입니다. <code class="code-span mono">W2</code>에서 롤백 직후 상태 캐시가 갱신되기 전에 태그를 읽어 <code class="code-span mono">v2.4.1</code>이 반환되는 경쟁 조건이 발견되어 1차 재시도 중이며, <code class="code-span mono">W6</code>가 스키마 비교용으로 요청한 운영 호스트 접근은 지시 범위 밖이라 차단해 두었습니다.</p>`,
+            actions: [
+              { label: '범위 불일치 승인 검토 (W6)', warn: true, fn: "focusApprovals()" },
+              { label: 'W2 직접 대화로 이동', warn: false, fn: "openSession('w2')" }
+            ]
+          },
+          {
+            role: 'user',
+            time: '15:25',
+            refs: [],
+            html: `<p>W6 운영 접근은 거절할게. 스테이징 샘플 픽스처로 대체하라고 전달해줘.</p>`
+          }
+        ]
+      },
+
+      'coord-webhook': {
+        id: 'coord-webhook',
+        kind: 'coordinator',
+        project: 'Harbor',
+        parent: null,
+        title: '결제 승인 웹훅 중복 수신 시 멱등성 키 검증 및 재시도 백오프 정책 정리',
+        agent: 'Claude Code',
+        model: 'Claude Code · Sonnet 4.5',
+        worktree: 'fix/payment',
+        status: 'done',
+        draft: '',
+        refs: ['@커밋:harbor.api/91c4e2a'],
+        queue: [],
+        turns: [
+          {
+            role: 'user',
+            time: '14:05',
+            refs: [],
+            html: `<p>PG사 웹훅이 타임아웃 직후 같은 <code class="code-span mono">event_id</code>로 두 번 들어올 때 중복 정산이 발생하지 않도록 멱등성 락을 걸어줘.</p>`
+          },
+          {
+            role: 'agent',
+            author: 'Claude Code',
+            badge: '세션 완료',
+            time: '14:18',
+            traceKey: 'tw1',
+            traceSummary: '결제 핸들러 수정 및 동시성 통합 테스트 14건 통과',
+            traceDur: '11.4s',
+            traceLines: ['edit   src/payments/webhook_handler.rs (+38 −12)', 'test   cargo test payment_idempotency (14 passed, 0 failed)'],
+            html: `<p><code class="code-span mono">UNIQUE (provider, external_event_id)</code> 제약과 트랜잭션 단위 advisory lock을 결합해 동시 도착 요청 중 선행 트랜잭션만 처리하도록 수정했습니다. 우측 승인 요청에서 <code class="code-span mono">main</code> 브랜치 최종 병합을 검토하실 수 있습니다.</p>`
+          }
+        ]
+      },
+
+      'bot-monitor': {
+        id: 'bot-monitor',
+        kind: 'bot',
+        project: '전역 봇',
+        parent: null,
+        title: 'Harbor 배포 모니터 봇',
+        agent: '배포 모니터 봇',
+        model: 'agy · Gemini',
+        worktree: 'main',
+        status: 'done',
+        draft: '',
+        refs: [],
+        queue: [],
+        turns: [
+          {
+            role: 'user',
+            time: '09:12',
+            refs: [],
+            html: `<p>어제 야간 스테이징 배포 중 P95 응답 시간이 300ms 넘게 튄 구간이 있었는지 요약해줘.</p>`
+          },
+          {
+            role: 'agent',
+            author: '배포 모니터 봇',
+            badge: '전역 봇',
+            time: '09:12',
+            traceKey: 'tb1',
+            traceSummary: 'dev-main 메트릭 스냅샷 24시간 조회',
+            traceDur: '1.9s',
+            traceLines: ['query  harbor-dev.metrics_hourly (24 rows)'],
+            html: `<p>23:15 배치 인덱스 리빌드 구간에서 4분간 P95가 <code class="code-span mono">342ms</code>로 상승했으며 이후 평균 <code class="code-span mono">118ms</code>로 복귀했습니다. 에러율 증가는 없었습니다.</p>`
+          }
+        ]
+      },
+
+      'routine-nightly': {
+        id: 'routine-nightly',
+        kind: 'routine',
+        project: '정기 루틴',
+        parent: null,
+        title: '스테이징 헬스 및 스키마 일일 점검 #48',
+        agent: '루틴 실행기',
+        model: 'Codex · 자동 실행',
+        worktree: 'main',
+        status: 'done',
+        draft: '',
+        refs: [],
+        queue: [],
+        turns: [
+          {
+            role: 'event',
+            warn: false,
+            text: '정기 실행 트리거됨 (매일 08:30 · Company PC 데몬) — 총 소요 14.2s · 추가 토큰 620 tok'
+          },
+          {
+            role: 'agent',
+            author: '루틴 #48',
+            badge: '실행 기록',
+            time: '08:30',
+            traceKey: 'tr1',
+            traceSummary: '1~4단계 자동 점검 파이프라인 완료 (경미한 스키마 드리프트 1건)',
+            traceDur: '14.2s',
+            traceLines: [
+              '08:30:01 [1/4] ssh dev-main /health → 200 OK (14ms)',
+              '08:30:04 [2/4] sqlx migrate info --source migrations/ → 최신 일치',
+              '08:30:09 [3/4] 인덱스 미사용 슬로우 쿼리 점검 → deployments.prev_tag 인덱스 권장',
+              '08:30:14 [4/4] 요약 리포트 저장 완료'
+            ],
+            html: `<p>모든 헬스 엔드포인트는 정상이며, 오늘 추가된 <code class="code-span mono">deployments.prev_tag</code> 컬럼의 역순 조회 빈도가 높아 부분 인덱스 추가만 후속 작업으로 제안합니다. 이 기록에서 바로 후속 지시를 입력해 새 워커로 전환할 수 있습니다.</p>`
+          }
+        ]
+      }
+    };
+
+    const EXTRA_WORKERS = [
+      { id: 'W8', sessionKey: 'w8', stage: 2, deps: ['W1'], feeds: ['W7'], name: '카나리 트래픽 가중치 복원 확인', provider: 'agy', branch: 'test/canary-weight', status: 'done', stateText: '완료', reason: '가중치 0% 즉시 차단 검증됨', tok: '1.1k', output: '✓ envoy weighted cluster reset verified' },
+      { id: 'W9', sessionKey: 'w9', stage: 2, deps: ['W3'], feeds: ['W7'], name: '접근성 스크린리더 상태 알림 점검', provider: 'Claude Code', branch: 'ui/a11y-live', status: 'run', stateText: '실행 중', reason: 'aria-live 영역 검증 중', tok: '0.9k', output: '→ role=status announcement check' },
+      { id: 'W10', sessionKey: 'w10', stage: 3, deps: ['W7'], feeds: [], name: '릴리스 노트 및 운영 런북 초안 갱신', provider: 'Claude Code', branch: 'docs/rollback-runbook', status: 'wait', stateText: '선행 대기', reason: 'W7 통합 리뷰 승인 대기', tok: '0.3k', output: '⏸ waiting for W7 review sign-off' }
+    ];
+
+    // Populate individual Worker Direct Sessions (W1~W10) with isolated drafts!
+    [...WORKERS, ...EXTRA_WORKERS].forEach(w => {
+      SESSIONS[w.sessionKey] = {
+        id: w.sessionKey,
+        kind: 'worker',
+        workerId: w.id,
+        project: 'Harbor',
+        parent: 'coord-deploy',
+        title: `${w.name}`,
+        agent: `${w.id} · ${w.provider}`,
+        model: w.provider === 'Claude Code' ? 'Claude Code · Sonnet 4.5' : w.provider === 'Codex' ? 'Codex · o3-pro' : 'agy · Gemini',
+        worktree: w.branch,
+        status: w.status,
+        draft: '',
+        refs: w.id === 'W2' ? ['@파일:tests/rollback_timeout_integration.rs:45'] : [],
+        queue: [],
+        turns: [
+          {
+            role: 'event',
+            warn: false,
+            text: `상위 세션 'API 배포 파이프라인 개선'으로부터 위임됨 · 워크트리 ${w.branch}`
+          },
+          {
+            role: 'agent',
+            author: `${w.id} (${w.provider})`,
+            badge: '하위 워커',
+            time: '15:22',
+            warnNode: w.status === 'warn' || w.status === 'hold',
+            traceKey: 'tw_' + w.id,
+            traceSummary: `${w.branch} 실행 로그 요약`,
+            traceDur: '4.6s',
+            traceLines: [w.output, `상태: ${w.stateText} — ${w.reason}`],
+            html: `<p>현재 상태: <strong>${w.stateText}</strong> (${w.reason}). 이 창에서 직접 추가 지시를 보내면 이 워커의 대기열에 등록되며, 완료 결과는 상위 코디네이터 세션에도 자동 공유됩니다.</p>`
+          }
+        ]
+      };
+    });
+
+    const COMMITS = [
+      { sha: 'a8f3e9d', msg: '실패 시 직전 이미지 태그로 자동 롤백 루프 구현', author: 'W1 · Claude', time: '15:21', lane: 1 },
+      { sha: '7c41d02', msg: '롤백 감사 이벤트 테이블 마이그레이션 및 기록기', author: 'W4 · Claude', time: '15:22', lane: 1 },
+      { sha: '51fe8c3', msg: 'deploy.sh 명시적 이미지 태그 인자 분리', author: 'Alex', time: '13:58', lane: 0 },
+      { sha: 'a32d98a', msg: '컨테이너 기동 헬스체크 타임아웃 5s 기준 설정', author: 'Sam', time: '어제', lane: 0 }
+    ];
+
+    const CHANGED_FILES = [
+      { path: 'packages/harbor-api/scripts/deploy.sh', stat: 'M', add: 14, del: 4, w: 'W1' },
+      { path: 'packages/harbor-api/src/deployment/controllers/rollback_health_monitor.rs', stat: 'M', add: 28, del: 9, w: 'W1' },
+      { path: 'packages/harbor-api/tests/rollback_timeout_integration.rs', stat: 'A', add: 42, del: 0, w: 'W2' },
+      { path: 'packages/harbor-front/src/features/deployments/DeployStatusRow.tsx', stat: 'M', add: 19, del: 5, w: 'W3' },
+      { path: 'packages/harbor-db/migrations/20261217_deployment_audit_events.sql', stat: 'A', add: 22, del: 0, w: 'W4' }
+    ];
+
+    /* ==========================================================================
+       Global UI State (Default: Slate + Seamless + Session Tree)
+       ========================================================================== */
+    const state = {
+      theme: 'slate',
+      appearance: 'seamless',
+      layout: 'tree',            // 'tree' | 'orchestration' | 'devtools' | 'browser'
+      activeSession: 'coord-deploy',
+      inspectedWorker: 'W2',     // Viewing worker details != changing active chat session!
+      hostId: 'company',
+      activity: 'projects',      // 'projects' | 'bots' | 'routines' | 'inbox' | 'hosts' | 'settings'
+      explorerOpen: true,
+      rightOpen: true,
+      bottomOpen: false,
+      bottomTab: 'term',
+      rightTab: 'triage',        // 'triage' | 'workers' | 'git' | 'terminal' | 'browser' | 'db' | 'files'
+      openDropdown: null,        // null | 'layout' | 'host'
+      traces: {},
+      queueExpanded: false,
+      scopeExceptionOpen: false,
+      mergeApprovalExpanded: false,
+      workersSectionOpen: true,
+      filesSectionOpen: true,
+      logsSectionOpen: false,
+      expandedProjects: { Harbor: true, Skiff: false, LedgerCore: false, Infra: false },
+      tenWorkersDemo: false,
+      sendMode: 'Queue',
+      selectedCommit: 0,
+      selectedFile: 1,
+      browserMobile: false,
+      hudVisible: true,
+      resolution: window.innerWidth < 1100 ? '1440x900' : 'full',
+      fitToWindow: window.innerWidth < 1100
+    };
+
+    function curSession() { return SESSIONS[state.activeSession] || SESSIONS['coord-deploy']; }
+    function curHost() { return HOSTS.find(h => h.id === state.hostId) || HOSTS[0]; }
+    function activeWorkersList() {
+      return state.tenWorkersDemo ? [...WORKERS, ...EXTRA_WORKERS] : WORKERS;
+    }
+
+    function statusGlyph(st) {
+      if (st === 'done') return `<span class="c-ok" title="완료">${ic('check', 13)}</span>`;
+      if (st === 'warn') return `<span class="c-warn" title="재시도 중">${ic('refresh', 12)}</span>`;
+      if (st === 'hold') return `<span class="st-dot st-warn" title="승인 대기"></span>`;
+      if (st === 'run') return `<span class="st-dot st-run pulse" title="실행 중"></span>`;
+      return `<span class="st-dot st-wait" title="선행 대기"></span>`;
+    }
+
+    /* ==========================================================================
+       1. Simplified Global Title Bar (38px)
+       ========================================================================== */
+    function renderTitleBar() {
+      const s = curSession();
+      const h = curHost();
+      return `
+        <header class="titlebar">
+          <div class="tb-left">
+            <div class="brand">
+              ${ic('sail', 15)}
+              <span>Skiff</span>
+            </div>
+            <span class="v-sep"></span>
+            <div class="tb-context" title="${s.project} / ${s.title}">
+              <span class="tb-project">${s.project}</span>
+              <span style="color:var(--fg-disabled)">/</span>
+              <span class="tb-session">${s.kind === 'worker' ? `${s.workerId} · ` : ''}${s.title}</span>
+            </div>
+          </div>
+
+          <div class="tb-center">
+            <button type="button" class="search-trigger" onclick="openSearch()">
+              ${ic('search', 13)}
+              <span>검색 및 명령...</span>
+              <kbd>Ctrl+K</kbd>
+            </button>
+          </div>
+
+          <div class="tb-right">
+            <!-- Host Connection Selector -->
+            <div style="position:relative;">
+              <button type="button" class="tb-btn mono ${h.danger ? 'host-danger' : ''} ${state.openDropdown === 'host' ? 'open' : ''}"
+                onclick="toggleDropdown('host', event)" data-tip="실행 호스트 연결 상태 및 전환">
+                <span class="st-dot ${h.danger ? 'st-warn' : 'st-run'}"></span>
+                <span>${h.name}</span>
+                <span class="tb-host-latency" style="color:${h.danger ? 'var(--sem-warning)' : 'var(--fg-muted)'};font-size:11px;">${h.latency}</span>
+                ${ic('chevDown', 11)}
+              </button>
+              ${state.openDropdown === 'host' ? `
+                <div class="dropdown-menu" style="right:0;min-width:240px;" onclick="event.stopPropagation()">
+                  <div class="dd-label">실행 호스트 선택</div>
+                  ${HOSTS.map(item => `
+                    <button type="button" class="dd-item ${item.id === state.hostId ? 'active' : ''}" onclick="selectHost('${item.id}')">
+                      <span class="dd-check">${item.id === state.hostId ? ic('check', 12) : ''}</span>
+                      <span>${item.name}</span>
+                      <span class="dd-key mono" style="color:${item.danger ? 'var(--sem-warning)' : 'var(--fg-muted)'}">${item.latency}</span>
+                    </button>
+                  `).join('')}
+                </div>
+              ` : ''}
+            </div>
+
+            <!-- Approval Notification -->
+            <button type="button" class="tb-btn approval-alert" onclick="focusApprovals()" data-tip="사용자 검토가 필요한 승인 요청 2건|Ctrl+Shift+A">
+              ${ic('shield', 13)}
+              <span>승인 2</span>
+            </button>
+
+            <!-- Unified Layout & Panel Menu (Single Dropdown) -->
+            <div style="position:relative;">
+              <button type="button" class="tb-btn ${state.openDropdown === 'layout' ? 'open' : ''}"
+                onclick="toggleDropdown('layout', event)" data-tip="작업 화면 레이아웃 및 패널 표시 메뉴">
+                ${ic('layout', 13)}
+                <span><span class="tb-layout-prefix" style="color:var(--fg-muted)">배치: </span>${LAYOUT_NAMES[state.layout]}</span>
+                ${ic('chevDown', 11)}
+              </button>
+              ${state.openDropdown === 'layout' ? `
+                <div class="dropdown-menu" style="right:0;" onclick="event.stopPropagation()">
+                  <div class="dd-label">워크스페이스 레이아웃</div>
+                  ${Object.entries(LAYOUT_NAMES).map(([id, label]) => `
+                    <button type="button" class="dd-item ${state.layout === id ? 'active' : ''}" onclick="setWorkspaceLayout('${id}')">
+                      <span class="dd-check">${state.layout === id ? ic('check', 12) : ''}</span>
+                      <span>${label}</span>
+                    </button>
+                  `).join('')}
+                  <div class="dd-sep"></div>
+                  <div class="dd-label">패널 표시</div>
+                  <button type="button" class="dd-item" onclick="toggleExplorer()">
+                    <span class="dd-check">${state.explorerOpen ? ic('check', 12) : ''}</span>
+                    <span>프로젝트 탐색기</span>
+                    <span class="dd-key mono">Ctrl+B</span>
+                  </button>
+                  <button type="button" class="dd-item" onclick="toggleBottomDock()">
+                    <span class="dd-check">${state.bottomOpen ? ic('check', 12) : ''}</span>
+                    <span>하단 도킹 패널</span>
+                    <span class="dd-key mono">Ctrl+\`</span>
+                  </button>
+                  <button type="button" class="dd-item" onclick="toggleRightPanel()">
+                    <span class="dd-check">${state.rightOpen ? ic('check', 12) : ''}</span>
+                    <span>우측 작업 패널</span>
+                    <span class="dd-key mono">Ctrl+J</span>
+                  </button>
+                </div>
+              ` : ''}
+            </div>
+
+            <div class="win-controls" aria-hidden="true">
+              <div class="win-btn">${ic('min', 13)}</div>
+              <div class="win-btn">${ic('max', 12)}</div>
+              <div class="win-btn close">${ic('close', 13)}</div>
+            </div>
+          </div>
+        </header>
+      `;
+    }
+
+    /* ==========================================================================
+       2. Activity Bar (44px, No Duplicate Settings Clutter in Titlebar)
+       ========================================================================== */
+    function renderActivityBar() {
+      const top = [
+        ['projects', 'folders', '프로젝트 탐색기', 'Ctrl+Shift+E', false],
+        ['search', 'search', '통합 검색', 'Ctrl+K', false],
+        ['bots', 'bot', '전역 봇', 'Ctrl+Shift+B', false],
+        ['routines', 'routine', '정기 루틴', 'Ctrl+Shift+R', false],
+        ['inbox', 'inbox', '승인함 (2건 대기)', 'Ctrl+Shift+A', true]
+      ];
+      const bottom = [
+        ['hosts', 'host', '원격 호스트 관리', 'Ctrl+Shift+H', false],
+        ['settings', 'settings', '환경 및 권한 설정', 'Ctrl+,', false]
+      ];
+      const btnHtml = ([id, icon, label, key, dot]) => `
+        <button type="button" class="act-btn ${state.activity === id && state.explorerOpen ? 'active' : ''}"
+          onclick="${id === 'search' ? 'openSearch()' : `selectActivity('${id}')`}"
+          data-tip="${label}|${key}" aria-label="${label}">
+          ${ic(icon, 16)}
+          ${dot ? '<span class="act-dot"></span>' : ''}
+        </button>
+      `;
+      return `
+        <nav class="pane-activity" aria-label="전역 메뉴">
+          <div class="act-group">${top.map(btnHtml).join('')}</div>
+          <div class="act-group">${bottom.map(btnHtml).join('')}</div>
+        </nav>
+      `;
+    }
+
+    /* ==========================================================================
+       3. Project Explorer (Multi-Project, Long Titles, 7~10 Workers)
+       ========================================================================== */
+    function renderExplorer() {
+      if (!state.explorerOpen) return '';
+
+      if (state.activity !== 'projects') {
+        const titles = { bots: '전역 봇', routines: '정기 루틴', inbox: '승인함', hosts: '연결 호스트', settings: '환경 및 권한 정책' };
+        return `
+          <aside class="pane-explorer">
+            <div class="pane-toolbar">
+              <span class="pane-heading">${titles[state.activity]}</span>
+              <button type="button" class="icon-btn" onclick="toggleExplorer()" data-tip="탐색기 접기|Ctrl+B">${ic('panelLeft', 14)}</button>
+            </div>
+            <div class="scroll-y" style="flex:1;padding:6px;">
+              ${state.activity === 'bots' ? `
+                <button type="button" class="tree-row ${state.activeSession === 'bot-monitor' ? 'selected' : ''}" onclick="openSession('bot-monitor')">
+                  ${ic('bot', 14)}<span class="row-title">Harbor 배포 모니터 봇</span><span class="row-meta mono">상시</span>
+                </button>
+                <button type="button" class="tree-row" onclick="openSession('bot-monitor')">
+                  ${ic('bot', 14)}<span class="row-title">야간 PR 회귀 리뷰어</span><span class="row-meta mono">22:00</span>
+                </button>
+              ` : state.activity === 'routines' ? `
+                <button type="button" class="tree-row ${state.activeSession === 'routine-nightly' ? 'selected' : ''}" onclick="openSession('routine-nightly')">
+                  ${ic('routine', 14)}<span class="row-title">스테이징 헬스 및 스키마 일일 점검 #48</span><span class="row-meta mono">08:30</span>
+                </button>
+                <button type="button" class="tree-row" onclick="openSession('routine-nightly')">
+                  ${ic('routine', 14)}<span class="row-title">주간 토큰·쿼터 리포트 집계</span><span class="row-meta mono">월요일</span>
+                </button>
+              ` : state.activity === 'inbox' ? `
+                <button type="button" class="tree-row selected" onclick="focusApprovals()">
+                  <span class="st-dot st-warn"></span><span class="row-title">W6 · 운영 API 로그 조회 (범위 불일치)</span>
+                </button>
+                <button type="button" class="tree-row" onclick="state.mergeApprovalExpanded=true;focusApprovals()">
+                  <span class="st-dot st-warn"></span><span class="row-title">결제 수정 최종 병합 (fix/payment → main)</span>
+                </button>
+              ` : state.activity === 'hosts' ? `
+                ${HOSTS.map(h => `
+                  <button type="button" class="tree-row ${state.hostId === h.id ? 'selected' : ''}" onclick="selectHost('${h.id}')">
+                    <span class="st-dot ${h.danger ? 'st-warn' : 'st-run'}"></span>
+                    <span class="row-title">${h.name}</span>
+                    <span class="row-meta mono">${h.latency}</span>
+                  </button>
+                `).join('')}
+              ` : `
+                <div class="tree-row"><span class="row-title">ssh://dev-main</span><span class="row-meta mono">Auto / Ask</span></div>
+                <div class="tree-row"><span class="row-title">ssh://prod-api</span><span class="row-meta mono c-warn">Ask / Deny</span></div>
+                <div class="tree-row"><span class="row-title">db://harbor-dev</span><span class="row-meta mono">Auto / Ask</span></div>
+                <div class="tree-row"><span class="row-title">db://harbor-prod</span><span class="row-meta mono c-err">Deny</span></div>
+              `}
+            </div>
+          </aside>
+        `;
+      }
+
+      const workers = activeWorkersList();
+      const showWorkerTreeInSidebar = state.layout !== 'orchestration'; // Avoid triple repetition when Orchestration board is open!
+
+      return `
+        <aside class="pane-explorer" aria-label="프로젝트 탐색기">
+          <div class="pane-toolbar">
+            <span class="pane-heading">프로젝트 및 세션</span>
+            <div style="display:flex;gap:2px;">
+              <button type="button" class="icon-btn" data-tip="새 세션|Ctrl+N">${ic('plus', 14)}</button>
+              <button type="button" class="icon-btn" onclick="toggleExplorer()" data-tip="탐색기 접기|Ctrl+B">${ic('panelLeft', 14)}</button>
+            </div>
+          </div>
+
+          <div class="scroll-y" style="flex:1;">
+            <div class="tree-group">
+              <!-- Project 1: Harbor -->
+              <button type="button" class="tree-row proj-row" onclick="toggleProject('Harbor')">
+                ${ic(state.expandedProjects.Harbor ? 'chevDown' : 'chevRight', 13)}
+                <span class="row-title">Harbor</span>
+                <span class="row-meta mono">3</span>
+              </button>
+
+              ${state.expandedProjects.Harbor ? `
+                <div style="padding-left:6px;display:flex;flex-direction:column;gap:1px;">
+                  <button type="button" class="tree-row ${state.activeSession === 'coord-deploy' ? 'selected' : ''}" onclick="openSession('coord-deploy')">
+                    <span class="st-dot st-run pulse"></span>
+                    <span class="row-title">API 배포 파이프라인 개선</span>
+                    ${!showWorkerTreeInSidebar ? `<span class="row-meta mono">${workers.length}W</span>` : ''}
+                  </button>
+
+                  ${showWorkerTreeInSidebar ? `
+                    <div class="tree-children">
+                      ${workers.map(w => `
+                        <button type="button" class="tree-row ${state.activeSession === w.sessionKey ? 'selected' : ''}"
+                          onclick="openSession('${w.sessionKey}')"
+                          title="${w.id} · ${w.name} (${w.stateText}) — 클릭 시 워커 대화로 이동">
+                          <span class="w-code mono">${w.id}</span>
+                          <span class="row-title">${w.name}</span>
+                          ${statusGlyph(w.status)}
+                        </button>
+                      `).join('')}
+                    </div>
+                  ` : ''}
+
+                  <button type="button" class="tree-row ${state.activeSession === 'coord-webhook' ? 'selected' : ''}"
+                    onclick="openSession('coord-webhook')"
+                    title="결제 승인 웹훅 중복 수신 시 멱등성 키 검증 및 재시도 백오프 정책 정리">
+                    ${statusGlyph('done')}
+                    <span class="row-title">결제 승인 웹훅 중복 수신 시 멱등성 키 검증 및 재시도 백오프 정책 정리</span>
+                  </button>
+
+                  <button type="button" class="tree-row">
+                    <span class="st-dot st-wait"></span>
+                    <span class="row-title">정산 배치 S3 업로드 재시도 큐 분리</span>
+                  </button>
+                </div>
+              ` : ''}
+
+              <!-- Project 2: Skiff -->
+              <button type="button" class="tree-row proj-row" style="margin-top:3px;" onclick="toggleProject('Skiff')">
+                ${ic(state.expandedProjects.Skiff ? 'chevDown' : 'chevRight', 13)}
+                <span class="row-title">Skiff</span>
+                <span class="row-meta mono">3</span>
+              </button>
+              ${state.expandedProjects.Skiff ? `
+                <div style="padding-left:6px;">
+                  <button type="button" class="tree-row">${statusGlyph('done')}<span class="row-title">멀티 모니터 DPI 창 분리 좌표 보정</span></button>
+                  <button type="button" class="tree-row">${statusGlyph('run')}<span class="row-title">ACP 에이전트 세션 스트리밍 어댑터</span></button>
+                  <button type="button" class="tree-row"><span class="st-dot st-wait"></span><span class="row-title">SQLite 실행 로그 인덱스 압축</span></button>
+                </div>
+              ` : ''}
+
+              <!-- Project 3 & 4: Multi-project scale -->
+              <button type="button" class="tree-row proj-row" style="margin-top:3px;" onclick="toggleProject('LedgerCore')">
+                ${ic(state.expandedProjects.LedgerCore ? 'chevDown' : 'chevRight', 13)}
+                <span class="row-title">Ledger-Core</span>
+                <span class="row-meta mono">2</span>
+              </button>
+              ${state.expandedProjects.LedgerCore ? `
+                <div style="padding-left:6px;">
+                  <button type="button" class="tree-row">${statusGlyph('done')}<span class="row-title">원장 원화 반올림 경계값 검증</span></button>
+                  <button type="button" class="tree-row"><span class="st-dot st-wait"></span><span class="row-title">월마감 스냅샷 읽기 전용 뷰</span></button>
+                </div>
+              ` : ''}
+
+              <button type="button" class="tree-row proj-row" style="margin-top:3px;" onclick="toggleProject('Infra')">
+                ${ic(state.expandedProjects.Infra ? 'chevDown' : 'chevRight', 13)}
+                <span class="row-title">Infra-Terraform</span>
+                <span class="row-meta mono">1</span>
+              </button>
+            </div>
+
+            <!-- Repositories -->
+            <div class="tree-group">
+              <div class="group-header"><span>저장소 · Harbor</span><span class="mono">3</span></div>
+              <button type="button" class="tree-row" onclick="selectRightTab('git')">
+                ${ic('repo', 13)}<span class="row-title mono" style="font-size:12px;color:var(--fg-primary)">harbor.api</span><span class="row-meta mono c-ok">2M 1A</span>
+              </button>
+              <button type="button" class="tree-row" onclick="selectRightTab('git')">
+                ${ic('repo', 13)}<span class="row-title mono" style="font-size:12px;">harbor.front</span><span class="row-meta mono">1M</span>
+              </button>
+              <button type="button" class="tree-row" onclick="selectRightTab('db')">
+                ${ic('repo', 13)}<span class="row-title mono" style="font-size:12px;">harbor.db</span><span class="row-meta mono c-ok">1A</span>
+              </button>
+            </div>
+
+            <!-- Worktrees -->
+            <div class="tree-group">
+              <div class="group-header"><span>활성 워크트리</span><span class="mono">5</span></div>
+              <button type="button" class="tree-row" onclick="selectRightTab('files')">
+                ${ic('branch', 13)}<span class="row-title mono" style="font-size:12px;color:var(--fg-primary)">feat/deploy</span><span class="row-meta mono">코디네이터</span>
+              </button>
+              <button type="button" class="tree-row" onclick="openSession('w2')">
+                ${ic('branch', 13)}<span class="row-title mono" style="font-size:12px;color:var(--sem-warning)">test/rollback-timeout</span><span class="row-meta mono c-warn">W2</span>
+              </button>
+              <button type="button" class="tree-row" onclick="openSession('w3')">
+                ${ic('branch', 13)}<span class="row-title mono" style="font-size:12px;">ui/deploy-status-row</span><span class="row-meta mono">W3</span>
+              </button>
+              <button type="button" class="tree-row" onclick="openSession('w5')">
+                ${ic('branch', 13)}<span class="row-title mono" style="font-size:12px;">test/db-compat</span><span class="row-meta mono">W5</span>
+              </button>
+            </div>
+          </div>
+        </aside>
+      `;
+    }
+
+    /* ==========================================================================
+       4. Conversational Session View (User Right / Agent Left Timeline)
+       ========================================================================== */
+    function renderDiffBlock(diff) {
+      return `
+        <div class="code-block">
+          <div class="code-bar mono">
+            <span class="code-filepath" title="${diff.path}">${ic('file', 13)} ${diff.path}</span>
+            <span style="flex:none;display:inline-flex;gap:6px;font-size:11.5px;">
+              <span class="c-ok">${diff.stat.split(' ')[0]}</span>
+              <span class="c-err">${diff.stat.split(' ')[1]}</span>
+            </span>
+          </div>
+          <div class="diff-body mono">
+            ${diff.rows.map(([oldLn, newLn, sg, tx]) => `
+              <div class="diff-row ${sg === '+' ? 'add' : sg === '-' ? 'del' : ''}">
+                <span class="ln">${esc(oldLn)}</span>
+                <span class="ln">${esc(newLn)}</span>
+                <span class="sg">${esc(sg)}</span>
+                <span class="tx">${esc(tx)}</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderTurn(turn) {
+      if (turn.role === 'event') {
+        return `<div class="sys-event ${turn.warn ? 'warn' : ''}">${turn.text}</div>`;
+      }
+
+      if (turn.role === 'user') {
+        return `
+          <article class="msg-user-wrap">
+            <div class="msg-user-bubble">
+              ${turn.refs && turn.refs.length ? `
+                <div class="msg-user-refs">
+                  ${turn.refs.map(r => `<span class="ref-inline mono">${r}</span>`).join('')}
+                </div>
+              ` : ''}
+              ${turn.html}
+            </div>
+            <span class="msg-user-time mono">${turn.time}</span>
+          </article>
+        `;
+      }
+
+      const open = !!state.traces[turn.traceKey];
+      return `
+        <article class="msg-agent-turn">
+          <span class="agent-node ${turn.warnNode ? 'warn' : ''}"></span>
+          <div class="agent-meta">
+            <span class="agent-name">${turn.author}</span>
+            <span style="color:var(--fg-muted);font-size:11.5px;">${turn.badge}</span>
+            <span class="agent-time mono">${turn.time}</span>
+          </div>
+
+          ${turn.traceSummary ? `
+            <div class="inline-trace">
+              <button type="button" class="trace-trigger mono" onclick="toggleTrace('${turn.traceKey}')">
+                ${ic(open ? 'chevDown' : 'chevRight', 13)}
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${turn.traceSummary}</span>
+                <span style="color:var(--fg-disabled);margin-left:4px;flex:none;">${turn.traceDur}</span>
+              </button>
+              ${open ? `
+                <div class="trace-log mono">
+                  ${turn.traceLines.map(line => `<div>${esc(line)}</div>`).join('')}
+                </div>
+              ` : ''}
+            </div>
+          ` : ''}
+
+          <div class="agent-body">${turn.html}</div>
+
+          ${turn.diff ? renderDiffBlock(turn.diff) : ''}
+
+          ${turn.actions ? `
+            <div style="display:flex;flex-wrap:wrap;gap:6px;padding-top:2px;">
+              ${turn.actions.map(a => `
+                <button type="button" class="btn-subtle ${a.warn ? 'warn' : ''}" onclick="${a.fn}">
+                  ${a.warn ? ic('shield', 13) : ''}
+                  <span>${a.label}</span>
+                  ${!a.warn ? ic('arrowUpRight', 12) : ''}
+                </button>
+              `).join('')}
+            </div>
+          ` : ''}
+        </article>
+      `;
+    }
+
+    function renderConversationPane() {
+      const s = curSession();
+      const typeLabel = s.kind === 'worker' ? `하위 워커 직접 대화 · ${s.worktree}`
+        : s.kind === 'bot' ? '전역 봇 대화'
+        : s.kind === 'routine' ? '자동 루틴 실행 타임라인'
+        : `${s.agent} · 하위 워커 ${activeWorkersList().length}개`;
+
+      return `
+        <section class="conv-pane" aria-label="세션 대화 영역">
+          <div class="conv-toolbar">
+            <div class="conv-head-left">
+              ${statusGlyph(s.status)}
+              <span class="conv-head-title" title="${s.title}">${s.kind === 'worker' ? `${s.workerId} · ` : ''}${s.title}</span>
+              <span class="conv-head-sub mono">${typeLabel}</span>
+            </div>
+
+            <div style="display:flex;align-items:center;gap:6px;flex:none;">
+              ${s.parent ? `
+                <button type="button" class="btn-subtle" style="height:24px;font-size:11.5px;" onclick="openSession('${s.parent}')">
+                  ${ic('cornerUpLeft', 12)}
+                  <span>상위 코디네이터로 복귀</span>
+                </button>
+              ` : `
+                <button type="button" class="btn-subtle" style="height:24px;font-size:11.5px;" onclick="setWorkspaceLayout('orchestration')">
+                  <span>워커 흐름 (${activeWorkersList().length})</span>
+                </button>
+              `}
+              ${s.status === 'run' || s.status === 'warn' ? `
+                <button type="button" class="btn-subtle" style="height:24px;padding:0 8px;font-size:11.5px;">
+                  ${ic('stop', 11)} <span>중단</span>
+                </button>
+              ` : ''}
+            </div>
+          </div>
+
+          <div class="conv-scroll scroll-y">
+            <div class="conv-column">
+              ${s.turns.map(renderTurn).join('')}
+            </div>
+          </div>
+
+          ${renderComposer(s)}
+        </section>
+      `;
+    }
+
+    /* ==========================================================================
+       5. Message-First Conditional Composer (Container-Query Responsive)
+       ========================================================================== */
+    function renderComposer(s) {
+      const h = curHost();
+      const isWorkerTarget = s.kind === 'worker';
+      const isNonDefaultHost = h.remote || h.danger;
+      const isNonDefaultWorktree = s.kind === 'coordinator' && s.worktree !== 'feat/deploy';
+      const showConditionalBanner = isWorkerTarget || isNonDefaultHost || isNonDefaultWorktree;
+
+      return `
+        <div class="composer-area">
+          <div class="composer-shell">
+
+            <!-- Conditional Queue Strip: Rendered ONLY when queue has items -->
+            ${s.queue.length > 0 ? `
+              <div class="queue-drawer">
+                <button type="button" class="queue-toggle" onclick="state.queueExpanded=!state.queueExpanded;renderApp()">
+                  ${ic(state.queueExpanded ? 'chevDown' : 'chevRight', 13)}
+                  <span style="color:var(--fg-primary);font-weight:500;">대기열 ${s.queue.length}건</span>
+                  <span style="color:var(--fg-disabled)">·</span>
+                  <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.queue[0])}</span>
+                  <span class="mono" style="font-size:11px;color:var(--fg-muted)">편집</span>
+                </button>
+                ${state.queueExpanded ? `
+                  <div class="queue-items">
+                    ${s.queue.map((q, idx) => `
+                      <div class="queue-item">
+                        <span class="mono" style="font-size:11px;color:var(--fg-muted)">0${idx + 1}</span>
+                        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(q)}</span>
+                        <button type="button" class="mono" style="font-size:11px;color:var(--fg-muted)" onclick="removeQueueItem(${idx})">삭제</button>
+                      </div>
+                    `).join('')}
+                  </div>
+                ` : ''}
+              </div>
+            ` : ''}
+
+            <div class="composer-surface">
+              <!-- Conditional Context Banner: Shown ONLY for Sub-Worker, Remote/Prod Host, or Alt Worktree -->
+              ${showConditionalBanner ? `
+                <div class="composer-banner ${h.danger ? 'high-risk' : ''} mono">
+                  <div style="display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden;">
+                    ${h.danger ? `${ic('shield', 13)} <strong>운영 게이트웨이 실행 주의: ${h.name}</strong>` : ''}
+                    ${isWorkerTarget ? `<span>직접 지시 대상: <strong style="color:var(--fg-primary)">${s.workerId} · ${s.title}</strong> (${s.worktree})</span>` : ''}
+                    ${!h.danger && h.remote ? `<span>원격 호스트: <strong style="color:var(--fg-primary)">${h.name}</strong></span>` : ''}
+                    ${isNonDefaultWorktree ? `<span>워크트리: <strong style="color:var(--fg-primary)">${s.worktree}</strong></span>` : ''}
+                  </div>
+                  ${isWorkerTarget ? `
+                    <button type="button" style="color:var(--accent-strong);flex:none;" onclick="openSession('${s.parent}')">상위 대화로 전환</button>
+                  ` : ''}
+                </div>
+              ` : ''}
+
+              <!-- Conditional Reference Chips: Shown ONLY when refs exist -->
+              ${s.refs.length > 0 ? `
+                <div class="composer-chips">
+                  ${s.refs.map((ref, idx) => `
+                    <span class="chip mono">
+                      <span>${ref}</span>
+                      <button type="button" onclick="removeSessionRef(${idx})" aria-label="참조 제거">${ic('close', 11)}</button>
+                    </span>
+                  `).join('')}
+                </div>
+              ` : ''}
+
+              <textarea id="composer-input" class="composer-textarea" rows="2"
+                placeholder="${s.kind === 'worker' ? `${s.workerId}(${s.title})에게 직접 지시 입력...` : `${s.title}에 메시지 입력... (@로 세션·파일·커밋·서버·DB 참조)`}"
+                oninput="updateDraft(this.value)"
+                onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();submitMessage();}">${s.draft}</textarea>
+
+              <div class="composer-bar">
+                <div class="comp-left">
+                  <button type="button" class="comp-tool" onclick="addSessionRef('@파일:scripts/deploy.sh')" data-tip="파일 첨부">
+                    ${ic('paperclip', 13)} <span class="tool-txt">첨부</span>
+                  </button>
+                  <button type="button" class="comp-tool" onclick="addSessionRef('@서버:dev-main')" data-tip="작업 대상 @참조">
+                    ${ic('at', 13)} <span class="tool-txt">참조</span>
+                  </button>
+                  <button type="button" class="comp-tool" onclick="addSessionRef('@마킹:#1 복구 배지 간격');if(state.layout!=='browser')selectRightTab('browser')" data-tip="브라우저 화면 마킹|Ctrl+Shift+M">
+                    ${ic('pen', 13)} <span class="tool-txt">마킹</span>
+                  </button>
+                  <span class="comp-env-hint mono" title="수신 대상 및 실행 호스트">
+                    → ${s.kind === 'worker' ? s.workerId : s.agent} · ${h.name}
+                  </span>
+                </div>
+
+                <div class="comp-right">
+                  <button type="button" class="comp-tool mono" onclick="cycleSessionModel()" data-tip="에이전트 및 모델 선택">
+                    <span class="comp-model-label">${s.model}</span>
+                    ${ic('chevDown', 11)}
+                  </button>
+                  <button type="button" class="comp-tool mono" onclick="cycleSendMode()" data-tip="전송 처리 방식 (Queue / Steer / Interrupt)">
+                    <span>${state.sendMode}</span>
+                    ${ic('chevDown', 11)}
+                  </button>
+                  <button type="button" class="send-action" onclick="submitMessage()" data-tip="메시지 전송|Enter">
+                    <span class="send-txt">${s.status === 'run' && state.sendMode === 'Queue' ? '대기열 추가' : '전송'}</span>
+                    ${ic('arrowUp', 13)}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      `;
+    }
+
+    /* ==========================================================================
+       6. Dedicated Orchestration Layout (True Multi-Stage DAG + Inspection vs Direct Chat)
+       ========================================================================== */
+    function renderOrchestrationWorkspace() {
+      const workers = activeWorkersList();
+      const stage1 = workers.filter(w => w.stage === 1);
+      const stage2 = workers.filter(w => w.stage === 2);
+      const stage3 = workers.filter(w => w.stage === 3);
+      const sel = workers.find(w => w.id === state.inspectedWorker) || workers[1];
+
+      const renderDagCard = w => {
+        const isUp = sel.deps.includes(w.id);
+        const isDown = sel.feeds.includes(w.id);
+        return `
+        <button type="button"
+          class="dag-node ${w.id === sel.id ? 'inspected' : isUp ? 'upstream' : isDown ? 'downstream' : ''}"
+          style="${w.status === 'warn' || w.status === 'hold' ? 'border-left:2px solid var(--sem-warning);' : ''}"
+          onclick="inspectWorker('${w.id}')">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;">
+            <span style="display:flex;align-items:center;gap:6px;font-weight:600;font-size:12.5px;color:var(--fg-primary);overflow:hidden;">
+              <span class="mono" style="color:var(--fg-muted);font-size:11.5px;">${w.id}</span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(w.name)}</span>
+            </span>
+            ${statusGlyph(w.status)}
+          </div>
+          <div class="mono" style="font-size:11px;color:${w.status === 'warn' || w.status === 'hold' ? 'var(--sem-warning)' : 'var(--fg-muted)'};display:flex;justify-content:space-between;width:100%;">
+            <span>${isUp ? '↑ 선택 워커의 선행' : isDown ? '↓ 선택 워커의 후속' : w.deps.length ? `선행: ${w.deps.join(', ')}` : '독립 병렬 시작'}</span>
+            <span>${w.stateText}</span>
+          </div>
+        </button>`;
+      };
+
+      return `
+        <section class="orch-main-pane" aria-label="코디네이터 및 워커 오케스트레이션">
+          <div class="conv-toolbar">
+            <div class="conv-head-left">
+              <span class="st-dot st-run pulse"></span>
+              <span class="conv-head-title">API 배포 파이프라인 개선 — 오케스트레이션 관제</span>
+              <span class="conv-head-sub mono">병렬 트랙 3 · 선행 대기 2 · 개입 필요 2</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button type="button" class="btn-subtle mono" style="height:24px;font-size:11.5px;" onclick="state.tenWorkersDemo=!state.tenWorkersDemo;renderApp()">
+                ${state.tenWorkersDemo ? '워커 10개 확장 중 (7개로)' : '워커 10개 확장 테스트'}
+              </button>
+              <button type="button" class="btn-subtle" style="height:24px;font-size:11.5px;" onclick="setWorkspaceLayout('tree')">
+                코디네이터 대화로 복귀
+              </button>
+            </div>
+          </div>
+
+          <!-- Stage-Based Parallel & Dependency Graph -->
+          <div class="dag-board">
+            <div class="dag-stages">
+              <div class="dag-col">
+                <div class="dag-col-head"><span>1단계 · 병렬 기반 작업</span><span class="mono">${stage1.length}</span></div>
+                ${stage1.map(renderDagCard).join('')}
+              </div>
+              <div class="dag-col">
+                <div class="dag-col-head"><span>2단계 · 선행 완료 후 분기 검증</span><span class="mono">${stage2.length}</span></div>
+                ${stage2.map(renderDagCard).join('')}
+              </div>
+              <div class="dag-col">
+                <div class="dag-col-head"><span>3단계 · 합류 게이트 및 후속</span><span class="mono">${stage3.length}</span></div>
+                ${stage3.map(renderDagCard).join('')}
+              </div>
+            </div>
+          </div>
+
+          <!-- Scalable High-Density Worker Table (Handles 6~10+ Workers Cleanly) -->
+          <div class="scroll-xy" style="flex:1;">
+            <table class="worker-table">
+              <thead>
+                <tr>
+                  <th style="width:52px;">ID</th>
+                  <th>작업 제목</th>
+                  <th>선행 조건</th>
+                  <th>상태</th>
+                  <th>최근 결과 및 대기 사유</th>
+                  <th>에이전트 · 워크트리</th>
+                  <th style="text-align:right;">작업</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${workers.map(w => `
+                  <tr class="${w.id === sel.id ? 'inspected' : ''}" onclick="inspectWorker('${w.id}')">
+                    <td class="mono" style="color:var(--fg-muted);font-weight:600;">${w.id}</td>
+                    <td style="font-weight:500;color:var(--fg-primary);">${w.name}</td>
+                    <td class="mono" style="font-size:11.5px;color:var(--fg-muted);">${w.deps.length ? `← ${w.deps.join(', ')}` : '독립'}</td>
+                    <td>
+                      <span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:${w.status === 'warn' || w.status === 'hold' ? 'var(--sem-warning)' : w.status === 'done' ? 'var(--sem-success)' : 'var(--fg-secondary)'}">
+                        ${statusGlyph(w.status)} ${w.stateText}
+                      </span>
+                    </td>
+                    <td style="color:var(--fg-secondary);max-width:290px;overflow:hidden;text-overflow:ellipsis;">${w.reason}</td>
+                    <td class="mono" style="font-size:11.5px;color:var(--fg-muted);">${w.provider} · ${w.branch}</td>
+                    <td style="text-align:right;">
+                      <button type="button" class="btn-subtle" style="height:23px;padding:0 7px;font-size:11.5px;"
+                        onclick="event.stopPropagation();openSession('${w.sessionKey}')">
+                        직접 대화 ${ic('arrowUpRight', 11)}
+                      </button>
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Integrated Worker Detail Inspector (Replaces Redundant Right Panel in Orchestration Mode) -->
+        <aside class="pane-right" aria-label="선택된 워커 상세 점검">
+          <div class="pane-toolbar">
+            <span class="pane-heading">${sel.id} 상세 조회 (대화 전환 없음)</span>
+            <button type="button" class="btn-subtle primary" style="height:24px;padding:0 8px;font-size:11.5px;" onclick="openSession('${sel.sessionKey}')">
+              <span>${sel.id}에게 직접 지시</span>
+              ${ic('arrowUpRight', 11)}
+            </button>
+          </div>
+          <div class="scroll-y" style="flex:1;">
+            <div class="panel-section">
+              <div style="font-size:14px;font-weight:600;color:var(--fg-primary);">${sel.name}</div>
+              <div class="kv-list">
+                <span class="kv-k">현재 상태</span><span class="kv-v">${sel.stateText} — ${sel.reason}</span>
+                <span class="kv-k">에이전트</span><span class="kv-v mono">${sel.provider} (${sel.tok} tok)</span>
+                <span class="kv-k">워크트리</span><span class="kv-v mono">${sel.branch}</span>
+                <span class="kv-k">선행 워커</span><span class="kv-v mono">${sel.deps.length ? sel.deps.join(', ') : '없음 (즉시 병렬 시작)'}</span>
+                <span class="kv-k">후속 영향</span><span class="kv-v mono">${sel.feeds.length ? `${sel.feeds.join(', ')} 실행 대기` : '최종 단계 또는 독립'}</span>
+              </div>
+            </div>
+
+            ${sel.id === 'W6' ? `
+              <div class="panel-section">
+                <div class="sec-header"><span class="c-warn">범위 불일치 승인 보류</span></div>
+                ${renderScopeMismatchApprovalCard()}
+              </div>
+            ` : ''}
+
+            <div class="panel-section">
+              <div class="sec-header"><span>최근 실행 출력</span><span class="mono" style="font-size:11px;color:var(--fg-muted)">읽기 전용</span></div>
+              <div class="code-block mono" style="padding:9px 11px;font-size:12.5px;line-height:1.65;color:var(--fg-secondary);">
+                <div>${sel.output}</div>
+                ${sel.id === 'W2' ? `
+                  <div class="c-err" style="margin-top:4px;">thread 'restore_on_timeout' panicked at tests/rollback_timeout_integration.rs:45</div>
+                  <div>expected: <span class="c-ok">"v2.4.0"</span> / actual: <span class="c-err">"v2.4.1"</span></div>
+                ` : ''}
+              </div>
+            </div>
+          </div>
+        </aside>
+      `;
+    }
+
+    /* ==========================================================================
+       7. Right Work Panel (Decision & Intervention Tool — Flat Lists, Zero Nested Cards)
+       ========================================================================== */
+    function renderScopeMismatchApprovalCard() {
+      return `
+        <div class="focus-container">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+            <span style="font-weight:600;color:var(--fg-primary);display:flex;align-items:center;gap:6px;">
+              <span class="c-warn">${ic('shield', 14)}</span>
+              <span>W6 · 운영 API 로그 조회</span>
+            </span>
+            <span class="mono c-warn" style="font-size:11px;">즉시 승인 불가</span>
+          </div>
+
+          <div class="kv-list">
+            <span class="kv-k">요청 대상</span><span class="kv-v mono">ssh://prod-api (운영 로그 읽기)</span>
+            <span class="kv-k">원래 지시</span><span class="kv-v">"운영 환경은 절대 건드리지 말고 dev-main에서만"</span>
+            <span class="kv-k">차단 사유</span><span class="kv-v c-warn">사용자 명시 범위(개발 전용)와 대상 호스트 불일치</span>
+          </div>
+
+          ${state.scopeExceptionOpen ? `
+            <div style="padding-top:7px;border-top:1px solid var(--border);font-size:12px;color:var(--fg-secondary);display:flex;flex-direction:column;gap:7px;">
+              <div>범위 불일치 요청은 단일 클릭으로 승인할 수 없습니다. 스테이징 픽스처로 우회 지시하거나 이번 1회에 한해 예외 근거를 남겨 허용해야 합니다.</div>
+              <div style="display:flex;justify-content:flex-end;gap:6px;">
+                <button type="button" class="btn-subtle" style="height:24px;font-size:11.5px;" onclick="state.scopeExceptionOpen=false;renderApp()">접기</button>
+                <button type="button" class="btn-subtle warn" style="height:24px;font-size:11.5px;" onclick="state.scopeExceptionOpen=false;renderApp()">근거 기록 후 1회 예외 허용</button>
+              </div>
+            </div>
+          ` : ''}
+
+          <div style="display:flex;justify-content:flex-end;gap:6px;padding-top:2px;">
+            <button type="button" class="btn-subtle" style="height:25px;font-size:11.5px;" onclick="state.scopeExceptionOpen=!state.scopeExceptionOpen;renderApp()">
+              ${state.scopeExceptionOpen ? '검토 닫기' : '범위 예외 검토...'}
+            </button>
+            <button type="button" class="btn-subtle primary" style="height:25px;font-size:11.5px;" onclick="openSession('w6')">
+              거절 및 dev-main 재지시
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderRightWorkPanel() {
+      if (!state.rightOpen || state.layout === 'orchestration') return '';
+
+      const tabs = [
+        ['triage', '작업', '2'],
+        ['workers', '워커 흐름', String(activeWorkersList().length)],
+        ['git', 'Git', ''],
+        ['terminal', '터미널', ''],
+        ['browser', '브라우저', ''],
+        ['db', 'DB', ''],
+        ['files', '파일', '']
+      ];
+
+      return `
+        <aside class="pane-right" aria-label="우측 작업 도구 패널">
+          <div style="display:flex;align-items:center;border-bottom:1px solid var(--border);padding-right:6px;">
+            <div class="tab-bar" style="flex:1;border-bottom:0;" role="tablist">
+              ${tabs.map(([id, label, cnt]) => `
+                <button type="button" role="tab" class="tab-item ${state.rightTab === id ? 'active' : ''}" onclick="selectRightTab('${id}')">
+                  <span>${label}</span>
+                  ${cnt ? `<span class="mono" style="font-size:11px;color:${id === 'triage' ? 'var(--sem-warning)' : 'var(--fg-muted)'}">${cnt}</span>` : ''}
+                </button>
+              `).join('')}
+            </div>
+            <button type="button" class="icon-btn" onclick="toggleRightPanel()" data-tip="우측 패널 접기|Ctrl+J">${ic('panelRight', 14)}</button>
+          </div>
+
+          <div class="scroll-y" style="flex:1;">
+            ${state.rightTab === 'triage' ? renderWorkTriageTab() : ''}
+            ${state.rightTab === 'workers' ? renderWorkersFlowTab() : ''}
+            ${state.rightTab === 'git' ? renderGitTab() : ''}
+            ${state.rightTab === 'terminal' ? renderTerminalTab() : ''}
+            ${state.rightTab === 'browser' ? `<div style="padding:12px;display:flex;flex-direction:column;gap:10px;">${renderBrowserPreview()}</div>` : ''}
+            ${state.rightTab === 'db' ? renderDbTab() : ''}
+            ${state.rightTab === 'files' ? renderFilesTab() : ''}
+          </div>
+        </aside>
+      `;
+    }
+
+    function renderWorkTriageTab() {
+      const workers = activeWorkersList();
+      return `
+        <!-- 1. Immediate Intervention: Approvals (Primary Blocker Expanded, Secondary Collapsed Row) -->
+        <section class="panel-section">
+          <div class="sec-header">
+            <span>승인 필요</span>
+            <span class="mono c-warn">2건</span>
+          </div>
+
+          ${renderScopeMismatchApprovalCard()}
+
+          <!-- Secondary approval: Clean collapsible flat row instead of another stacked card! -->
+          <div>
+            <button type="button" class="flat-row" onclick="state.mergeApprovalExpanded=!state.mergeApprovalExpanded;renderApp()">
+              ${ic(state.mergeApprovalExpanded ? 'chevDown' : 'chevRight', 13)}
+              <span class="c-info">${ic('merge', 13)}</span>
+              <span style="flex:1;color:var(--fg-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">결제 수정 최종 병합</span>
+              <span class="mono c-ok" style="font-size:11px;">14/14 통과</span>
+            </button>
+            ${state.mergeApprovalExpanded ? `
+              <div style="padding:6px 0 4px 20px;display:flex;flex-direction:column;gap:7px;">
+                <div class="kv-list">
+                  <span class="kv-k">병합 경로</span><span class="kv-v mono">harbor.api · fix/payment → main</span>
+                  <span class="kv-k">검증 근거</span><span class="kv-v">멱등성 테스트 14건 통과 · +38 −12 (파일 3개)</span>
+                </div>
+                <div style="display:flex;justify-content:flex-end;gap:6px;">
+                  <button type="button" class="btn-subtle" style="height:24px;font-size:11.5px;" onclick="selectRightTab('git')">Diff 보기</button>
+                  <button type="button" class="btn-subtle primary" style="height:24px;font-size:11.5px;">병합 승인</button>
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        </section>
+
+        <!-- 2. Immediate Intervention: Active Failure & Retry -->
+        <section class="panel-section">
+          <div class="sec-header">
+            <span>오류 및 재시도</span>
+            <span class="mono c-warn">재시도 1/3</span>
+          </div>
+          <div class="focus-container err">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <span style="font-weight:600;color:var(--fg-primary);">W2 · 타임아웃 폴트 인젝션 검증</span>
+              <span class="mono c-err" style="font-size:11.5px;">실패 후 재시도</span>
+            </div>
+            <div style="font-size:12px;color:var(--fg-secondary);line-height:1.5;">
+              <code class="mono" style="color:var(--fg-primary)">restore_on_timeout</code> 실패 — 기대 태그 <strong class="mono c-ok">v2.4.0</strong>, 실제 조회 <strong class="mono c-err">v2.4.1</strong>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <span class="mono" style="font-size:11px;color:var(--fg-muted)">tests/rollback_timeout_integration.rs:45</span>
+              <div style="display:flex;gap:5px;">
+                <button type="button" class="btn-subtle" style="height:24px;font-size:11.5px;" onclick="toggleBottomDock('problems')">로그</button>
+                <button type="button" class="btn-subtle" style="height:24px;font-size:11.5px;" onclick="openSession('w2')">직접 대화 ${ic('arrowUpRight', 11)}</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. Concise Dependency Flow + Collapsible Flat Worker List (NO Cards!) -->
+        <section class="panel-section">
+          <button type="button" class="sec-toggle" onclick="state.workersSectionOpen=!state.workersSectionOpen;renderApp()">
+            <span style="display:flex;align-items:center;gap:5px;">
+              ${ic(state.workersSectionOpen ? 'chevDown' : 'chevRight', 13)}
+              <span>워커 의존 관계 및 현황</span>
+            </span>
+            <span class="mono" style="font-size:11px;color:var(--fg-muted)">완료 2 · 실행 2 · 보류 3</span>
+          </button>
+
+          ${state.workersSectionOpen ? `
+            <div class="mono" style="font-size:11.5px;color:var(--fg-secondary);line-height:1.65;padding:4px 0 4px 2px;">
+              <div><span class="c-ok">W1 ✓</span> → <span class="c-warn">W2 ↻</span>, <span class="c-warn">W6 ⚠</span> → <span style="color:var(--fg-muted)">W7 ⏸</span></div>
+              <div><span class="c-ok">W4 ✓</span> → <span class="c-ok">W5 ●</span> → <span style="color:var(--fg-muted)">W7 ⏸</span> <span style="color:var(--fg-disabled)">|</span> 독립: <span class="c-ok">W3 ●</span></div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:1px;">
+              ${workers.map(w => `
+                <div>
+                  <button type="button" class="flat-row ${state.inspectedWorker === w.id ? 'selected' : ''}" onclick="inspectWorker('${w.id}')">
+                    <span class="mono" style="font-size:11px;color:var(--fg-muted);width:22px;">${w.id}</span>
+                    <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg-primary);">${w.name}</span>
+                    <span class="mono" style="font-size:11px;color:${w.status === 'warn' || w.status === 'hold' ? 'var(--sem-warning)' : 'var(--fg-muted)'}">${w.stateText}</span>
+                    ${statusGlyph(w.status)}
+                  </button>
+                  ${state.inspectedWorker === w.id ? `
+                    <div style="padding:4px 4px 6px 28px;font-size:11.5px;color:var(--fg-secondary);display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${w.reason}">${w.reason}</span>
+                      <button type="button" class="mono" style="color:var(--accent-strong);flex:none;" onclick="openSession('${w.sessionKey}')">대화 열기 ↗</button>
+                    </div>
+                  ` : ''}
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        </section>
+
+        <!-- 4. Changed Files (Collapsible Flat File List with Long Paths) -->
+        <section class="panel-section">
+          <button type="button" class="sec-toggle" onclick="state.filesSectionOpen=!state.filesSectionOpen;renderApp()">
+            <span style="display:flex;align-items:center;gap:5px;">
+              ${ic(state.filesSectionOpen ? 'chevDown' : 'chevRight', 13)}
+              <span>변경 파일</span>
+            </span>
+            <span class="mono" style="font-size:11px;color:var(--fg-muted)">${CHANGED_FILES.length}개</span>
+          </button>
+          ${state.filesSectionOpen ? `
+            <div class="mono" style="display:flex;flex-direction:column;gap:1px;font-size:12px;">
+              ${CHANGED_FILES.map((f, idx) => `
+                <button type="button" class="flat-row" title="${f.path}" onclick="state.selectedFile=${idx};selectRightTab('files')">
+                  <span style="width:13px;color:${f.stat === 'A' ? 'var(--sem-success)' : 'var(--sem-info)'}">${f.stat}</span>
+                  <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg-primary);">${f.path}</span>
+                  <span class="c-ok" style="font-size:11.5px;">+${f.add}</span>
+                  <span class="c-err" style="font-size:11.5px;">−${f.del}</span>
+                </button>
+              `).join('')}
+            </div>
+          ` : ''}
+        </section>
+
+        <!-- 5. Execution Timeline Log (Collapsed by Default) -->
+        <section class="panel-section">
+          <button type="button" class="sec-toggle" onclick="state.logsSectionOpen=!state.logsSectionOpen;renderApp()">
+            <span style="display:flex;align-items:center;gap:5px;">
+              ${ic(state.logsSectionOpen ? 'chevDown' : 'chevRight', 13)}
+              <span>실행 기록</span>
+            </span>
+            <span class="mono" style="font-size:11px;color:var(--fg-muted)">dev-main</span>
+          </button>
+          ${state.logsSectionOpen ? `
+            <div class="mono" style="font-size:12px;line-height:1.65;color:var(--fg-secondary);padding-left:4px;border-left:1px solid var(--border);">
+              <div>15:24:06 rollout target=v2.4.1 prev=v2.4.0</div>
+              <div>15:24:10 fault_inject delay=8000ms</div>
+              <div class="c-warn">15:24:15 healthcheck timeout 1/3</div>
+              <div class="c-warn">15:24:20 healthcheck timeout 2/3</div>
+            </div>
+          ` : ''}
+        </section>
+      `;
+    }
+
+    function renderWorkersFlowTab() {
+      const workers = activeWorkersList();
+      return `
+        <div class="panel-section">
+          <div class="sec-header">
+            <span>단계별 의존 흐름</span>
+            <button type="button" class="mono" style="font-size:11.5px;color:var(--accent-strong)" onclick="setWorkspaceLayout('orchestration')">전체 관제 화면 ↗</button>
+          </div>
+          <div class="mono" style="font-size:12px;line-height:1.7;color:var(--fg-secondary);">
+            <div>1단계(병렬): <span class="c-ok">W1 ✓</span> · <span class="c-ok">W3 ●</span> · <span class="c-ok">W4 ✓</span></div>
+            <div>2단계(분기): W1 → <span class="c-warn">W2 ↻</span>, <span class="c-warn">W6 ⚠</span> / W4 → <span class="c-ok">W5 ●</span></div>
+            <div>3단계(합류): W2 &amp; W5 &amp; W6 → <span style="color:var(--fg-muted)">W7 ⏸</span></div>
+          </div>
+        </div>
+        <div class="panel-section">
+          ${workers.map(w => `
+            <div style="padding:7px 0;border-bottom:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:3px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                <span style="font-weight:500;color:var(--fg-primary);"><span class="mono" style="color:var(--fg-muted);margin-right:6px;">${w.id}</span>${w.name}</span>
+                ${statusGlyph(w.status)}
+              </div>
+              <div style="font-size:12px;color:var(--fg-secondary);">${w.reason}</div>
+              <div class="mono" style="font-size:11px;color:var(--fg-muted);display:flex;justify-content:space-between;padding-top:2px;">
+                <span>${w.provider} · ${w.branch}</span>
+                <button type="button" style="color:var(--accent-strong)" onclick="openSession('${w.sessionKey}')">직접 대화 ↗</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }
+
+    function renderGitTab() {
+      const c = COMMITS[state.selectedCommit];
+      return `
+        <div class="panel-section">
+          <div class="sec-header">
+            <span class="mono">harbor.api · feat/deploy</span>
+            <span class="mono" style="font-size:11px;color:var(--fg-muted)">읽기 전용</span>
+          </div>
+          <div class="code-block" style="position:relative;">
+            <svg width="30" height="${COMMITS.length * 46}" viewBox="0 0 30 ${COMMITS.length * 46}" style="position:absolute;left:4px;top:0;pointer-events:none;">
+              <path d="M9 23 V${COMMITS.length * 46 - 23}" stroke="var(--fg-disabled)" stroke-width="1.4" fill="none"/>
+              <path d="M21 23 V69 C21 92 9 92 9 115" stroke="var(--sem-info)" stroke-width="1.6" fill="none"/>
+              ${COMMITS.map((cm, idx) => `
+                <circle cx="${cm.lane ? 21 : 9}" cy="${23 + idx * 46}" r="${idx === state.selectedCommit ? 4 : 3}"
+                  fill="${cm.lane ? 'var(--sem-info)' : 'var(--fg-secondary)'}"/>
+              `).join('')}
+            </svg>
+            ${COMMITS.map((cm, idx) => `
+              <button type="button" onclick="state.selectedCommit=${idx};renderApp()"
+                style="width:100%;height:46px;padding:0 10px 0 36px;display:flex;flex-direction:column;justify-content:center;text-align:left;background:${idx === state.selectedCommit ? 'var(--selection)' : 'transparent'};border-top:${idx ? '1px solid var(--border-subtle)' : '0'};">
+                <div style="display:flex;justify-content:space-between;gap:8px;">
+                  <span style="font-size:12.5px;color:var(--fg-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${cm.msg}</span>
+                  <code class="mono" style="font-size:11px;color:var(--fg-muted)">${cm.sha}</code>
+                </div>
+                <div class="mono" style="font-size:11px;color:var(--fg-muted)">${cm.author} · ${cm.time}</div>
+              </button>
+            `).join('')}
+          </div>
+
+          ${renderDiffBlock({
+            path: `${c.sha} · scripts/deploy.sh`,
+            stat: '+3 −1',
+            rows: [
+              ['', '18', '+', 'PREV_TAG=$(harbor_current_tag)'],
+              ['18', '', '-', 'docker_rollout "harbor-api:latest"'],
+              ['', '19', '+', 'docker_rollout "harbor-api:${TARGET_TAG}"'],
+              ['', '20', '+', 'healthcheck --tries 3 || rollback "$PREV_TAG"']
+            ]
+          })}
+        </div>
+      `;
+    }
+
+    function renderTerminalTab() {
+      return `
+        <div class="panel-section">
+          <div class="code-block">
+            <div class="code-bar mono">
+              <span>ssh://ubuntu@dev-main</span>
+              <span class="c-ok" style="font-size:11px;">조회 Auto · 재시작 Ask</span>
+            </div>
+            <div class="mono" style="padding:10px;font-size:13px;line-height:1.62;color:var(--fg-secondary);">
+              <div>$ harbor-ctl status --service api</div>
+              <div class="c-ok">active=v2.4.1  prev=v2.4.0  delay=8000ms</div>
+              <div class="c-warn">15:24:15 WARN  probe 1/3 timeout (5000ms)</div>
+              <div class="c-warn">15:24:20 WARN  probe 2/3 timeout (5000ms)</div>
+            </div>
+          </div>
+          <div class="code-block">
+            <div class="code-bar mono">
+              <span>local · test/rollback-timeout (W2)</span>
+              <button type="button" style="font-size:11px;color:var(--accent-strong)" onclick="toggleBottomDock('term')">하단 독으로 열기</button>
+            </div>
+            <div class="mono" style="padding:10px;font-size:13px;line-height:1.62;">
+              <div class="c-info">$ cargo test restore_on_timeout</div>
+              <div class="c-err">✗ assertion failed: expected v2.4.0, got v2.4.1</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderBrowserPreview() {
+      return `
+        <div style="display:flex;align-items:center;gap:6px;">
+          <div class="mono" style="flex:1;height:28px;padding:0 9px;background:var(--bg-code);border:1px solid var(--border);border-radius:var(--r-ctrl);display:flex;align-items:center;font-size:12px;color:var(--fg-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+            http://dev.harbor.local:3000/deployments
+          </div>
+          <button type="button" class="btn-subtle" style="height:28px;" onclick="state.browserMobile=!state.browserMobile;renderApp()">
+            ${state.browserMobile ? '375px' : '데스크톱'}
+          </button>
+        </div>
+
+        <div style="max-width:${state.browserMobile ? '320px' : '100%'};width:100%;margin:0 auto;border:1px solid var(--border);border-radius:6px;background:var(--bg-canvas);padding:14px;display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:8px;border-bottom:1px solid var(--border-subtle);">
+            <span style="font-weight:600;">Harbor · 배포 상태</span>
+            <span class="mono" style="font-size:11.5px;color:var(--fg-muted)">dev-main</span>
+          </div>
+          <div class="mono" style="display:flex;flex-direction:column;gap:6px;font-size:12.5px;">
+            <div style="padding:8px 10px;background:var(--bg-code);border-radius:4px;display:flex;justify-content:space-between;">
+              <span>v2.4.1</span><span class="c-warn">헬스체크 재시도 2/3</span>
+            </div>
+            <div style="position:relative;padding:8px 10px;background:var(--bg-code);border-radius:4px;display:flex;justify-content:space-between;outline:1.5px dashed var(--sem-warning);outline-offset:2px;">
+              <span>v2.3.9</span>
+              <span style="display:flex;gap:8px;"><span class="c-warn">자동 복구됨</span><span style="color:var(--fg-muted)">이전 v2.3.8</span></span>
+              <span style="position:absolute;top:-9px;right:-4px;background:var(--sem-warning);color:#101114;font-size:10.5px;font-weight:700;padding:0 5px;border-radius:3px;">#1</span>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--fg-secondary);">
+          <span>선택 마킹 <strong class="mono c-warn">#1</strong> (복구 배지 간격)</span>
+          <button type="button" class="btn-subtle" onclick="addSessionRef('@마킹:#1 복구 배지 간격')">현재 세션 초안에 첨부</button>
+        </div>
+      `;
+    }
+
+    function renderDbTab() {
+      return `
+        <div class="panel-section">
+          <div class="sec-header">
+            <span class="mono">harbor-dev (PostgreSQL 16)</span>
+            <span class="mono c-ok" style="font-size:11px;">조회 Auto · 변경 Ask</span>
+          </div>
+          <div class="code-block">
+            <div class="code-bar mono">
+              <span>deployments · 최근 롤아웃 조회</span>
+              <button type="button" style="font-size:11px;color:var(--accent-strong)" onclick="toggleBottomDock('sql')">실행 (Ctrl+Enter)</button>
+            </div>
+            <pre class="mono" style="margin:0;padding:10px;font-size:13px;line-height:1.58;color:var(--fg-primary);white-space:pre-wrap;">SELECT id, tag, prev_tag, status
+FROM deployments
+WHERE env = 'dev-main'
+ORDER BY id DESC LIMIT 4;</pre>
+          </div>
+          <div class="code-block" style="overflow-x:auto;">
+            <table class="data-grid mono">
+              <thead><tr><th>id</th><th>tag</th><th>prev_tag</th><th>status</th></tr></thead>
+              <tbody>
+                <tr><td>128</td><td>v2.4.1</td><td>v2.4.0</td><td class="c-warn">rolling_back</td></tr>
+                <tr><td>127</td><td>v2.4.0</td><td>v2.3.9</td><td class="c-ok">healthy</td></tr>
+                <tr><td>126</td><td>v2.3.9</td><td>v2.3.8</td><td class="c-warn">rolled_back</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderFilesTab() {
+      const f = CHANGED_FILES[state.selectedFile] || CHANGED_FILES[0];
+      return `
+        <div class="panel-section">
+          <div class="sec-header"><span>워크트리 변경 파일</span><span class="mono">${CHANGED_FILES.length}</span></div>
+          <div class="mono" style="display:flex;flex-direction:column;gap:1px;font-size:12px;">
+            ${CHANGED_FILES.map((item, idx) => `
+              <button type="button" class="flat-row ${idx === state.selectedFile ? 'selected' : ''}" title="${item.path}"
+                onclick="state.selectedFile=${idx};renderApp()">
+                <span style="width:13px;color:${item.stat === 'A' ? 'var(--sem-success)' : 'var(--sem-info)'}">${item.stat}</span>
+                <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg-primary);">${item.path}</span>
+                <span class="c-ok">+${item.add}</span>
+                <span class="c-err">−${item.del}</span>
+              </button>
+            `).join('')}
+          </div>
+
+          ${renderDiffBlock({
+            path: f.path,
+            stat: `+${f.add} −${f.del}`,
+            rows: [
+              ['42', '42', ' ', 'let before = registry.current_tag().await?;'],
+              ['', '43', '+', 'fault::inject_http_delay_ms("dev-main", 8000).await;'],
+              ['', '44', '+', 'let _ = deployer.rollout("v2.4.1").await;'],
+              ['', '45', '+', 'assert_eq!(registry.current_tag().await?, before);']
+            ]
+          })}
+        </div>
+      `;
+    }
+
+    /* ==========================================================================
+       8. Browser Split Surface & Bottom Dock & Status Bar
+       ========================================================================== */
+    function renderBrowserSplitPane() {
+      if (state.layout !== 'browser') return '';
+      return `
+        <section class="split-surface" aria-label="브라우저 분할 뷰">
+          <div class="pane-toolbar">
+            <span class="pane-heading">브라우저 미리보기 및 마킹</span>
+            <button type="button" class="btn-subtle" style="height:24px;font-size:11.5px;" onclick="setWorkspaceLayout('tree')">분할 종료</button>
+          </div>
+          <div class="scroll-y" style="flex:1;padding:14px;display:flex;flex-direction:column;gap:12px;">
+            ${renderBrowserPreview()}
+          </div>
+        </section>
+      `;
+    }
+
+    function renderBottomDock() {
+      if (!state.bottomOpen) return '';
+      return `
+        <section class="pane-bottom-dock" aria-label="하단 도킹 패널">
+          <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);padding-right:8px;">
+            <div class="tab-bar" style="border-bottom:0;">
+              ${[
+                ['term', '터미널 (2)'],
+                ['problems', '검증 실패 (1)'],
+                ['logs', '데몬 이벤트 로그'],
+                ['sql', 'SQL 결과']
+              ].map(([id, label]) => `
+                <button type="button" class="tab-item ${state.bottomTab === id ? 'active' : ''}" onclick="state.bottomTab='${id}';renderApp()">${label}</button>
+              `).join('')}
+            </div>
+            <button type="button" class="icon-btn" onclick="toggleBottomDock()" data-tip="하단 패널 닫기|Ctrl+\`">${ic('close', 13)}</button>
+          </div>
+
+          <div class="scroll-y" style="flex:1;background:var(--bg-code);">
+            ${state.bottomTab === 'term' ? `
+              <div class="mono" style="display:grid;grid-template-columns:1fr 1fr;min-height:165px;font-size:13px;line-height:1.6;">
+                <div style="padding:9px 12px;border-right:1px solid var(--border-subtle);">
+                  <div style="font-size:11.5px;color:var(--fg-muted);margin-bottom:3px;">local · test/rollback-timeout (W2 · Codex)</div>
+                  <div class="c-info">$ cargo test --test rollback_timeout_integration</div>
+                  <div class="c-err">test restore_on_timeout ... FAILED</div>
+                  <div style="color:var(--fg-secondary)">left: "v2.4.1", right: "v2.4.0" (tests/rollback_timeout_integration.rs:45)</div>
+                </div>
+                <div style="padding:9px 12px;">
+                  <div style="font-size:11.5px;color:var(--fg-muted);margin-bottom:3px;">ssh · ubuntu@dev-main (조회 Auto)</div>
+                  <div style="color:var(--fg-secondary)">15:24:06 INFO  rollout target=v2.4.1 prev_tag=v2.4.0</div>
+                  <div class="c-warn">15:24:15 WARN  healthcheck timeout 1/3 (5000ms)</div>
+                  <div class="c-warn">15:24:20 WARN  healthcheck timeout 2/3 → rollback triggered</div>
+                </div>
+              </div>
+            ` : state.bottomTab === 'problems' ? `
+              <div class="mono" style="padding:10px 14px;font-size:13px;line-height:1.65;">
+                <div class="c-err">✗ packages/harbor-api/tests/rollback_timeout_integration.rs:45 — restore_on_timeout</div>
+                <div style="color:var(--fg-secondary)">롤백 컨테이너 전환 직후 레지스트리 태그 캐시 TTL(1s) 만료 전 조회 발생 추정 · W2 재시도 1/3 진행 중</div>
+              </div>
+            ` : state.bottomTab === 'sql' ? `
+              <table class="data-grid mono">
+                <thead><tr><th>id</th><th>tag</th><th>prev_tag</th><th>status</th><th>env</th></tr></thead>
+                <tbody>
+                  <tr><td>128</td><td>v2.4.1</td><td>v2.4.0</td><td class="c-warn">rolling_back</td><td>dev-main</td></tr>
+                  <tr><td>127</td><td>v2.4.0</td><td>v2.3.9</td><td class="c-ok">healthy</td><td>dev-main</td></tr>
+                </tbody>
+              </table>
+            ` : `
+              <div class="mono" style="padding:10px 14px;font-size:12.5px;line-height:1.68;color:var(--fg-secondary);">
+                <div>15:21:02 [mcp] coordinator spawned W1..W7 (stages: 3)</div>
+                <div class="c-warn">15:24:12 [policy] held W6 ssh://prod-api request (scope mismatch with user turn #15:23)</div>
+              </div>
+            `}
+          </div>
+        </section>
+      `;
+    }
+
+    function renderStatusBar() {
+      const s = curSession();
+      const h = curHost();
+      const curTheme = THEMES.find(t => t.id === state.theme);
+      const workers = activeWorkersList();
+      const runningCount = workers.filter(w => w.status === 'run' || w.status === 'warn').length;
+
+      return `
+        <footer class="statusbar mono">
+          <div class="sb-side">
+            <!-- Branch lives cleanly in Status Bar (Moved out of Title Bar) -->
+            <button type="button" class="sb-chip" onclick="selectRightTab('git')" data-tip="현재 세션 워크트리 브랜치">
+              ${ic('branch', 12)}
+              <span style="color:var(--fg-primary)">${s.worktree}</span>
+            </button>
+            <span class="sb-chip">
+              <span class="st-dot ${h.danger ? 'st-warn' : 'st-run'}"></span>
+              <span>${h.name}</span>
+            </span>
+            <span class="sb-chip" style="color:var(--fg-muted)">세션 8 · 워커 ${runningCount}/${workers.length} 실행</span>
+          </div>
+
+          <div class="sb-side">
+            <span class="sb-chip" style="color:var(--fg-muted)">CPU 14% · RAM 396 MB</span>
+            <button type="button" class="sb-chip" onclick="toggleHud()" data-tip="시안 비교 HUD 표시/숨김|Alt+T">
+              <span class="swatch" style="background:${curTheme.hex}"></span>
+              <span style="color:var(--fg-primary)">${curTheme.name}</span>
+              <span style="color:var(--fg-muted)">· ${state.appearance === 'seamless' ? 'Seamless' : 'Tiled'}</span>
+            </button>
+          </div>
+        </footer>
+      `;
+    }
+
+    /* ==========================================================================
+       9. Floating Comparison HUD (Hideable)
+       ========================================================================== */
+    function renderHud() {
+      const hud = document.getElementById('compare-hud');
+      hud.className = state.hudVisible ? '' : 'hidden';
+      hud.innerHTML = `
+        <div class="hud-group">
+          <span class="hud-tag">테마</span>
+          ${THEMES.map(t => `
+            <button type="button" class="hud-btn ${state.theme === t.id ? 'active' : ''}" onclick="setTheme('${t.id}')">
+              <span class="swatch" style="background:${t.hex}"></span>
+              <span>${t.name}</span>
+            </button>
+          `).join('')}
+        </div>
+        <span class="v-sep"></span>
+        <div class="hud-group">
+          <span class="hud-tag">외관</span>
+          <button type="button" class="hud-btn ${state.appearance === 'seamless' ? 'active' : ''}" onclick="setAppearance('seamless')">Seamless</button>
+          <button type="button" class="hud-btn ${state.appearance === 'tiled' ? 'active' : ''}" onclick="setAppearance('tiled')">Tiled</button>
+        </div>
+        <span class="v-sep"></span>
+        <div class="hud-group">
+          <span class="hud-tag">배치</span>
+          ${Object.entries(LAYOUT_NAMES).map(([id, label]) => `
+            <button type="button" class="hud-btn ${state.layout === id ? 'active' : ''}" onclick="setWorkspaceLayout('${id}')">${label}</button>
+          `).join('')}
+        </div>
+        <span class="v-sep"></span>
+        <div class="hud-group">
+          <span class="hud-tag">해상도</span>
+          ${[
+            ['full', '현재 창'],
+            ['1366x820', '1366×820'],
+            ['1440x900', '1440×900'],
+            ['1920x1080', '1920×1080'],
+            ['2560x1440', '2560×1440']
+          ].map(([id, label]) => `
+            <button type="button" class="hud-btn mono ${state.resolution === id ? 'active' : ''}" onclick="setResolution('${id}')">${label}</button>
+          `).join('')}
+          ${state.resolution !== 'full' ? `
+            <button type="button" class="hud-btn mono ${!state.fitToWindow ? 'active' : ''}" onclick="toggleFitScale()">
+              ${state.fitToWindow ? '창 맞춤 → 1:1' : '1:1 실제배율'}
+            </button>
+          ` : ''}
+        </div>
+        <button type="button" class="hud-btn" onclick="toggleHud()" title="비교 바 숨기기 (하단 상태바 우측 테마 클릭 또는 Alt+T)" style="padding:0 5px;">
+          ${ic('close', 12)}
+        </button>
+      `;
+    }
+
+    /* ==========================================================================
+       Main Render & Interactive State Transitions
+       ========================================================================== */
+    function renderApp() {
+      const app = document.getElementById('skiff-app');
+      app.dataset.theme = state.theme;
+      app.dataset.appearance = state.appearance;
+      app.dataset.layout = state.layout;
+
+      const prevScroll = app.querySelector('.conv-scroll')?.scrollTop;
+      const hadFocus = document.activeElement?.id === 'composer-input';
+
+      const rightReopenStrip = (!state.rightOpen && state.layout !== 'orchestration') ? `
+        <div class="edge-reopen right">
+          <button type="button" class="icon-btn" onclick="toggleRightPanel()" data-tip="우측 작업 패널 열기|Ctrl+J">${ic('chevLeft', 14)}</button>
+        </div>
+      ` : '';
+
+      app.innerHTML = `
+        ${renderTitleBar()}
+        <div class="workspace-shell">
+          ${renderActivityBar()}
+          ${renderExplorer()}
+          <div class="pane-center-col">
+            <div class="pane-stage-top">
+              ${state.layout === 'orchestration'
+                ? renderOrchestrationWorkspace()
+                : `${renderConversationPane()}${renderBrowserSplitPane()}`}
+            </div>
+            ${renderBottomDock()}
+          </div>
+          ${renderRightWorkPanel()}
+          ${rightReopenStrip}
+        </div>
+        ${renderStatusBar()}
+      `;
+
+      const nextScroll = app.querySelector('.conv-scroll');
+      if (nextScroll && prevScroll !== undefined) nextScroll.scrollTop = prevScroll;
+      if (hadFocus) {
+        const input = document.getElementById('composer-input');
+        if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+      }
+
+      renderHud();
+      applyViewportResolution();
+    }
+
+    function setTheme(id) {
+      state.theme = id;
+      document.getElementById('skiff-app').dataset.theme = id;
+      const sb = document.querySelector('.statusbar');
+      if (sb) sb.outerHTML = renderStatusBar();
+      renderHud();
+    }
+
+    function setAppearance(mode) {
+      state.appearance = mode;
+      document.getElementById('skiff-app').dataset.appearance = mode;
+      const sb = document.querySelector('.statusbar');
+      if (sb) sb.outerHTML = renderStatusBar();
+      renderHud();
+    }
+
+    function setWorkspaceLayout(layout) {
+      state.layout = layout;
+      state.openDropdown = null;
+      if (layout === 'tree') {
+        state.explorerOpen = true;
+        state.rightOpen = true;
+        state.bottomOpen = false;
+        state.rightTab = 'triage';
+      } else if (layout === 'orchestration') {
+        state.explorerOpen = true;
+        state.bottomOpen = false;
+      } else if (layout === 'devtools') {
+        state.explorerOpen = true;
+        state.rightOpen = true;
+        state.bottomOpen = true;
+        state.bottomTab = 'term';
+        state.rightTab = 'git';
+      } else if (layout === 'browser') {
+        state.explorerOpen = false;
+        state.rightOpen = false;
+        state.bottomOpen = false;
+      }
+      renderApp();
+    }
+
+    /* Selecting a session switches BOTH displayed conversation AND Composer target while preserving drafts! */
+    function openSession(sessionKey) {
+      if (!SESSIONS[sessionKey]) return;
+      state.activeSession = sessionKey;
+      if (SESSIONS[sessionKey].kind === 'worker') {
+        state.inspectedWorker = SESSIONS[sessionKey].workerId;
+      }
+      if (state.layout === 'orchestration') {
+        state.layout = 'tree';
+        state.rightOpen = true;
+        state.rightTab = 'triage';
+      }
+      renderApp();
+    }
+
+    /* Inspecting a worker ONLY views details — NEVER hijacks active chat session or draft! */
+    function inspectWorker(workerId) {
+      state.inspectedWorker = workerId;
+      renderApp();
+    }
+
+    function updateDraft(val) {
+      curSession().draft = val;
+    }
+
+    function submitMessage() {
+      const s = curSession();
+      const text = s.draft.trim();
+      if (!text) return;
+      if (s.status === 'run' && state.sendMode === 'Queue') {
+        s.queue.push(text);
+        state.queueExpanded = true;
+      } else {
+        const now = new Date().toLocaleTimeString('ko-KR', { hour12: false, hour: '2-digit', minute: '2-digit' });
+        const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        s.turns.push({ role: 'user', time: now, refs: [...s.refs], html: `<p>${escaped}</p>` });
+        s.refs = [];
+      }
+      s.draft = '';
+      renderApp();
+      const sc = document.querySelector('.conv-scroll');
+      if (sc) sc.scrollTop = sc.scrollHeight;
+    }
+
+    function removeQueueItem(idx) {
+      curSession().queue.splice(idx, 1);
+      renderApp();
+    }
+    function addSessionRef(label) {
+      const s = curSession();
+      if (!s.refs.includes(label)) { s.refs.push(label); renderApp(); }
+    }
+    function removeSessionRef(idx) {
+      curSession().refs.splice(idx, 1);
+      renderApp();
+    }
+    function cycleSessionModel() {
+      const models = ['Claude Code · Sonnet 4.5', 'Codex · o3-pro', 'agy · Gemini'];
+      const s = curSession();
+      s.model = models[(models.indexOf(s.model) + 1) % models.length];
+      renderApp();
+    }
+    function cycleSendMode() {
+      const modes = ['Queue', 'Steer', 'Interrupt'];
+      state.sendMode = modes[(modes.indexOf(state.sendMode) + 1) % modes.length];
+      renderApp();
+    }
+
+    function toggleDropdown(kind, ev) {
+      ev.stopPropagation();
+      state.openDropdown = state.openDropdown === kind ? null : kind;
+      renderApp();
+    }
+    function selectHost(id) {
+      state.hostId = id;
+      state.openDropdown = null;
+      renderApp();
+    }
+    function selectActivity(id) {
+      if (state.activity === id && state.explorerOpen) state.explorerOpen = false;
+      else { state.activity = id; state.explorerOpen = true; }
+      renderApp();
+    }
+    function toggleProject(name) {
+      state.expandedProjects[name] = !state.expandedProjects[name];
+      renderApp();
+    }
+    function toggleExplorer() { state.explorerOpen = !state.explorerOpen; state.openDropdown = null; renderApp(); }
+    function toggleRightPanel() {
+      if (state.layout === 'orchestration') state.layout = 'tree';
+      else state.rightOpen = !state.rightOpen;
+      state.openDropdown = null;
+      renderApp();
+    }
+    function toggleBottomDock(tab) {
+      if (tab) { state.bottomOpen = true; state.bottomTab = tab; }
+      else state.bottomOpen = !state.bottomOpen;
+      state.openDropdown = null;
+      renderApp();
+    }
+    function selectRightTab(tab) {
+      if (state.layout === 'orchestration') state.layout = 'tree';
+      state.rightOpen = true;
+      state.rightTab = tab;
+      renderApp();
+    }
+    function focusApprovals() {
+      if (state.layout === 'orchestration') state.layout = 'tree';
+      state.rightOpen = true;
+      state.rightTab = 'triage';
+      state.scopeExceptionOpen = true;
+      state.openDropdown = null;
+      renderApp();
+    }
+    function toggleTrace(key) {
+      state.traces[key] = !state.traces[key];
+      renderApp();
+    }
+    function toggleHud() { state.hudVisible = !state.hudVisible; renderHud(); }
+
+    /* Resolution & 1:1 Native Scale Simulator */
+    function applyViewportResolution() {
+      const host = document.getElementById('viewport-host');
+      const scaler = document.getElementById('viewport-scaler');
+      const app = document.getElementById('skiff-app');
+
+      let w = window.innerWidth;
+      if (state.resolution === 'full') {
+        app.classList.remove('framed');
+        host.classList.remove('centered');
+        app.style.width = '100vw';
+        app.style.height = '100vh';
+        scaler.style.width = '100vw';
+        scaler.style.height = '100vh';
+        scaler.style.transform = 'none';
+      } else {
+        const [rw, rh] = state.resolution.split('x').map(Number);
+        w = rw;
+        app.classList.add('framed');
+        app.style.width = rw + 'px';
+        app.style.height = rh + 'px';
+
+        if (state.fitToWindow) {
+          const ratio = Math.min((window.innerWidth - 16) / rw, (window.innerHeight - 16) / rh, 1);
+          host.classList.add('centered');
+          scaler.style.transform = `scale(${ratio})`;
+          scaler.style.width = Math.round(rw * ratio) + 'px';
+          scaler.style.height = Math.round(rh * ratio) + 'px';
+          app.style.transformOrigin = 'top left';
+        } else {
+          host.classList.remove('centered');
+          scaler.style.transform = 'none';
+          scaler.style.width = rw + 'px';
+          scaler.style.height = rh + 'px';
+        }
+      }
+      app.dataset.bp = w <= 1400 ? 'compact' : w <= 1680 ? 'standard' : w <= 2200 ? 'wide' : 'ultrawide';
+    }
+
+    function setResolution(res) {
+      state.resolution = res;
+      if (res !== 'full') {
+        const [rw, rh] = res.split('x').map(Number);
+        state.fitToWindow = (rw > window.innerWidth || rh > window.innerHeight);
+      }
+      applyViewportResolution();
+      renderHud();
+    }
+    function toggleFitScale() {
+      state.fitToWindow = !state.fitToWindow;
+      applyViewportResolution();
+      renderHud();
+    }
+
+    function openSearch() {
+      const selMap = { slate: '#262E40', titanium: '#292C33', dusk: '#302C3D', copper: '#352D28' };
+      const first = document.getElementById('modal-first-row');
+      if (first) first.style.background = selMap[state.theme] || '#262E40';
+      document.getElementById('modal-ic').innerHTML = ic('search', 15);
+      document.getElementById('search-modal').classList.add('open');
+      state.openDropdown = null;
+      setTimeout(() => document.getElementById('modal-input')?.focus(), 20);
+    }
+    function closeSearch() {
+      document.getElementById('search-modal').classList.remove('open');
+    }
+
+    /* Close dropdowns on outside click */
+    document.addEventListener('click', () => {
+      if (state.openDropdown) { state.openDropdown = null; renderApp(); }
+    });
+
+    /* Native-Style Tooltip Handler */
+    const tip = document.getElementById('tooltip');
+    document.addEventListener('mouseover', e => {
+      const el = e.target.closest('[data-tip]');
+      if (!el) { tip.style.display = 'none'; return; }
+      const [label, key] = el.dataset.tip.split('|');
+      tip.innerHTML = `<span>${label}</span>${key ? `<kbd>${key}</kbd>` : ''}`;
+      tip.style.display = 'inline-flex';
+      const r = el.getBoundingClientRect();
+      if (el.classList.contains('act-btn')) {
+        tip.style.left = (r.right + 8) + 'px';
+        tip.style.top = Math.max(6, r.top + r.height / 2 - 14) + 'px';
+      } else {
+        tip.style.left = Math.min(window.innerWidth - tip.offsetWidth - 10, Math.max(8, r.left)) + 'px';
+        tip.style.top = (r.bottom + 6) + 'px';
+      }
+    });
+    document.addEventListener('mouseout', e => {
+      if (e.target.closest('[data-tip]')) tip.style.display = 'none';
+    });
+
+    /* Keyboard Shortcuts */
+    document.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openSearch(); }
+      else if (e.key === 'Escape') { closeSearch(); if (state.openDropdown) { state.openDropdown = null; renderApp(); } }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); toggleExplorer(); }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') { e.preventDefault(); toggleRightPanel(); }
+      else if ((e.ctrlKey || e.metaKey) && e.key === '`') { e.preventDefault(); toggleBottomDock(); }
+      else if (e.altKey && e.key.toLowerCase() === 't') { e.preventDefault(); toggleHud(); }
+    });
+
+    window.addEventListener('resize', () => applyViewportResolution());
+    renderApp();
+  </script>
+</body>
+</html>

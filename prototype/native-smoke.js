@@ -46,9 +46,30 @@
   }else{
    click('winMax');await until('maximize',()=>document.querySelector('[data-go=winMax]').title==='이전 크기로');
    click('winMax');await until('restore',()=>document.querySelector('[data-go=winMax]').title==='최대화');
-   click('mode:0');ui.repo=0;ui.commit=0;ui.db='harbor-dev';click('tool:4');
+   click('mode:4');
+   if(document.querySelectorAll('.peerPane').length!==1||!$('#draft'))throw Error('default worker conversation');
+   click('peerCount');
+   if(document.querySelectorAll('.peerPane').length!==2)throw Error('compare workers');
+   click('peerCount');
+   if(document.querySelectorAll('.peerPane').length!==1)throw Error('single worker');
+   click('mode:5');
+   if($('.work')||!$('#draft'))throw Error('focus layout');
+   click('mode:3');
+   if(!$('.gitPanel')||!$('.reviewCenter'))throw Error('review layout');
+   click('layouts');dialog.querySelector('[data-go="mode:0"]').click();ui.repo=0;ui.commit=0;ui.db='harbor-dev';click('tool:4');
    fill($('#sqlText'),'SELECT 731 AS n;');
    fill($('#draft'),'native draft');
+   $('#draft').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true}));
+   if(cur().draft!=='native draft')throw Error('IME composition sent a draft');
+   click('layouts');
+   for(const space of [1,2,0]){
+    click('space:'+space);
+    if(document.body.dataset.space!==String(space))throw Error('conversation layout');
+   }
+   closeModal();
+   click('theme');click('appearance:1');click('appearance:0');
+   closeModal();
+   if($('#draft').value!=='native draft'||$('#sqlText').value!=='SELECT 731 AS n;')throw Error('appearance changed editor input');
    click('detach');click('detach');
    await until('DB window',()=>arrived.has('ready4'));
    click('tool:3');fill($('.terminalInput input'),'echo main');click('detach');

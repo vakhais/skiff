@@ -1,5 +1,22 @@
 # 17. 구독형 에이전트 연결과 사용량
 
+## 프런트엔드 실행 상태 계약
+
+현재 [runs.js](../prototype/runs.js)는 세션마다 최신 실행 한 건을 보관한다. 기존 status는 목록과 대기열의 호환 표시값이다. 저장된 세션에는 initRun이 최초 한 번만 실행 상태를 보충한다. 미연결 공급자의 세션에 로컬 모의 응답을 작성하지 않는다.
+
+|대상|식별과 처리|
+|---|---|
+|세션|uid는 로컬 세션 ID다. dependsOn에는 선행 세션 uid를 넣는다. 화면 배치와 실행 순서는 독립적이다.|
+|요청|requestId는 사용자 메시지와 응답, 관련 모의 승인 및 부모에게 공유한 결과를 연결한다. 대기열 항목 id는 편집과 재정렬에 사용한다.|
+|실행|beginRun이 매번 새 id를 발급한다. previousId, source, providerSessionId와 시작 시점의 모델·호스트·브랜치를 기록한다. 재개할 때 재시도 기록을 이어받는다.|
+|이벤트|applyRunEvent는 sessionId, runId, seq, phase를 검사한다. seq는 1부터 연속 증가한다. 중복·누락·다른 실행·종료 후 이벤트는 false를 반환하며 상태를 바꾸지 않는다. 전송 계층이 누락분을 복구해야 한다.|
+|진단|text와 선택적인 diagnostic의 title, expected, actual, location을 사용한다. errorId로 원문을 연결한다. 비교값 양쪽이 있을 때만 차이를 표시한다.|
+|재시도|retry.attempt는 최초 실행을 제외한 재시도 횟수다. limit과 stopCondition은 실행기가 전달한다. 재시도 중에는 대기열 기준으로 실행 중이다.|
+
+running에서 진행·재시도·승인 대기·실패·중단·완료를 처리한다. stopped, failed, completed 이후에는 새 실행 ID가 필요하다. waiting은 실행 전체가 보류된 경우에만 쓴다. 별개 도구 승인은 기존 승인함에서 처리한다.
+
+실제 데몬 연결 전에는 이 함수를 IPC 입력으로 직접 노출하지 않는다. 공급자 인증, 권한 검증, 이벤트 정규화와 누락 재생, 여러 창에서 하나의 실행 소유자 보장, 실제 중단 확인과 자동 재시도 스케줄링은 호스트의 후속 작업이다. 현재 모의 실행은 동기적으로 끝날 수 있다.
+
 [문서 지도](README.md) · [REQ-048, REQ-049, REQ-050, REQ-051](02-requirements.md) · [실행 호스트](03-architecture.md) · [MCP와 스킬](12-mcp-skills.md)
 
 ## REQ-048 · 구독형 사용 환경

@@ -78,7 +78,7 @@ function showRoutines(){
 function botChatPanel(){
  const t=currentThread(),b=t.bot,p=profiles[b],name=botName(b),run=t.routine!=null;
  const msg=(m,j)=>m.me?`<article class="row mine"><div class="userBlock"><div class="utter">${esc(m.text)}</div><time class="row stamp">${m.time}</time></div></article>`:
- `<article class="reply">${botIcon(b)}<div><div class="row sender"><b>${esc(name)}</b><time>${m.time}</time></div><p>${esc(m.text)}</p></div></article>`;
+ `<article class="reply"><i class="turnNode"></i><div><div class="row sender"><b>${esc(name)}</b><time>${m.time}</time></div><p>${esc(m.text)}</p></div></article>`;
  return `<main class="chat col">
  <div class="row panelTitle">${ib('botList','PanelLeft','봇 목록','treeOpen')}${botIcon(b)}
  <div class="grow"><h2 class="cut">${esc(name)}</h2><small class="cut">${run||t.home?esc(t.name):editTitle(t.name)}${run?' · 실행 #'+(ui.thread+1):''}</small></div>
@@ -88,7 +88,8 @@ function botChatPanel(){
  ${each(t.messages,msg)||(t.home?`<div class="empty">${ic('MessagesSquare',30)}<h2>${esc(t.name)}</h2>${esc(name)}에게 첫 메시지를 보내세요.</div>`:emptyConversation(t,name))}
  </div></div>
  <div class="composer"><div class="entry">
- <textarea id="botDraft" rows="2" aria-label="봇 메시지 입력" placeholder="${run?'이 실행 결과에 대해 질문하기':esc(name)+'에게 메시지 입력…'}">${esc(t.draft)}</textarea>
+ <div class="recipient row">${ic(run?'Workflow':'Bot',14)}<strong class="cut">${esc(name)} · ${run?'루틴 실행 결과':'봇 대화'}</strong></div>
+ <textarea id="botDraft" rows="2" aria-label="${esc(name)}에게 메시지 입력" placeholder="${run?'이 실행 결과에 대해 질문하기':esc(name)+'에게 메시지 입력…'}">${esc(t.draft)}</textarea>
  <div class="row inputBar">${ic(run?'Workflow':'MessageSquare',15,'dim')}<span class="small cut grow">${run?'실행 #'+(ui.thread+1):esc(t.name)}</span>
  ${p?btn('botEdit',models[p.model]+ic('ChevronDown',13),'inputChoice','봇 프로필 설정'):''}${ib('botSend','ArrowUp','전송 · Enter','primary send',19)}</div></div>
  <div class="row inputHint small">Enter 전송 · Shift + Enter 줄바꿈<span class="end">모의 응답</span></div></div></main>`

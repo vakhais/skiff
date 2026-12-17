@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Skiff V3 · 작업 공간 비교</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101114;color:#e1e4eb;font:14px/1.5 "Segoe UI","Malgun Gothic",sans-serif}
+header,footer,nav{display:flex;align-items:center;gap:6px;flex-wrap:wrap}header,footer{padding:10px 16px;background:#15171b}header{border-bottom:1px solid #292d35}strong{font-size:16px;margin-right:20px}button{font:inherit;background:transparent;border:1px solid transparent;border-radius:5px;color:#bcc3d0;padding:5px 10px;cursor:pointer}button[aria-pressed=true],button:hover{background:#262e40;color:#e1e4eb;border-color:#495777}button:focus-visible{outline:2px solid #9baad4}header>button,footer span{margin-left:auto}main{height:calc(100dvh - 110px);overflow:auto;display:flex}img{margin:auto;max-width:100%;max-height:100%;cursor:zoom-in}main.full img{max-width:none;max-height:none;cursor:zoom-out}footer{border-top:1px solid #292d35;min-height:52px}span{color:#a0a7b3;font-size:12px}@media(max-width:850px){main{height:65dvh}footer span{margin-left:0}}
+</style>
+<header><strong>Skiff　/　V3</strong><nav aria-label="배치 선택"></nav><button id="zoom">원본 크기</button></header>
+<main><img alt="작업 공간 비교"></main>
+<footer><div role="status"></div><span>정적 시안　·　숫자 0–4 또는 ← → 전환</span></footer>
+<script>
+const labels=['전체 비교','A　Paseo','B　Orca','C　T3 Code','D　통합형'];
+const descriptions=['같은 프로젝트와 대화를 기준으로 비교한 1440 × 900 화면입니다.','변경 검토　·　대화 옆에서 파일별 변경량과 코드 차이, 테스트 로그를 확인합니다.','동시 작업　·　메인 대화를 유지하고 W2와 W3에 각각 지시하는 구성입니다.','대화 집중　·　응답 아래에서 워커 진행 상황을 확인하고 오른쪽에는 요약만 남깁니다.','작업 중심　·　대화에는 의존 관계를, 오른쪽에는 승인 요청과 오류 원문, 변경 파일을 둡니다.'];
+const main=document.querySelector('main'),img=document.querySelector('img'),nav=document.querySelector('nav'),zoom=document.querySelector('#zoom');
+let active=0;
+function select(n){
+ active=(n+5)%5;
+ img.src=['overview','A','B','C','D'][active]+'.png';
+ img.alt=labels[active]+' 작업 공간';
+ document.querySelector('[role=status]').textContent=descriptions[active];
+ [...nav.children].forEach((b,i)=>b.setAttribute('aria-pressed',i===active));
+}
+labels.forEach((label,i)=>{const b=document.createElement('button');b.textContent=label;b.onclick=()=>select(i);nav.append(b)});
+img.onclick=zoom.onclick=()=>{zoom.textContent=main.classList.toggle('full')?'화면 맞춤':'원본 크기'};
+document.onkeydown=e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;if(/^[0-4]$/.test(e.key))select(+e.key);if(['ArrowRight','ArrowLeft'].includes(e.key)){e.preventDefault();select(active+(e.key==='ArrowRight'?1:-1))}};
+select(0)
+</script></html>

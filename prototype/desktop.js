@@ -14,7 +14,7 @@ const desktop=(()=>{
  let ready=!child,closing=false,maximized=false,session;
  const post=(to,type,data={})=>bus.postMessage({from:slot,to,type,...data});
  const busy=id=>(id===4||id===6)&&[...databases.values()].some(db=>db.worker);
- const keys=[['detail'],['repo','commit'],['width','ink','pen','mark','strokes','redo'],['server'],['db','table','dbClosed'],['file']];
+ const keys=[['detail'],['repo','commit','reviewFile','showHistory'],['width','ink','pen','mark','strokes','redo'],['server'],['db','table','dbClosed'],['file']];
  function snapshot(id){
   const active=id===6?lay().tool:id;
   const panel=$('[data-active="'+active+'"]');
@@ -47,8 +47,8 @@ const desktop=(()=>{
   if(!remote||(!child&&!open.size)||!ready)return;
   for(const k of ['profiles','perms'])state[k]=remote[k];
   if(!child)return;
-  const repaint=JSON.stringify(state.theme)!==JSON.stringify(remote.theme);
-  state.theme=remote.theme;
+  const repaint=state.appearance!==remote.appearance||JSON.stringify(state.theme)!==JSON.stringify(remote.theme);
+  state.theme=remote.theme;state.appearance=remote.appearance;
   if(repaint)paint();
   const changed=state.sessions.some((s,i)=>s.status!==remote.sessions[i]?.status||
    s.messages.length!==remote.sessions[i]?.messages.length||s.name!==remote.sessions[i]?.name);
@@ -131,6 +131,7 @@ const desktop=(()=>{
    else if(m.type==='ack')win.destroy().catch(fail);
    else if(m.type==='select'){
     if(m.file!=null)ui.file=m.file;
+    if(m.purpose!=null){lay().mode=m.purpose;ui.showHistory=false;ui.detail=null}
     if(m.mark){ui.mark=true;ui.pen='pen'}
     tool(m.tool)
    }else if(m.type==='childAction')perform(m.action);
@@ -158,13 +159,13 @@ const desktop=(()=>{
   }else if(m.type==='mainAction')perform(m.action);
   else if(m.type==='attach')attach(m.ref)
  }
- function redirect(i){
+ function redirect(i,purpose){
   if(child){
    if(slot===6||slot===i)return false;
    post(-1,'mainAction',{action:'tool:'+i});invoke('focus_workspace').catch(fail);return true
   }
   const id=owner(i);if(id==null)return false;
-  post(id,'select',{tool:i,file:i===5?ui.file:null,mark:i===2&&ui.mark});
+  post(id,'select',{tool:i,purpose,file:i===5?ui.file:null,mark:i===2&&ui.mark});
   raise(id).catch(fail);return true
  }
  function menu(){

@@ -16,8 +16,8 @@ const hosts = ['Company PC','MacBook Pro','Home PC'];
 const projects = ['Harbor','Skiff'];
 const repos = [['harbor.api','harbor.front','harbor.db'],['skiff.app','skiff.core']];
 const models = ['agy','Claude Code','Codex'];
-const modes = ['세션 트리','워커 흐름','브라우저 분할'];
-const layoutIcons = ['PanelLeft','LayoutGrid','Columns2'];
+const modes = ['통합 작업','워커 흐름','브라우저 분할','변경 검토','워커 대화','대화 집중'];
+const layoutIcons = ['PanelLeft','LayoutGrid','Columns2','GitBranch','MessageSquare','PanelRightClose'];
 const toolNames = ['작업','Git','브라우저','터미널','DB','파일'];
 const toolIcons = ['ListChecks','GitBranch','Globe','SquareTerminal','Database','Files'];
 const themes = [
@@ -29,9 +29,13 @@ const themes = [
  ['페이퍼','light','ffffff f6f7fa edeef5 f7f8fb 232334 626579 5841af 6247c7 ffffff 137348 b02c49 2155aa 2155aa'],
  ['오로라','dark','131f24 182429 1c2c31 101a1f e4f0ef a0b4b6 94e1cc 8edcc7 133d38 86dcc2 f6998a edc78b 9ac6ec']
 ];
+// Append-only IDs preserve legacy JSON and saved theme indexes.
+const slateId=themes.length;
+const accents=[['Slate','8294C4','9BAAD4','262E40'],['Titanium','C4C9D2','E0E3E9','292C33'],['Dusk','A397C5','B9AED8','302C3D'],['Copper','C49A7C','D6B399','352D28']];
+for(const [name,accent] of accents)themes.push([name,'dark','191B20 15171B 111216 131519 E1E4EB A0A7B3 '+accent+' '+accent+' 101114 72B394 D97979 D1AE72 7B9DBB']);
 const variables = ['base','surface','bar','code','fg','dim','tone','action','on','ok','err','warn','blue'];
 const auroraId=themes.findIndex(t=>t[0]==='오로라');
-const defaultTheme = {id:auroraId,accent:'',font:'기본',size:14,density:'보통',radius:8,opacity:94,blur:false,bg:false,scenery:true};
+const defaultTheme = {id:slateId,accent:'',font:'기본',size:14,density:'보통',radius:5,opacity:100,blur:false,bg:false,scenery:false};
 const defaultKeys = {search:'Ctrl+K',commands:'Ctrl+Shift+P',parent:'Alt+ArrowUp',term:'Ctrl+Backquote',mark:'Ctrl+Shift+M',inbox:'Ctrl+Shift+A',...Object.fromEntries(Array.from({length:9},(_,i)=>['slot'+i,'Ctrl+'+(i+1)]))};
 const keyNames = {search:'통합 검색',commands:'명령 팔레트',parent:'상위 대화로 돌아가기',term:'터미널',mark:'브라우저 마킹',inbox:'승인함',...Object.fromEntries(Array.from({length:9},(_,i)=>['slot'+i,'세션 '+(i+1)]))};
 defaultKeys.expandTool='Ctrl+Shift+Enter';
@@ -74,7 +78,7 @@ const branches = ['feat/deploy','fix/deploy','test/rollback','ui/health','feat/d
 const newSession = (name,model,parent,p,h,branch) => ({
  name,model,parent,p,h,branch,status:'대기',draft:'',refs:[],queue:[],messages:[],sendMode:'Queue'
 });
-const preset=(mode=0)=>({mode,tool:[0,0,2][mode],hidden:mode!==0,closed:false,reverse:false,vertical:false,ratio:[.39,.54,.58][mode],tree:238,order:[0,1,2,3,4,5]});
+const preset=(mode=0)=>({mode,tool:[0,0,2,1,0,0][mode],hidden:mode===1||mode===2,closed:false,reverse:false,vertical:false,ratio:[null,.54,.58,null,null,null][mode],tree:248,order:[0,1,2,3,4,5]});
 const permissions = {'서버':{'dev-main':['Auto','Auto','Ask'],'prod-api':['Ask','Ask','Ask']},'DB':{'harbor-dev':['Auto','Ask','Ask'],'harbor-prod':['Ask','Deny','Deny']}};
 permissions['서버']['skiff-dev']=['Auto','Auto','Ask'];
 permissions.DB['skiff-local']=['Auto','Ask','Ask'];
@@ -85,7 +89,7 @@ const connections=[
 const actions = {'서버':['로그 조회','상태 조회','서비스 재시작'],'DB':['데이터 조회','데이터 수정','구조 변경']};
 const bots = [['Harbor 메인 봇','오늘의 배포 현황','09:00','Loop'],['Atlas 리뷰','열린 PR 점검','10:30','GitPullRequest'],['화면 점검 리포트','화면 회귀 테스트','15:00','ScanEye'],['보안 점검','의존성 점검','18:00','ShieldCheck']];
 const seed = ()=>({
- current:0, layouts:[preset(),preset()], saved:[], theme:{...defaultTheme},custom:[],keys:{...defaultKeys},
+ current:0, layouts:[preset(),preset()], saved:[], appearance:'Seamless',theme:{...defaultTheme},custom:[],keys:{...defaultKeys},
  sessions:titles.map((name,i)=>({...newSession(name,[0,1,2,0,2,1,2][i],i>0&&i<5?0:null,i===6?1:0,i===6?1:0,branches[i]),status:codes[i],
  messages:transcripts[i].map((text,j)=>({text,me:j%2===0,time:['15:20','15:21','15:23','15:24'][j],patch:j===1&&i!==5?(i===6?6:i):null,group:i===0&&j===1,error:i===2&&j===3,link:i===0&&j===3?2:null}))})),
  approvals:[{title:'운영 API 로그 조회',desc:'prod-api · 운영 · 최근 10분',sid:0,status:'대기',kind:'서버',target:'prod-api',op:0},
@@ -94,24 +98,113 @@ const seed = ()=>({
  perms:structuredClone(permissions),logs:[],memories:['운영 병합 전 테스트 결과 확인','결제 재시도에는 동일한 주문 키 사용'],history:[],folds:{}
 });
 const storageKey='skiff-demo-v1';
+// A session owns its draft independently of the whole-workspace snapshot.
+const draftKey=uid=>storageKey+'.draft.'+uid;
+// Store each pending instruction independently. Stale workspace snapshots
+// must never replace another tab's new entries or resurrect deleted ones.
+const queuePrefix=storageKey+'.queue.';
+const queueKey=s=>queuePrefix+s.uid+'/';
+function pendingItems(s){
+ const prefix=queueKey(s);
+ if(localStorage.getItem(prefix)===null)return s.queue.slice();
+ const rows=[];
+ for(let k=0;k<localStorage.length;k++){
+  const key=localStorage.key(k);
+  if(key?.startsWith(prefix)&&key!==prefix){
+   const entry=JSON.parse(localStorage.getItem(key));
+   if(entry)rows.push(entry)
+  }
+ }
+ return rows.sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id))
+}
+function writeItem(s,item){
+ const key=queueKey(s)+item.id,value=JSON.stringify(item);
+ localStorage.setItem(key,value);
+ if(localStorage.getItem(key)!==value)throw Error('queue write');
+}
+function changeQueue(s,action,item,edit){
+ try{
+  const prefix=queueKey(s);
+  if(localStorage.getItem(prefix)===null){
+   for(const old of s.queue)writeItem(s,old);
+   localStorage.setItem(prefix,'1')
+  }
+  const rows=pendingItems(s),index=rows.findIndex(x=>x.id===item?.id);
+  if(action==='append'){
+   writeItem(s,{...item,id:crypto.randomUUID(),rank:Math.max(Date.now(),(rows.at(-1)?.rank||0)+1024)})
+  }else{
+   const current=rows[index];
+   if(!current||current.text!==item.text||(action==='next'&&index!==0)){
+    s.queue=rows;toast('다른 창에서 대기열이 변경됐어요. 다시 확인하세요.');return false
+   }
+   if(action==='delete'||action==='next')localStorage.removeItem(prefix+current.id);
+   else if(action==='edit')writeItem(s,{...current,text:edit});
+   else{
+    const dir=action==='up'?-1:1,near=rows[index+dir],far=rows[index+dir*2];
+    if(!near)return false;
+    const rank=far?(near.rank+far.rank)/2:near.rank+dir*1024;
+    writeItem(s,{...current,rank})
+   }
+  }
+  s.queue=pendingItems(s);
+  return true
+ }catch{
+  toast('대기열을 저장하지 못했어요. 저장 공간을 확인하세요.');return false
+ }
+}
+function sharedSnapshot(){
+ const raw=localStorage.getItem(storageKey);
+ if(!raw)return null;
+ const data=identify(JSON.parse(raw));
+ for(const s of data.sessions){
+  s.queue=pendingItems(s);
+  const saved=localStorage.getItem(draftKey(s.uid));
+  if(saved!==null)s.draft=saved
+ }
+ return JSON.stringify(data)
+}
+function resetDrafts(){
+ for(const key of Object.keys(localStorage))if(key.startsWith(queuePrefix))localStorage.removeItem(key);
+ for(const s of state.sessions)localStorage.removeItem(draftKey(s.uid))
+}
 let state;
 let previous='';
-try { previous=localStorage.getItem(storageKey)||'';state=JSON.parse(previous) } catch {}
+try { previous=sharedSnapshot()||'';state=JSON.parse(previous) } catch {}
 if(!state?.sessions)state=seed();
 function identify(data){
- data.sessions.forEach((s,i)=>s.uid??='session-'+i);
+ data.sessions.forEach((s,i)=>{
+  s.uid??='session-'+i;
+  if(!s.run){
+   initRun(s);
+   // Upgrade only the original fixture, never a worker merely occupying its slot.
+   const sample=s.messages[3];
+   if(s.uid==='session-2'&&sample?.error&&sample.text===transcripts[2][3]){
+    s.dependsOn??=['session-1'];
+    sample.diagnostic??={title:'태그 불일치',expected:'v2.4.0',actual:'v2.4.1',location:'restore_on_timeout · tests/rollback.rs:45'};
+    if(s.messages.at(-1)===sample&&s.run.errorId&&s.status==='실행 중')s.run.phase='retrying'
+   }
+   if(s.uid==='session-4'&&s.messages[3]?.text===transcripts[4][3])s.dependsOn??=['session-2']
+  }
+  s.queue.forEach((m,j)=>{m.id??='legacy-'+j;m.rank??=j*1024})
+ });
  data.approvals.forEach((r,i)=>r.uid??='request-'+i);
  return data
 }
 identify(state);
 if(previous)previous=JSON.stringify(state);
 const writerId=crypto.randomUUID();
-// Serialize operations that allocate a slot or settle a pending request.
+// Every writer shares the same lock, including debounced drafts. Actions
+// that already own it commit synchronously before another window can enter.
+let writing=false;
 function exclusive(action){
- return navigator.locks?navigator.locks.request(storageKey,action):action()
+ if(writing||!navigator.locks)return action();
+ return navigator.locks.request(storageKey,()=>{
+  writing=true;
+  try{return action()}finally{writing=false}
+ })
 }
 function readShared(){
- try{const value=localStorage.getItem(storageKey);return value?identify(JSON.parse(value)):null}catch{return null}
+ try{const value=sharedSnapshot();return value?identify(JSON.parse(value)):null}catch{return null}
 }
 function pullSessions(remote){
  if(!remote)return;
@@ -129,13 +222,8 @@ function syncRequests(remote){
 }
 state.keys.expandTool??=Object.values(state.keys).includes(defaultKeys.expandTool)?'':defaultKeys.expandTool;
 // Keep pre-Aurora theme indices stable for saved presets and imported JSON.
-if(state.theme.scenery===undefined){
- const previous={...state.theme,scenery:true};
- if(previous.id!==0||previous.accent){
-  state.custom.push({name:'이전 테마 · '+themes[previous.id][0],values:previous})
- }
- state.theme={...previous,id:auroraId,accent:''}
-}
+state.theme.scenery??=state.theme.id===auroraId;
+state.appearance??='Seamless';
 for(const preset of state.custom)preset.values.scenery??=true;
 for(const s of state.sessions)for(const m of s.messages)if(!m.me)m.model??=s.model;
 // Refresh only the original demo reply in previously saved workspaces.
@@ -195,12 +283,25 @@ function changedFields(base,local,remote,path=''){
  return local
 }
 for(const key in state.keys)if(state.keys[key]==='Ctrl+Enter')state.keys[key]='';
-function save(){
+function save(){return exclusive(commitState)}
+// Only reuse the previous snapshot if no window has changed any side channel.
+let draftCache;
+const draftMap=sessions=>new Map(sessions.map(s=>[s.uid,s.draft]));
+function unchangedSnapshot(){
+ if(!previous||draftCache?.raw!==previous||localStorage.getItem(storageKey)!==previous)return false;
+ for(const [uid,draft] of draftCache.drafts){
+  if(localStorage.getItem(queueKey({uid}))!==null)return false;
+  const saved=localStorage.getItem(draftKey(uid));
+  if(saved!==null&&saved!==draft)return false
+ }
+ return true
+}
+function commitState(){
  if(typeof desktop!=='undefined'&&desktop.child&&!desktop.ready)return;
  try{
   identify(state);
   const next=JSON.stringify(state);if(next===previous)return;
-  const latest=localStorage.getItem(storageKey);
+  const latest=unchangedSnapshot()?previous:sharedSnapshot();
   let data=latest&&previous&&latest!==previous?JSON.stringify(changedFields(JSON.parse(previous),JSON.parse(next),identify(JSON.parse(latest)))):next;
   // A child has a different active tool. Never publish its private viewport.
   if(latest&&desktop.child){
@@ -209,7 +310,17 @@ function save(){
    if(desktop.inner)merged.terminals=shared.terminals;
    data=JSON.stringify(merged)
   }
-  if(data!==latest)localStorage.setItem(storageKey,data);
+  if(data!==latest){
+   const before=draftCache?.raw===previous?draftCache.drafts:draftMap(previous?JSON.parse(previous).sessions:[]);
+   const saved=data===next?draftMap(state.sessions):draftMap(JSON.parse(data).sessions);
+   for(const s of state.sessions){
+    if(before.has(s.uid)&&before.get(s.uid)!==s.draft&&saved.has(s.uid)){
+     localStorage.setItem(draftKey(s.uid),saved.get(s.uid))
+    }
+   }
+   localStorage.setItem(storageKey,data)
+  }
+  draftCache={raw:next,drafts:draftMap(state.sessions)};
   previous=next
  }
  catch {if(!volatile){volatile=true;toast('브라우저 저장 공간이 부족해 현재 창에서만 유지돼요.')}}

@@ -100,10 +100,12 @@ function searchActions(){
 }
 function layoutModal(){
  const l=lay();
- modal('layouts','레이아웃 관리',`<div class="row wrap">${each(modes,(v,i)=>btn('mode:'+i,ic(layoutIcons[i])+v,'softBtn'+selected(l.mode===i)))}</div>
+ modal('layouts','전체 배치 · 레이아웃 관리',`<div class="row wrap">${each(modes,(v,i)=>btn('mode:'+i,ic(layoutIcons[i])+v,'softBtn'+selected(l.mode===i)))}</div>
+ ${pane('짧은 대화 배치','<div class="row wrap">'+each(['하단 고정','중앙 균형','상단 밀집','상단 시작'],(name,id)=>btn('space:'+id,name,'softBtn'+selected((l.space??3)===id),name,'aria-pressed="'+((l.space??3)===id)+'"'))+'</div><p class="small">직접 조절한 패널 너비는 그대로 유지됩니다.</p>')}
  ${pane('패널 배치',`<div class="row wrap">${btn('swap',ic('ArrowLeftRight')+'위치 교환','softBtn')+btn('orient',ic(l.vertical?'Columns2':'Rows2')+(l.vertical?'좌우 분할':'상하 분할'),'softBtn')+btn('tree',ic('PanelLeft')+(l.hidden?'트리 열기':'트리 접기'),'softBtn')}</div><p class="small">패널 상단을 다른 패널의 가장자리로 드래그하거나 경계선을 끌어 크기를 조절해요. 도구 탭도 순서를 바꿀 수 있어요.</p>`)}
  ${pane('이 브라우저에 저장',`<form id="saveLayout" class="row"><input required maxlength="36" placeholder="레이아웃 이름" aria-label="레이아웃 이름"><button class="primary act">저장</button></form>`+each(state.saved,(x,i)=>`<div class="row setting">${btn('loadLayout:'+i,esc(x.name),'grow')}${ib('updateLayout:'+i,'Save','저장본 업데이트')+ib('forgetLayout:'+i,'Trash2','저장본 삭제')}</div>`))}
- ${btn('mode:0','기본 배치로 돌아가기','link') }`)
+ ${ui.layoutUndo?.[cur().p]?btn('undoLayout','초기화 전 배치 복원','softBtn'):''}
+ ${btn('resetLayout','기본 배치로 돌아가기','link') }`)
 }
 
 function settings(tab=ui.settings){
@@ -111,7 +113,8 @@ function settings(tab=ui.settings){
  const input=(key,a,b)=>`<input type="range" min="${a}" max="${b}" data-theme="${key}" value="${t[key]}"><output>${t[key]}</output>`;
  const toggle=key=>`<input type="checkbox" data-theme="${key}" ${t[key]?'checked':''}>`;
  const body=[
- ()=>`<div class="themeGrid">${each([auroraId,...themes.map((_,i)=>i).filter(i=>i!==auroraId)],i=>{
+ ()=>` ${field('패널 외관',each(['Seamless','Tiled'],(n,i)=>btn('appearance:'+i,n,'softBtn'+selected(state.appearance===n),n,'aria-pressed="'+(state.appearance===n)+'"')))}
+ <div class="themeGrid">${each([...accents.map((_,i)=>i+slateId),...themes.slice(0,slateId).map((_,i)=>i)],i=>{
  const [name,_,colors]=themes[i];
  const c=colors.split(' ');
  return btn('color:'+i,`<i style="background:linear-gradient(120deg,#${c[1]} 55%,#${c[6]} 55%)"></i>${name}${t.id===i?ic('Check',14,'end'):''}`,'softBtn'+selected(t.id===i))
@@ -147,22 +150,43 @@ function approvalRow(r,i){
  const context=scope||merge?'<p class="instruction">'+esc(t.messages[source]?.text||'원래 지시 없음')+'</p>':'';
  const controls=scope?btn('revise:'+i,'개발 서버로 다시 요청','primary act'):
  merge&&!r.evidence?btn('revise:'+i,'변경 내역과 테스트 요청','primary act'):
- btn('allow:'+i,ic('Check')+'승인','primary act',r.title+' 승인 · '+r.desc);
+ btn('allow:'+i,ic('Check')+(merge?'main 병합 승인':'승인'),'primary act',r.title+(merge?' main 병합':'')+' 승인 · '+r.desc);
+ const queued=scope&&t.queue.some(m=>m.requestId===r.uid);
+ const delivered=scope&&t.messages.some(m=>m.me&&m.requestId===r.uid);
+ const scopeNote=waiting?'개발 서버 전용 지시와 달라 운영 조회를 보류했어요.':
+   queued?'운영 조회 반려 · 개발 서버 확인 지시 대기 중':
+   delivered?'운영 조회 반려 · 대체 지시 전달됨':'운영 조회 '+r.status;
  const proof=merge?(r.evidence?`<details open><summary>예제 검증 · 테스트 2건 통과 · 변경 파일 1개</summary>
  <p class="small">중복 요청 · 결제 취소 후 재요청</p>
  <div class="patch"><div class="codeHeader">src/payment.ts</div><div class="codeLine remove"><span>42</span><code>- await charge(order)</code></div><div class="codeLine add"><span>42</span><code>+ await charge(order, order.id)</code></div></div></details>`:'<p class="gold">변경 내역 미첨부 · 테스트 미확인</p>'):'';
- return `<div class="box approval"><div class="row"><b>${esc(r.title)}</b><span class="end">${flag(r.status)}</span></div>
- <p>${esc(r.desc)}</p>
+ return `<div class="box approval" data-review="${i}"><div class="row" tabindex="-1" role="heading" aria-level="3"><b>${esc(r.title)}</b><span class="end">${flag(r.status)}</span></div>
+ <p>${esc(r.desc)}</p><small>${esc(hosts[t.h])} · ${esc(t.branch)}</small>
+ ${r.kind?'<p class="gold">'+esc(r.kind+' · '+r.target+' · '+(profileOf(r.kind,r.target)?.env||'환경 미확인'))+'</p>':''}
  ${r.sql?'<div class="logs">'+esc(r.sql)+'</div><small>'+esc(r.report||'')+'</small>':''}
- ${context}${scope?'<p class="gold">개발 서버 전용 지시와 달라 운영 조회를 보류했어요.</p>':''}${proof}
+ ${context}
+ ${scope?'<p class="gold">'+esc(scopeNote)+'</p>':''}
+ ${queued?btn('requestQueue:'+i,'개발 서버 지시 대기열 보기','link'):''}
+ ${merge&&waiting?'<p class="gold">원래 지시는 원인 조사입니다. 승인하면 harbor.api의 fix/payment 변경을 main에 병합합니다.</p>':''}
+ ${proof}
  ${btn(source<0?'session:'+r.sid:'jump:'+r.sid+':'+source,ic('MessageSquare',14)+esc(sessionTitle(r.sid))+' · 원문 보기','link')}
  ${waiting?'<div class="row wrap reviewActions">'+controls+btn('deny:'+i,ic('X')+'거절','softBtn',r.title+' 거절 · '+r.desc)+'</div>':''}</div>`
 }
-function inbox(index){
+function inbox(index,acted=false){
  const ids=state.approvals.map((_,i)=>i);
- if(index!=null)ids.sort((a,b)=>Number(b===index)-Number(a===index));
- modal('inbox','승인함 · '+pending()+'건 대기','<p class="small">검토용 예시입니다. 실제 서버나 저장소에는 반영되지 않아요.</p>'+each(ids,i=>approvalRow(state.approvals[i],i)));
- $('.dialogContent').scrollTop=0
+ const result=acted?state.approvals[index]:null;
+ const focus=result&&result.status!=='대기'?null:index;
+ const rank=i=>i===focus?0:state.approvals[i].status==='대기'?1:2;
+ ids.sort((a,b)=>rank(a)-rank(b));
+ const queued=result&&reviewType(result)==='scope'&&state.sessions[result.sid].queue.some(m=>m.requestId===result.uid);
+ const notice=result?'<p class="approvalResult" role="status">'+esc(result.title)+' · '+
+  (queued?'반려 · 개발 서버 확인 지시 대기 중':result.status==='대기'&&result.evidence?'검증 근거 추가됨':esc(result.status))+
+  (queued?btn('requestQueue:'+index,'대기열 보기','link'):'')+'</p>':'';
+ modal('inbox','승인함 · '+pending()+'건 대기',notice+'<p class="small">검토용 예시입니다. 실제 서버나 저장소에는 반영되지 않아요.</p>'+each(ids,i=>approvalRow(state.approvals[i],i)));
+ $('.dialogContent').scrollTop=0;
+ if(acted){
+  const next=$('.approval [role=heading]');
+  if(next){$('.approvalResult').id='decisionResult';next.setAttribute('aria-describedby','decisionResult');next.focus({preventScroll:true})}
+ }
 }
 function renameDialog(){
  const t=ui.botPage?currentThread():cur();

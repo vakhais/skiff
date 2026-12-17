@@ -1,6 +1,8 @@
 # Skiff 설계 노트
 
-2026-12-16 · 첫 설계안 · 로컬 UI 프로토타입
+2026-12-17 · V3 로컬 프로토타입과 에이전트 연결 설계
+
+[현재 구현 및 다음 작업](HANDOFF.md) · [디자인 시스템](design/DESIGN_SYSTEM.md) · [V3 화면](v3/README.md) · [평가 이력](v3-history.md)
 
 [실행 방법](../README.md) · [프로토타입 사용법](../prototype/README.md)
 
