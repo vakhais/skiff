@@ -3,17 +3,50 @@
 // project history, attachments, or demo queue entries to a provider.
 let liveRun=null;
 // Providers the native side knows; only ready ones start conversations.
-let agentProviders=[{id:'codex',name:'Codex',model:'gpt-5.6-sol',ready:true,found:true}];
+let agentProviders=[{id:'codex',name:'Codex',model:'gpt-5.6-sol',ready:true,note:null}];
 const providerOf=s=>agentProviders.find(p=>p.id===s?.provider)||{id:s?.provider,name:s?.provider||'',model:'',ready:false};
 function loadProviders(){
  if(!desktop.enabled||desktop.child)return;
  window.__TAURI__.core.invoke('agent_providers').then(list=>{if(Array.isArray(list)&&list.length)agentProviders=list}).catch(()=>{})
 }
+// Sign-in state per provider, read from each CLI's own status command.
+// Signing in runs the CLI's own login in its own window; Skiff never sees
+// credentials.
+const agentAuth={};
+let authPoll=null;
+async function checkAuth(id){
+ agentAuth[id]='loading';
+ try{agentAuth[id]=await window.__TAURI__.core.invoke('agent_auth',{provider:id})}catch(e){agentAuth[id]={error:String(e)}}
+ if(ui.modal==='settings'&&ui.settings===4)settings(4)
+}
+function agentSettings(){
+ if(!desktop.enabled||desktop.child)return '<p class="small">데스크톱 앱에서 사용할 수 있습니다.</p>';
+ return each(agentProviders,p=>{
+  const a=agentAuth[p.id],absent=p.note==='설치 안 됨';
+  if(a===undefined&&!absent)queueMicrotask(()=>checkAuth(p.id));
+  const status=absent?p.note:!a||a==='loading'?'확인 중…':a.error?a.error:a.signedIn?'로그인됨'+(a.method?' · '+a.method:''):'로그인 필요';
+  return '<div class="row setting"><span class="grow">'+esc(p.name)+'<small>'+esc(status)+(p.note&&!absent?' · '+esc(p.note):'')+'</small></span>'+
+   (absent?'':ib('agentAuth:'+p.id,'RefreshCw','상태 새로 고침')+btn('agentLogin:'+p.id,a?.signedIn?'다시 로그인':'로그인','softBtn'))+'</div>'
+ })
+}
+async function agentAuthAction(action,id){
+ if(!desktop.enabled||desktop.child||!agentProviders.some(p=>p.id===id))return;
+ if(action==='agentAuth')return checkAuth(id);
+ try{await window.__TAURI__.core.invoke('agent_login',{provider:id})}catch(e){return toast(String(e))}
+ toast('로그인 창에서 계속하세요.');
+ // Watch for the sign-in to finish while the tab is open, for up to 5 minutes.
+ clearInterval(authPoll);let n=0;
+ authPoll=setInterval(async()=>{
+  if(++n>100||ui.modal!=='settings'||ui.settings!==4){clearInterval(authPoll);return}
+  await checkAuth(id);
+  if(agentAuth[id]?.signedIn)clearInterval(authPoll)
+ },3000)
+}
 // One entry per provider for the new-conversation menu.
 function agentChoices(root){
  if(!desktop.enabled||desktop.child)return '';
  return each(agentProviders,p=>p.ready?menuItem('agentNew:'+p.id,'SquarePen','새 '+p.name+' 대화',root?root.name:''):
-  btn('agentNew:'+p.id,ic('SquarePen',18,'accent')+'<div class="grow">'+esc(p.name)+'<small>'+(p.found?'설치됨 · 연결 전':'설치 안 됨')+'</small></div>','menuItem','','disabled'))
+  btn('agentNew:'+p.id,ic('SquarePen',18,'accent')+'<div class="grow">'+esc(p.name)+'<small>'+esc(p.note||'')+'</small></div>','menuItem','','disabled'))
 }
 function newAgentChat(id='codex',root=null){
  const p=agentProviders.find(x=>x.id===id);
@@ -95,7 +128,7 @@ async function sendCodex(s){
  s.messages.push({text:prompt,sources:!workspace?undefined:agent?(workspace.plan?"에이전트 · 계획 먼저":"에이전트 · "+permissionLevels[workspace.tier].name):(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "),me:true,runId:run,time:now()});
  // The file selection and the mode stay for the next message.
  s.draft='';
- const pending={text:agent?(workspace.plan?providerOf(s).name+'가 계획을 세우고 있어요…':providerOf(s).name+'가 프로젝트 폴더에서 작업 중이에요…'):workspace?.edit?'변경 제안을 만들고 있어요…':'Codex 연결 중…',model:2,time:now(),runId:run,streaming:true};
+ const pending={text:agent?(workspace.plan?providerOf(s).name+'가 계획을 세우고 있어요…':providerOf(s).name+'가 프로젝트 폴더에서 작업 중이에요…'):workspace?.edit?'변경 제안을 만들고 있어요…':providerOf(s).name+' 연결 중…',model:2,time:now(),runId:run,streaming:true};
  s.messages.push(pending);update(true);focusDraft();
  let partial='';
  try{

@@ -371,7 +371,7 @@ function footer(){
   ${btn('tool:1',`<span class="mono fg2">${esc(cur().branch)}</span>`,'cut','Git 이력')}
   <span class="row" style="gap:4px">${dot('good')}${esc(hosts[cur().h])}<span class="sys"> · 예시 24ms</span></span>
   <span class="small sys">세션 ${count} · 실행 ${running}</span>
-  ${btn('settings:3',cur().localId?'로컬 프로젝트 · 도구는 예시':cur().provider?'Codex 연결 · 도구는 예시':'로컬 데모','end footDemo','데모 정보와 초기화')}
+  ${btn('settings:3',cur().localId?'로컬 프로젝트 · 도구는 예시':cur().provider?providerOf(cur()).name+' 연결 · 도구는 예시':'로컬 데모','end footDemo','데모 정보와 초기화')}
   ${btn('usage','<span class="mono">예시 CPU 14% · RAM 5.6/16 GB</span>','sys','사용량 및 컨텍스트 상태')}
  </footer>`
 }

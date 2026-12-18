@@ -99,41 +99,45 @@ pub(crate) fn clip(text: &str, max: usize) -> String {
     }
     format!("{}…", &text[..end])
 }
-/// A model id as providers list them: short, plain ASCII.
+/// A model id as providers list them: short, plain ASCII ("sonnet[1m]").
 pub fn valid_model(m: &str) -> bool {
-    !m.is_empty() && m.len() <= 64 && m.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c))
+    !m.is_empty() && m.len() <= 64 && m.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._[]".contains(&c))
 }
 /// A provider's session id to resume: short, plain ASCII.
 fn valid_session(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
 }
 
-/// The providers Skiff knows. Only `ready` ones take turns; the others are
-/// found on this PC for the new-conversation menu.
+/// The providers Skiff knows. `missing` says what keeps one from running
+/// on this PC (None when it can take turns); `connected` is false for those
+/// Skiff does not speak to yet.
 struct Provider {
     id: &'static str,
     name: &'static str,
     default_model: &'static str,
-    ready: bool,
-    found: fn() -> bool,
+    connected: bool,
+    missing: fn() -> Option<&'static str>,
 }
 const PROVIDERS: &[Provider] = &[
-    Provider { id: "codex", name: "Codex", default_model: crate::codex::DEFAULT_MODEL, ready: true, found: || crate::codex::executable().is_ok() },
-    Provider { id: "claude", name: "Claude Code", default_model: "", ready: false, found: || on_path("claude", &[".local/bin"]) },
-    Provider { id: "antigravity", name: "Antigravity", default_model: "", ready: false, found: || on_path("agy", &["AppData/Local/agy/bin"]) },
+    Provider { id: "codex", name: "Codex", default_model: crate::codex::DEFAULT_MODEL, connected: true, missing: || crate::codex::executable().err().map(|_| "설치 안 됨") },
+    Provider { id: "claude", name: "Claude Code", default_model: crate::claude::DEFAULT_MODEL, connected: true, missing: crate::claude::missing },
+    Provider { id: "antigravity", name: "Antigravity", default_model: "", connected: false, missing: || (!on_path("agy", &["AppData/Local/agy/bin"])).then_some("설치 안 됨") },
 ];
 fn provider(id: &str) -> Result<&'static Provider, String> {
-    PROVIDERS.iter().find(|p| p.id == id && p.ready).ok_or_else(|| "연결되지 않은 에이전트입니다.".into())
+    PROVIDERS.iter().find(|p| p.id == id && p.connected).ok_or_else(|| "연결되지 않은 에이전트입니다.".into())
 }
 /// Whether `name` is on PATH or in one of the usual folders under the
 /// user's home.
 fn on_path(name: &str, home: &[&str]) -> bool {
+    find_on_path(name, home).is_some()
+}
+fn find_on_path(name: &str, home: &[&str]) -> Option<PathBuf> {
     let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).filter(|d| d.is_absolute()).collect()).unwrap_or_default();
     if let Some(h) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
         dirs.extend(home.iter().map(|d| PathBuf::from(&h).join(d)));
     }
-    dirs.iter().any(|d| d.join(&file).is_file())
+    dirs.into_iter().map(|d| d.join(&file)).find(|p| p.is_file())
 }
 fn main_window(w: &tauri::WebviewWindow) -> Result<(), String> {
     (w.label() == "main").then_some(()).ok_or_else(|| "메인 창에서만 열 수 있습니다.".into())
@@ -143,10 +147,83 @@ fn main_window(w: &tauri::WebviewWindow) -> Result<(), String> {
 pub async fn agent_providers(window: tauri::WebviewWindow) -> Result<Value, String> {
     main_window(&window)?;
     tauri::async_runtime::spawn_blocking(|| {
-        json!(PROVIDERS.iter().map(|p| json!({"id":p.id,"name":p.name,"model":p.default_model,"ready":p.ready,"found":(p.found)()})).collect::<Vec<_>>())
+        json!(PROVIDERS
+            .iter()
+            .map(|p| {
+                let missing = (p.missing)();
+                let note = missing.or((!p.connected).then_some("설치됨 · 연결 전"));
+                json!({"id":p.id,"name":p.name,"model":p.default_model,"ready":note.is_none(),"note":note})
+            })
+            .collect::<Vec<_>>())
     })
     .await
     .map_err(|_| "에이전트 확인 오류".into())
+}
+/// The CLI's own sign-in command for a provider, and how to read whether
+/// it is signed in. Skiff runs both unmodified and never sees credentials.
+fn auth_commands(id: &str) -> Result<(PathBuf, Vec<&'static str>, Vec<&'static str>), String> {
+    let missing = || "설치되지 않은 에이전트입니다.".to_owned();
+    match id {
+        "codex" => Ok((crate::codex::executable()?, vec!["login"], vec!["login", "status"])),
+        "claude" => Ok((crate::claude::executable().ok_or_else(missing)?, vec!["auth", "login"], vec!["auth", "status", "--json"])),
+        "antigravity" => Ok((find_on_path("agy", &["AppData/Local/agy/bin"]).ok_or_else(missing)?, vec!["login"], vec!["login", "--status"])),
+        _ => Err("알 수 없는 에이전트입니다.".into()),
+    }
+}
+/// Reads a status command's output as signed in or not, with the method
+/// when the CLI names one.
+fn auth_view(id: &str, ok: bool, out: &str) -> Value {
+    match id {
+        "claude" => {
+            let v: Value = serde_json::from_str(out).unwrap_or(Value::Null);
+            let method = match v["authMethod"].as_str() {
+                Some("claude.ai") | Some("oauth_token") => Some("구독"),
+                Some("api_key") | Some("apiKey") | Some("console") => Some("API 키"),
+                _ => None,
+            };
+            json!({"signedIn":v["loggedIn"] == true,"method":method})
+        }
+        "codex" => {
+            let signed = ok && out.contains("Logged in");
+            json!({"signedIn":signed,"method":if out.contains("ChatGPT") {Some("ChatGPT")} else if out.contains("API key") {Some("API 키")} else {None}})
+        }
+        _ => json!({"signedIn":ok,"method":Value::Null}),
+    }
+}
+#[tauri::command]
+pub async fn agent_auth(window: tauri::WebviewWindow, provider: String) -> Result<Value, String> {
+    main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (exe, _, status) = auth_commands(&provider)?;
+        let mut cmd = Command::new(exe);
+        cmd.args(status).stdin(Stdio::null()).stderr(Stdio::null());
+        crate::claude::clean_env(&mut cmd);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let out = cmd.output().map_err(|_| "로그인 상태를 확인하지 못했습니다.")?;
+        Ok(auth_view(&provider, out.status.success(), &String::from_utf8_lossy(&out.stdout)))
+    })
+    .await
+    .map_err(|_| "에이전트 확인 오류")?
+}
+/// Opens the CLI's own sign-in in its own console window. The user finishes
+/// it there (the CLI opens the provider's page); Skiff reads only the status.
+#[tauri::command]
+pub fn agent_login(window: tauri::WebviewWindow, provider: String) -> Result<(), String> {
+    main_window(&window)?;
+    let (exe, login, _) = auth_commands(&provider)?;
+    let mut cmd = Command::new(exe);
+    cmd.args(login);
+    crate::claude::clean_env(&mut cmd);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x00000010);
+    }
+    cmd.spawn().map(|_| ()).map_err(|_| "로그인 창을 열지 못했습니다.".into())
 }
 #[tauri::command]
 pub async fn agent_models(window: tauri::WebviewWindow, provider: String) -> Result<Value, String> {
@@ -154,6 +231,7 @@ pub async fn agent_models(window: tauri::WebviewWindow, provider: String) -> Res
     let p = self::provider(&provider)?;
     tauri::async_runtime::spawn_blocking(move || match p.id {
         "codex" => crate::codex::list_models(),
+        "claude" => crate::claude::list_models(),
         _ => Err("연결되지 않은 에이전트입니다.".into()),
     })
     .await
@@ -219,6 +297,7 @@ pub async fn agent_chat(
         };
         match p.id {
             "codex" => crate::codex::exchange_with(&model, prompt, mode, prior, cancelled, event, decide),
+            "claude" => crate::claude::exchange(&model, prompt, mode, prior, cancelled, event, decide),
             _ => Err("연결되지 않은 에이전트입니다.".into()),
         }
     })
@@ -284,7 +363,14 @@ mod tests {
         }
         assert!(valid_model("gpt-5.6-sol") && !valid_model("gpt 5") && !valid_model(""));
         assert_eq!(provider("codex").unwrap().default_model, crate::codex::DEFAULT_MODEL);
-        assert!(provider("claude").is_err() && provider("nope").is_err());
+        assert!(provider("claude").is_ok() && provider("antigravity").is_err() && provider("nope").is_err());
+        assert!(valid_model("sonnet[1m]") && !valid_model("a;b"));
+        assert_eq!(auth_view("claude", true, r#"{"loggedIn":true,"authMethod":"claude.ai"}"#), json!({"signedIn":true,"method":"구독"}));
+        assert_eq!(auth_view("claude", false, "{}")["signedIn"], false);
+        assert_eq!(auth_view("codex", true, "Logged in using ChatGPT"), json!({"signedIn":true,"method":"ChatGPT"}));
+        assert_eq!(auth_view("codex", false, "Not logged in")["signedIn"], false);
+        assert_eq!(auth_view("antigravity", true, "")["signedIn"], true);
+        assert!(auth_commands("nope").is_err());
         let ids: Vec<_> = PROVIDERS.iter().map(|p| p.id).collect();
         assert_eq!(ids, ["codex", "claude", "antigravity"]);
     }

@@ -1,0 +1,553 @@
+//! Claude Code through the official Claude Agent SDK, as Paseo, T3 Code and
+//! Orca connect it. A small Node bridge (claude-bridge.mjs, written into the
+//! Skiff tools folder next to the SDK) runs the user's own installed and
+//! signed-in `claude`; Skiff never handles Claude credentials. This module
+//! maps the SDK's messages and permission requests to Skiff's events.
+use crate::agent::{clip, inside, plain, send, spawn_lines, Mode, Process};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+/// Claude Code's own default model choice.
+pub const DEFAULT_MODEL: &str = "default";
+const BRIDGE: &str = include_str!("claude-bridge.mjs");
+const SDK: &str = "@anthropic-ai/claude-agent-sdk";
+const AGENT_RULES: &str = "You are working in the user's local project folder through Skiff. Skiff shows every permission request to the user, who answers each one.";
+const CHAT_RULES: &str = "Text chat only. Do not use tools, access files, or execute commands.";
+const PLAN_STOP: &str = "The user reviews this plan in Skiff. Stop here and make no changes.";
+
+fn tools_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|r| PathBuf::from(r).join("Skiff/tools"))
+}
+fn find(name: &str, home: &[&str]) -> Option<PathBuf> {
+    let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).filter(|d| d.is_absolute()).collect()).unwrap_or_default();
+    if let Some(h) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        dirs.extend(home.iter().map(|d| PathBuf::from(&h).join(d)));
+    }
+    dirs.into_iter().map(|d| d.join(&file)).find(|p| p.is_file())
+}
+pub(crate) fn executable() -> Option<PathBuf> {
+    find("claude", &[".local/bin"])
+}
+/// What is missing before Claude Code can run here, if anything.
+pub(crate) fn missing() -> Option<&'static str> {
+    if executable().is_none() {
+        return Some("설치 안 됨");
+    }
+    if find("node", &[]).is_none() {
+        return Some("Node.js 필요");
+    }
+    if !tools_dir().is_some_and(|t| t.join("node_modules").join(SDK).join("package.json").is_file()) {
+        return Some("Agent SDK 설치 필요");
+    }
+    None
+}
+/// Writes the bridge next to the SDK so Node resolves the import there.
+fn bridge() -> Result<PathBuf, String> {
+    if let Some(m) = missing() {
+        return Err(format!("Claude Code를 실행할 수 없습니다: {m}. 연결 안내 문서를 확인하세요."));
+    }
+    let path = tools_dir().unwrap().join("skiff-claude-bridge.mjs");
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(BRIDGE) {
+        std::fs::write(&path, BRIDGE).map_err(|_| "Claude 연결 파일을 쓰지 못했습니다.")?;
+    }
+    Ok(path)
+}
+fn spawn(dir: &Path) -> Result<(Process, std::process::ChildStdin, mpsc::Receiver<String>), String> {
+    let mut cmd = Command::new(find("node", &[]).ok_or("Node.js를 찾지 못했습니다.")?);
+    cmd.arg(bridge()?);
+    clean_env(&mut cmd);
+    spawn_lines(cmd, dir).map_err(|_| "Claude 연결 시작 실패".into())
+}
+/// Started from inside another Claude Code session (as in development), the
+/// parent's identity and endpoint would leak into the user's CLI.
+pub(crate) fn clean_env(cmd: &mut Command) {
+    if std::env::var_os("CLAUDECODE").is_some() {
+        for (k, _) in std::env::vars_os() {
+            let k = k.to_string_lossy().into_owned();
+            if k == "CLAUDECODE" || k == "ANTHROPIC_BASE_URL" || k.starts_with("CLAUDE_CODE_") || k.starts_with("CLAUDE_AGENT_SDK") || k == "CLAUDE_PID" || k == "CLAUDE_EFFORT" {
+                cmd.env_remove(k);
+            }
+        }
+    }
+}
+fn scratch() -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join("skiff-claude-chat");
+    std::fs::create_dir_all(&dir).map_err(|_| "작업 폴더 생성 실패")?;
+    Ok(dir)
+}
+fn claude_path() -> Result<String, String> {
+    executable().map(|p| plain(&p)).ok_or_else(|| "Claude Code CLI를 찾지 못했습니다.".into())
+}
+fn friendly(error: &str) -> String {
+    if error.contains("Not logged in") || error.contains("/login") {
+        return "Claude Code에 로그인되어 있지 않습니다. 설정 › 에이전트에서 로그인한 뒤 다시 보내세요.".into();
+    }
+    clip(error, 600)
+}
+
+/// The models the user's Claude Code offers. Starts no model turn.
+pub(crate) fn list_models() -> Result<Value, String> {
+    let dir = scratch()?;
+    let (_child, mut input, rx) = spawn(&dir)?;
+    send(&mut input, json!({"models":{"cwd":plain(&dir),"claude":claude_path()?}}))?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(60) {
+        let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        if let Some(e) = v["error"].as_str() {
+            return Err(friendly(e));
+        }
+        if v.get("models").is_some() {
+            return Ok(models_view(&v["models"]));
+        }
+    }
+    Err("Claude 모델 목록 시간 초과".into())
+}
+fn models_view(list: &Value) -> Value {
+    json!(list
+        .as_array()
+        .map(|a| a
+            .iter()
+            .filter_map(|m| {
+                let id = m["value"].as_str().filter(|id| crate::agent::valid_model(id))?;
+                Some(json!({"id":id,"name":clip(m["displayName"].as_str().unwrap_or(id), 60),
+                    "description":clip(m["description"].as_str().unwrap_or_default(), 200),"default":id == DEFAULT_MODEL}))
+            })
+            .take(20)
+            .collect::<Vec<_>>())
+        .unwrap_or_default())
+}
+
+/// A request waiting on the user, and how to answer it.
+enum Ask {
+    Tool(Value),
+    Question(Value, Vec<(String, String)>),
+}
+fn answer(ask: &Ask, decision: &Value) -> (Value, Value) {
+    match ask {
+        Ask::Tool(input) => match decision.as_str() {
+            Some("accept") => (json!({"behavior":"allow","updatedInput":input}), json!("accept")),
+            Some("cancel") => (json!({"behavior":"deny","message":"Stopped by the user.","interrupt":true}), json!("cancel")),
+            _ => (json!({"behavior":"deny","message":"The user declined this request."}), json!("decline")),
+        },
+        Ask::Question(input, ids) => {
+            let given = &decision["answers"];
+            let mut answers = serde_json::Map::new();
+            for (id, question) in ids {
+                if let Some(text) = given[id].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).filter(|t| !t.is_empty()) {
+                    answers.insert(question.clone(), json!(clip(&text, 2000)));
+                }
+            }
+            if answers.is_empty() {
+                return (json!({"behavior":"deny","message":"The user skipped the question. Continue with your best judgment."}), json!("skipped"));
+            }
+            let mut updated = input.clone();
+            updated["answers"] = Value::Object(answers);
+            (json!({"behavior":"allow","updatedInput":updated}), json!("answered"))
+        }
+    }
+}
+/// Claude's AskUserQuestion input as Skiff's question panel shows it.
+fn question_view(input: &Value) -> (Value, Vec<(String, String)>) {
+    let mut ids = vec![];
+    let list: Vec<Value> = input["questions"]
+        .as_array()
+        .map(|q| {
+            q.iter()
+                .take(8)
+                .enumerate()
+                .map(|(i, q)| {
+                    let id = format!("q{i}");
+                    let question = q["question"].as_str().unwrap_or_default().to_owned();
+                    ids.push((id.clone(), question.clone()));
+                    let options: Vec<Value> = q["options"]
+                        .as_array()
+                        .map(|o| o.iter().take(8).map(|o| json!({"label":clip(o["label"].as_str().unwrap_or_default(), 200),"description":clip(o["description"].as_str().unwrap_or_default(), 400)})).collect())
+                        .unwrap_or_default();
+                    json!({"id":id,"header":clip(q["header"].as_str().unwrap_or("질문"), 60),"question":clip(&question, 2000),"isOther":true,"isSecret":false,"options":options})
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (json!(list), ids)
+}
+const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+const SHELL_TOOLS: [&str; 2] = ["Bash", "PowerShell"];
+fn file_of(input: &Value) -> &str {
+    input["file_path"].as_str().or(input["notebook_path"].as_str()).unwrap_or_default()
+}
+fn lines(prefix: char, text: &str) -> String {
+    text.lines().map(|l| format!("{prefix}{l}\n")).collect()
+}
+/// The diff Skiff shows for one edit tool call.
+fn edit_diff(tool: &str, input: &Value) -> String {
+    match tool {
+        "Write" => lines('+', input["content"].as_str().unwrap_or_default()),
+        "MultiEdit" => input["edits"]
+            .as_array()
+            .map(|e| e.iter().map(|e| lines('-', e["old_string"].as_str().unwrap_or_default()) + &lines('+', e["new_string"].as_str().unwrap_or_default())).collect())
+            .unwrap_or_default(),
+        "NotebookEdit" => lines('+', input["new_source"].as_str().unwrap_or_default()),
+        _ => lines('-', input["old_string"].as_str().unwrap_or_default()) + &lines('+', input["new_string"].as_str().unwrap_or_default()),
+    }
+}
+/// What the user sees for one permission request.
+fn approval_view(ask: &Value, root: &Path) -> Value {
+    let tool = ask["tool"].as_str().unwrap_or_default();
+    let input = &ask["input"];
+    let reason = ask["reason"].as_str().or(ask["description"].as_str()).filter(|r| !r.trim().is_empty()).map(|r| clip(r, 1000));
+    let blocked = ask["blockedPath"].as_str();
+    let outside = blocked.is_some_and(|b| inside(root, b).is_none());
+    if SHELL_TOOLS.contains(&tool) {
+        return json!({"kind":"command","command":clip(input["command"].as_str().unwrap_or_default(), 4000),"cwd":"",
+            "reason":reason,"escalate":false,"network":Value::Null,"outside":outside,"extra":[]});
+    }
+    if EDIT_TOOLS.contains(&tool) {
+        let path = file_of(input);
+        let rel = inside(root, path);
+        let guarded = rel.as_deref().is_some_and(|r| r.split('/').any(crate::project::protected));
+        let kind = if tool == "Write" && !Path::new(path).exists() { "add" } else { "update" };
+        return json!({"kind":"fileChange","changes":[{"path":rel.clone().unwrap_or_else(|| path.to_owned()),"kind":kind,"diff":clip(&edit_diff(tool, input), 20000)}],
+            "reason":reason,"escalate":false,"grantRoot":Value::Null,"outside":rel.is_none() || outside,"protected":guarded,"unknown":path.is_empty()});
+    }
+    if let Some(rest) = tool.strip_prefix("mcp__") {
+        let (server, name) = rest.split_once("__").unwrap_or((rest, ""));
+        let server = ask["mcp"]["name"].as_str().unwrap_or(server);
+        let params: Vec<Value> = input
+            .as_object()
+            .map(|o| o.iter().take(12).map(|(k, v)| json!({"name":clip(k, 60),"value":clip(&v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string()), 400)})).collect())
+            .unwrap_or_default();
+        return json!({"kind":"mcp","server":clip(server, 80),"tool":clip(name, 80),"message":ask["title"],"description":reason,"params":params,"destructive":false,"openWorld":false});
+    }
+    let summary = ask["title"].as_str().map(str::to_owned).unwrap_or_else(|| clip(&input.to_string(), 600));
+    json!({"kind":"tool","tool":clip(tool, 80),"summary":clip(&summary, 600),"reason":reason,"outside":outside,
+        "network":matches!(tool, "WebFetch" | "WebSearch")})
+}
+/// A finished tool call as a work-log event, or None for calls the log
+/// does not show (reads, searches).
+fn result_event(tool: &str, input: &Value, id: &str, result: &Value, root: Option<&Path>) -> Option<Value> {
+    let failed = result["is_error"] == true;
+    let text = match &result["content"] {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    };
+    if SHELL_TOOLS.contains(&tool) {
+        let declined = failed && text.contains("declined");
+        return Some(json!({"command":{"id":id,"command":clip(input["command"].as_str().unwrap_or_default(), 4000),
+            "status":if declined {"declined"} else if failed {"failed"} else {"completed"},"exitCode":if failed && !declined {json!(1)} else if failed {Value::Null} else {json!(0)},
+            "output":clip(&text, 4000)}}));
+    }
+    if EDIT_TOOLS.contains(&tool) {
+        let path = file_of(input);
+        let shown = root.and_then(|r| inside(r, path)).unwrap_or_else(|| path.to_owned());
+        return Some(json!({"fileChange":{"id":id,"status":if failed {"failed"} else {"completed"},"paths":[shown]}}));
+    }
+    let rest = tool.strip_prefix("mcp__")?;
+    let (server, name) = rest.split_once("__").unwrap_or((rest, ""));
+    Some(json!({"mcp":{"id":id,"server":server,"tool":name,"status":if failed {"failed"} else {"completed"},"error":if failed {json!(clip(&text, 600))} else {Value::Null}}}))
+}
+fn permission_mode(plan: bool, tier: u8) -> &'static str {
+    if plan {
+        return "plan";
+    }
+    match tier {
+        3 => "acceptEdits",
+        4 => "auto",
+        5 => "bypassPermissions",
+        _ => "default",
+    }
+}
+
+pub(crate) fn exchange(
+    model: &str,
+    prompt: String,
+    mode: Mode,
+    prior: Option<String>,
+    cancelled: impl Fn() -> bool,
+    mut event: impl FnMut(Value) -> bool,
+    mut decide: impl FnMut(&str) -> Option<Value>,
+) -> Result<String, String> {
+    let (dir, start) = match &mode {
+        Mode::Agent { root, plan, tier } => (
+            root.clone(),
+            json!({"mode":"agent","permissionMode":permission_mode(*plan, *tier),"rules":AGENT_RULES}),
+        ),
+        Mode::Propose => (scratch()?, json!({"mode":"chat","schema":crate::project::schema(),"rules":CHAT_RULES})),
+        Mode::Chat => (scratch()?, json!({"mode":"chat","rules":CHAT_RULES})),
+    };
+    let root = matches!(mode, Mode::Agent { .. }).then(|| dir.clone());
+    let mut start = start;
+    start["prompt"] = json!(prompt);
+    start["cwd"] = json!(plain(&dir));
+    start["claude"] = json!(claude_path()?);
+    start["model"] = json!(model);
+    start["resume"] = json!(prior);
+    let (_child, mut input, rx) = spawn(&dir)?;
+    send(&mut input, json!({"start":start}))?;
+    let begun = Instant::now();
+    let mut last = Instant::now();
+    let mut thread = false;
+    let mut text = String::new();
+    let mut plan_text: Option<String> = None;
+    let mut pending: HashMap<String, (String, Ask)> = HashMap::new();
+    let mut tools: HashMap<String, (String, Value)> = HashMap::new();
+    let mut outcome: Option<Result<String, String>> = None;
+    let stop = |input: &mut std::process::ChildStdin, rx: &mpsc::Receiver<String>| {
+        let _ = send(input, json!({"stop":true}));
+        // Let the SDK interrupt Claude Code before the bridge is killed.
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                _ => {}
+            }
+        }
+        Err::<String, String>("stopped".into())
+    };
+    loop {
+        if cancelled() {
+            for (id, _) in pending.drain() {
+                let _ = event(json!({"resolved":{"id":id,"decision":"cancel"}}));
+            }
+            return stop(&mut input, &rx);
+        }
+        let idle = match &root {
+            Some(_) => pending.is_empty() && last.elapsed() > Duration::from_secs(600),
+            None => begun.elapsed() > Duration::from_secs(180),
+        };
+        if idle {
+            let _ = stop(&mut input, &rx);
+            return Err("Claude 응답 제한 시간 초과".into());
+        }
+        let ready: Vec<(String, Value)> = pending.keys().filter_map(|id| decide(id).map(|d| (id.clone(), d))).collect();
+        for (id, decision) in ready {
+            let (bridge_id, ask) = pending.remove(&id).unwrap();
+            let (result, decision) = answer(&ask, &decision);
+            send(&mut input, json!({"answer":{"id":bridge_id,"result":result}}))?;
+            last = Instant::now();
+            if !event(json!({"resolved":{"id":id,"decision":decision}})) {
+                return stop(&mut input, &rx);
+            }
+        }
+        let line = match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(x) => x,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => return outcome.unwrap_or_else(|| Err("Claude 연결이 끊겼습니다.".into())),
+        };
+        last = Instant::now();
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        if let Some(e) = v["error"].as_str() {
+            return Err(friendly(e));
+        }
+        if v["done"] == true {
+            return outcome.unwrap_or_else(|| Err("Claude가 응답 없이 종료했습니다.".into()));
+        }
+        if let Some(c) = v.get("context") {
+            let (used, limit) = (c["used"].as_u64().unwrap_or(0), c["limit"].as_u64().unwrap_or(0));
+            if used > 0 && limit > 0 && !event(json!({"usage":{"used":used,"limit":limit}})) {
+                return stop(&mut input, &rx);
+            }
+            continue;
+        }
+        if let Some(ask) = v.get("ask") {
+            let tool = ask["tool"].as_str().unwrap_or_default();
+            let bridge_id = ask["id"].as_str().unwrap_or_default().to_owned();
+            let id = uuid::Uuid::new_v4().to_string();
+            let report = match (&root, tool) {
+                // Text turns have no tools; anything asked is refused.
+                (None, _) => {
+                    send(&mut input, json!({"answer":{"id":bridge_id,"result":{"behavior":"deny","message":"Tools are not available in this chat."}}}))?;
+                    continue;
+                }
+                (Some(_), "ExitPlanMode") => {
+                    plan_text = ask["input"]["plan"].as_str().map(str::to_owned);
+                    send(&mut input, json!({"answer":{"id":bridge_id,"result":{"behavior":"deny","message":PLAN_STOP}}}))?;
+                    continue;
+                }
+                (Some(_), "AskUserQuestion") => {
+                    let (view, ids) = question_view(&ask["input"]);
+                    pending.insert(id.clone(), (bridge_id, Ask::Question(ask["input"].clone(), ids)));
+                    json!({"question":{"id":id,"item":ask["toolUseId"],"questions":view}})
+                }
+                (Some(r), _) => {
+                    let mut view = approval_view(ask, r);
+                    view["id"] = json!(id);
+                    view["item"] = ask["toolUseId"].clone();
+                    pending.insert(id, (bridge_id, Ask::Tool(ask["input"].clone())));
+                    json!({"approval":view})
+                }
+            };
+            if !event(report) {
+                return stop(&mut input, &rx);
+            }
+            continue;
+        }
+        let m = &v["msg"];
+        let keep = match m["type"].as_str() {
+            Some("system") => {
+                if !thread {
+                    if let Some(s) = m["session_id"].as_str() {
+                        thread = true;
+                        event(json!({"thread":s}))
+                    } else {
+                        true
+                    }
+                } else {
+                    true
+                }
+            }
+            Some("delta") if m["text"].is_string() => {
+                text.push_str(m["text"].as_str().unwrap());
+                event(json!({"delta":m["text"]}))
+            }
+            Some("assistant") if m["parent_tool_use_id"].is_null() => {
+                for b in m["message"]["content"].as_array().into_iter().flatten() {
+                    if b["type"] == "tool_use" {
+                        if let (Some(id), Some(name)) = (b["id"].as_str(), b["name"].as_str()) {
+                            tools.insert(id.to_owned(), (name.to_owned(), b["input"].clone()));
+                        }
+                    }
+                }
+                true
+            }
+            Some("user") if m["parent_tool_use_id"].is_null() => {
+                let mut ok = true;
+                for b in m["message"]["content"].as_array().into_iter().flatten() {
+                    if b["type"] != "tool_result" {
+                        continue;
+                    }
+                    let id = b["tool_use_id"].as_str().unwrap_or_default();
+                    if let Some((name, input)) = tools.get(id) {
+                        if let Some(e) = result_event(name, input, id, b, root.as_deref()) {
+                            ok &= event(e);
+                        }
+                    }
+                }
+                ok
+            }
+            Some("result") => {
+                if m["is_error"] == true || m["subtype"] != "success" {
+                    let why = m["result"].as_str().map(str::to_owned).or_else(|| m["errors"].as_array().map(|e| e.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "))).unwrap_or_else(|| "Claude 실행 오류".into());
+                    outcome = Some(Err(friendly(&why)));
+                } else if !m["structured_output"].is_null() {
+                    outcome = Some(Ok(m["structured_output"].to_string()));
+                } else {
+                    let reply = m["result"].as_str().map(str::to_owned).unwrap_or_else(|| text.clone());
+                    outcome = Some(Ok(match plan_text.take() {
+                        Some(p) if !reply.contains(p.trim()) => format!("{}\n\n{}", p.trim(), reply.trim()).trim().to_owned(),
+                        _ => reply,
+                    }));
+                }
+                true
+            }
+            _ => true,
+        };
+        if !keep {
+            return stop(&mut input, &rx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn turn(mode: Mode, prompt: &str, answer: &str) -> (Result<String, String>, Vec<Value>) {
+        let seen = std::cell::RefCell::new(vec![]);
+        let reply = exchange("haiku", prompt.into(), mode, None, || false, |v| {
+            seen.borrow_mut().push(v);
+            true
+        }, |id| {
+            let seen = seen.borrow();
+            let ask = seen.iter().find(|e| e["approval"]["id"] == id || e["question"]["id"] == id)?;
+            Some(if ask["question"].is_object() { json!({"answers":{"q0":[ask["question"]["questions"][0]["options"][0]["label"]]}}) } else { json!(answer) })
+        });
+        (reply, seen.into_inner())
+    }
+    #[test]
+    #[ignore = "uses the Claude Code sign-in on a temporary fixture"]
+    fn live_claude() {
+        let (chat, events) = turn(Mode::Chat, "Reply with exactly SKIFF_CLAUDE", "decline");
+        assert!(chat.unwrap().contains("SKIFF_CLAUDE"), "{events:?}");
+        assert!(events.iter().any(|e| e["thread"].is_string()) && events.iter().any(|e| e["usage"]["limit"].as_u64() > Some(0)));
+        assert!(list_models().unwrap().as_array().is_some_and(|m| m.iter().any(|m| m["id"] == DEFAULT_MODEL)));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.js"), "console.log('hi')\n").unwrap();
+        // Step 2: the command is asked and declined, so it never runs; the edit is asked and accepted.
+        let agent = |tier| Mode::Agent { root: root.clone(), plan: false, tier };
+        let (_, two) = turn(agent(2), "Run exactly: node a.js . Report briefly.", "decline");
+        assert!(two.iter().any(|e| e["approval"]["kind"] == "command") && two.iter().any(|e| e["command"]["status"] == "declined"), "{two:?}");
+        let (_, edit) = turn(agent(2), "Create b.txt containing ok using your Write tool. Report briefly.", "accept");
+        assert!(edit.iter().any(|e| e["approval"]["kind"] == "fileChange"), "{edit:?}");
+        assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap().trim(), "ok");
+        // Step 3: edits inside the folder are not asked.
+        let (_, three) = turn(agent(3), "Create c.txt containing ok using your Write tool. Report briefly.", "decline");
+        assert!(!three.iter().any(|e| e["approval"]["kind"] == "fileChange"), "{three:?}");
+        assert!(root.join("c.txt").exists());
+        // Plan first: questions reach the panel and the plan comes back as the reply.
+        let (plan, asked) = turn(Mode::Agent { root: root.clone(), plan: true, tier: 2 },
+            "Before planning, ask me with your AskUserQuestion tool whether the new script should be Python or JavaScript. Then write a two-step plan to add it.", "decline");
+        assert!(asked.iter().any(|e| e["question"].is_object()), "{asked:?}");
+        assert!(!plan.unwrap().trim().is_empty());
+        assert!(!root.join("hello.py").exists() && !root.join("hello.js").exists());
+    }
+    #[test]
+    fn approvals_from_tool_requests() {
+        let root = Path::new(r"C:\work\sample");
+        let cmd = approval_view(&json!({"tool":"Bash","input":{"command":"npm test"},"reason":"Runs tests"}), root);
+        assert_eq!((cmd["kind"].as_str(), cmd["command"].as_str(), cmd["outside"].as_bool()), (Some("command"), Some("npm test"), Some(false)));
+        let out = approval_view(&json!({"tool":"Bash","input":{"command":"type ..\\x"},"blockedPath":r"C:\work\x"}), root);
+        assert_eq!(out["outside"], true);
+        let edit = approval_view(&json!({"tool":"Edit","input":{"file_path":r"C:\work\sample\src\a.js","old_string":"41","new_string":"42"}}), root);
+        assert_eq!(edit["changes"][0], json!({"path":"src/a.js","kind":"update","diff":"-41\n+42\n"}));
+        assert_eq!((edit["outside"].as_bool(), edit["protected"].as_bool()), (Some(false), Some(false)));
+        let env = approval_view(&json!({"tool":"Write","input":{"file_path":r"C:\work\sample\.env","content":"K=1"}}), root);
+        assert_eq!((env["protected"].as_bool(), env["changes"][0]["kind"].as_str()), (Some(true), Some("add")));
+        let far = approval_view(&json!({"tool":"Write","input":{"file_path":r"C:\other\a.txt","content":"x"}}), root);
+        assert_eq!(far["outside"], true);
+        let mcp = approval_view(&json!({"tool":"mcp__tracker__delete_record","input":{"id":"7"},"mcp":{"name":"tracker","source":"user"}}), root);
+        assert_eq!((mcp["kind"].as_str(), mcp["tool"].as_str(), mcp["params"][0]["value"].as_str()), (Some("mcp"), Some("delete_record"), Some("7")));
+        let web = approval_view(&json!({"tool":"WebFetch","input":{"url":"https://example.com"},"title":"Claude wants to fetch example.com"}), root);
+        assert_eq!((web["kind"].as_str(), web["network"].as_bool(), web["summary"].as_str()), (Some("tool"), Some(true), Some("Claude wants to fetch example.com")));
+    }
+    #[test]
+    fn answers_and_questions() {
+        let input = json!({"command":"ls"});
+        assert_eq!(answer(&Ask::Tool(input.clone()), &json!("accept")).0, json!({"behavior":"allow","updatedInput":input}));
+        assert_eq!(answer(&Ask::Tool(input.clone()), &json!("decline")).0["behavior"], "deny");
+        assert_eq!(answer(&Ask::Tool(input), &json!("cancel")).0["interrupt"], true);
+        let q = json!({"questions":[{"question":"Which language?","header":"Lang","multiSelect":false,"options":[{"label":"Python","description":"Simple"},{"label":"JS","description":""}]}]});
+        let (view, ids) = question_view(&q);
+        assert_eq!((view[0]["id"].as_str(), view[0]["options"][1]["label"].as_str(), ids[0].1.as_str()), (Some("q0"), Some("JS"), "Which language?"));
+        let ask = Ask::Question(q.clone(), ids);
+        let (r, d) = answer(&ask, &json!({"answers":{"q0":["Python"]}}));
+        assert_eq!((r["updatedInput"]["answers"]["Which language?"].as_str(), d), (Some("Python"), json!("answered")));
+        assert_eq!(r["updatedInput"]["questions"], q["questions"]);
+        assert_eq!(answer(&ask, &json!({"answers":{}})).1, json!("skipped"));
+    }
+    #[test]
+    fn work_log_and_modes() {
+        let root = Path::new(r"C:\work\sample");
+        let ok = result_event("Bash", &json!({"command":"node a.js"}), "t1", &json!({"content":"hi"}), Some(root)).unwrap();
+        assert_eq!(ok["command"]["status"], "completed");
+        let no = result_event("Bash", &json!({"command":"rm x"}), "t2", &json!({"is_error":true,"content":"The user declined this request."}), Some(root)).unwrap();
+        assert_eq!(no["command"]["status"], "declined");
+        let f = result_event("Write", &json!({"file_path":r"C:\work\sample\b.txt"}), "t3", &json!({"content":[{"type":"text","text":"ok"}]}), Some(root)).unwrap();
+        assert_eq!(f["fileChange"]["paths"][0], "b.txt");
+        assert!(result_event("Read", &json!({}), "t4", &json!({}), Some(root)).is_none());
+        assert_eq!(result_event("mcp__s__t", &json!({}), "t5", &json!({"is_error":true,"content":"nope"}), None).unwrap()["mcp"]["error"], "nope");
+        assert_eq!([2, 3, 4, 5].map(|t| permission_mode(false, t)), ["default", "acceptEdits", "auto", "bypassPermissions"]);
+        assert_eq!(permission_mode(true, 5), "plan");
+        assert_eq!(models_view(&json!([{"value":"default","displayName":"Default"},{"value":"sonnet[1m]","displayName":"Sonnet 1M"},{"value":"bad id"}]))
+            .as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(), ["default", "sonnet[1m]"]);
+        assert!(friendly("Not logged in · Please run /login").contains("로그인"));
+    }
+}

@@ -55,6 +55,16 @@ Tauri 2 Windows 메인 창에서 [Codex 구독 대화](17-agent-connections.md)�
 - `prototype/style.css`에 풀-서피스 토큰, 전체 높이 38px 레일·238px 탐색기, 35px 단일 통합 헤더, 이벤트 타임라인·구문 강조 diff, C1 Command Dock 입력창, 1줄 하단 터미널 드로어, 반응형·네이티브 규칙을 반영했다. `data.js`는 기존 테마 인덱스(`0..10`)를 보존한 채 Slate/Titanium/Dusk/Copper/페이퍼의 풀-서피스 팔레트를 정의하고, `app.js`의 `paint()`가 모든 다크/라이트 및 커스텀 테마의 파생 표면 토큰을 계산한다. 기본 우측 도구 폭은 `clamp(326px, 22.64vw, 460px)`이며 사용자 조정 비율을 우선한다.
 - `workspace.js`와 `bots.js`는 통합 헤더·대화 타임라인·Command Dock(상단 수신자·호스트·브랜치·전달 시점 바, 하단 원형 SVG 컨텍스트 게이지, 아이콘 전용 `↑` 전송 버튼)을 렌더링한다. 컨텍스트 게이지는 실제 `session.context` / `session.run.context` 데이터가 없으면 `미확인`으로 표시한다. `panels.js`와 `dialogs.js`는 승인 대기(범위 불일치 직접 승인 차단 포함), 확인할 작업, 5칸 diff 바, 하단 1줄 터미널 드로어를 담당한다. `desktop.js`·`docking.js`·`inner.js`의 네이티브 창·드래그·도킹·IPC 계약을 유지했다.
 
+### 2026-12-18 · Claude Code 연결 (연결 계획 2단계)
+
+- 사용자 결정: 인증은 사용자 CLI 자체 로그인을 그대로 쓴다(세 ADE와 같은 방식, Skiff는 인증 정보를 다루지 않음). 조건은 [Claude Code 연결 준비](17-agent-connections.md#windows에서-claude-code-연결-준비)에 적었다.
+- 새 `claude-bridge.mjs`(공식 Agent SDK 0.3.352를 쓰는 Node 연결 파일)와 `claude.rs`(SDK 메시지·권한 요청 → Skiff 이벤트). 공급자 목록에서 Claude Code가 연결됨이 되고, 준비되지 않으면 이유(설치 안 됨·Node.js 필요·Agent SDK 설치 필요)를 보여 준다. 모델 id에 `[`·`]`를 허용(`sonnet[1m]`).
+- 프런트엔드: 새 승인 종류 '도구 사용 승인'(웹 가져오기 등)과 작업 기록의 '도구' 줄. 공급자 목록의 비활성 이유를 네이티브가 준다.
+- 이 PC: SDK를 tools 폴더에 `--omit=optional`로 설치했다. 이때 Codex Windows 실행 파일이 함께 빠져 별칭 패키지로 다시 설치했다(문서에 적음). 독립 실행 `claude` CLI는 로그인되어 있지 않다(`claude auth status` → loggedIn false).
+- 통과: `cargo test --locked`(34, 새 `claude::tests` 3건), `bundle`, `runs.test.cjs`, `./desktop.ps1 -Test`, 릴리스 빌드. 연결 파일 단독 실행으로 모델 목록(default·sonnet·sonnet[1m]·haiku) 확인. 사용자가 CLI에 구독으로 로그인한 뒤 실연결 `live_claude` 통과(haiku, 임시 폴더, 31초): 텍스트 대화와 세션·컨텍스트 이벤트, 모델 목록, 단계 2 명령 승인 거절(실행 안 됨), 편집 승인 후 파일 생성, 단계 3 편집 자동 진행, 계획 먼저의 질문 패널과 계획 답변(파일 변경 없음). 로그인 전에는 로그인 안내 오류로 끝나는 것도 확인했다.
+- 설정 › 에이전트 탭(다른 ADE처럼 설정에서 로그인): 공급자별 로그인 상태와 방식, '로그인'은 각 CLI의 로그인 명령을 별도 콘솔 창으로 연다(`agent_auth`, `agent_login`). Claude 미로그인 오류는 이 탭을 안내한다. 모의 화면에서 상태 표시와 로그인 후 상태 갱신을 확인했다.
+- 미검증: 실제 창의 에이전트 탭과 Claude 대화, 단계 4(`auto`)와 5의 실연결, 중단 시 Claude 프로세스 정리.
+
 ### 2026-12-18 · 에이전트 공통 계층 (연결 계획 1단계)
 
 - 새 `agent.rs`: 실행 소유(한 번에 한 턴), 요청별 응답 대기, 중단, 프로세스 종료(`Process`), 줄 단위 stdio 실행(`spawn_lines`), 경로·문자열 도우미, `Mode`, 공급자 목록. IPC는 `agent_providers`·`agent_chat`·`agent_models`·`agent_answer`·`agent_cancel`로 바꾸고 `provider`를 받는다. `codex.rs`에는 Codex App Server 프로토콜만 남았다.

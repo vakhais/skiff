@@ -137,7 +137,8 @@ function settings(tab=ui.settings){
  ()=>`${btn('links:all',ic('Cable')+'연결 관리','softBtn wide')}<p class="small">모의 연결별 작업 권한 · Auto 자동 실행 / Ask 승인 요청 / Deny 차단</p>${each(Object.entries(state.perms),([kind,profiles])=>each(Object.entries(profiles),([id,values])=>pane(kind+' · '+esc(id),each(values,(v,i)=>field(actions[kind][i],select('perm:'+kind+':'+id+':'+i,['Auto','Ask','Deny'],['Auto','Ask','Deny'].indexOf(v))))))) }${btn('resetPerm','환경 기본값 복원','link')}`,
  ()=>`<h2>Skiff · 로컬 UI 프로토타입</h2><p>대화, 로그, 호스트, 승인 결과는 모두 예시입니다. 실제 서비스나 CLI에 연결하지 않아요.</p><p>대화와 첨부, 설정은 이 브라우저에 저장됩니다. 민감한 정보는 입력하지 마세요.</p>${btn('reset',ic('RotateCcw')+'데모 초기화','softBtn red')}`
  ];
- modal('settings','설정',`<div class="row wrap categories">${each(['테마','단축키','연결 권한','데모'],(v,i)=>btn('settings:'+i,v,selected(tab===i)))}</div>${body[tab]()}`,true)
+ body.push(agentSettings);
+ modal('settings','설정',`<div class="row wrap categories">${each(['테마','단축키','연결 권한','데모','에이전트'],(v,i)=>btn('settings:'+i,v,selected(tab===i)))}</div>${body[tab]()}`,true)
 }
 function reviewType(r){
  if(r.sid===0&&r.target==='prod-api'&&r.title==='운영 API 로그 조회')return 'scope';

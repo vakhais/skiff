@@ -122,7 +122,7 @@ function agentActivity(m){
  const list=m.activity||[];
  if(!list.length)return '';
  const asks=new Map(list.filter(a=>a.kind&&a.item).map(a=>[a.item,a]));
- const rows=[],count={명령:0,파일:0,MCP:0,권한:0,질문:0,검토:0};
+ const rows=[],count={명령:0,파일:0,MCP:0,도구:0,권한:0,질문:0,검토:0};
  // Every answered approval that was not granted, merged into a result row or not.
  const granted=a=>a.status==='승인함'||a.status==='자동 승인';
  const refused=list.filter(a=>a.kind&&a.status&&!granted(a)&&a.status!=='응답 전달 중');
@@ -147,9 +147,9 @@ function agentActivity(m){
   }
   const ask=asks.get(a.id);
   if(a.kind){
-   count[{permissions:'권한',mcp:'MCP',command:'명령'}[a.kind]||'파일']++;
-   const path=a.kind==='permissions'?(a.lines||[]).join(', '):a.kind==='mcp'?a.server+' · '+a.tool:a.kind==='command'?a.command:(a.changes||[]).map(c=>c.path).join(', ');
-   rows.push(row(granted(a)?'ok':'warn',a.id,a.kind==='permissions'?'권한':a.kind==='mcp'?'MCP':a.kind==='command'?'명령':'파일 변경',path,a.status||'',approvalFlags(a)+decided(a)));continue
+   count[{permissions:'권한',mcp:'MCP',command:'명령',tool:'도구'}[a.kind]||'파일']++;
+   const path=a.kind==='permissions'?(a.lines||[]).join(', '):a.kind==='tool'?a.tool+' · '+(a.summary||''):a.kind==='mcp'?a.server+' · '+a.tool:a.kind==='command'?a.command:(a.changes||[]).map(c=>c.path).join(', ');
+   rows.push(row(granted(a)?'ok':'warn',a.id,a.kind==='permissions'?'권한':a.kind==='tool'?'도구':a.kind==='mcp'?'MCP':a.kind==='command'?'명령':'파일 변경',path,a.status||'',approvalFlags(a)+decided(a)));continue
   }
   if(a.tool){
    count.MCP++;
@@ -210,14 +210,14 @@ function approvalFlags(a){
 }
 function approvalCard(a){
  const open=!a.status&&approvalIds.has(a.id);
- const body=a.kind==='permissions'?'<div class="logs">'+each(a.lines||[],x=>'<div>'+esc(x)+'</div>')+'</div><small>허용하면 이번 실행이 끝날 때까지 유지됩니다. 명령은 따로 승인합니다.</small>':
+ const body=a.kind==='tool'?'<p class="mono">'+esc(a.tool)+'</p>'+(a.summary?'<small>'+esc(a.summary)+'</small>':''):a.kind==='permissions'?'<div class="logs">'+each(a.lines||[],x=>'<div>'+esc(x)+'</div>')+'</div><small>허용하면 이번 실행이 끝날 때까지 유지됩니다. 명령은 따로 승인합니다.</small>':
   a.kind==='mcp'?'<p class="mono">'+esc(a.server+' · '+a.tool)+'</p>'+(a.description?'<small>'+esc(a.description)+'</small>':'')+
   (a.params?.length?'<div class="logs">'+each(a.params,x=>'<div><span class="blue">'+esc(x.name)+'</span> '+esc(x.value)+'</div>')+'</div>':''):
   a.kind==='command'?'<div class="logs"><div class="blue">$ '+esc(a.command)+'</div></div><small>실행 위치 · '+esc(a.cwd||'프로젝트 폴더')+'</small>':
   each(a.changes||[],c=>'<div class="patch"><div class="codeHeader row">'+ic('FileCode2',13,'accent')+'<span class="cut mono">'+esc(c.path)+'</span><span class="end mono">'+esc(fileKinds[c.kind]||c.kind)+'</span></div>'+
    '<pre class="sourceDiff">'+each(c.diff.replace(/\n$/,'').split('\n'),x=>'<span class="'+(x[0]==='+'?'good':x[0]==='-'?'red':'')+'">'+esc(x)+'</span>\n')+'</pre></div>');
- return '<div class="approval instruction"><b>'+(a.kind==='permissions'?'추가 권한 승인':a.kind==='mcp'?'MCP 도구 승인':a.kind==='command'?'명령 실행 승인':'파일 변경 승인')+'</b>'+approvalFlags(a)+(a.reason?'<p>'+esc(a.reason)+'</p>':'')+body+
-  (open?'<div class="row reviewActions">'+btn('localDecline:'+a.id,'거절','softBtn')+btn('localAccept:'+a.id,a.kind==='permissions'?'이번 실행 동안 허용':a.escalate?'승인':a.kind==='mcp'?'이번 호출 허용':a.kind==='command'?'이번 명령 실행':'이번 변경 반영','primary act end')+'</div>':
+ return '<div class="approval instruction"><b>'+(a.kind==='tool'?'도구 사용 승인':a.kind==='permissions'?'추가 권한 승인':a.kind==='mcp'?'MCP 도구 승인':a.kind==='command'?'명령 실행 승인':'파일 변경 승인')+'</b>'+approvalFlags(a)+(a.reason?'<p>'+esc(a.reason)+'</p>':'')+body+
+  (open?'<div class="row reviewActions">'+btn('localDecline:'+a.id,'거절','softBtn')+btn('localAccept:'+a.id,a.kind==='permissions'?'이번 실행 동안 허용':a.escalate?'승인':a.kind==='mcp'||a.kind==='tool'?'이번 호출 허용':a.kind==='command'?'이번 명령 실행':'이번 변경 반영','primary act end')+'</div>':
   '<p class="small">'+esc(a.note||a.status||'응답 없음 · 만료')+'</p>')+'</div>'
 }
 const fileKinds={add:'새 파일',delete:'삭제',update:'수정'};

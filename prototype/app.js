@@ -461,6 +461,7 @@ window.addEventListener('storage',e=>{
 function perform(go,locked=false){
  if(go.startsWith('local'))return localAction(...go.split(':'));
  if(go.startsWith('codexModel'))return codexModelAction(...go.split(':'));
+ if(go.startsWith('agentAuth')||go.startsWith('agentLogin'))return agentAuthAction(...go.split(':'));
  if(desktop.route(go))return;
  const [a,v,b]=go.split(':'),i=Number(v),s=cur(),l=lay(),q=s.queue;
  if(!['type','choose'].includes(a))closePop();

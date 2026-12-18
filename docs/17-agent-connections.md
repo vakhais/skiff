@@ -20,6 +20,22 @@ npm install --prefix "$env:LOCALAPPDATA/Skiff/tools" --no-audit --no-fund --igno
 - 64KB 입력, 180초 제한, 프로세스별 1개 실행을 적용한다. 중단 시 가능한 경우 turn/interrupt를 보내고 프로세스를 종료한다. 원격 중단 확인 응답을 기다리지는 않는다.
 - 기본 테스트는 오프라인이다. 실제 구독으로 테스트하려면 별도 PowerShell에서 환경 변수 SKIFF_LIVE_TEST를 1로 설정한 뒤 ./desktop.ps1 -Test를 실행한다. 새 대화, 이어 보내기, 중단을 시험한다.
 
+## Windows에서 Claude Code 연결 준비
+
+Skiff는 사용자가 설치하고 직접 로그인한, 수정하지 않은 Claude Code CLI를 공식 Claude Agent SDK로 실행한다(Paseo·T3 Code·Orca와 같은 방식). Skiff는 Claude 로그인 화면을 띄우지 않고 인증 정보나 토큰을 읽거나 저장하지 않는다. 사용량은 그 CLI의 로그인 방식(구독 또는 API 키)에 따라 차감된다. 구독 로그인의 사용 조건은 [Anthropic 법률·준수 문서](https://code.claude.com/docs/en/legal-and-compliance)를 따른다(2026-12-18 확인: SDK 제품에는 API 키를 권장하고, 사용자가 수정하지 않은 CLI에 자기 구독으로 로그인하는 것은 허용).
+
+~~~powershell
+npm install --prefix "$env:LOCALAPPDATA/Skiff/tools" --no-audit --no-fund --omit=optional @anthropic-ai/claude-agent-sdk@0.3.352
+claude
+~~~
+
+- 로그인은 **설정 › 에이전트**에서 한다. 공급자마다 각 CLI의 상태 명령(`codex login status`, `claude auth status --json`, `agy login --status`)으로 로그인 여부와 방식을 보여 주고, '로그인'을 누르면 그 CLI의 로그인 명령(`codex login`, `claude auth login`, `agy login`)을 수정 없이 별도 콘솔 창에서 연다. 사용자는 그 창과 공급자 페이지에서 로그인을 마치고, Skiff는 상태만 3초마다(최대 5분) 다시 읽는다. 인증 코드나 토큰은 Skiff를 거치지 않는다(T3 Code도 CLI 로그인 명령을 그대로 실행한다. 다만 Windows에서는 일회용 코드를 앱에 붙여 넣게 하는데, Skiff는 코드도 다루지 않도록 CLI 창에서 마치게 했다). 터미널에서 `claude`를 실행해 로그인해도 된다. Node.js가 PATH에 있어야 한다.
+- `--omit=optional`은 SDK에 딸린 Claude 실행 파일(약 320 MB)을 받지 않는다. Skiff는 사용자 CLI 경로(`pathToClaudeCodeExecutable`)를 넘긴다. 같은 폴더에서 이 옵션을 쓰면 Codex의 Windows 실행 파일도 빠지므로, 처음 설치했다면 `npm install --prefix "$env:LOCALAPPDATA/Skiff/tools" --omit=optional "@openai/codex-win32-x64@npm:@openai/codex@0.179.0-win32-x64"`로 다시 넣는다.
+- [연결 파일](../src-tauri/src/claude-bridge.mjs)은 실행 시 tools 폴더에 `skiff-claude-bridge.mjs`로 쓰고 Node로 실행한다. 한 줄에 JSON 하나로 시작·응답·중단을 주고받는다. [Rust 어댑터](../src-tauri/src/claude.rs)가 SDK 메시지와 권한 요청을 Skiff 이벤트로 바꾼다.
+- 텍스트 대화(단계 0·1)는 임시 폴더에서 도구·설정·MCP 없이(`tools: []`, `settingSources: []`, `strictMcpConfig`), 변경 제안은 `outputFormat` JSON 스키마로 받는다. 에이전트 실행은 프로젝트 폴더에서 사용자 설정(`user`·`project`·`local`)을 그대로 쓰고 `canUseTool`로 모든 권한 요청을 승인 카드로 보낸다. 단계 2~5는 `default`·`acceptEdits`·`auto`·`bypassPermissions`, 계획 먼저는 `plan`이다. `AskUserQuestion`은 질문 패널로, `ExitPlanMode`는 거절하고 계획을 답변으로 쓴다.
+- 명령·파일 편집·MCP 호출 결과는 작업 기록에 남기고, 읽기·검색 도구는 남기지 않는다. 그 밖의 도구 승인(웹 가져오기 등)은 '도구 사용 승인' 카드다. 컨텍스트 게이지는 턴 뒤 `getContextUsage`, 모델 목록은 `supportedModels`(모델 턴 없음).
+- 다른 Claude Code 세션 안에서 실행되면(개발 중) 부모 세션의 `CLAUDE_CODE_*`·`ANTHROPIC_BASE_URL` 등을 지우고 실행한다.
+
 ## 프런트엔드 실행 상태 계약
 
 현재 [runs.js](../prototype/runs.js)는 세션마다 최신 실행 한 건을 보관한다. 기존 status는 목록과 대기열의 호환 표시값이다. 저장된 세션에는 initRun이 최초 한 번만 실행 상태를 보충한다. 미연결 공급자의 세션에 로컬 모의 응답을 작성하지 않는다.
@@ -102,7 +118,7 @@ running에서 진행·재시도·승인 대기·실패·중단·완료를 처리
 ### 진행 계획 (제안)
 
 1. **공통 계층.** (2026-12-18 완료: `agent.rs`, `agent_*` IPC, 새 대화의 공급자 목록) `codex.rs`의 프로세스 관리, 승인 대기, 중단, 이벤트 형식(`approval`·`question`·`resolved`·`command`·`fileChange`·`review`·`usage`·`thread`)을 공급자 공통으로 뺀다. 화면은 지금 이벤트를 그대로 쓴다. 입력창에 공급자 선택을 두고, 공급자를 바꾸면 새 대화로 시작한다(대화는 공급자 세션 ID로 재개하므로).
-2. **Claude Code.** 세 ADE와 같이 공식 Agent SDK를 쓰는 작은 Node 보조 프로세스를 tools 폴더에 설치하고, Rust가 stdio JSON으로 대화한다. SDK가 사용자 `claude.exe`를 실행하고(`pathToClaudeCodeExecutable`), 사용자 설정·훅·MCP를 그대로 쓴다. `canUseTool` → 승인 카드, `AskUserQuestion` → 질문 패널, `getContextUsage` → 컨텍스트 게이지, 모델 목록 → 모델 드롭다운. stream-json 제어 메시지를 Rust에서 직접 구현하는 방법도 있지만, 공개 계약이 아니라 SDK 버전마다 깨질 수 있어 택하지 않는다.
+2. **Claude Code.** (2026-12-18 구현, 실연결 `live_claude` 통과) 세 ADE와 같이 공식 Agent SDK를 쓰는 작은 Node 보조 프로세스를 tools 폴더에 설치하고, Rust가 stdio JSON으로 대화한다. SDK가 사용자 `claude.exe`를 실행하고(`pathToClaudeCodeExecutable`), 사용자 설정·훅·MCP를 그대로 쓴다. `canUseTool` → 승인 카드, `AskUserQuestion` → 질문 패널, `getContextUsage` → 컨텍스트 게이지, 모델 목록 → 모델 드롭다운. stream-json 제어 메시지를 Rust에서 직접 구현하는 방법도 있지만, 공개 계약이 아니라 SDK 버전마다 깨질 수 있어 택하지 않는다.
 3. **Antigravity.** Rust에 범용 ACP 클라이언트(JSON-RPC stdio: `initialize`, `session/new`·`session/load`, `session/prompt`, `session/update`, `session/request_permission`, `session/cancel`)를 만들고 `agy acp`를 첫 대상으로 한다. 이후 Gemini CLI 등은 실행 사양만 추가한다. 사용량은 사용자가 누를 때만 `agy -p "/usage" --output-format json`.
 4. **사용량과 인계.** 공급자별 한도 표시, REQ-049/050의 신규 작업 배분과 한도 소진 인계는 위 연결이 안정된 뒤.
 
