@@ -115,7 +115,7 @@ kbd{font:10px/15px var(--mono);white-space:nowrap;background:var(--bg-elev);bord
 .flag{display:inline-flex;gap:5px;font-size:11px;align-items:center;white-space:nowrap;color:var(--fg3)}
 .dot{width:6px;height:6px;border-radius:50%;display:inline-block;background:currentColor;flex:none}
 .sep{width:1px;height:13px;background:var(--border);flex:none;margin:0 2px}
-.badge,.workerId{font-family:var(--mono);font-weight:500;display:inline-flex;align-items:center;justify-content:center;font-size:10px;background:var(--bg-elev);border:1px solid var(--border);padding:0 5px;line-height:16px;border-radius:3.5px;white-space:nowrap;color:var(--fg2)}
+.badge,.workerId{font-family:var(--mono);font-weight:500;display:inline-flex;align-items:center;justify-content:center;font-size:11px;background:var(--bg-elev);border:1px solid var(--border);padding:0 5px;line-height:16px;border-radius:3.5px;white-space:nowrap;color:var(--fg2)}
 .selected,.selected:hover{background:var(--sel);color:var(--fg)}
 
 /* =====================================================================
@@ -214,12 +214,12 @@ details[open]>summary .foldCurrent{display:none}
 .treeItem.selected{color:var(--fg);background:var(--sel);font-weight:500}
 .treeItem.selected::before{content:'';position:absolute;left:0;top:5px;bottom:5px;width:2px;background:var(--tone);border-radius:2px}
 .treeItem .end{display:flex;align-items:center;gap:4px;flex:none}
-.treeMeta{font-size:10px;white-space:nowrap}
-.qPill{font-family:var(--mono);font-size:10px;color:var(--fg2);background:var(--bg-elev);border:1px solid var(--border);padding:0 4.5px;border-radius:3px;line-height:15px}
+.treeMeta{font-size:11px;white-space:nowrap}
+.qPill{font-family:var(--mono);font-size:11px;color:var(--fg2);background:var(--bg-elev);border:1px solid var(--border);padding:0 4.5px;border-radius:3px;line-height:15px}
 /* Clean vertical indent guide (no retro L-ticks) */
 .branch{margin:2px 0 3px 10px;padding-left:8px;border-left:1px solid var(--border);display:flex;flex-direction:column;gap:1px}
 .branch .treeItem{min-height:calc(22px + var(--density));padding:2px 6px;font-size:11.5px;gap:6px}
-.branch .workerTag{font-family:var(--mono);font-size:10.5px;color:var(--fg3);flex:none}
+.branch .workerTag{font-family:var(--mono);font-size:11px;color:var(--fg3);flex:none}
 .branch .treeItem.isWarn .workerTag{color:var(--warn)}
 .branch .treeItem.isWarn .cut{color:var(--fg)}
 /* Local project files: names only; checks mark this session's selection */
@@ -243,7 +243,7 @@ details[open]>summary .foldCurrent{display:none}
 .sideBody .repoItem{min-height:calc(22px + var(--density));font-family:var(--mono);font-size:11px}
 .sideBody .wtItem{min-height:calc(22px + var(--density));font-family:var(--mono);font-size:11px}
 
-.workerId{color:var(--fg3);font-size:10.5px;height:19px;min-width:24px;padding:0 4px;font-weight:600}
+.workerId{color:var(--fg3);font-size:11px;height:19px;min-width:24px;padding:0 4px;font-weight:600}
 .selected .workerId,.linked .workerId{color:var(--accent-strong);border-color:var(--accent-border)}
 .botI{display:grid;place-items:center;width:22px;height:22px;border-radius:5px;background:var(--accent-soft);color:var(--accent-strong)}
 .b1{background:color-mix(in srgb,var(--blue) 14%,transparent);color:var(--blue)}
@@ -282,7 +282,7 @@ details[open]>summary .foldCurrent{display:none}
  border-radius:4px;background:var(--bg-elev);border:1px solid var(--border);
  font-size:11px;color:var(--fg2);flex:none;
 }
-.runPill .mono{font-size:10.5px}
+.runPill .mono{font-size:11px}
 .runStop{width:16px;height:16px;justify-content:center;border-radius:3px;color:var(--fg3);margin-left:1px}
 .runStop:hover{background:var(--bg-hover);color:var(--err)}
 .runStop.resume:hover{color:var(--ok)}
@@ -388,18 +388,16 @@ body.tiled .pair.vertical>.split{width:100%;height:4px}
 .peerChip.selected{color:var(--fg);border-color:var(--accent-border)}
 .peerArea{height:100%;min-height:425px}
 /* Compare uses its own split size, leaving the saved single-worker layout intact. */
-@media(min-width:1160px){
- .desk:has(.pair:not(.vertical):not(.multiDock) .comparing) :is(.tree:not(.shown),.treeSplit){display:none}
- .desk:has(.pair:not(.vertical):not(.multiDock) .comparing) .treeOpen{display:inline-grid}
- .desk:has(.comparing) .tree.shown{display:flex;position:absolute;inset:0 auto 0 var(--rail-width);z-index:6;background:var(--surface)}
- .pair:not(.vertical):not(.multiDock)>.work:has(.comparing){flex-basis:var(--compare-width)}
-}
+/* wideCompare: app.js wideCompare(), set when folding the explorer lets the compare reach 720px.
+   The compare keeps its own share either way so it never drops to the single-worker width. */
+body.wideCompare .desk:has(.pair:not(.vertical):not(.multiDock) .comparing) :is(.tree:not(.shown),.treeSplit){display:none}
+body.wideCompare .desk:has(.pair:not(.vertical):not(.multiDock) .comparing) .treeOpen{display:inline-grid}
+body.wideCompare .desk:has(.comparing) .tree.shown{display:flex;position:absolute;inset:0 auto 0 var(--rail-width);z-index:6;background:var(--surface)}
+@media(min-width:1051px){.pair:not(.vertical):not(.multiDock)>.work:has(.comparing){flex-basis:var(--compare-width)}}
 .peerHint{display:none;color:var(--fg2);font-size:11px}
 .comparing .peerHint{display:block;min-height:16px}
 .comparing .peerHint:empty:after{content:"상하 비교 · 입력할 워커를 선택하면 작성창이 열려요"}
-@container compare (min-width:720px){
- .comparing .peerHint:empty:after{content:"좌우 비교 · 패널 폭이 720px 미만이면 상하로 전환됩니다"}
-}
+@container compare (min-width:720px){.comparing .peerHint:empty:after{content:none}}
 .comparing{container:compare / inline-size;min-height:475px}
 .foldedPeer{display:none}
 .comparing .chips{display:grid;grid-template-columns:repeat(auto-fit,minmax(42px,1fr));gap:3px;max-height:88px;overflow:auto}
@@ -420,7 +418,7 @@ body.tiled .pair.vertical>.split{width:100%;height:4px}
 }
 .peerStrip .small{white-space:normal}
 .peerPane .link,.reviewBar button{min-height:24px}
-@container(max-width:360px){.peerHead .flag{font-size:10.5px}}
+@container(max-width:360px){.peerHead .flag{font-size:11px}}
 @media(pointer:coarse){.peerChip,.peerPane .link,.reviewBar button,.peerHead .link,.peerStrip button{min-height:40px}}
 
 body:is([data-space="top"],[data-space="3"]) .chat .historyInner{margin:0 auto}
@@ -465,7 +463,7 @@ body[data-purpose="5"] .chat .historyInner:has(.inlineFlow){gap:calc(8px + var(-
  border:1px solid var(--border);box-shadow:inset 0 1px 0 var(--top-light);
  border-radius:calc(var(--radius) + 2px);line-height:1.55;text-align:left;
 }
-.stamp{justify-content:flex-end;margin-top:3px;gap:4px;font-size:10.5px;color:var(--fg3)}
+.stamp{justify-content:flex-end;margin-top:3px;gap:4px;font-size:11px;color:var(--fg3)}
 
 .reply{display:grid;grid-template-columns:7px minmax(0,1fr);gap:12px;position:relative}
 .reply:before{content:'';position:absolute;left:3px;top:15px;bottom:2px;width:1px;background:var(--border)}
@@ -509,7 +507,7 @@ body[data-purpose="5"] .chat .historyInner:has(.inlineFlow){gap:calc(8px + var(-
 .reply p{color:var(--fg);opacity:.93}
 .sender{min-height:20px;margin-bottom:5px;gap:7px}
 .sender b{font-size:12.5px;color:var(--fg)}
-.sender time{font-size:10.5px;color:var(--fg3)}
+.sender time{font-size:11px;color:var(--fg3)}
 .copy{opacity:0;width:20px;height:20px}
 .reply:hover .copy,.copy:focus-visible{opacity:1}
 
@@ -587,10 +585,10 @@ summary>.end,.traceRow>.end{white-space:nowrap;flex-shrink:0}
  border:1px solid var(--border);border-radius:7px;background:var(--comp-head);font-size:11.5px;
  display:flex;flex-direction:column;gap:4px;
 }
-.queueHead{font-size:10.5px;color:var(--fg3);min-height:20px}
+.queueHead{font-size:11px;color:var(--fg3);min-height:20px}
 .queueHead b{color:var(--fg2)}
 .queueRow{gap:6px;min-height:22px;color:var(--fg2)}
-.qNum{font-family:var(--mono);font-size:10px;color:var(--fg3);width:14px;flex:none}
+.qNum{font-family:var(--mono);font-size:11px;color:var(--fg3);width:14px;flex:none}
 .queueRow .flatIc{width:19px;height:19px}
 
 .entry{padding:10px 12px;border-radius:calc(var(--radius) + 3px);border:1px solid var(--border-strong);background:var(--comp-bg)}
@@ -634,7 +632,7 @@ summary>.end,.traceRow>.end{white-space:nowrap;flex-shrink:0}
 .peerEnv{padding:3px 11px 0;color:var(--fg2);font-size:11px}
 .recvLabel{font-weight:500;color:var(--fg2);white-space:nowrap}
 .workerHead .recvLabel{color:var(--warn);font-weight:600}
-.envLabel{font-family:var(--mono);font-size:10.5px;color:var(--fg3)}
+.envLabel{font-family:var(--mono);font-size:11px;color:var(--fg3)}
 .compHead #delivery,.compHead [data-timing]{margin-left:auto;color:var(--fg3);font-size:11px;white-space:nowrap;flex:none}
 
 .compDock .refList{display:flex;gap:6px;padding:8px 12px 0;margin-bottom:0;max-height:84px;overflow:auto}
@@ -684,7 +682,7 @@ textarea{width:100%;resize:vertical;display:block}
 .ctxTrack{fill:none;stroke:var(--border-strong);stroke-width:2.2}
 .ctxFill{fill:none;stroke:var(--accent-strong);stroke-width:2.2;stroke-linecap:round}
 .ctxPill.warn .ctxFill{stroke:var(--warn)}
-.ctxTok{font-size:10px;color:var(--fg3)}
+.ctxTok{font-size:11px;color:var(--fg3)}
 .ctxPill.warn .ctxTok{color:var(--warn)}
 
 /* Crisp Icon-only Send Button (↑) */
@@ -703,12 +701,12 @@ textarea{width:100%;resize:vertical;display:block}
 /* Bottom Status Bar (22px) */
 footer{
  height:22px;background:var(--rail-bg);border-top:1px solid var(--border);
- padding:0 10px;font-size:10.5px;color:var(--fg3);gap:12px;position:relative;
+ padding:0 10px;font-size:11px;color:var(--fg3);gap:12px;position:relative;
  overflow:hidden;white-space:nowrap;
 }
-footer button{font-size:10.5px;color:var(--fg3);padding:0 3px;height:18px;border-radius:3px}
+footer button{font-size:11px;color:var(--fg3);padding:0 3px;height:18px;border-radius:3px}
 footer button:hover{color:var(--fg)}
-footer .small{font-size:10.5px}
+footer .small{font-size:11px}
 .footDemo{color:var(--accent-strong)}
 
 /* =====================================================================
@@ -735,8 +733,8 @@ footer .small{font-size:10.5px}
  margin-bottom:7px;display:flex;flex-direction:column;gap:4px;
 }
 .alertTitle{font-weight:600;font-size:12px;color:var(--fg)}
-.alertTag{font-family:var(--mono);font-size:10px;font-weight:600;color:var(--err);white-space:nowrap}
-.alertSub{font-family:var(--mono);font-size:10.5px;color:var(--fg3);overflow-wrap:anywhere}
+.alertTag{font-family:var(--mono);font-size:11px;font-weight:600;color:var(--err);white-space:nowrap}
+.alertSub{font-family:var(--mono);font-size:11px;color:var(--fg2);overflow-wrap:anywhere}
 .alertFoot{margin-top:3px;gap:6px}
 .approvalMini{width:100%;padding:4px 3px;border-radius:4px;font-size:12px;color:var(--fg);gap:7px}
 .approvalMini:hover{background:var(--bg-hover)}
@@ -748,7 +746,7 @@ footer .small{font-size:10.5px}
 
 .fileRow{font-size:11.5px;min-height:calc(24px + var(--density));padding:3px 4px;gap:6px}
 .fileRow .mono{font-size:11px}
-.fileStats{font-family:var(--mono);font-size:10.5px;white-space:nowrap;flex:none;display:inline-flex;gap:4px}
+.fileStats{font-family:var(--mono);font-size:11px;white-space:nowrap;flex:none;display:inline-flex;gap:4px}
 
 .termDrawer{
  position:sticky;bottom:0;flex:none;margin-top:auto;
@@ -757,7 +755,7 @@ footer .small{font-size:10.5px}
  font-family:var(--mono);font-size:11px;z-index:2;
 }
 .termDrawer>span:not(.cut){white-space:nowrap;flex:none}
-.termDrawer .flatBtn{height:19px;font-family:var(--font),sans-serif;font-size:10.5px;padding:0 6px}
+.termDrawer .flatBtn{height:19px;font-family:var(--font),sans-serif;font-size:11px;padding:0 6px}
 
 .workerRow{margin-bottom:2px;border-radius:4px;min-height:calc(26px + var(--density))}
 .progressBox{padding:10px 12px;background:var(--surface)}
@@ -852,7 +850,7 @@ dialog.wideModal{width:min(650px,95vw)}
 .avatarChoice:has(:checked),.avatarChoice:focus-within{background:var(--sel);color:var(--accent-strong);border-color:var(--accent-border)}
 .botDesk .botI{flex:none;width:28px;height:28px;border-radius:5px}
 .botRow{padding:8px 7px;margin-block:2px;gap:9px}
-.botRow time,.botTask time{font-size:10.5px;white-space:nowrap}
+.botRow time,.botTask time{font-size:11px;white-space:nowrap}
 .botRow small,.botTask small{margin-top:3px}
 .botFind{margin:0 0 10px;padding:4px 8px;height:26px;border:1px solid var(--border);border-radius:5px;background:var(--code);color:var(--fg3)}
 .botFind input{width:100%;color:var(--fg);outline:none;font-size:11.5px}
@@ -922,7 +920,7 @@ dialog.wideModal{width:min(650px,95vw)}
 .outputLine{color:var(--ok);margin-bottom:5px}
 .termLeaf .terminalInput{border-top:1px solid var(--border-sub);padding:4px 8px;gap:5px}
 .termOps{padding-top:10px;gap:6px}
-.termOps .badge{font-size:10px}
+.termOps .badge{font-size:11px}
 .termOps .miniBtn{font-size:11px}
 .dbPanel .treeItem{gap:7px}
 .schemaList{padding:6px 4px 8px 14px;border-left:1px solid var(--border);margin-left:12px;gap:4px}
@@ -1083,7 +1081,7 @@ dialog .queue{max-height:55vh}
  .compHead{padding:0 9px;gap:5px}
  .compFoot{padding:0 6px;gap:2px}
  .cIc{width:24px;height:24px}
- .cPill,.ctxPill{padding:0 5px;font-size:10.5px;gap:3px}
+ .cPill,.ctxPill{padding:0 5px;font-size:11px;gap:3px}
  .ctxLabel{display:none}
  .compFoot .sep{display:none}
  .metrics strong{font-size:12px}

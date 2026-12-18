@@ -94,15 +94,27 @@ function paint(){
 function compareLayout(){
  return !!document.querySelector('.pair:not(.vertical):not(.multiDock) .comparing')&&!desktop.child
 }
+// Side-by-side compare starts at 720px (style.css @container compare). The
+// explorer folds for it only when folding gives the compare that much room at
+// its default 66% share, measured from the pair so window borders count.
+function wideCompare(){
+ const pair=$('.pair'),tree=$('.tree');
+ if(innerWidth<=1050)return false;
+ if(!pair)return innerWidth>=1160;
+ const open=tree&&!tree.classList.contains('shown')&&getComputedStyle(tree).display!=='none';
+ return (pair.getBoundingClientRect().width+(open?tree.getBoundingClientRect().width:0))*.66>=720;
+}
+const compareFold=()=>document.body.classList.contains('wideCompare');
 // The explorer is either closed by the user (kept after compare ends) or
-// folded by the side-by-side compare from 1160px (back when compare ends).
+// folded by a side-by-side compare (back when compare ends).
 function treeState(){
- const auto=!lay().hidden&&!ui.drawer&&compareLayout()&&innerWidth>=1160;
+ document.body.classList.toggle('wideCompare',wideCompare());
+ const auto=!lay().hidden&&!ui.drawer&&compareLayout()&&compareFold();
  const label=auto?'탐색기 열기 · 좌우 비교 중 자동으로 접힘':lay().hidden?'탐색기 열기 · 직접 접음':'세션 탐색기';
  for(const b of $$('.treeOpen[data-go="tree"]')){b.title=label;b.setAttribute('aria-label',label)}
 }
 let treeFrame=0;
-addEventListener('resize',()=>{clearTimeout(treeFrame);treeFrame=setTimeout(treeState,50)});
+addEventListener('resize',()=>{document.body.classList.toggle('wideCompare',wideCompare());clearTimeout(treeFrame);treeFrame=setTimeout(treeState,50)});
 function sizeLayout(){
  const l=lay(),css=document.documentElement.style;
  const space=l.space??3;
@@ -615,7 +627,7 @@ function perform(go,locked=false){
  case 'updateLayout':state.saved[i].layout=structuredClone(l);save();return layoutModal();
  case 'forgetLayout':state.saved.splice(i,1);save();return layoutModal();
  case 'collapse':finishMark();l.closed=!l.closed;ui.mobileTool=false;break;
- case 'tree':if(ui.drawer)ui.drawer=false;else if(innerWidth<=1050||compareLayout()&&innerWidth>=1160)ui.drawer=true;else l.hidden=!l.hidden;break;
+ case 'tree':if(ui.drawer)ui.drawer=false;else if(innerWidth<=1050||compareLayout()&&compareFold())ui.drawer=true;else l.hidden=!l.hidden;break;
  case 'mobile':ui.mobileTool=!ui.mobileTool;l.closed=false;break;
  case 'tool':return tool(i);
  case 'toolList':return ui.popup==='tools'?closePop():toolMenu();
@@ -978,6 +990,14 @@ document.addEventListener('keydown',e=>{
  ar.forEach((b,i)=>b.classList.toggle('selected',i===ui.hover));ar[ui.hover]?.scrollIntoView({block:'nearest'});return
  }
  }
+ // Up/Down/Home/End walk the explorer's visible controls in order; Tab still leaves it.
+ if(['ArrowUp','ArrowDown','Home','End'].includes(combo)&&e.target.closest?.('.tree')&&!e.target.matches('input,textarea,select,[contenteditable]')){
+  const rows=[...e.target.closest('.tree').querySelectorAll('button:not([disabled]),summary')].filter(b=>b.checkVisibility?b.checkVisibility({visibilityProperty:true}):b.getClientRects().length);
+  const at=rows.indexOf(e.target.closest('button,summary'));
+  const next=rows[key==='Home'?0:key==='End'?rows.length-1:clamp(at+(key==='ArrowUp'?-1:1),0,rows.length-1)];
+  if(next){e.preventDefault();next.focus();next.scrollIntoView({block:'nearest'})}
+  return
+ }
  if(e.target.id==='sqlText'&&combo==='Ctrl+Enter'){e.preventDefault();return requestSQL()}
  if((key==='Escape'&&ui.expanded)||(combo===state.keys.expandTool&&$('.work')?.clientWidth)){
   e.preventDefault();if(!e.repeat)toggleTool();return
@@ -1018,7 +1038,7 @@ function move(e){
  else{
  const pair=$('.pair');
  const ratio=pair.classList.contains('vertical')?(e.clientY-r.y)/r.height:(e.clientX-r.x)/r.width;
- l[compareLayout()&&innerWidth>=1160?'compareRatio':'ratio']=clamp(pair.classList.contains('reverse')?ratio:1-ratio,.27,.68)
+ l[compareLayout()&&innerWidth>1050?'compareRatio':'ratio']=clamp(pair.classList.contains('reverse')?ratio:1-ratio,.27,.68)
  }
  sizeLayout()
 }

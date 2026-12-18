@@ -76,10 +76,10 @@ function projectNode(p){
   const merge=state.approvals.some(r=>r.sid===i&&r.status==='대기'&&reviewType(r)==='merge');
   const warn=st!==t.status||t.status==='실패'||merge;
   const lead=isWorker
-   ?(t.status==='완료'?'<span class="good" style="font-size:10.5px;flex:none">✓</span>':st.includes('재시도')?'<span class="gold" style="font-size:11px;flex:none">↻</span>':dot(t.status==='대기'?'fg4':statusColor(st)))
+   ?(t.status==='완료'?'<span class="good" style="font-size:11px;flex:none">✓</span>':st.includes('재시도')?'<span class="gold" style="font-size:11px;flex:none">↻</span>':dot(t.status==='대기'?'fg3':statusColor(st)))
    :dot(merge?'gold':statusColor(st));
   const tail=isWorker
-   ?(st.includes('재시도')?'<span class="end treeMeta gold">재시도</span>':t.status==='대기'?'<span class="end treeMeta fg4">대기</span>':t.status==='중단'?'<span class="end treeMeta fg3">중단</span>':'')
+   ?(st.includes('재시도')?'<span class="end treeMeta gold">재시도</span>':t.status==='대기'?'<span class="end treeMeta fg3">대기</span>':t.status==='중단'?'<span class="end treeMeta fg3">중단</span>':'')
    :(merge?'<span class="end treeMeta gold">병합</span>':'')+
     (t.queue.length?`<span class="${merge?'':'end '}qPill">${t.queue.length}</span>`:'');
   return btn('session:'+i,
@@ -125,12 +125,12 @@ function sideTree(){
    ${localTree()}
    ${nativeProjects()?'':'<div class="projectList">'+each(projects,(_,p)=>projectNode(p))+'</div>'}
    ${s.localId?fileTree(s):''}
-   ${s.localId||nativeProjects()?'':pane('저장소',each(repos[s.p],(name,i)=>btn('pickRepo:'+i,`<span class="cut${i===ui.repo?' fg':''}">${name}</span>`+(i===ui.repo?'<span class="end good" style="font-size:10.5px">✓</span>':''),'treeItem repoItem',name+' Git 이력')),`<span class="projectCount">${repos[s.p].length}</span>`)}
+   ${s.localId||nativeProjects()?'':pane('저장소',each(repos[s.p],(name,i)=>btn('pickRepo:'+i,`<span class="cut${i===ui.repo?' fg':''}">${name}</span>`+(i===ui.repo?'<span class="end good" style="font-size:11px">✓</span>':''),'treeItem repoItem',name+' Git 이력')),`<span class="projectCount">${repos[s.p].length}</span>`)}
    ${s.localId||nativeProjects()?'':pane('워크트리',each(wtNames,name=>{
     const id=treeIds().find(i=>state.sessions[i].branch===name);
     const wTag=id===topId(id)?'main':tag(id);
     const isWarn=lastFailure(state.sessions[id]);
-    return btn('session:'+id,`<span class="cut${s.branch===name?' fg':''}">${esc(name)}</span><span class="end mono treeMeta ${isWarn?'gold':'fg4'}">${wTag}</span>`,'treeItem wtItem'+(s.branch===name?' accent':''),name+' 대화 열기')
+    return btn('session:'+id,`<span class="cut${s.branch===name?' fg':''}">${esc(name)}</span><span class="end mono treeMeta ${isWarn?'gold':'fg3'}">${wTag}</span>`,'treeItem wtItem'+(s.branch===name?' accent':''),name+' 대화 열기')
    }),`<span class="projectCount">${wtNames.length}</span>`)}
   </div>
  </aside>`
@@ -190,15 +190,15 @@ function message(m,j){
  if(m.me)return `<article class="mine row"><div class="userBlock"><div class="utter">${refs?`<div class="refList">${refs}</div>`:''}${m.sources?'<div class="sourceNames">'+esc(m.sources)+'</div>':''}${esc(m.text)}</div><div class="stamp row">${m.time}</div></div></article>`;
  const stepList=[];
  if(m.group){
-  stepList.push(`<div class="stepItem"><span class="stepDot ok"></span>${group(k+'g','<span class="traceVerb">배포 경로 탐색</span><span>파일 읽기 24건 · 검색 6건</span><span class="end mono fg4" style="font-size:10.5px">8.0s</span>',`<div class="extra">${each(Array.from({length:30},(_,i)=>i),i=>`<div>${i<24?'읽기':'검색'} · ${['scripts/deploy.sh','src/api/deploy.rs','tests/rollback.rs','.github/workflows/deploy.yml'][i%4]} · ${i*10+1}–${i*10+10}행</div>`)}</div>`)}</div>`);
+  stepList.push(`<div class="stepItem"><span class="stepDot ok"></span>${group(k+'g','<span class="traceVerb">배포 경로 탐색</span><span>파일 읽기 24건 · 검색 6건</span><span class="end mono fg3" style="font-size:11px">8.0s</span>',`<div class="extra">${each(Array.from({length:30},(_,i)=>i),i=>`<div>${i<24?'읽기':'검색'} · ${['scripts/deploy.sh','src/api/deploy.rs','tests/rollback.rs','.github/workflows/deploy.yml'][i%4]} · ${i*10+1}–${i*10+10}행</div>`)}</div>`)}</div>`);
  }
  if(m.patch!=null){
   const [pPath,,pLines]=patches[m.patch];
   const adds=pLines.filter(x=>x[0]==='+').length,dels=pLines.filter(x=>x[0]==='-').length;
-  stepList.push(`<div class="stepItem"><span class="stepDot ok"></span>${group(k+'d',`<span class="traceVerb">변경 사항</span><span class="tracePath cut">${esc(pPath)}</span><span class="end mono" style="font-size:10.5px"><span class="good">+${adds}</span> <span class="red">-${dels}</span></span>${ib('file:'+m.patch,'Maximize2','파일 변경 보기','flatIc',11)}`,patch(m.patch,false),true,'change')}</div>`);
+  stepList.push(`<div class="stepItem"><span class="stepDot ok"></span>${group(k+'d',`<span class="traceVerb">변경 사항</span><span class="tracePath cut">${esc(pPath)}</span><span class="end mono" style="font-size:11px"><span class="good">+${adds}</span> <span class="red">-${dels}</span></span>${ib('file:'+m.patch,'Maximize2','파일 변경 보기','flatIc',11)}`,patch(m.patch,false),true,'change')}</div>`);
  }
  if(m.error){
-  stepList.push(`<div class="stepItem"><span class="stepDot warn"></span>${group(k+'e',`<span class="traceVerb">${esc(m.diagnostic?.title||'실행 오류')}</span>`+(m.diagnostic?.location?`<span class="end mono fg4" style="font-size:10.5px">${esc(m.diagnostic.location)}</span>`:''),'<div class="extra">'+esc([diagnosticText(m),m.diagnostic?.location].filter(Boolean).join(' · ')||m.text)+'</div>',true,'failure')}</div>`);
+  stepList.push(`<div class="stepItem"><span class="stepDot warn"></span>${group(k+'e',`<span class="traceVerb">${esc(m.diagnostic?.title||'실행 오류')}</span>`+(m.diagnostic?.location?`<span class="end mono fg3" style="font-size:11px">${esc(m.diagnostic.location)}</span>`:''),'<div class="extra">'+esc([diagnosticText(m),m.diagnostic?.location].filter(Boolean).join(' · ')||m.text)+'</div>',true,'failure')}</div>`);
  }
  if(m.log){
   stepList.push(`<div class="stepItem"><span class="stepDot"></span>${group(k+'l','<span class="traceVerb">참조 내역</span>',`<div class="extra">${esc(m.log)}</div>`)}</div>`);
@@ -209,7 +209,7 @@ function message(m,j){
  }
  const warnReply=!!m.error||(s.parent!==null&&lastFailure(s));
  return `<article class="reply${warnReply?' isWarn':''}"><i class="turnNode"></i><div class="col">
-  <div class="row sender">${agentMark(s,m)}<b>${esc(agentLabel(s,m))}</b>${s.parent!==null?`<span class="mono gold" style="font-size:10.5px">${tag(id)}</span>`:''}<time>${m.time}</time>${ib('copyMsg:'+j,'Copy','답변 복사','flatIc end copy',12)}</div>
+  <div class="row sender">${agentMark(s,m)}<b>${esc(agentLabel(s,m))}</b>${s.parent!==null?`<span class="mono gold" style="font-size:11px">${tag(id)}</span>`:''}<time>${m.time}</time>${ib('copyMsg:'+j,'Copy','답변 복사','flatIc end copy',12)}</div>
   ${renderReply(m)}
   ${sourceButtons(m)}${agentActivity(m)}${changeSummary(m)}${m.limit?handoffButtons(s,j):''}
   ${stepList.length?`<div class="steps">${stepList.join('')}</div>`:''}

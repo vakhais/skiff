@@ -248,8 +248,8 @@ function agentActivity(m){
  const granted=a=>a.status==='승인함'||a.status==='자동 승인';
  const refused=list.filter(a=>a.kind&&a.status&&!granted(a)&&a.status!=='응답 전달 중');
  const row=(dot,key,verb,path,end,extra)=>'<div class="stepItem"><span class="stepDot '+dot+'"></span>'+
-  (extra?group('act-'+key,'<span class="traceVerb">'+verb+'</span><span class="tracePath cut">'+esc(path)+'</span><span class="end mono fg4">'+esc(end)+'</span>','<div class="extra">'+extra+'</div>'):
-  '<div class="traceRow logRow"><span class="traceVerb">'+verb+'</span><span class="tracePath cut">'+esc(path)+'</span><span class="end mono fg4">'+esc(end)+'</span></div>')+'</div>';
+  (extra?group('act-'+key,'<span class="traceVerb">'+verb+'</span><span class="tracePath cut">'+esc(path)+'</span><span class="end mono fg3">'+esc(end)+'</span>','<div class="extra">'+extra+'</div>'):
+  '<div class="traceRow logRow"><span class="traceVerb">'+verb+'</span><span class="tracePath cut">'+esc(path)+'</span><span class="end mono fg3">'+esc(end)+'</span></div>')+'</div>';
  const decided=a=>a?'<div class="'+(granted(a)?'good':'gold')+'">'+esc(a.status||'')+(a.reason?' · '+esc(a.reason):'')+'</div>':'';
  for(const a of list){
   if(a.kind&&!a.status&&approvalIds.has(a.id))continue;
@@ -397,7 +397,7 @@ function levelPicker(root,s){
  // The ceiling and this conversation's mode stay visible; the six levels unfold to change it.
  const head='<span class="grow cut">'+root.level+' · '+esc(levelName(root))+'</span>'+
   (mode>=0?'<small class="end fg3">이 대화 '+mode+' · '+esc(permissionLevels[mode].name)+'</small>':'');
- return group('levels-'+root.id,head,'<div class="levels" role="radiogroup" aria-label="프로젝트 권한 상한">'+rows+'</div><p class="small">상한은 이 폴더의 모든 대화에 적용되며 입력창의 실행 모드에서 올리고 여기서 낮춥니다. 선택한 파일만 요청에 포함되고, 같은 대화에서는 이전에 보낸 내용도 참조될 수 있습니다. 단계는 이 PC에만 저장됩니다.</p>',false,'levelGroup')
+ return group('levels-'+root.id,head,'<div class="levels" role="radiogroup" aria-label="프로젝트 권한 상한">'+rows+'</div>',false,'levelGroup')
 }
 const deltaLabels={added:['추가','good'],modified:['수정','gold'],deleted:['삭제','red']};
 function changeSummary(m,scope='chat'){
