@@ -69,6 +69,45 @@ running에서 진행·재시도·승인 대기·실패·중단·완료를 처리
 
 2026-12-15 현재 이 Windows PC에서 버전과 도움말을 확인했다. Codex CLI 0.130.0은 `app-server`, Claude Code 2.1.159는 `stream-json`, agy 1.5.30은 `acp`와 `usage --json`을 제공한다. PATH에서 `codex-acp`와 `claude-agent-acp` 명령은 찾지 못했다. 실제 구독 계정 조회와 세션 실행은 시험 전이다.
 
+## 에이전트 추가 연결 조사와 계획 (2026-12-18)
+
+### 세 ADE의 연결 방식 (확인한 커밋의 소스 기준)
+
+| | Claude Code | Antigravity (agy) | 그 밖의 에이전트 |
+|---|---|---|---|
+| Paseo | `@anthropic-ai/claude-agent-sdk`의 `query()`로 사용자가 설치한 `claude`를 실행한다(`spawnClaudeCodeProcess`로 직접 실행, Windows에서 셸 우회). | `agy acp`(ACP stdio). 사용자 로그인 그대로. | Copilot·Cursor·Kimi·Kiro 등은 공통 ACP 어댑터(`acp-agent.ts`, `generic-acp-agent.ts`). |
+| T3 Code | 같은 SDK. `pathToClaudeCodeExecutable`로 사용자 CLI 지정, `settingSources` user·project·local, 모든 모드에 `canUseTool`. | ACP 어댑터(`provider-acp`). | ACP 레지스트리 세션. |
+| Orca | 같은 SDK를 stream-json 연결로 감싼다(입력 대기열, `canUseTool`, `onUserDialog`, `onElicitation`). | — | Gemini·OpenCode 등은 ACP(`src/main/acp`), 실행 사양만 에이전트별로 둔다(예: `gemini --acp --approval-mode default`). |
+
+정리: 세 제품 모두 **Claude Code는 공식 Agent SDK + 사용자 CLI**, **나머지는 ACP**다. 어느 제품도 CLI 출력 문자열을 긁지 않고, 권한 요청은 SDK의 `canUseTool` 또는 ACP의 `session/request_permission`으로 받는다.
+
+### 권한 단계 대응
+
+| Skiff 단계 | Codex (구현) | Claude Code (`permissionMode`) | agy (ACP 모드) |
+|---|---|---|---|
+| 0 읽기 전용 · 1 변경 제안 | 도구 없는 텍스트 + 구조화 출력 | 도구 없이 실행 + `--json-schema` 구조화 출력 | 같은 방식(`--json-schema` 지원) |
+| 2 승인 요청 | `untrusted`, 검토자 `user` | `default` + `canUseTool` → 승인 카드 | `default` + `session/request_permission` → 승인 카드 |
+| 3 편집 허용 | Skiff가 폴더 안 변경 자동 승인 | `acceptEdits` | `accept-edits`(T3: ACP에서 거부되면 `default`로 두고 Skiff가 편집만 수락) |
+| 4 대신 승인 | `on-request` + `auto_review` | `auto`(Claude의 분류기가 판단) | `auto`(세션이 지원할 때만) |
+| 5 전체 액세스 | `danger-full-access` + `never` | `bypassPermissions`(사용자 `ask` 규칙·질문 도구는 여전히 묻는다) | 요청을 하나씩 자동 허용(Orca·Paseo 방식) |
+
+계획 먼저는 Claude `plan` 모드와 `AskUserQuestion`/`ExitPlanMode`, agy `plan` 모드로 같은 질문 패널을 쓴다.
+
+### 이 PC 확인
+
+- Claude Code 2.1.159: `-p --input-format stream-json --output-format stream-json`, `--permission-mode`, `--resume`, `--include-partial-messages`, `--setting-sources`.
+- agy 1.6.0: `acp` 하위 명령, `--mode accept-edits|auto|plan`, `--input-format stream-json`, `--json-schema`, `--dangerously-skip-permissions`.
+- Node 24가 있고, Skiff는 이미 Codex를 `%LOCALAPPDATA%/Skiff/tools`에 npm으로 설치한다.
+
+### 진행 계획 (제안)
+
+1. **공통 계층.** (2026-12-18 완료: `agent.rs`, `agent_*` IPC, 새 대화의 공급자 목록) `codex.rs`의 프로세스 관리, 승인 대기, 중단, 이벤트 형식(`approval`·`question`·`resolved`·`command`·`fileChange`·`review`·`usage`·`thread`)을 공급자 공통으로 뺀다. 화면은 지금 이벤트를 그대로 쓴다. 입력창에 공급자 선택을 두고, 공급자를 바꾸면 새 대화로 시작한다(대화는 공급자 세션 ID로 재개하므로).
+2. **Claude Code.** 세 ADE와 같이 공식 Agent SDK를 쓰는 작은 Node 보조 프로세스를 tools 폴더에 설치하고, Rust가 stdio JSON으로 대화한다. SDK가 사용자 `claude.exe`를 실행하고(`pathToClaudeCodeExecutable`), 사용자 설정·훅·MCP를 그대로 쓴다. `canUseTool` → 승인 카드, `AskUserQuestion` → 질문 패널, `getContextUsage` → 컨텍스트 게이지, 모델 목록 → 모델 드롭다운. stream-json 제어 메시지를 Rust에서 직접 구현하는 방법도 있지만, 공개 계약이 아니라 SDK 버전마다 깨질 수 있어 택하지 않는다.
+3. **Antigravity.** Rust에 범용 ACP 클라이언트(JSON-RPC stdio: `initialize`, `session/new`·`session/load`, `session/prompt`, `session/update`, `session/request_permission`, `session/cancel`)를 만들고 `agy acp`를 첫 대상으로 한다. 이후 Gemini CLI 등은 실행 사양만 추가한다. 사용량은 사용자가 누를 때만 `agy -p "/usage" --output-format json`.
+4. **사용량과 인계.** 공급자별 한도 표시, REQ-049/050의 신규 작업 배분과 한도 소진 인계는 위 연결이 안정된 뒤.
+
+검증은 지금처럼 공급자마다 오프라인 단위 테스트와, 임시 샘플에서만 도는 실연결 테스트(`live_*`)로 한다. 시작 전에 Claude 구독으로 Agent SDK를 쓰는 조건([안내](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan))과 Antigravity 약관([Terms](https://antigravity.google/terms/), Paseo 문서는 `agy acp` 사용이 허용된다고 적는다)을 다시 확인한다.
+
 ## 사용량을 해석하는 기준 제안
 
 - **계정 한도** — 공급자가 알려주는 기간별 사용률과 초기화 시각을 표시한다. [ACP 한도 조회 규격](https://agentclientprotocol.com/rfds/quotas-and-limits)은 초안 단계이므로 연결 시 지원 여부를 확인한다. 같은 계정의 같은 기간을 두 호스트가 보고해도 백분율을 더하지 않는다.

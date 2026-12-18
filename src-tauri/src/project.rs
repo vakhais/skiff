@@ -1229,7 +1229,7 @@ mod tests {
         let (_d, ctx) = editing();
         let reply = crate::codex::exchange(
             ctx.prompt("Create notes/요약.txt whose content is exactly `ok` followed by a newline, and delete 숫자.js. Make no other changes."),
-            crate::codex::Mode::Propose,
+            crate::agent::Mode::Propose,
             None,
             || false,
             |_| true,
@@ -1272,7 +1272,7 @@ mod tests {
         let (_d, mut ctx) = sample();
         let read = crate::codex::exchange(
             ctx.prompt("Reply only with the current numeric value of answer."),
-            crate::codex::Mode::Chat,
+            crate::agent::Mode::Chat,
             None,
             || false,
             |_| true,
@@ -1283,7 +1283,7 @@ mod tests {
         ctx.edit = true;
         let reply = crate::codex::exchange(
             ctx.prompt("Change only 41 to 42 in 숫자.js. Use 41 as before and 42 as after."),
-            crate::codex::Mode::Propose,
+            crate::agent::Mode::Propose,
             None,
             || false,
             |_| true,

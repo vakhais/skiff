@@ -2,10 +2,24 @@
 // Only explicit, new conversations use the local subscription. Never forward
 // project history, attachments, or demo queue entries to a provider.
 let liveRun=null;
-function newCodexChat(root=null){
+// Providers the native side knows; only ready ones start conversations.
+let agentProviders=[{id:'codex',name:'Codex',model:'gpt-5.6-sol',ready:true,found:true}];
+const providerOf=s=>agentProviders.find(p=>p.id===s?.provider)||{id:s?.provider,name:s?.provider||'',model:'',ready:false};
+function loadProviders(){
  if(!desktop.enabled||desktop.child)return;
- const s={...newSession('Codex · 새 대화',2,null,cur().p,0,'로컬 대화'),
-  uid:crypto.randomUUID(),provider:'codex',awaitingTitle:true};
+ window.__TAURI__.core.invoke('agent_providers').then(list=>{if(Array.isArray(list)&&list.length)agentProviders=list}).catch(()=>{})
+}
+// One entry per provider for the new-conversation menu.
+function agentChoices(root){
+ if(!desktop.enabled||desktop.child)return '';
+ return each(agentProviders,p=>p.ready?menuItem('agentNew:'+p.id,'SquarePen','새 '+p.name+' 대화',root?root.name:''):
+  btn('agentNew:'+p.id,ic('SquarePen',18,'accent')+'<div class="grow">'+esc(p.name)+'<small>'+(p.found?'설치됨 · 연결 전':'설치 안 됨')+'</small></div>','menuItem','','disabled'))
+}
+function newAgentChat(id='codex',root=null){
+ const p=agentProviders.find(x=>x.id===id);
+ if(!desktop.enabled||desktop.child||!p?.ready)return;
+ const s={...newSession(p.name+' · 새 대화',2,null,cur().p,0,'로컬 대화'),
+  uid:crypto.randomUUID(),provider:p.id,awaitingTitle:true};
  if(root){s.localId=root.id;s.branch=root.name;s.name=root.name+' · 새 대화'}
  state.sessions.push(s);
  openSession(state.sessions.length-1);focusDraft()
@@ -14,37 +28,39 @@ function newCodexChat(root=null){
 function liveComposer(s){
  const busy=s.status==='실행 중';
  return `<div class="composer"><div class="entry compDock">
- <div class="compHead">${dot('accent')}<b>Codex · ${s.localId?esc(s.branch):'ChatGPT 구독'}</b>
+ <div class="compHead">${dot('accent')}<b>${esc(providerOf(s).name)} · ${s.localId?esc(s.branch):'구독'}</b>
  <span id="delivery">${busy?'응답 중':s.run?.providerSessionId?'이전 대화 이어서':'새 대화'}</span></div>
  ${s.localId?sourceBar(s):''}
- <textarea id="draft" rows="2" aria-label="Codex 메시지" placeholder="Codex에 보낼 메시지…">${esc(s.draft)}</textarea>
+ <textarea id="draft" rows="2" aria-label="${esc(providerOf(s).name)} 메시지" placeholder="${esc(providerOf(s).name)}에 보낼 메시지…">${esc(s.draft)}</textarea>
  <div class="row inputBar compFoot">${s.localId?localTools(s):''}<span class="grow"></span>
  ${contextGauge(s,null,'컨텍스트 사용량 미확인 · 첫 응답 뒤 표시됩니다')}
  ${btn('codexModel','<span>'+esc(modelName(s))+'</span>'+ic('ChevronDown',12),'cPill','모델 · '+modelName(s),'aria-haspopup="listbox" aria-expanded="'+(ui.popup==='model')+'"')}
- ${busy?ib('stop','Square','Codex 응답 중단','sendIcon'):btn('send',ic('ArrowUp',15),'sendIcon','Codex로 보내기 · Enter')}</div></div></div>`
+ ${busy?ib('stop','Square','응답 중단','sendIcon'):btn('send',ic('ArrowUp',15),'sendIcon','보내기 · Enter')}</div></div></div>`
 }
-// Models come from the user's Codex once per app run.
-let codexModels=null;
-const modelOf=s=>s.codexModel||state.codexModel||'gpt-5.6-sol';
-const modelName=s=>(Array.isArray(codexModels)&&codexModels.find(m=>m.id===modelOf(s))?.name)||modelOf(s);
+// Models come from each provider once per app run. Older saves kept the
+// Codex choice in codexModel.
+const agentModels={};
+const modelOf=s=>s.agentModel||s.codexModel||state.agentModels?.[s.provider]||(s.provider==='codex'&&state.codexModel)||providerOf(s).model;
+const modelName=s=>(Array.isArray(agentModels[s.provider])&&agentModels[s.provider].find(m=>m.id===modelOf(s))?.name)||modelOf(s);
 function modelMenu(s,anchor){
- const pop=$('#pop'),now=modelOf(s);
+ const pop=$('#pop'),now=modelOf(s),codexModels=agentModels[s.provider];
  ui.popup='model';
  let body;
  if(!Array.isArray(codexModels))body='<p class="small">'+(codexModels?.error?esc(codexModels.error):'모델 목록을 불러오는 중…')+'</p>';
  else{
   const list=codexModels.some(m=>m.id===now)?codexModels:[{id:now,name:now,description:'현재 대화의 모델'},...codexModels];
   ui.hover=Math.max(0,list.findIndex(m=>m.id===now));
-  body='<div class="choices" role="listbox" aria-label="모델">'+each(list,m=>menuItem('codexModelSet:'+m.id,'Bot',m.name,m.description+(m.default?' · Codex 기본':''),m.id===now))+'</div>'
+  body='<div class="choices" role="listbox" aria-label="모델">'+each(list,m=>menuItem('codexModelSet:'+m.id,'Bot',m.name,m.description+(m.default?' · '+providerOf(s).name+' 기본':''),m.id===now))+'</div>'
  }
  pop.innerHTML=body;
  const r=anchor.getBoundingClientRect(),w=Math.min(340,innerWidth-16);
  pop.style.cssText='display:block;left:'+Math.max(8,Math.min(r.right-w,innerWidth-w-8))+'px;bottom:'+(innerHeight-r.top+6)+'px;width:'+w+'px;max-height:'+(r.top-14)+'px';
- if(codexModels===null){
-  codexModels='loading';
-  window.__TAURI__.core.invoke('codex_models').then(list=>{codexModels=list},err=>{codexModels={error:String(err)}}).finally(()=>{
+ if(codexModels===undefined){
+  const id=s.provider;
+  agentModels[id]='loading';
+  window.__TAURI__.core.invoke('agent_models',{provider:id}).then(list=>{agentModels[id]=list},err=>{agentModels[id]={error:String(err)}}).finally(()=>{
    const a=document.querySelector('[data-go="codexModel"]');
-   if(ui.popup==='model'&&a)modelMenu(cur(),a);else if(cur()?.provider==='codex')render()
+   if(ui.popup==='model'&&a&&cur()?.provider===id)modelMenu(cur(),a);else if(cur()?.provider===id)render()
   })
  }
 }
@@ -58,12 +74,12 @@ function codexModelAction(action,id){
  }
  if(action==='codexModelSet'&&id){
   if(liveRun)return toast('응답이 끝난 뒤 모델을 바꾸세요.');
-  s.codexModel=state.codexModel=id;save();update();return focusDraft()
+  s.agentModel=id;delete s.codexModel;(state.agentModels||={})[s.provider]=id;save();update();return focusDraft()
  }
 }
 async function sendCodex(s){
  if(!desktop.enabled||desktop.child)return toast('데스크톱 메인 창에서 실행해 주세요.');
- if(liveRun)return toast('진행 중인 Codex 응답을 먼저 완료하거나 중단해 주세요.');
+ if(liveRun)return toast('진행 중인 응답을 먼저 완료하거나 중단해 주세요.');
  if(s.refs.length)return toast('텍스트만 전송할 수 있어요. 첨부를 제거하세요.');
  const prompt=s.draft.trim();
  if(!prompt)return focusDraft();
@@ -79,7 +95,7 @@ async function sendCodex(s){
  s.messages.push({text:prompt,sources:!workspace?undefined:agent?(workspace.plan?"에이전트 · 계획 먼저":"에이전트 · "+permissionLevels[workspace.tier].name):(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "),me:true,runId:run,time:now()});
  // The file selection and the mode stay for the next message.
  s.draft='';
- const pending={text:agent?(workspace.plan?'Codex가 계획을 세우고 있어요…':'Codex가 프로젝트 폴더에서 작업 중이에요…'):workspace?.edit?'변경 제안을 만들고 있어요…':'Codex 연결 중…',model:2,time:now(),runId:run,streaming:true};
+ const pending={text:agent?(workspace.plan?providerOf(s).name+'가 계획을 세우고 있어요…':providerOf(s).name+'가 프로젝트 폴더에서 작업 중이에요…'):workspace?.edit?'변경 제안을 만들고 있어요…':'Codex 연결 중…',model:2,time:now(),runId:run,streaming:true};
  s.messages.push(pending);update(true);focusDraft();
  let partial='';
  try{
@@ -103,7 +119,7 @@ async function sendCodex(s){
     if(end)h.scrollTop=h.scrollHeight
    }
   };
-  const result=await window.__TAURI__.core.invoke('codex_chat',{run,prompt,prior,events,workspace,model:modelOf(s)});
+  const result=await window.__TAURI__.core.invoke('agent_chat',{provider:s.provider,run,prompt,prior,events,workspace,model:modelOf(s)});
   pending.text=result.text;pending.changes=result.changes;
   for(const c of pending.changes)reviewIds.add(c.id);
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:'completed'})
@@ -119,7 +135,7 @@ async function sendCodex(s){
 function recoverCodex(){
  if(!desktop.enabled||desktop.child)return;
  for(const s of state.sessions){
-  if(s.provider!=='codex'||s.status!=='실행 중')continue;
+  if(!s.provider||s.status!=='실행 중')continue;
   const m=s.messages.at(-1);
   // Approvals left open when the app quit were never answered and nothing ran.
   if(m?.streaming){delete m.streaming;m.text='이전 연결이 종료됐어요. 메시지를 보내 대화를 이어가세요.';endApprovals(m)}

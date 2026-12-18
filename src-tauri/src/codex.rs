@@ -1,23 +1,15 @@
 use serde_json::{json, Value};
+use crate::agent::{clip, inside, plain, send, spawn_lines, valid_model, Mode, Process};
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, Write},
-    path::{Component, Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{mpsc, LazyLock, Mutex},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{mpsc, Mutex},
     time::{Duration, Instant},
 };
 
-static ACTIVE: Mutex<Option<String>> = Mutex::new(None);
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 
-fn executable() -> Result<PathBuf, String> {
+pub(crate) fn executable() -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
     if let Some(root) = std::env::var_os("LOCALAPPDATA") {
         candidates.push(PathBuf::from(&root).join("Skiff/tools/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe"));
@@ -39,28 +31,6 @@ fn executable() -> Result<PathBuf, String> {
         .ok_or("Codex CLI 실행 파일을 찾지 못했습니다.".into())
 }
 
-fn send(input: &mut impl Write, v: Value) -> Result<(), String> {
-    writeln!(input, "{}", v)
-        .and_then(|_| input.flush())
-        .map_err(|_| "Codex 연결이 종료됐습니다.".into())
-}
-
-/// How a turn may touch the local project.
-pub(crate) enum Mode {
-    /// Text only, in a scratch folder, with no tools.
-    Chat,
-    /// Text plus a structured change proposal that Skiff applies itself.
-    Propose,
-    /// Codex works in the project folder. Writes are limited to that folder,
-    /// the network is off, and every command and file change waits for the
-    /// user. Reads are not limited by the sandbox.
-    /// `plan` runs the turn in Codex's plan mode, where Codex may ask the
-    /// user questions and ends with a plan instead of changes.
-    /// `tier` is the project step: 2 ask every time, 3 accept file changes
-    /// inside the folder, 4 Codex's reviewer approves what leaves the
-    /// sandbox, 5 full access with no sandbox and no approvals.
-    Agent { root: PathBuf, plan: bool, tier: u8 },
-}
 /// What a request waiting on the user is, which decides the answer's shape.
 #[derive(Clone)]
 enum Ask {
@@ -73,44 +43,6 @@ enum Ask {
     Permissions(Value),
 }
 const AGENT_RULES: &str = "You are working in the user's local project folder through Skiff. Skiff shows every approval request to the user, who answers each one.";
-/// Windows paths without the verbatim prefix, as Codex reports them.
-fn plain(p: &Path) -> String {
-    p.to_string_lossy().trim_start_matches(r"\\?\").to_owned()
-}
-/// A Codex path as a project-relative path ("" for the root itself), or
-/// None when it is outside the root or not a plain path below it.
-fn inside(root: &Path, path: &str) -> Option<String> {
-    let base = plain(root);
-    let full = path.trim_start_matches(r"\\?\");
-    if !full.is_char_boundary(base.len().min(full.len()))
-        || full.len() < base.len()
-        || full[..base.len()].to_lowercase() != base.to_lowercase()
-    {
-        return None;
-    }
-    let rest = &full[base.len()..];
-    if !rest.is_empty() && !rest.starts_with(['\\', '/']) {
-        return None;
-    }
-    let mut parts = vec![];
-    for c in Path::new(rest.trim_start_matches(['\\', '/'])).components() {
-        let Component::Normal(part) = c else {
-            return None;
-        };
-        parts.push(part.to_string_lossy().into_owned());
-    }
-    Some(parts.join("/"))
-}
-fn clip(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1
-    }
-    format!("{}…", &text[..end])
-}
 /// What the user sees for one Codex approval request. Skiff answers none of
 /// them itself, like other Codex clients; it only marks what the request
 /// reaches beyond the sandbox or the project folder.
@@ -338,10 +270,6 @@ fn mcp_view(p: &Value) -> Option<Value> {
 }
 
 pub const DEFAULT_MODEL: &str = "gpt-5.6-sol";
-/// A model id as Codex lists it: short, plain ASCII.
-pub fn valid_model(m: &str) -> bool {
-    !m.is_empty() && m.len() <= 64 && m.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c))
-}
 pub(crate) fn exchange(
     prompt: String,
     mode: Mode,
@@ -355,33 +283,8 @@ pub(crate) fn exchange(
 /// Starts Codex App Server over stdio in `dir`, reading its lines on a thread.
 fn server(dir: &Path, extra: &[&str]) -> Result<(Process, std::process::ChildStdin, mpsc::Receiver<String>), String> {
     let mut cmd = Command::new(executable()?);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let mut child = Process(
-        cmd.args(["app-server", "--listen", "stdio://"])
-            .args(extra)
-            .args(test_args())
-            .current_dir(dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| "Codex App Server 시작 실패")?,
-    );
-    let input = child.0.stdin.take().unwrap();
-    let output = child.0.stdout.take().unwrap();
-    let (tx, rx) = mpsc::sync_channel(64);
-    std::thread::spawn(move || {
-        for line in BufReader::new(output).lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    Ok((child, input, rx))
+    cmd.args(["app-server", "--listen", "stdio://"]).args(extra).args(test_args());
+    spawn_lines(cmd, dir).map_err(|_| "Codex App Server 시작 실패".into())
 }
 pub(crate) fn exchange_with(
     model: &str,
@@ -748,53 +651,8 @@ pub(crate) fn exchange_with(
     }
 }
 
-/// Approval id → (run, the user's decision once given).
-static DECISIONS: LazyLock<Mutex<HashMap<String, (String, Option<Value>)>>> =
-    LazyLock::new(Default::default);
-/// The user's answer to one request of the running agent turn: `accept` or
-/// `decline` for approvals, `{"answers":{question id:[text]}}` for questions.
-#[tauri::command]
-pub fn answer_codex(
-    window: tauri::WebviewWindow,
-    run: String,
-    id: String,
-    decision: Value,
-) -> Result<(), String> {
-    let valid = match &decision {
-        Value::String(w) => matches!(w.as_str(), "accept" | "decline"),
-        Value::Object(o) => o.len() == 1 && o.get("answers").and_then(Value::as_object).is_some_and(|a| a.len() <= 8),
-        _ => false,
-    };
-    if window.label() != "main" || !valid || decision.to_string().len() > 64000 {
-        return Err("잘못된 응답입니다.".into());
-    }
-    if ACTIVE.lock().unwrap().as_ref() != Some(&run) {
-        return Err("실행이 종료됐습니다.".into());
-    }
-    let mut all = DECISIONS.lock().unwrap();
-    match all.get_mut(&id) {
-        Some((owner, slot @ None)) if *owner == run => {
-            *slot = Some(decision);
-            Ok(())
-        }
-        Some((owner, Some(_))) if *owner == run => Err("이미 응답한 요청입니다.".into()),
-        _ => Err("만료된 승인 요청입니다.".into()),
-    }
-}
-pub fn shutdown() {
-    *ACTIVE.lock().unwrap() = None
-}
-#[tauri::command]
-pub fn cancel_codex(window: tauri::WebviewWindow, run: String) -> Result<(), String> {
-    let mut active = ACTIVE.lock().unwrap();
-    if window.label() != "main" || active.as_ref() != Some(&run) {
-        return Err("실행이 종료됐습니다.".into());
-    }
-    *active = None;
-    Ok(())
-}
 /// The models the user's Codex offers, for the composer's model picker.
-fn list_models() -> Result<Value, String> {
+pub(crate) fn list_models() -> Result<Value, String> {
     let dir = std::env::temp_dir().join("skiff-codex-chat");
     std::fs::create_dir_all(&dir).map_err(|_| "작업 폴더 생성 실패")?;
     let (_child, mut input, rx) = server(&dir, &[])?;
@@ -834,99 +692,6 @@ fn models_view(r: &Value) -> Value {
         .unwrap_or_default();
     json!(list)
 }
-#[tauri::command]
-pub async fn codex_models(window: tauri::WebviewWindow) -> Result<Value, String> {
-    if window.label() != "main" {
-        return Err("메인 창에서만 열 수 있습니다.".into());
-    }
-    tauri::async_runtime::spawn_blocking(list_models).await.map_err(|_| "Codex 작업 오류")?
-}
-#[tauri::command]
-pub async fn codex_chat(
-    window: tauri::WebviewWindow,
-    run: String,
-    prompt: String,
-    prior: Option<String>,
-    workspace: Option<Value>,
-    model: Option<String>,
-    events: tauri::ipc::Channel<Value>,
-) -> Result<Value, String> {
-    let model = model.unwrap_or_else(|| DEFAULT_MODEL.into());
-    if window.label() != "main"
-        || !valid_model(&model)
-        || prompt.trim().is_empty()
-        || prompt.len() > 64000
-        || prior.as_ref().is_some_and(|s| {
-            s.len() != 36 || !s.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
-        })
-    {
-        return Err("요청을 확인해 주세요. 텍스트는 최대 64KB입니다.".into());
-    }
-    let agent = match &workspace {
-        Some(w) if w["agent"] == true => Some(crate::project::agent_root(&window, w)?),
-        _ => None,
-    };
-    let workspace_plan = workspace.as_ref().is_some_and(|w| w["plan"] == true);
-    let context = match agent {
-        Some(_) => None,
-        None => workspace
-            .map(|r| crate::project::Context::load(&window, r))
-            .transpose()?,
-    };
-    let editing = context.as_ref().is_some_and(|c| c.edit);
-    let prompt = context
-        .as_ref()
-        .map(|c| c.prompt(&prompt))
-        .unwrap_or(prompt);
-    let mode = match agent {
-        Some((root, tier)) => Mode::Agent { root, plan: workspace_plan, tier },
-        None if editing => Mode::Propose,
-        None => Mode::Chat,
-    };
-    {
-        let mut active = ACTIVE.lock().unwrap();
-        if active.is_some() {
-            return Err("다른 Codex 응답이 진행 중입니다.".into());
-        }
-        *active = Some(run.clone())
-    }
-    let id = run.clone();
-    let answer = tauri::async_runtime::spawn_blocking(move || {
-        exchange_with(
-            &model,
-            prompt,
-            mode,
-            prior,
-            || ACTIVE.lock().unwrap().as_ref() != Some(&id),
-            |v| {
-                // Register before the view can answer.
-                if let Some(key) = v["approval"]["id"].as_str().or(v["question"]["id"].as_str()) {
-                    DECISIONS.lock().unwrap().insert(key.to_owned(), (id.clone(), None));
-                }
-                events.send(v).is_ok()
-            },
-            |key| {
-                let mut all = DECISIONS.lock().unwrap();
-                let decision = all.get(key)?.1.clone()?;
-                all.remove(key);
-                Some(decision)
-            },
-        )
-    })
-    .await;
-    DECISIONS.lock().unwrap().retain(|_, (owner, _)| owner != &run);
-    let mut active = ACTIVE.lock().unwrap();
-    if active.as_ref() != Some(&run) {
-        return Err("stopped".into());
-    }
-    *active = None;
-    let reply = answer.map_err(|_| "Codex 작업 오류")??;
-    if let Some(ctx) = context.filter(|c| c.edit) {
-        return ctx.proposals(&reply);
-    }
-    Ok(json!({"text":reply,"changes":[]}))
-}
-
 #[test]
 #[ignore = "Uses the logged-in ChatGPT subscription"]
 fn live_chat() {

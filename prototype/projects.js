@@ -22,7 +22,7 @@ function localTree(){
   const chats=state.sessions.map((s,i)=>s.localId===r.id?i:-1).filter(i=>i>=0);
   return '<section class="projectNode"><div class="row projectRow">'+
     btn('localOpen:'+r.id,ic('Folder',13)+'<span class="cut">'+esc(r.name)+'</span>','projectLink grow',r.path)+
-    ib('localNew:'+r.id,'Plus','새 Codex 대화','flatIc',13)+
+    ib('localNew:'+r.id,'Plus','새 대화','flatIc',13)+
     ib('localRemove:'+r.id,'X','폴더 등록 해제','flatIc',13)+'</div>'+
     (cur().localId===r.id?'<div class="sessionList">'+each(chats,i=>btn('session:'+i,dot(statusColor(state.sessions[i].status))+'<span class="cut">'+esc(state.sessions[i].name)+'</span>','treeItem'+selected(i===state.current)))+'</div>':'')+'</section>'
  });
@@ -91,7 +91,7 @@ function localTools(s){
  return (agentOn(s)?'':ib('localPick','Paperclip',picked?'파일 다시 선택 · 탐색기 트리에서도 선택 · 최대 8개':'파일 선택 · 탐색기 트리에서도 선택 · 최대 8개','flatIc',15))+
   // The higher-risk modes keep the warning color.
   btn('localModes',ic(modeIcons[n],12)+'<span>'+esc(name)+'</span>'+ic('ChevronDown',12),'cPill'+(n?' gold':''),'이 대화의 실행 모드 · '+name,'aria-haspopup="listbox" aria-expanded="'+(ui.popup==='mode')+'"')+
-  (agentOn(s)?btn('localPlan',ic('ListChecks',12)+'<span>계획 먼저</span>','cPill'+(planSessions.has(s.uid)?' gold':''),'Codex가 질문하고 계획만 세웁니다. 파일을 바꾸지 않습니다.','aria-pressed="'+planSessions.has(s.uid)+'"'):'')
+  (agentOn(s)?btn('localPlan',ic('ListChecks',12)+'<span>계획 먼저</span>','cPill'+(planSessions.has(s.uid)?' gold':''),'에이전트가 질문하고 계획만 세웁니다. 파일을 바꾸지 않습니다.','aria-pressed="'+planSessions.has(s.uid)+'"'):'')
 }
 // A dropdown anchored to the mode pill, like the mention list.
 function modeMenu(s,anchor){
@@ -185,7 +185,7 @@ function questionPanel(s){
  const q=pendingQuestion(s);
  if(!q)return '';
  const draft=questionDrafts.get(q.id)||{};
- return '<div class="sourceBar"><b>Codex의 질문</b>'+each(q.questions,(x,i)=>'<div><small>'+esc(x.header)+'</small><p>'+esc(x.question)+'</p>'+
+ return '<div class="sourceBar"><b>'+esc(providerOf(s).name)+'의 질문</b>'+each(q.questions,(x,i)=>'<div><small>'+esc(x.header)+'</small><p>'+esc(x.question)+'</p>'+
   (x.options.length?'<div class="levels" role="radiogroup" aria-label="'+esc(x.header)+'">'+each(x.options,(o,j)=>{
    const on=draft[x.id]===o.label;
    return btn('localAnswer:'+i+'.'+j,'<span class="fileCheck">'+(on?ic('Check',12):'')+'</span><span class="grow"><b>'+esc(o.label)+'</b><small>'+esc(o.description)+'</small></span>',
@@ -222,7 +222,7 @@ function approvalCard(a){
 }
 const fileKinds={add:'새 파일',delete:'삭제',update:'수정'};
 const reviewText={approved:'승인',denied:'거절',timedOut:'시간 초과',aborted:'중단'},riskText={low:'낮음',medium:'보통',high:'높음',critical:'매우 높음'};
-const decisionText={accept:'승인함',decline:'거절함',cancel:'중단으로 취소됨',closed:'Codex가 요청을 거뒀습니다'};
+const decisionText={accept:'승인함',decline:'거절함',cancel:'중단으로 취소됨',closed:'에이전트가 요청을 거뒀습니다'};
 // Channel events from a running agent turn.
 function agentEvent(s,pending,e){
  const list=pending.activity||=[];
@@ -233,7 +233,7 @@ function agentEvent(s,pending,e){
   if(!a.status&&cur()!==s)toast(s.branch+' · 승인 요청')
  }else if(e.question){
   list.push({...e.question});approvalIds.add(e.question.id);
-  if(cur()!==s)toast(s.branch+' · Codex의 질문')
+  if(cur()!==s)toast(s.branch+' · '+providerOf(s).name+'의 질문')
  }else if(e.resolved){
   const a=list.find(x=>x.id===e.resolved.id);
   approvalIds.delete(e.resolved.id);
@@ -258,7 +258,7 @@ const permissionLevels=[
  {name:'변경 제안',note:'수정·새 파일·삭제를 제안하고 파일별로 승인합니다.'},
  {name:'승인 요청',note:'명령과 파일 변경마다 승인합니다.'},
  {name:'편집 허용',note:'폴더 안 파일 변경은 바로 반영하고, 명령은 승인합니다.'},
- {name:'대신 승인',note:'샌드박스 안 작업은 묻지 않고, 밖으로 나가는 요청은 Codex 검토 에이전트가 판단합니다.'},
+ {name:'대신 승인',note:'샌드박스 안 작업은 묻지 않고, 밖으로 나가는 요청은 에이전트의 자동 검토가 판단합니다.'},
  {name:'전체 액세스',note:'샌드박스와 승인 없이 이 PC에서 무엇이든 실행합니다.'}
 ];
 const levelName=root=>permissionLevels[root?.level||0].name;
@@ -273,7 +273,7 @@ function levelPicker(root){
 }
 function projectInspector(){
  const s=cur(),root=localRoot(s);
- return '<div class="pad">'+pane('로컬 프로젝트','<p class="sourcePath">'+esc(root?.path||'등록 해제됨')+'</p><p>이 PC · Codex 구독</p>')+
+ return '<div class="pad">'+pane('로컬 프로젝트','<p class="sourcePath">'+esc(root?.path||'등록 해제됨')+'</p>')+
  (root?pane('권한 상한',levelPicker(root)):'')+
  pane('변경 내역',s.messages.map(sourceButtons).join('')||'<small>아직 변경 제안이 없습니다.</small>')+
  '<p class="small">Git · 브라우저 · 터미널 · DB · 파일 탭은 예시 환경입니다.</p></div>'
@@ -305,7 +305,7 @@ async function localAction(action,key){
    if(!r)return;
    const i=state.sessions.findLastIndex(t=>t.localId===key);
    if(i>=0&&action==='localOpen')return openSession(i);
-   return newCodexChat(r)
+   return newAgentChat(s?.localId===r.id&&s.provider?s.provider:'codex',r)
   }
   if(action==='localRemove'&&r)return modal('removeProject','폴더 등록 해제','<p class="sourcePath">'+esc(r.path)+'</p><p>원본 파일과 대화 기록은 남고 미승인 제안은 만료됩니다.</p>'+btn('localForget:'+key,'등록 해제','primary act'));
   if(action==='localForget'&&r){
@@ -333,7 +333,7 @@ async function localAction(action,key){
    if(action==='localLevel'&&level>root.level)
     return modal('raiseLevel',root.name+' · 권한 단계 올리기','<p class="sourcePath">'+esc(root.path)+'</p><p><b>'+level+' · '+esc(permissionLevels[level].name)+'</b></p><p>'+esc(permissionLevels[level].note)+'</p>'+
      (level===5?'<p class="gold">폴더 밖 파일 수정, 네트워크 접근, 삭제가 승인 없이 일어날 수 있습니다.</p>':'')+
-     (level>=2?'<p>Codex가 이 폴더의 파일을 직접 읽을 수 있고, 읽은 내용은 OpenAI에 전달됩니다. 읽기는 프로젝트 폴더로 제한되지 않습니다. 비밀 파일이 있는 폴더라면 올리지 마세요.</p><p>이 PC의 Codex 설정(규칙·훅·플러그인·MCP 서버)이 그대로 적용됩니다. 설정의 허용 규칙에 맞는 명령은 승인 요청 없이 실행될 수 있습니다.</p><p class="gold">승인한 명령은 이 PC에서 실제로 실행되고, 승인한 파일 변경은 바로 디스크에 반영됩니다. 명령 실행으로 바뀐 파일은 휴지통으로 되돌릴 수 없습니다.</p>':
+     (level>=2?'<p>에이전트가 이 폴더의 파일을 직접 읽을 수 있고, 읽은 내용은 에이전트 공급자에게 전달됩니다. 읽기는 프로젝트 폴더로 제한되지 않습니다. 비밀 파일이 있는 폴더라면 올리지 마세요.</p><p>이 PC의 에이전트 설정(규칙·훅·플러그인·MCP 서버)이 그대로 적용됩니다. 설정의 허용 규칙에 맞는 명령은 승인 요청 없이 실행될 수 있습니다.</p><p class="gold">승인한 명령은 이 PC에서 실제로 실행되고, 승인한 파일 변경은 바로 디스크에 반영됩니다. 명령 실행으로 바뀐 파일은 휴지통으로 되돌릴 수 없습니다.</p>':
       '<p>이 폴더의 모든 대화에서 입력창의 실행 모드로 변경 제안을 고를 수 있습니다. 변경은 승인하기 전까지 디스크에 반영되지 않습니다.</p>')+
      '<div class="row">'+btn('close','취소','softBtn')+btn('localRaise:'+level,'단계 올리기','primary act end')+'</div>');
    if(action==='localRaise'&&ui.modal!=='raiseLevel')return;
@@ -405,7 +405,7 @@ async function localAction(action,key){
     if(value)answers[x.id]=[value]
    }
    if(action==='localReply'&&!Object.keys(answers).length)return toast('답을 고르거나 입력하세요.');
-   await sourceApi('answer_codex',{run:s.run.id,id:q.id,decision:action==='localReply'?{answers}:'decline'});
+   await sourceApi('agent_answer',{run:s.run.id,id:q.id,decision:action==='localReply'?{answers}:'decline'});
    // Secret answers are not kept in the conversation.
    q.answers=Object.fromEntries(Object.entries(answers).map(([k,v])=>[k,q.questions.find(x=>x.id===k)?.isSecret?['••••']:v]));
    approvalIds.delete(q.id);q.status='응답 전달 중';
@@ -414,7 +414,7 @@ async function localAction(action,key){
   if(action==='localAccept'||action==='localDecline'){
    if(!approvalIds.has(key)||liveRun!==s.run?.id)return;
    const ask=s.messages.flatMap(m=>m.activity||[]).find(x=>x.id===key);
-   await sourceApi('answer_codex',{run:s.run.id,id:key,decision:action==='localAccept'?'accept':'decline'});
+   await sourceApi('agent_answer',{run:s.run.id,id:key,decision:action==='localAccept'?'accept':'decline'});
    // The native side confirms with a resolved event; hide the buttons meanwhile.
    approvalIds.delete(key);if(ask&&!ask.status)ask.status='응답 전달 중';
    return render()

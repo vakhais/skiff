@@ -15,12 +15,12 @@
 1. ~~Windows 메인 창에서 임시 프로젝트 등록, 한글 파일, 취소·다른 루트 파일 선택·재시작 후 복원·등록 해제~~ 2026-12-18 확인(파일 선택 창의 한글 파일 고르기는 미검증).
 2. ~~로컬 프로젝트 트리 탐색~~ 2026-12-18 완료(아래 기록). Windows 실기기 트리 펼치기·선택·전송도 2026-12-18 확인.
 3. ~~수정 요청 승인 흐름 회귀 테스트~~ 2026-12-18 완료.
-4. [명령 실행과 파일 생성·삭제 설계](13-permissions.md#설계-제안--로컬-프로젝트의-명령-실행과-파일-생성삭제)의 단계 1(생성·삭제 제안)과 구현 순서 2(권한 단계 저장)는 2026-12-18 완료. 구현 순서 3(단계 2: Codex 승인 요청 연결)도 2026-12-18 완료. 에이전트 단계는 2026-12-18 다른 ADE처럼 승인 요청·편집 허용·대신 승인·전체 액세스(2~5)로 재구성했다([에이전트 단계](13-permissions.md#에이전트-단계-2026-12-18-구현)). 사용자 Codex 하네스는 다른 ADE처럼 그대로 쓰기로 했다. 질문 도구(계획 먼저)와 작업 기록 압축, 추가 권한 요청 연결, Windows 실기기 1·2차 확인(승인·거절·질문·중단·앱 종료 중 대기, 생성·삭제 승인과 휴지통 복원, 등록·해제)도 2026-12-18 완료. 다음은 단계 3~5의 실기기 확인, 답변 Markdown 렌더링, 에이전트 실행 뒤 파일 트리 새로 고침, 실행 후 파일 변경 요약이다.
+4. [명령 실행과 파일 생성·삭제 설계](13-permissions.md#설계-제안--로컬-프로젝트의-명령-실행과-파일-생성삭제)의 단계 1(생성·삭제 제안)과 구현 순서 2(권한 단계 저장)는 2026-12-18 완료. 구현 순서 3(단계 2: Codex 승인 요청 연결)도 2026-12-18 완료. 에이전트 단계는 2026-12-18 다른 ADE처럼 승인 요청·편집 허용·대신 승인·전체 액세스(2~5)로 재구성했다([에이전트 단계](13-permissions.md#에이전트-단계-2026-12-18-구현)). 사용자 Codex 하네스는 다른 ADE처럼 그대로 쓰기로 했다. 질문 도구(계획 먼저)와 작업 기록 압축, 추가 권한 요청 연결, Windows 실기기 1·2차 확인(승인·거절·질문·중단·앱 종료 중 대기, 생성·삭제 승인과 휴지통 복원, 등록·해제)도 2026-12-18 완료. 다음은 단계 3~5의 실기기 확인, 답변 Markdown 렌더링, 에이전트 실행 뒤 파일 트리 새로 고침, 실행 후 파일 변경 요약이다. 다른 에이전트 연결은 [조사와 계획](17-agent-connections.md#에이전트-추가-연결-조사와-계획-2026-12-18)(공통 계층 → Claude Code(Agent SDK 보조 프로세스) → Antigravity(ACP))을 따른다.
 
 ### 변경 경로와 검증
 
 - [프로젝트 UI](../prototype/projects.js) → [네이티브 선택과 저장](../src-tauri/src/project.rs)에서 local_projects, list_tree, select_sources, pick_sources, review_source를 처리한다.
-- [대화와 전송](../prototype/codex.js) → [Codex 어댑터](../src-tauri/src/codex.rs)에서 codex_chat과 스트리밍, 중단을 처리한다. [IPC 등록](../src-tauri/src/main.rs)과 [스크립트 순서](../prototype/index.html)도 함께 확인한다.
+- [대화와 전송](../prototype/codex.js) → [에이전트 공통 계층](../src-tauri/src/agent.rs)의 agent_chat·agent_answer·agent_cancel·agent_models·agent_providers가 공급자를 고르고, [Codex 어댑터](../src-tauri/src/codex.rs)가 App Server 프로토콜을 처리한다. [IPC 등록](../src-tauri/src/main.rs)과 [스크립트 순서](../prototype/index.html)도 함께 확인한다.
 - 기본 검증은 아래 순서로 실행한다. Cargo는 Rust 도구가 PATH에 있는 셸에서 실행한다. Windows 빌드 준비는 [데스크톱 가이드](../desktop-guide.md)를 참고한다.
 
 ~~~powershell
@@ -54,6 +54,14 @@ Tauri 2 Windows 메인 창에서 [Codex 구독 대화](17-agent-connections.md)�
 - [디자인 시스템](design/DESIGN_SYSTEM.md)과 [컴포넌트 지침](design/COMPONENT_GUIDELINES.md)을 먼저 확인한다. [실행 캡처](v3/README.md)와 [단계별 평가 이력](v3-history.md)은 별도로 관리한다.
 - `prototype/style.css`에 풀-서피스 토큰, 전체 높이 38px 레일·238px 탐색기, 35px 단일 통합 헤더, 이벤트 타임라인·구문 강조 diff, C1 Command Dock 입력창, 1줄 하단 터미널 드로어, 반응형·네이티브 규칙을 반영했다. `data.js`는 기존 테마 인덱스(`0..10`)를 보존한 채 Slate/Titanium/Dusk/Copper/페이퍼의 풀-서피스 팔레트를 정의하고, `app.js`의 `paint()`가 모든 다크/라이트 및 커스텀 테마의 파생 표면 토큰을 계산한다. 기본 우측 도구 폭은 `clamp(326px, 22.64vw, 460px)`이며 사용자 조정 비율을 우선한다.
 - `workspace.js`와 `bots.js`는 통합 헤더·대화 타임라인·Command Dock(상단 수신자·호스트·브랜치·전달 시점 바, 하단 원형 SVG 컨텍스트 게이지, 아이콘 전용 `↑` 전송 버튼)을 렌더링한다. 컨텍스트 게이지는 실제 `session.context` / `session.run.context` 데이터가 없으면 `미확인`으로 표시한다. `panels.js`와 `dialogs.js`는 승인 대기(범위 불일치 직접 승인 차단 포함), 확인할 작업, 5칸 diff 바, 하단 1줄 터미널 드로어를 담당한다. `desktop.js`·`docking.js`·`inner.js`의 네이티브 창·드래그·도킹·IPC 계약을 유지했다.
+
+### 2026-12-18 · 에이전트 공통 계층 (연결 계획 1단계)
+
+- 새 `agent.rs`: 실행 소유(한 번에 한 턴), 요청별 응답 대기, 중단, 프로세스 종료(`Process`), 줄 단위 stdio 실행(`spawn_lines`), 경로·문자열 도우미, `Mode`, 공급자 목록. IPC는 `agent_providers`·`agent_chat`·`agent_models`·`agent_answer`·`agent_cancel`로 바꾸고 `provider`를 받는다. `codex.rs`에는 Codex App Server 프로토콜만 남았다.
+- 공급자 목록: Codex(연결됨), Claude Code(`claude`), Antigravity(`agy`). 뒤의 둘은 PATH와 기본 설치 폴더에서 찾기만 하고 대화는 거부한다. 이어 받을 세션 ID는 128자 이하 영숫자·`-`·`_`로 넓혔다(공급자마다 형식이 다르다).
+- 프런트엔드: 새 대화 메뉴가 공급자 목록을 보여 준다(준비되지 않은 공급자는 '설치됨 · 연결 전' 또는 '설치 안 됨'으로 비활성). 입력창 머리줄·자리표시자·질문 패널이 대화의 공급자 이름을 쓴다. 모델 선택은 대화별 `agentModel`과 공급자별 마지막 선택으로 저장한다(예전 `codexModel` 값도 읽는다). 기존 'Codex · 구독 연결' 안내 문단은 지웠다. 폴더 단위 문구(트리의 새 대화, 올림 대화상자, 자동 검토 설명)는 공급자 중립으로 바꿨다.
+- 통과: `cargo test --locked`(31, 새 `agent::tests`), 실연결 `live_chat`·`live_agent_approvals_and_sandbox`, `bundle`, `runs.test.cjs`, `./desktop.ps1 -Test`, 릴리스 빌드. 모의 화면에서 새 대화 메뉴의 공급자 3개와 비활성 표시, Codex 새 대화 전송(`provider:"codex"`, 저장된 모델 전달), 모델 드롭다운, 콘솔 오류 없음.
+- 미검증: 실제 창에서 새 대화 메뉴와 `agent_providers` 결과. 다음은 연결 계획 2단계(Claude Code, Agent SDK 보조 프로세스).
 
 ### 2026-12-18 · 에이전트 단계 재구성 (승인 요청 / 편집 허용 / 대신 승인 / 전체 액세스)
 

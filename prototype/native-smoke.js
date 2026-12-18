@@ -114,7 +114,7 @@
    click('dbTab:0');if(!$('.resultGrid')?.textContent.includes('731'))throw Error('sibling result lost');
    const liveTest=false;
    if(liveTest){
-    click('model');click('codexNew');
+    click('model');click('agentNew:codex');
     if(cur().provider!=='codex'||cur().messages.length)throw Error('live session isolation');
     for(const text of ['Reply only SKIFF_OK','Repeat your last answer exactly.']){
      fill($('#draft'),text);click('send');

@@ -677,13 +677,13 @@ function perform(go,locked=false){
  case 'parent':return openSession(topId());
  case 'sendMode':return modal('sendMode','메시지 처리 방식',each(['Queue','Steer','Interrupt'],(m,j)=>menuItem('setMode:'+j,['ListPlus','CornerUpLeft','CircleStop'][j],deliveryLabel(m),['현재 작업 뒤에 실행','현재 작업에 바로 반영','현재 작업 중단 후 실행'][j],s.sendMode===m)));
  case 'setMode':s.sendMode=['Queue','Steer','Interrupt'][i];update();return focusDraft();
- case 'codexNew':return newCodexChat(localRoot(s));
+ case 'agentNew':return newAgentChat(v,localRoot(s));
  case 'model':
-  if(s.provider)return modal('model','Codex · 구독 연결','<p>이 PC의 Codex CLI 로그인을 사용합니다. 입력한 텍스트와 직접 선택한 파일이 OpenAI로 전송되고 대화 기록은 로컬에 저장됩니다.</p>'+menuItem('codexNew','SquarePen','새 Codex 대화'));
-  return modal('model','에이전트 선택',(desktop.enabled&&!desktop.child?menuItem('codexNew','SquarePen','새 Codex 대화 · 실제 연결','ChatGPT 구독 · 직접 입력한 텍스트만 OpenAI에 전송 · 기존 대화 유지'):'')+each(models,(m,j)=>menuItem('setModel:'+j,'Bot',m,'데모',s.model===j)));
+  if(s.provider)return modal('model','새 대화',agentChoices(localRoot(s)));
+  return modal('model','에이전트 선택',agentChoices(null)+each(models,(m,j)=>menuItem('setModel:'+j,'Bot',m,'데모',s.model===j)));
  case 'setModel':s.model=i;break;
  case 'stop':
-  if(s.provider)return window.__TAURI__.core.invoke('cancel_codex',{run:s.run.id}).catch(e=>toast(String(e)));
+  if(s.provider)return window.__TAURI__.core.invoke('agent_cancel',{run:s.run.id}).catch(e=>toast(String(e)));
   return modal('stop','작업 중단 범위',menuItem('halt:0','CircleStop','현재 세션만 중단','다른 세션은 계속 실행')+(s.parent===null?menuItem('halt:1','Layers','하위 워커도 중단',children().length+'개 워커 포함'):''));
  case 'stopRetry':{
   if(!children().includes(i)||flowState(i)!=='재시도 중')return;
@@ -1021,6 +1021,6 @@ document.addEventListener('drop',e=>{
 document.addEventListener('dragend',()=>{drag=null;cleanDrag()});
 document.addEventListener('toggle',e=>{if(e.target.dataset.fold){state.folds[e.target.dataset.fold]=e.target.open;save()}},true);
 window.addEventListener('pagehide',()=>{rememberProject();commitState()});
-recoverCodex();
+recoverCodex();loadProviders();
 desktop.start();
 if(desktop.enabled&&!desktop.child)refreshRoots().then(()=>{if(localRoots.length)render()}).catch(e=>toast(String(e)));
