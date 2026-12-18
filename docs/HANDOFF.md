@@ -8,7 +8,7 @@
 
 > AGENTS.md와 docs/HANDOFF.md를 읽고 Git 상태를 확인해 줘. 로컬 프로젝트 등록부터 파일별 승인까지 현재 흐름을 먼저 확인하고, 다음 작업을 시작하기 전에 실제 연결과 예시 동작의 경계를 알려 줘.
 
-개발 도구를 바꾸어도 Skiff 안에서 실연결된 공급자는 현재 Codex 하나다. Claude Code와 Antigravity를 앱의 실행 공급자로 추가하는 일은 별도 구현이 필요하다. 다른 PC에서 [CLI 설치와 로그인](17-agent-connections.md)을 확인한다. Git으로 프로젝트 등록 정보, CLI 로그인, 대화 세션, 대기 중인 제안을 옮기지 않는다.
+Skiff 안에서 실연결된 공급자는 Codex(App Server), Claude Code(공식 Agent SDK 연결 파일), Antigravity(`agy acp`) 셋이다(2026-12-18). 각 CLI의 설치·로그인과 tools 폴더 준비는 [연결 문서](17-agent-connections.md)에 있다. 다른 PC에서는 설정 › 에이전트에서 로그인 상태를 먼저 확인한다. Git으로 프로젝트 등록 정보, CLI 로그인, 대화 세션, 대기 중인 제안을 옮기지 않는다.
 
 ### 다음 작업 순서
 
@@ -20,7 +20,7 @@
 ### 변경 경로와 검증
 
 - [프로젝트 UI](../prototype/projects.js) → [네이티브 선택과 저장](../src-tauri/src/project.rs)에서 local_projects, list_tree, select_sources, pick_sources, review_source를 처리한다.
-- [대화와 전송](../prototype/codex.js) → [에이전트 공통 계층](../src-tauri/src/agent.rs)의 agent_chat·agent_answer·agent_cancel·agent_models·agent_providers가 공급자를 고르고, [Codex 어댑터](../src-tauri/src/codex.rs)가 App Server 프로토콜을 처리한다. [IPC 등록](../src-tauri/src/main.rs)과 [스크립트 순서](../prototype/index.html)도 함께 확인한다.
+- [대화와 전송](../prototype/codex.js) → [에이전트 공통 계층](../src-tauri/src/agent.rs)의 agent_chat·agent_answer·agent_cancel·agent_models·agent_providers·agent_auth·agent_login·agent_usage가 공급자를 고르고, [Codex 어댑터](../src-tauri/src/codex.rs)(App Server), [Claude 어댑터](../src-tauri/src/claude.rs)와 [Node 연결 파일](../src-tauri/src/claude-bridge.mjs)(Agent SDK), [Antigravity 어댑터](../src-tauri/src/antigravity.rs)(ACP)가 공급자별 프로토콜을 처리한다. 실연결 테스트는 `codex::live_*`, `claude::tests::live_claude`, `antigravity::tests::live_antigravity`, `agent::tests::live_usage`(모두 `--ignored`, 임시 폴더)다. [IPC 등록](../src-tauri/src/main.rs)과 [스크립트 순서](../prototype/index.html)도 함께 확인한다.
 - 기본 검증은 아래 순서로 실행한다. Cargo는 Rust 도구가 PATH에 있는 셸에서 실행한다. Windows 빌드 준비는 [데스크톱 가이드](../desktop-guide.md)를 참고한다.
 
 ~~~powershell
