@@ -641,7 +641,12 @@ pub(crate) fn exchange_with(
                         Some("completed") if !result.is_empty() => Ok(result),
                         Some("interrupted") => Err("Codex가 실행을 멈췄습니다.".into()),
                         Some("completed") => Err("Codex가 답변 없이 실행을 마쳤습니다.".into()),
-                        _ => Err("Codex 응답 실패 · 로그인과 사용 한도를 확인하세요.".into()),
+                        // The plan's limit, not a passing rate limit, stopped the turn.
+                        _ if p["turn"]["error"]["codexErrorInfo"] == "usageLimitExceeded" => {
+                            event(json!({"limit":{"resetsAt":Value::Null}}));
+                            Err(crate::agent::LIMIT_REACHED.into())
+                        }
+                        _ => Err(p["turn"]["error"]["message"].as_str().map(|m| clip(m, 600)).unwrap_or_else(|| "Codex 응답 실패 · 로그인과 사용 한도를 확인하세요.".into())),
                     }
                 }
                 _ => {}
@@ -674,6 +679,66 @@ pub(crate) fn list_models() -> Result<Value, String> {
         }
     }
     Err("Codex 모델 목록 시간 초과".into())
+}
+/// The plan's rate-limit windows. Starts no model turn.
+pub(crate) fn usage() -> Result<Value, String> {
+    let dir = std::env::temp_dir().join("skiff-codex-chat");
+    std::fs::create_dir_all(&dir).map_err(|_| "작업 폴더 생성 실패")?;
+    let (_child, mut input, rx) = server(&dir, &[])?;
+    send(&mut input, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"skiff","version":"0.1.0"},"capabilities":{"experimentalApi":false}}}))?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(30) {
+        let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        if v.get("error").is_some() {
+            return Err("Codex 사용량을 읽지 못했습니다. 로그인을 확인하세요.".into());
+        }
+        match v["id"].as_u64() {
+            Some(1) => {
+                send(&mut input, json!({"method":"initialized"}))?;
+                send(&mut input, json!({"id":2,"method":"account/rateLimits/read","params":null}))?;
+            }
+            Some(2) => return Ok(usage_view(&v["result"])),
+            _ => {}
+        }
+    }
+    Err("Codex 사용량 시간 초과".into())
+}
+fn usage_view(r: &Value) -> Value {
+    let window = |w: &Value| -> Option<Value> {
+        let used = w["usedPercent"].as_f64()?;
+        let label = match w["windowDurationMins"].as_u64() {
+            Some(300) => "5시간".to_owned(),
+            Some(10080) => "주간".to_owned(),
+            Some(m) if m % 1440 == 0 => format!("{}일", m / 1440),
+            Some(m) if m % 60 == 0 => format!("{}시간", m / 60),
+            Some(m) => format!("{m}분"),
+            None => "한도".to_owned(),
+        };
+        Some(json!({"label":label,"used":used,"resetsAt":w["resetsAt"]}))
+    };
+    let mut windows = vec![];
+    let by_id = r["rateLimitsByLimitId"].as_object().filter(|m| !m.is_empty());
+    let limits: Vec<&Value> = by_id.map(|m| m.values().collect()).unwrap_or_else(|| vec![&r["rateLimits"]]);
+    let named = limits.len() > 1;
+    for l in limits.into_iter().take(6) {
+        for key in ["primary", "secondary"] {
+            if let Some(mut w) = window(&l[key]) {
+                if named {
+                    let name = l["limitName"].as_str().or(l["limitId"].as_str()).unwrap_or("Codex");
+                    w["label"] = json!(format!("{} · {}", clip(name, 40), w["label"].as_str().unwrap_or_default()));
+                }
+                windows.push(w);
+            }
+        }
+    }
+    json!({"plan":r["rateLimits"]["planType"],"windows":windows})
+}
+#[test]
+fn usage_windows() {
+    let r = json!({"rateLimits":{"planType":"plus","primary":{"usedPercent":5,"windowDurationMins":300,"resetsAt":1},"secondary":{"usedPercent":21,"windowDurationMins":10080,"resetsAt":2}},
+        "rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":5,"windowDurationMins":300,"resetsAt":1},"secondary":{"usedPercent":21,"windowDurationMins":10080,"resetsAt":2}}}});
+    assert_eq!(usage_view(&r), json!({"plan":"plus","windows":[{"label":"5시간","used":5.0,"resetsAt":1},{"label":"주간","used":21.0,"resetsAt":2}]}));
 }
 fn models_view(r: &Value) -> Value {
     let list: Vec<Value> = r["data"]

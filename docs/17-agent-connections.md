@@ -129,7 +129,11 @@ running에서 진행·재시도·승인 대기·실패·중단·완료를 처리
 1. **공통 계층.** (2026-12-18 완료: `agent.rs`, `agent_*` IPC, 새 대화의 공급자 목록) `codex.rs`의 프로세스 관리, 승인 대기, 중단, 이벤트 형식(`approval`·`question`·`resolved`·`command`·`fileChange`·`review`·`usage`·`thread`)을 공급자 공통으로 뺀다. 화면은 지금 이벤트를 그대로 쓴다. 입력창에 공급자 선택을 두고, 공급자를 바꾸면 새 대화로 시작한다(대화는 공급자 세션 ID로 재개하므로).
 2. **Claude Code.** (2026-12-18 구현, 실연결 `live_claude` 통과) 세 ADE와 같이 공식 Agent SDK를 쓰는 작은 Node 보조 프로세스를 tools 폴더에 설치하고, Rust가 stdio JSON으로 대화한다. SDK가 사용자 `claude.exe`를 실행하고(`pathToClaudeCodeExecutable`), 사용자 설정·훅·MCP를 그대로 쓴다. `canUseTool` → 승인 카드, `AskUserQuestion` → 질문 패널, `getContextUsage` → 컨텍스트 게이지, 모델 목록 → 모델 드롭다운. stream-json 제어 메시지를 Rust에서 직접 구현하는 방법도 있지만, 공개 계약이 아니라 SDK 버전마다 깨질 수 있어 택하지 않는다.
 3. **Antigravity.** (2026-12-18 구현, 실연결 `live_antigravity` 통과) Rust에 범용 ACP 클라이언트(JSON-RPC stdio: `initialize`, `session/new`·`session/load`, `session/prompt`, `session/update`, `session/request_permission`, `session/cancel`)를 만들고 `agy acp`를 첫 대상으로 한다. 이후 Gemini CLI 등은 실행 사양만 추가한다. 사용량은 사용자가 누를 때만 `agy -p "/usage" --output-format json`.
-4. **사용량과 인계.** 공급자별 한도 표시, REQ-049/050의 신규 작업 배분과 한도 소진 인계는 위 연결이 안정된 뒤.
+4. **사용량과 인계.** (2026-12-18 한도 표시와 대화 인계 구현) 공급자별 한도 표시, REQ-049/050의 신규 작업 배분과 한도 소진 인계.
+   - **한도 표시** — 하단 상태 표시줄 왼쪽에 Orca처럼 준비된 공급자마다 5시간·주간 사용률과 남은 시간을 보여 준다(90% 이상 강조, 마우스를 올리면 기간별 초기화 시각, 누르면 설정 › 에이전트). 앱 시작 때 공급자별로 차례로, 그리고 각 턴이 끝난 뒤 그 공급자만 읽는다(모델 턴 없음). 설정 › 에이전트의 '사용량 확인'으로도 다시 읽는다. Codex는 App Server `account/rateLimits/read`(기간별 `usedPercent`, `resetsAt`), Claude Code는 Agent SDK의 `/usage` 데이터(SDK가 실험 기능으로 표시, 없으면 '확인 불가'), agy는 `agy usage --json`(모델 그룹별 `remaining_fraction`)이다. 공통 형식은 `{label, used(%), resetsAt}` 목록이고, 확인 시각과 실패 사유를 함께 보여 준다. 실패는 소진으로 판정하지 않는다.
+   - **실행 중 소진** — Codex 턴 오류 `codexErrorInfo: usageLimitExceeded`, Claude `rate_limit_event`의 `rejected`(초과 사용 제외), agy 오류 문구(`RESOURCE_EXHAUSTED`·quota 등)를 한도 소진으로 보고 `limit` 이벤트와 공통 오류 문구를 보낸다. 일시적인 요청 제한(`rateLimitExceeded`, 429)은 소진이 아니다.
+   - **대화 인계(REQ-050 일반 코딩)** — 한도로 멈춘 답변에 다른 준비된 공급자별 'X로 이어서' 버튼을 둔다. 누르면 같은 프로젝트 폴더로 새 대화를 열고, 원래 요청과 지금까지의 응답을 입력창에 채운다. 사용자가 확인하고 보낸다. 이전 공급자의 인증 정보와 승인 응답은 넘기지 않는다.
+   - **남은 일** — REQ-049 신규 봇·루틴 작업 배정과 REQ-050 봇·워커 자동 인계는 봇·루틴이 실제 실행에 연결된 뒤 한다(지금은 예시 데이터).
 
 검증은 지금처럼 공급자마다 오프라인 단위 테스트와, 임시 샘플에서만 도는 실연결 테스트(`live_*`)로 한다. 시작 전에 Claude 구독으로 Agent SDK를 쓰는 조건([안내](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan))과 Antigravity 약관([Terms](https://antigravity.google/terms/), Paseo 문서는 `agy acp` 사용이 허용된다고 적는다)을 다시 확인한다.
 

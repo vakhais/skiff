@@ -92,11 +92,11 @@ fn friendly(error: &str) -> String {
     clip(error, 600)
 }
 
-/// The models the user's Claude Code offers. Starts no model turn.
-pub(crate) fn list_models() -> Result<Value, String> {
+/// Asks the bridge one question that starts no model turn.
+fn inspect(kind: &str) -> Result<Value, String> {
     let dir = scratch()?;
     let (_child, mut input, rx) = spawn(&dir)?;
-    send(&mut input, json!({"models":{"cwd":plain(&dir),"claude":claude_path()?}}))?;
+    send(&mut input, json!({kind:{"cwd":plain(&dir),"claude":claude_path()?}}))?;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(60) {
         let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) else { continue };
@@ -104,11 +104,37 @@ pub(crate) fn list_models() -> Result<Value, String> {
         if let Some(e) = v["error"].as_str() {
             return Err(friendly(e));
         }
-        if v.get("models").is_some() {
-            return Ok(models_view(&v["models"]));
+        if v.get(kind).is_some() {
+            return Ok(v[kind].clone());
         }
     }
-    Err("Claude 모델 목록 시간 초과".into())
+    Err("Claude 응답 시간 초과".into())
+}
+/// The models the user's Claude Code offers.
+pub(crate) fn list_models() -> Result<Value, String> {
+    inspect("models").map(|m| models_view(&m))
+}
+/// The plan's usage windows, as the CLI's /usage shows them.
+pub(crate) fn usage() -> Result<Value, String> {
+    inspect("usage").map(|u| usage_view(&u))
+}
+fn usage_view(u: &Value) -> Value {
+    if u["available"] != true {
+        return json!({"plan":u["plan"],"windows":[],"note":"구독 한도 없음 (API 키 등)"});
+    }
+    let l = &u["limits"];
+    let mut windows = vec![];
+    for (key, label) in [("five_hour", "5시간"), ("seven_day", "주간"), ("seven_day_opus", "주간 · Opus"), ("seven_day_sonnet", "주간 · Sonnet")] {
+        if let Some(used) = l[key]["utilization"].as_f64() {
+            windows.push(json!({"label":label,"used":used,"resetsAt":l[key]["resets_at"]}));
+        }
+    }
+    for m in l["model_scoped"].as_array().into_iter().flatten().take(6) {
+        if let Some(used) = m["utilization"].as_f64() {
+            windows.push(json!({"label":format!("주간 · {}", clip(m["display_name"].as_str().unwrap_or("모델"), 40)),"used":used,"resetsAt":m["resets_at"]}));
+        }
+    }
+    json!({"plan":u["plan"],"windows":windows})
 }
 fn models_view(list: &Value) -> Value {
     json!(list
@@ -295,6 +321,7 @@ pub(crate) fn exchange(
     let begun = Instant::now();
     let mut last = Instant::now();
     let mut thread = false;
+    let mut limited = false;
     let mut text = String::new();
     let mut plan_text: Option<String> = None;
     let mut pending: HashMap<String, (String, Ask)> = HashMap::new();
@@ -404,6 +431,11 @@ pub(crate) fn exchange(
                     true
                 }
             }
+            // The plan's limit blocked this turn (overage aside).
+            Some("rate_limit_event") if m["rate_limit_info"]["status"] == "rejected" && m["rate_limit_info"]["rateLimitType"] != "overage" => {
+                limited = true;
+                event(json!({"limit":{"resetsAt":m["rate_limit_info"]["resetsAt"]}}))
+            }
             Some("delta") if m["text"].is_string() => {
                 text.push_str(m["text"].as_str().unwrap());
                 event(json!({"delta":m["text"]}))
@@ -436,7 +468,7 @@ pub(crate) fn exchange(
             Some("result") => {
                 if m["is_error"] == true || m["subtype"] != "success" {
                     let why = m["result"].as_str().map(str::to_owned).or_else(|| m["errors"].as_array().map(|e| e.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "))).unwrap_or_else(|| "Claude 실행 오류".into());
-                    outcome = Some(Err(friendly(&why)));
+                    outcome = Some(Err(if limited { crate::agent::LIMIT_REACHED.into() } else { friendly(&why) }));
                 } else if !m["structured_output"].is_null() {
                     outcome = Some(Ok(m["structured_output"].to_string()));
                 } else {
@@ -549,5 +581,9 @@ mod tests {
         assert_eq!(models_view(&json!([{"value":"default","displayName":"Default"},{"value":"sonnet[1m]","displayName":"Sonnet 1M"},{"value":"bad id"}]))
             .as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(), ["default", "sonnet[1m]"]);
         assert!(friendly("Not logged in · Please run /login").contains("로그인"));
+        let u = usage_view(&json!({"plan":"pro","available":true,"limits":{"five_hour":{"utilization":12.0,"resets_at":"2026-12-18T15:00:00Z"},"seven_day":{"utilization":40.0,"resets_at":null},"seven_day_opus":null,
+            "model_scoped":[{"display_name":"Fable","utilization":3.0,"resets_at":null}]}}));
+        assert_eq!(u["windows"].as_array().unwrap().iter().map(|w| w["label"].as_str().unwrap()).collect::<Vec<_>>(), ["5시간", "주간", "주간 · Fable"]);
+        assert_eq!(usage_view(&json!({"available":false}))["windows"], json!([]));
     }
 }

@@ -7,7 +7,9 @@ let agentProviders=[{id:'codex',name:'Codex',model:'gpt-5.6-sol',ready:true,note
 const providerOf=s=>agentProviders.find(p=>p.id===s?.provider)||{id:s?.provider,name:s?.provider||'',model:'',ready:false};
 function loadProviders(){
  if(!desktop.enabled||desktop.child)return;
- window.__TAURI__.core.invoke('agent_providers').then(list=>{if(Array.isArray(list)&&list.length)agentProviders=list}).catch(()=>{})
+ window.__TAURI__.core.invoke('agent_providers').then(list=>{if(Array.isArray(list)&&list.length)agentProviders=list;
+  // Usage in the status bar, one provider at a time so CLIs do not start together.
+  (async()=>{for(const p of agentProviders)if(p.ready)await checkUsage(p.id)})()}).catch(()=>{})
 }
 // Sign-in state per provider, read from each CLI's own status command.
 // Signing in runs the CLI's own login in its own window; Skiff never sees
@@ -19,19 +21,86 @@ async function checkAuth(id){
  try{agentAuth[id]=await window.__TAURI__.core.invoke('agent_auth',{provider:id})}catch(e){agentAuth[id]={error:String(e)}}
  if(ui.modal==='settings'&&ui.settings===4)settings(4)
 }
+// Plan usage per provider, read only when the user asks (it refreshes the
+// provider's quota on its side but starts no model turn).
+const agentUsage={},usageLoading=new Set();
+async function checkUsage(id){
+ if(usageLoading.has(id))return;
+ usageLoading.add(id);if(ui.modal==='settings'&&ui.settings===4)settings(4);
+ try{agentUsage[id]={...await window.__TAURI__.core.invoke('agent_usage',{provider:id}),at:Date.now()}}catch(e){agentUsage[id]={error:String(e),at:Date.now()}}
+ usageLoading.delete(id);
+ if(ui.modal==='settings'&&ui.settings===4)settings(4);
+ const bar=document.getElementById('usageBar');
+ if(bar)bar.outerHTML=usageBar()
+}
+const timeLeft=r=>{
+ if(r==null||r==='')return '';
+ const ms=new Date(typeof r==='number'?r*1000:r)-Date.now();
+ if(!(ms>0))return '';
+ const m=Math.ceil(ms/60000);
+ return m<60?m+'분':m<1440?Math.floor(m/60)+'시간':Math.floor(m/1440)+'일'
+};
+// The busiest window of one kind (agy reports one per model group).
+const windowOf=(u,kind)=>u.windows.filter(w=>w.label===kind||w.label.endsWith(' · '+kind)).sort((a,b)=>b.used-a.used)[0];
+// Status-bar usage, as Orca shows it: 5-hour and weekly use with time left.
+function usageBar(){
+ if(!desktop.enabled||desktop.child)return '<span id="usageBar" hidden></span>';
+ const chips=agentProviders.filter(p=>p.ready&&agentUsage[p.id]?.windows?.length).map(p=>{
+  const u=agentUsage[p.id],parts=['5시간','주간'].map(k=>windowOf(u,k)).filter(Boolean);
+  const shown=parts.length?parts:u.windows.slice(0,2);
+  const text=shown.map(w=>Math.round(w.used)+'%'+(timeLeft(w.resetsAt)?' '+timeLeft(w.resetsAt):'')).join(' · ');
+  const tip=p.name+' 사용량\n'+u.windows.map(w=>w.label+' '+Math.round(w.used)+'%'+(resetTime(w.resetsAt)?' · '+resetTime(w.resetsAt):'')).join('\n');
+  return btn('settings:4','<span class="mono'+(shown.some(w=>w.used>=90)?' gold':'')+'">'+esc(p.name)+' '+esc(text)+'</span>','',tip)
+ });
+ return '<span class="row" id="usageBar" style="gap:10px">'+chips.join('')+'</span>'
+}
+const resetTime=r=>{
+ if(r==null||r==='')return '';
+ const d=new Date(typeof r==='number'?r*1000:r);
+ if(isNaN(d))return '';
+ const same=d.toDateString()===new Date().toDateString();
+ return (same?'':(d.getMonth()+1)+'/'+d.getDate()+' ')+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')+' 초기화'
+};
+function usageRows(id){
+ const u=agentUsage[id];
+ if(!u)return '';
+ if(u==='loading')return '<small>사용량 확인 중…</small>';
+ const at='확인 '+new Date(u.at).toTimeString().slice(0,5);
+ if(u.error)return '<small class="gold">사용량 확인 불가 · '+esc(u.error)+' · '+at+'</small>';
+ if(!u.windows.length)return '<small>'+esc(u.note||'표시할 한도 없음')+' · '+at+'</small>';
+ return each(u.windows,w=>'<small>'+esc(w.label)+' · '+Math.round(w.used)+'% 사용'+(resetTime(w.resetsAt)?' · '+resetTime(w.resetsAt):'')+'</small>')+'<small>'+at+'</small>'
+}
 function agentSettings(){
  if(!desktop.enabled||desktop.child)return '<p class="small">데스크톱 앱에서 사용할 수 있습니다.</p>';
  return each(agentProviders,p=>{
   const a=agentAuth[p.id],absent=p.note==='설치 안 됨';
   if(a===undefined&&!absent)queueMicrotask(()=>checkAuth(p.id));
   const status=absent?p.note:!a||a==='loading'?'확인 중…':a.error?a.error:a.signedIn?'로그인됨'+(a.method?' · '+a.method:''):'로그인 필요';
-  return '<div class="row setting"><span class="grow">'+esc(p.name)+'<small>'+esc(status)+(p.note&&!absent?' · '+esc(p.note):'')+'</small></span>'+
-   (absent?'':ib('agentAuth:'+p.id,'RefreshCw','상태 새로 고침')+btn('agentLogin:'+p.id,a?.signedIn?'다시 로그인':'로그인','softBtn'))+'</div>'
+  return '<div class="row setting"><span class="grow">'+esc(p.name)+'<small>'+esc(status)+(p.note&&!absent?' · '+esc(p.note):'')+'</small>'+usageRows(p.id)+'</span>'+
+   (absent?'':(p.ready&&a?.signedIn?ib('agentUsage:'+p.id,'Gauge','사용량 확인'):'')+ib('agentAuth:'+p.id,'RefreshCw','상태 새로 고침')+btn('agentLogin:'+p.id,a?.signedIn?'다시 로그인':'로그인','softBtn'))+'</div>'
  })
+}
+// After a plan limit stops a turn: start the same work with another agent
+// in the same folder. The draft is filled, not sent, so the user decides.
+function handoffButtons(s,j){
+ const others=agentProviders.filter(p=>p.ready&&p.id!==s.provider);
+ if(!others.length||!desktop.enabled||desktop.child)return '';
+ return '<div class="row wrap">'+each(others,p=>btn('agentHandoff:'+p.id+':'+j,ic('SquarePen',14)+esc(p.name)+'로 이어서','bevelBtn'))+'</div>'
+}
+function handoff(s,id,j){
+ const m=s.messages[+j],ask=s.messages.slice(0,+j).findLast(x=>x.me);
+ if(!m?.limit||!ask||!agentProviders.some(p=>p.ready&&p.id===id))return;
+ const from=providerOf(s).name,done=m.text&&m.text!=='응답을 받지 못했어요.'?m.text.slice(0,4000):'';
+ const steps=(m.approvals||[]).filter(a=>a.kind==='command'||a.kind==='fileChange').length;
+ newAgentChat(id,localRoot(s));
+ const t=cur();
+ t.draft=from+'가 사용 한도로 멈춘 작업을 이어서 해 주세요.\n\n요청: '+ask.text+(done?'\n\n지금까지의 응답: '+done:'')+(s.localId?'\n\n프로젝트 폴더의 현재 파일 상태를 먼저 확인하세요.':'');
+ save();render();focusDraft()
 }
 async function agentAuthAction(action,id){
  if(!desktop.enabled||desktop.child||!agentProviders.some(p=>p.id===id))return;
  if(action==='agentAuth')return checkAuth(id);
+ if(action==='agentUsage')return checkUsage(id);
  try{await window.__TAURI__.core.invoke('agent_login',{provider:id})}catch(e){return toast(String(e))}
  toast('로그인 창에서 계속하세요.');
  // Watch for the sign-in to finish while the tab is open, for up to 5 minutes.
@@ -136,6 +205,7 @@ async function sendCodex(s){
   events.onmessage=e=>{
    if(liveRun!==run||s.run.id!==run)return;
    if(e.thread){s.run.providerSessionId=e.thread;save()}
+   if(e.limit){pending.limit=true;save();return}
    if(e.usage){
     s.context={used:e.usage.used,limit:e.usage.limit};save();
     const g=cur()===s&&document.querySelector('.compFoot .ctxPill');
@@ -162,6 +232,7 @@ async function sendCodex(s){
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:stopped?'stopped':'failed',text:stopped?undefined:String(err)})
  }finally{
   delete pending.streaming;liveRun=null;endApprovals(pending);save();
+  checkUsage(s.provider);
   if(!ui.botPage&&cur()===s)render()
  }
 }

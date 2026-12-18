@@ -2,8 +2,8 @@
 // Skiff tools folder. It drives the user's own installed, signed-in Claude
 // Code (never a bundled one) and handles no credentials. One JSON object per
 // line each way; Skiff's native side keeps every decision.
-//   in:  {start:{...}} | {models:{claude}} | {answer:{id,result}} | {stop:true}
-//   out: {msg} | {ask:{id,...}} | {context:{used,limit}} | {models} | {done} | {error}
+//   in:  {start:{...}} | {models:{claude}} | {usage:{claude}} | {answer:{id,result}} | {stop:true}
+//   out: {msg} | {ask:{id,...}} | {context:{used,limit}} | {models} | {usage} | {done} | {error}
 import {query} from '@anthropic-ai/claude-agent-sdk';
 import {createInterface} from 'node:readline';
 
@@ -65,16 +65,20 @@ async function start(s){
  }catch(e){out(stopped?{done:true}:{error:String(e?.message||e).slice(0,2000)})}
  finally{finish();process.exit(0)}
 }
-async function models(s){
+// Asks the CLI without a model turn: its model list, or its plan usage
+// (the SDK marks the usage call experimental, so a missing method is an error).
+async function inspect(s,ask){
  let finish;const done=new Promise(r=>finish=r);
  const q=query({prompt:(async function*(){await done})(),options:options({cwd:s.cwd,claude:s.claude},{settingSources:['user'],tools:[],mcpServers:{},strictMcpConfig:true})});
- try{out({models:await q.supportedModels()})}catch(e){out({error:String(e?.message||e).slice(0,2000)})}
+ try{out(await ask(q))}catch(e){out({error:String(e?.message||e).slice(0,2000)})}
  finally{finish();q.close?.();process.exit(0)}
 }
+const usageCall='usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET';
 createInterface({input:process.stdin}).on('line',line=>{
  let m;try{m=JSON.parse(line)}catch{return}
  if(m.start)start(m.start);
- else if(m.models)models(m.models);
+ else if(m.models)inspect(m.models,async q=>({models:await q.supportedModels()}));
+ else if(m.usage)inspect(m.usage,async q=>{if(typeof q[usageCall]!=='function')throw new Error('usage unsupported');const u=await q[usageCall]({skipBehaviors:true});return {usage:{plan:u.subscription_type,available:u.rate_limits_available,limits:u.rate_limits}}});
  else if(m.answer){const r=waiting.get(m.answer.id);if(r){waiting.delete(m.answer.id);r(m.answer.result)}}
  else if(m.stop){stopped=true;for(const [,r] of waiting)r({behavior:'deny',message:'Stopped by the user.',interrupt:true});waiting.clear();
   Promise.resolve(current?.interrupt?.()).catch(()=>{}).finally(()=>{current?.close?.();setTimeout(()=>process.exit(0),500)})}

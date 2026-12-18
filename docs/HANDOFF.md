@@ -55,6 +55,14 @@ Tauri 2 Windows 메인 창에서 [Codex 구독 대화](17-agent-connections.md)�
 - `prototype/style.css`에 풀-서피스 토큰, 전체 높이 38px 레일·238px 탐색기, 35px 단일 통합 헤더, 이벤트 타임라인·구문 강조 diff, C1 Command Dock 입력창, 1줄 하단 터미널 드로어, 반응형·네이티브 규칙을 반영했다. `data.js`는 기존 테마 인덱스(`0..10`)를 보존한 채 Slate/Titanium/Dusk/Copper/페이퍼의 풀-서피스 팔레트를 정의하고, `app.js`의 `paint()`가 모든 다크/라이트 및 커스텀 테마의 파생 표면 토큰을 계산한다. 기본 우측 도구 폭은 `clamp(326px, 22.64vw, 460px)`이며 사용자 조정 비율을 우선한다.
 - `workspace.js`와 `bots.js`는 통합 헤더·대화 타임라인·Command Dock(상단 수신자·호스트·브랜치·전달 시점 바, 하단 원형 SVG 컨텍스트 게이지, 아이콘 전용 `↑` 전송 버튼)을 렌더링한다. 컨텍스트 게이지는 실제 `session.context` / `session.run.context` 데이터가 없으면 `미확인`으로 표시한다. `panels.js`와 `dialogs.js`는 승인 대기(범위 불일치 직접 승인 차단 포함), 확인할 작업, 5칸 diff 바, 하단 1줄 터미널 드로어를 담당한다. `desktop.js`·`docking.js`·`inner.js`의 네이티브 창·드래그·도킹·IPC 계약을 유지했다.
 
+### 2026-12-18 · 사용량 표시와 한도 소진 인계 (연결 계획 4단계)
+
+- 새 IPC `agent_usage`: Codex `account/rateLimits/read`, Claude Agent SDK `/usage` 데이터(연결 파일에 `{usage}` 요청 추가), `agy usage --json`을 공통 `{plan, windows:[{label, used, resetsAt}]}`로 바꾼다. 하단 상태 표시줄 왼쪽(Orca 방식)에 공급자별 5시간·주간 사용률과 남은 시간, 설정 › 에이전트에 '사용량 확인' 버튼과 기간별 상세. 앱 시작 때와 턴이 끝날 때 읽는다.
+- 실행 중 한도 소진을 공급자별로 감지해 `limit` 이벤트와 공통 오류(`agent::LIMIT_REACHED`)를 보낸다. 멈춘 답변에 'X로 이어서' 버튼이 생기고, 누르면 같은 폴더의 새 대화 입력창에 원래 요청과 지금까지의 응답을 채운다(자동 전송 안 함). Codex 실패 시 공급자 오류 문구를 그대로 보여 주도록 바꿨다.
+- 통과: `cargo test --locked`(37), 실연결 `agent::tests::live_usage`(세 CLI 모두 기간별 사용률 반환, 모델 턴 없음), `bundle`, `runs.test.cjs`, `./desktop.ps1 -Test`, 릴리스 빌드. 모의 화면: 사용량 행 표시, 모의 한도 소진 → 'Claude Code로 이어서' → 새 대화 입력창 채움, 콘솔 오류 없음.
+- 미검증: 실제 한도 소진 응답(구독을 소진하지 않음 · 공급자 형식은 문서와 스키마 기준), Claude `/usage`는 SDK가 실험 기능으로 표시해 버전에 따라 '확인 불가'가 될 수 있음, 실제 창 확인.
+- 남은 일: REQ-049 봇·루틴 배정과 REQ-050 자동 인계는 봇·루틴 실연결 후.
+
 ### 2026-12-18 · Antigravity 연결 (연결 계획 3단계)
 
 - 새 `antigravity.rs`: `agy acp`용 ACP 클라이언트. 세션 시작·재개, 모드·모델 설정, 응답 조각, 컨텍스트, 권한 요청 → 승인 카드, `ask_question` 폼 → 질문 패널, 도구 완료 → 작업 기록. 공급자 목록에서 Antigravity가 연결됨이 됐다. 세부 사항은 [Antigravity 연결 준비](17-agent-connections.md#windows에서-antigravity-연결-준비).

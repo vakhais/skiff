@@ -461,7 +461,7 @@ window.addEventListener('storage',e=>{
 function perform(go,locked=false){
  if(go.startsWith('local'))return localAction(...go.split(':'));
  if(go.startsWith('codexModel'))return codexModelAction(...go.split(':'));
- if(go.startsWith('agentAuth')||go.startsWith('agentLogin'))return agentAuthAction(...go.split(':'));
+ if(go.startsWith('agentAuth')||go.startsWith('agentLogin')||go.startsWith('agentUsage'))return agentAuthAction(...go.split(':'));
  if(desktop.route(go))return;
  const [a,v,b]=go.split(':'),i=Number(v),s=cur(),l=lay(),q=s.queue;
  if(!['type','choose'].includes(a))closePop();
@@ -679,6 +679,7 @@ function perform(go,locked=false){
  case 'sendMode':return modal('sendMode','메시지 처리 방식',each(['Queue','Steer','Interrupt'],(m,j)=>menuItem('setMode:'+j,['ListPlus','CornerUpLeft','CircleStop'][j],deliveryLabel(m),['현재 작업 뒤에 실행','현재 작업에 바로 반영','현재 작업 중단 후 실행'][j],s.sendMode===m)));
  case 'setMode':s.sendMode=['Queue','Steer','Interrupt'][i];update();return focusDraft();
  case 'agentNew':return newAgentChat(v,localRoot(s));
+ case 'agentHandoff':return handoff(s,v,b);
  case 'model':
   if(s.provider)return modal('model','새 대화',agentChoices(localRoot(s)));
   return modal('model','에이전트 선택',agentChoices(null)+each(models,(m,j)=>menuItem('setModel:'+j,'Bot',m,'데모',s.model===j)));

@@ -26,8 +26,17 @@ fn scratch() -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|_| "작업 폴더 생성 실패")?;
     Ok(dir)
 }
+/// Whether an error says the plan's quota is used up (agy reports it only
+/// as text).
+fn limit_error(error: &str) -> bool {
+    let e = error.to_lowercase();
+    e.contains("resource_exhausted") || e.contains("quota") || e.contains("usage limit") || e.contains("limit reached")
+}
 fn friendly(error: &str) -> String {
     let e = error.to_lowercase();
+    if limit_error(error) {
+        return crate::agent::LIMIT_REACHED.into();
+    }
     if e.contains("sign in") || e.contains("signin") || e.contains("login") || e.contains("unauthenticated") || e.contains("auth required") {
         return "Antigravity에 로그인되어 있지 않습니다. 설정 › 에이전트에서 로그인한 뒤 다시 보내세요.".into();
     }
@@ -135,6 +144,48 @@ fn models_view(models: &Value) -> Value {
         .unwrap_or_default())
 }
 
+/// The plan's quota by model group, from `agy usage --json`. Starts no
+/// model turn.
+pub(crate) fn usage() -> Result<Value, String> {
+    let mut cmd = Command::new(executable().ok_or("Antigravity CLI(agy)를 찾지 못했습니다.")?);
+    cmd.args(["usage", "--json"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    cmd.current_dir(scratch()?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = Process(cmd.spawn().map_err(|_| "Antigravity 사용량 확인 실패")?);
+    let mut out = child.0.stdout.take().ok_or("Antigravity 사용량 확인 실패")?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = std::io::Read::read_to_string(&mut out, &mut s);
+        let _ = tx.send(s);
+    });
+    let text = rx.recv_timeout(Duration::from_secs(60)).map_err(|_| "Antigravity 사용량 시간 초과")?;
+    let v: Value = serde_json::from_str(&text).map_err(|_| "Antigravity 사용량 형식 오류")?;
+    if v["status"] != "SUCCESS" {
+        return Err(friendly(v["response"].as_str().unwrap_or("Antigravity 사용량 확인 실패")));
+    }
+    Ok(usage_view(&v["command"]["data"]))
+}
+fn usage_view(data: &Value) -> Value {
+    let mut windows = vec![];
+    for g in data["groups"].as_array().into_iter().flatten().take(6) {
+        for b in g["buckets"].as_array().into_iter().flatten().take(4) {
+            let Some(left) = b["remaining_fraction"].as_f64() else { continue };
+            let window = match b["window"].as_str() {
+                Some("5h") => "5시간",
+                Some("weekly") => "주간",
+                _ => b["name"].as_str().unwrap_or("한도"),
+            };
+            windows.push(json!({"label":format!("{} · {window}", clip(g["name"].as_str().unwrap_or("모델"), 40)),
+                "used":((1.0 - left) * 1000.0).round() / 10.0,"resetsAt":b["reset_time"]}));
+        }
+    }
+    json!({"plan":Value::Null,"windows":windows})
+}
 /// agy writes some paths as "/C:/...".
 fn native_path(p: &str) -> String {
     let b = p.as_bytes();
@@ -410,7 +461,11 @@ pub(crate) fn exchange(
                 continue;
             }
             if let Some(e) = v.get("error") {
-                return Err(friendly(e["message"].as_str().unwrap_or("Antigravity 실행 오류")));
+                let message = e["message"].as_str().unwrap_or("Antigravity 실행 오류");
+                if limit_error(message) {
+                    event(json!({"limit":{"resetsAt":Value::Null}}));
+                }
+                return Err(friendly(message));
             }
             if v["result"]["stopReason"] == "cancelled" {
                 return Err("stopped".into());
@@ -561,6 +616,10 @@ mod tests {
         let m = models_view(&json!({"currentModelId":"b","availableModels":[{"modelId":"a","name":"A"},{"modelId":"b","name":"B"},{"modelId":"bad id"}]}));
         assert_eq!((m.as_array().unwrap().len(), m[1]["default"].as_bool()), (2, Some(true)));
         assert!(friendly("Please sign in to continue").contains("로그인"));
+        assert_eq!(friendly("RESOURCE_EXHAUSTED: quota"), crate::agent::LIMIT_REACHED);
+        let u = usage_view(&json!({"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.739,"reset_time":"2026-12-24T06:49:22Z"},{"window":"5h","remaining_fraction":1}]}]}));
+        assert_eq!(u["windows"][0], json!({"label":"Gemini Models · 주간","used":26.1,"resetsAt":"2026-12-24T06:49:22Z"}));
+        assert_eq!(u["windows"][1]["used"], 0.0);
     }
     #[test]
     #[ignore = "uses the Antigravity sign-in on a temporary fixture"]

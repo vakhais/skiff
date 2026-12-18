@@ -99,6 +99,9 @@ pub(crate) fn clip(text: &str, max: usize) -> String {
     }
     format!("{}…", &text[..end])
 }
+/// The error a turn ends with when the provider's plan limit stopped it;
+/// the turn also sends a `limit` event so the window can offer another agent.
+pub(crate) const LIMIT_REACHED: &str = "사용 한도에 도달했습니다. 한도가 초기화되면 다시 보내거나 다른 에이전트로 이어서 하세요.";
 /// A model id as providers list them: short, plain ASCII ("sonnet[1m]").
 pub fn valid_model(m: &str) -> bool {
     !m.is_empty() && m.len() <= 64 && m.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._[]".contains(&c))
@@ -221,6 +224,24 @@ pub fn agent_login(window: tauri::WebviewWindow, provider: String) -> Result<(),
         cmd.creation_flags(0x00000010);
     }
     cmd.spawn().map(|_| ()).map_err(|_| "로그인 창을 열지 못했습니다.".into())
+}
+/// The provider plan's usage windows ({label, used percent, resetsAt}).
+/// Runs only when the user asks; it starts no model turn.
+#[tauri::command]
+pub async fn agent_usage(window: tauri::WebviewWindow, provider: String) -> Result<Value, String> {
+    main_window(&window)?;
+    provider_ok(&provider)?;
+    tauri::async_runtime::spawn_blocking(move || match provider.as_str() {
+        "codex" => crate::codex::usage(),
+        "claude" => crate::claude::usage(),
+        "antigravity" => crate::antigravity::usage(),
+        _ => Err("연결되지 않은 에이전트입니다.".into()),
+    })
+    .await
+    .map_err(|_| "에이전트 확인 오류")?
+}
+fn provider_ok(id: &str) -> Result<(), String> {
+    provider(id).map(|_| ())
 }
 #[tauri::command]
 pub async fn agent_models(window: tauri::WebviewWindow, provider: String) -> Result<Value, String> {
@@ -381,5 +402,15 @@ mod tests {
         assert_eq!(inside(root, r"C:\work\sample2\a.js"), None);
         assert_eq!(inside(root, r"C:\work\sample\..\x"), None);
         assert_eq!(clip("가나다", 4), "가…");
+    }
+    #[test]
+    #[ignore = "reads each signed-in CLI's plan usage; starts no model turn"]
+    fn live_usage() {
+        for (id, read) in [("codex", crate::codex::usage as fn() -> Result<Value, String>), ("claude", crate::claude::usage), ("antigravity", crate::antigravity::usage)] {
+            let u = read().unwrap_or_else(|e| panic!("{id}: {e}"));
+            let w = u["windows"].as_array().unwrap();
+            assert!(!w.is_empty() && w.iter().all(|w| w["used"].as_f64().is_some_and(|p| (0.0..=100.0).contains(&p))), "{id}: {u}");
+            println!("{id}: {}", w.iter().map(|w| format!("{} {}%", w["label"].as_str().unwrap(), w["used"])).collect::<Vec<_>>().join(", "));
+        }
     }
 }
