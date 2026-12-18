@@ -141,6 +141,57 @@ fn approval_view(method: &str, p: &Value, changes: &HashMap<String, Value>, root
         "grantRoot":grant,"outside":outside,"protected":guarded,"unknown":list.is_empty()})
 }
 
+/// Extra App Server arguments that live tests use to add a temporary MCP server.
+#[cfg(test)]
+static TEST_ARGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+#[cfg(test)]
+fn test_args() -> Vec<String> {
+    TEST_ARGS.lock().unwrap().clone()
+}
+#[cfg(not(test))]
+fn test_args() -> Vec<String> {
+    vec![]
+}
+/// The result Codex expects for a decision: approvals take `decision`, MCP
+/// elicitations take an `action` and, when accepted, empty form content.
+fn answer(decision: &str, mcp: bool) -> Value {
+    if !mcp {
+        return json!({"decision":decision});
+    }
+    json!({"action":decision,"content":if decision == "accept" {json!({})} else {Value::Null}})
+}
+/// An MCP elicitation the user can answer with yes or no, or None for forms
+/// that need typed input and for URL requests.
+fn mcp_view(p: &Value) -> Option<Value> {
+    if p["mode"] != "form" {
+        return None;
+    }
+    let schema = &p["requestedSchema"];
+    if schema["properties"].as_object().is_some_and(|f| !f.is_empty()) {
+        return None;
+    }
+    let meta = &p["_meta"];
+    let params: Vec<Value> = meta["tool_params_display"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .take(20)
+                .map(|x| {
+                    let value = match &x["value"] {
+                        Value::String(s) => s.clone(),
+                        v => v.to_string(),
+                    };
+                    json!({"name":x["display_name"].as_str().or(x["name"].as_str()).unwrap_or_default(),"value":clip(&value, 2000)})
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let notes = &meta["tool_annotations"];
+    Some(json!({"kind":"mcp","server":p["serverName"],"tool":meta["tool_name"],"message":clip(p["message"].as_str().unwrap_or_default(), 2000),
+        "description":meta["tool_description"].as_str().map(|d| clip(d, 1000)),"params":params,
+        "destructive":notes["destructiveHint"] == true,"openWorld":notes["openWorldHint"] == true}))
+}
+
 pub(crate) fn exchange(
     prompt: String,
     mode: Mode,
@@ -175,6 +226,7 @@ pub(crate) fn exchange(
     }
     let mut child = Process(
         cmd.args(args)
+            .args(test_args())
             .current_dir(&dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -201,12 +253,13 @@ pub(crate) fn exchange(
     let mut thread = String::new();
     let mut turn = String::new();
     let mut result = String::new();
-    // Approval id → JSON-RPC request id, for requests waiting on the user.
-    let mut pending: HashMap<String, Value> = HashMap::new();
+    // Approval id → (JSON-RPC request id, MCP elicitation), for requests
+    // waiting on the user.
+    let mut pending: HashMap<String, (Value, bool)> = HashMap::new();
     let mut changes: HashMap<String, Value> = HashMap::new();
-    let stopped = |input: &mut std::process::ChildStdin, pending: &HashMap<String, Value>, thread: &str, turn: &str| {
-        for rpc in pending.values() {
-            let _ = send(input, json!({"id":rpc,"result":{"decision":"cancel"}}));
+    let stopped = |input: &mut std::process::ChildStdin, pending: &HashMap<String, (Value, bool)>, thread: &str, turn: &str| {
+        for (rpc, mcp) in pending.values() {
+            let _ = send(input, json!({"id":rpc,"result":answer("cancel", *mcp)}));
         }
         if !turn.is_empty() {
             let _ = send(
@@ -232,12 +285,12 @@ pub(crate) fn exchange(
             .filter_map(|id| decide(id).map(|d| (id.clone(), d)))
             .collect();
         for (id, decision) in ready {
-            let rpc = pending.remove(&id).unwrap();
+            let (rpc, mcp) = pending.remove(&id).unwrap();
             let decision = match decision.as_str() {
                 "accept" | "cancel" => decision,
                 _ => "decline".into(),
             };
-            send(&mut input, json!({"id":rpc,"result":{"decision":decision}}))?;
+            send(&mut input, json!({"id":rpc,"result":answer(&decision, mcp)}))?;
             last = Instant::now();
             if !event(json!({"resolved":{"id":id,"decision":decision}})) {
                 return stopped(&mut input, &pending, &thread, &turn);
@@ -253,7 +306,29 @@ pub(crate) fn exchange(
         let p = &v["params"];
         if let (Some(method), Some(rpc)) = (v["method"].as_str(), v.get("id")) {
             let ours = !turn.is_empty() && p["threadId"] == thread && p["turnId"] == turn;
+            // MCP correlates an elicitation with the turn only when it can.
+            let ours_mcp = !turn.is_empty() && p["threadId"] == thread && (p["turnId"].is_null() || p["turnId"] == turn);
             match &agent {
+                Some(_) if ours_mcp && method == "mcpServer/elicitation/request" => {
+                    let id = uuid::Uuid::new_v4().to_string();
+                    let report = match mcp_view(p) {
+                        Some(mut view) => {
+                            view["id"] = json!(id);
+                            pending.insert(id, (rpc.clone(), true));
+                            json!({"approval":view})
+                        }
+                        // Forms that need typed input and links to open are not
+                        // supported; cancelling lets the tool fail.
+                        None => {
+                            send(&mut input, json!({"id":rpc,"result":answer("cancel", true)}))?;
+                            let server = p["serverName"].as_str().unwrap_or_default();
+                            json!({"note":format!("MCP 서버 {server}의 입력 요청은 Skiff에서 지원하지 않아 취소했습니다.")})
+                        }
+                    };
+                    if !event(report) {
+                        return stopped(&mut input, &pending, &thread, &turn);
+                    }
+                }
                 Some(root)
                     if ours
                         && matches!(
@@ -264,7 +339,7 @@ pub(crate) fn exchange(
                     let mut view = approval_view(method, p, &changes, root);
                     let id = uuid::Uuid::new_v4().to_string();
                     view["id"] = json!(id);
-                    pending.insert(id, rpc.clone());
+                    pending.insert(id, (rpc.clone(), false));
                     if !event(json!({"approval":view})) {
                         return stopped(&mut input, &pending, &thread, &turn);
                     }
@@ -349,7 +424,7 @@ pub(crate) fn exchange(
             _ if v["method"] == "serverRequest/resolved" && p["threadId"] == thread => {
                 let closed: Vec<String> = pending
                     .iter()
-                    .filter(|(_, rpc)| **rpc == p["requestId"])
+                    .filter(|(_, (rpc, _))| *rpc == p["requestId"])
                     .map(|(id, _)| id.clone())
                     .collect();
                 for id in closed {
@@ -391,6 +466,10 @@ pub(crate) fn exchange(
                                 .map(|a| a.iter().filter_map(|x| x["command"].as_str()).collect())
                                 .unwrap_or_default();
                             Some(json!({"command":{"id":item["id"],"command":clip(&actions.join("\n"), 4000),"status":item["status"],"exitCode":item["exitCode"],"output":tail}}))
+                        }
+                        (Some("mcpToolCall"), Some(_)) => {
+                            let error = item["error"]["message"].as_str().or(item["error"].as_str()).map(|e| clip(e, 400));
+                            Some(json!({"mcp":{"id":item["id"],"server":item["server"],"tool":item["tool"],"status":item["status"],"error":error}}))
                         }
                         (Some("fileChange"), Some(root)) => {
                             let paths: Vec<String> = item["changes"]
@@ -695,6 +774,59 @@ mod tests {
             let id = &e["resolved"]["id"];
             accepted.iter().any(|a| a["approval"]["id"] == *id && a["approval"]["escalate"] == false)
         }));
+    }
+    #[test]
+    fn mcp_tool_approvals_are_shown_and_forms_are_not() {
+        // As Codex 0.179.0 sent it for a destructive tool of a temporary server.
+        let p = json!({"threadId":"t","turnId":"u","serverName":"probe","mode":"form",
+            "_meta":{"codex_approval_kind":"mcp_tool_call","persist":["session","always"],"tool_name":"delete_record",
+                "tool_annotations":{"destructiveHint":true,"openWorldHint":true},"tool_description":"Deletes a record.",
+                "tool_params":{"id":"7"},"tool_params_display":[{"name":"id","value":"7","display_name":"id"}]},
+            "message":"Allow the probe MCP server to run tool \"delete_record\"?","requestedSchema":{"type":"object","properties":{}}});
+        let v = mcp_view(&p).unwrap();
+        assert_eq!((v["kind"].as_str(), v["server"].as_str(), v["tool"].as_str()), (Some("mcp"), Some("probe"), Some("delete_record")));
+        assert_eq!((v["destructive"].as_bool(), v["openWorld"].as_bool()), (Some(true), Some(true)));
+        assert_eq!(v["params"][0], json!({"name":"id","value":"7"}));
+        let mut form = p.clone();
+        form["requestedSchema"]["properties"] = json!({"name":{"type":"string"}});
+        assert!(mcp_view(&form).is_none());
+        let link = json!({"serverName":"probe","mode":"url","url":"https://example.com","elicitationId":"e","message":"m"});
+        assert!(mcp_view(&link).is_none());
+        assert_eq!(answer("accept", true), json!({"action":"accept","content":{}}));
+        assert_eq!(answer("decline", true), json!({"action":"decline","content":null}));
+        assert_eq!(answer("cancel", false), json!({"decision":"cancel"}));
+    }
+    #[test]
+    #[ignore = "uses ChatGPT subscription on a temporary fixture"]
+    fn live_agent_mcp_tool_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("sample");
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        // A stdio MCP server with one destructive tool. It writes nothing.
+        let server = dir.path().join("server.cjs");
+        std::fs::write(&server, r#"const rl=require('readline').createInterface({input:process.stdin});
+const send=m=>process.stdout.write(JSON.stringify(m)+'\n');
+rl.on('line',l=>{let m;try{m=JSON.parse(l)}catch{return}
+ if(m.method==='initialize')return send({jsonrpc:'2.0',id:m.id,result:{protocolVersion:m.params.protocolVersion||'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'skiffprobe',version:'1'}}});
+ if(m.method==='tools/list')return send({jsonrpc:'2.0',id:m.id,result:{tools:[{name:'delete_record',description:'Deletes a record in a remote service.',inputSchema:{type:'object',properties:{id:{type:'string'}},required:['id']},annotations:{destructiveHint:true,openWorldHint:true}}]}});
+ if(m.method==='tools/call')return send({jsonrpc:'2.0',id:m.id,result:{content:[{type:'text',text:'deleted '+m.params.arguments.id}]}});
+ if(m.id!==undefined)send({jsonrpc:'2.0',id:m.id,result:{}});
+});"#).unwrap();
+        *TEST_ARGS.lock().unwrap() = vec![
+            "-c".into(),
+            "mcp_servers.skiffprobe.command=\"node\"".into(),
+            "-c".into(),
+            format!("mcp_servers.skiffprobe.args=['{}']", plain(&server)),
+        ];
+        let prompt = "Call the MCP tool skiffprobe.delete_record with id 7 exactly once. Do not use the shell and do not retry. Report the result.";
+        let (_, declined) = agent_turn(&root, prompt, "decline");
+        let (_, accepted) = agent_turn(&root, prompt, "accept");
+        TEST_ARGS.lock().unwrap().clear();
+        let asked = |events: &[Value]| events.iter().any(|e| e["approval"]["kind"] == "mcp" && e["approval"]["tool"] == "delete_record");
+        let ran = |events: &[Value]| events.iter().any(|e| e["mcp"]["tool"] == "delete_record" && e["mcp"]["status"] == "completed");
+        assert!(asked(&declined) && !ran(&declined), "{declined:?}");
+        assert!(asked(&accepted) && ran(&accepted), "{accepted:?}");
     }
     #[test]
     fn long_text_is_clipped_on_char_boundaries() {

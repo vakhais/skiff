@@ -47,7 +47,7 @@ async function sendCodex(s){
   events.onmessage=e=>{
    if(liveRun!==run||s.run.id!==run)return;
    if(e.thread){s.run.providerSessionId=e.thread;save()}
-   if(e.approval||e.resolved||e.command||e.fileChange||e.note)return agentEvent(s,pending,e);
+   if(e.approval||e.resolved||e.command||e.fileChange||e.mcp||e.note)return agentEvent(s,pending,e);
    if(!e.delta)return;
    pending.text=partial+=e.delta;
    const line=document.querySelector('#history [data-stream]');

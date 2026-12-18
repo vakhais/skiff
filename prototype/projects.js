@@ -96,6 +96,7 @@ function agentActivity(m){
  return each(m.activity,a=>{
   if(a.kind)return approvalCard(a);
   if(a.note)return '<p class="small">'+esc(a.note)+'</p>';
+  if(a.tool)return '<div class="small">'+ic('Plug',12)+' MCP · '+esc(a.server+' · '+a.tool)+' · '+(a.status==='completed'?'완료':'실패'+(a.error?' · '+esc(a.error):''))+'</div>';
   if(a.command)return '<div class="logs"><div class="blue">$ '+esc(a.command)+'</div>'+(a.output?'<div>'+esc(a.output)+'</div>':'')+
    '<div class="'+(a.status==='completed'?'good':'red')+'">'+esc(commandStatus(a))+'</div></div>';
   return '<div class="small">'+ic('FileText',12)+' '+esc((a.paths||[]).join(', '))+' · '+(a.status==='completed'?'반영됨':'반영 안 됨')+'</div>'
@@ -105,6 +106,8 @@ const commandStatus=a=>a.status==='completed'?'종료 코드 '+(a.exitCode??0):a
 // What a request reaches beyond the sandbox or the project folder.
 function approvalFlags(a){
  const flags=[];
+ if(a.destructive)flags.push('되돌릴 수 없는 작업일 수 있음');
+ if(a.openWorld)flags.push('외부 서비스에 접근');
  if(a.escalate)flags.push(a.grantRoot?'폴더 쓰기 권한 요청 · '+a.grantRoot+' · 이번 실행 동안 유지':'샌드박스 밖에서 실행 · 쓰기와 네트워크 제한 없음');
  if(a.network)flags.push('네트워크 접근 요청');
  if(a.outside)flags.push('프로젝트 폴더 밖');
@@ -114,11 +117,13 @@ function approvalFlags(a){
 }
 function approvalCard(a){
  const open=!a.status&&approvalIds.has(a.id);
- const body=a.kind==='command'?'<div class="logs"><div class="blue">$ '+esc(a.command)+'</div></div><small>실행 위치 · '+esc(a.cwd||'프로젝트 폴더')+'</small>':
+ const body=a.kind==='mcp'?'<p class="mono">'+esc(a.server+' · '+a.tool)+'</p>'+(a.description?'<small>'+esc(a.description)+'</small>':'')+
+  (a.params?.length?'<div class="logs">'+each(a.params,x=>'<div><span class="blue">'+esc(x.name)+'</span> '+esc(x.value)+'</div>')+'</div>':''):
+  a.kind==='command'?'<div class="logs"><div class="blue">$ '+esc(a.command)+'</div></div><small>실행 위치 · '+esc(a.cwd||'프로젝트 폴더')+'</small>':
   each(a.changes||[],c=>'<div class="patch"><div class="codeHeader row">'+ic('FileCode2',13,'accent')+'<span class="cut mono">'+esc(c.path)+'</span><span class="end mono">'+esc(fileKinds[c.kind]||c.kind)+'</span></div>'+
    '<pre class="sourceDiff">'+each(c.diff.replace(/\n$/,'').split('\n'),x=>'<span class="'+(x[0]==='+'?'good':x[0]==='-'?'red':'')+'">'+esc(x)+'</span>\n')+'</pre></div>');
- return '<div class="approval instruction"><b>'+(a.kind==='command'?'명령 실행 승인':'파일 변경 승인')+'</b>'+approvalFlags(a)+(a.reason?'<p>'+esc(a.reason)+'</p>':'')+body+
-  (open?'<div class="row reviewActions">'+btn('localDecline:'+a.id,'거절','softBtn')+btn('localAccept:'+a.id,a.escalate?'승인':a.kind==='command'?'이번 명령 실행':'이번 변경 반영','primary act end')+'</div>':
+ return '<div class="approval instruction"><b>'+(a.kind==='mcp'?'MCP 도구 승인':a.kind==='command'?'명령 실행 승인':'파일 변경 승인')+'</b>'+approvalFlags(a)+(a.reason?'<p>'+esc(a.reason)+'</p>':'')+body+
+  (open?'<div class="row reviewActions">'+btn('localDecline:'+a.id,'거절','softBtn')+btn('localAccept:'+a.id,a.escalate?'승인':a.kind==='mcp'?'이번 호출 허용':a.kind==='command'?'이번 명령 실행':'이번 변경 반영','primary act end')+'</div>':
   '<p class="small">'+esc(a.note||a.status||'응답 없음 · 만료')+'</p>')+'</div>'
 }
 const fileKinds={add:'새 파일',delete:'삭제',update:'수정'};
@@ -136,6 +141,7 @@ function agentEvent(s,pending,e){
   approvalIds.delete(e.resolved.id);
   if(a&&(!a.status||a.status==='응답 전달 중'))a.status=decisionText[e.resolved.decision]||e.resolved.decision
  }else if(e.command)list.push(e.command);
+ else if(e.mcp)list.push(e.mcp);
  else if(e.fileChange)list.push(e.fileChange);
  else if(e.note)list.push({note:e.note});
  if(!ui.botPage&&cur()===s)render()

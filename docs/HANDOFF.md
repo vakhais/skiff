@@ -55,6 +55,14 @@ Tauri 2 Windows 메인 창에서 [Codex 구독 대화](17-agent-connections.md)�
 - `prototype/style.css`에 풀-서피스 토큰, 전체 높이 38px 레일·238px 탐색기, 35px 단일 통합 헤더, 이벤트 타임라인·구문 강조 diff, C1 Command Dock 입력창, 1줄 하단 터미널 드로어, 반응형·네이티브 규칙을 반영했다. `data.js`는 기존 테마 인덱스(`0..10`)를 보존한 채 Slate/Titanium/Dusk/Copper/페이퍼의 풀-서피스 팔레트를 정의하고, `app.js`의 `paint()`가 모든 다크/라이트 및 커스텀 테마의 파생 표면 토큰을 계산한다. 기본 우측 도구 폭은 `clamp(326px, 22.64vw, 460px)`이며 사용자 조정 비율을 우선한다.
 - `workspace.js`와 `bots.js`는 통합 헤더·대화 타임라인·Command Dock(상단 수신자·호스트·브랜치·전달 시점 바, 하단 원형 SVG 컨텍스트 게이지, 아이콘 전용 `↑` 전송 버튼)을 렌더링한다. 컨텍스트 게이지는 실제 `session.context` / `session.run.context` 데이터가 없으면 `미확인`으로 표시한다. `panels.js`와 `dialogs.js`는 승인 대기(범위 불일치 직접 승인 차단 포함), 확인할 작업, 5칸 diff 바, 하단 1줄 터미널 드로어를 담당한다. `desktop.js`·`docking.js`·`inner.js`의 네이티브 창·드래그·도킹·IPC 계약을 유지했다.
 
+### 2026-12-18 · MCP 도구 승인 연결
+
+- 실측: 임시 stdio MCP 서버로 확인했다. 읽기 전용 도구는 승인 없이 실행되고, 파괴적·외부 접근 도구는 `mcpServer/elicitation/request`(폼, 빈 스키마, `_meta.codex_approval_kind = "mcp_tool_call"`)로 승인을 요청했다.
+- `codex.rs`: 에이전트 실행에서 이번 스레드의 MCP 승인 폼을 `kind: "mcp"` 승인 카드로 보낸다(서버, 도구, 설명, 인자 최대 20개, 되돌릴 수 없음·외부 접근 주석). 응답은 `answer()`가 `{"action","content"}` 형식으로 바꾼다. 입력 항목이 있는 폼과 URL 요청은 `cancel`하고 기록에 남긴다. `mcpToolCall` 완료를 `mcp` 이벤트로 보낸다. 테스트 전용 `TEST_ARGS`로 실연결 테스트에 임시 MCP 서버를 붙인다(실연결 테스트는 `--test-threads=1`로 실행한다).
+- 프런트엔드: 'MCP 도구 승인' 카드(서버 · 도구, 인자, 경고 줄, '이번 호출 허용')와 호출 결과 줄을 추가했다.
+- 통과: `cargo test --locked`(25 통과, 무시 6; MCP 요청 판정 추가), 실연결 `live_` 5건(새 `live_agent_mcp_tool_approval`: 거절 시 미실행, 승인 시 실행), `node prototype/bundle.cjs`, `runs.test.cjs`, `./desktop.ps1 -Test`. 모의 화면에서 MCP 카드와 결과 줄, 가로 넘침 없음을 확인했다.
+- 미검증: 사용자 실제 MCP 서버(인증이 필요한 서버, URL 요청), 질문 도구(`item/tool/requestUserInput`), 추가 권한 요청(`item/permissions/requestApproval`), 실제 Windows 창.
+
 ### 2026-12-18 · 에이전트 실행을 다른 ADE 방식으로 정리
 
 - 조사: T3 Code·Paseo·Orca 저장소 소스를 확인했다. 셋 다 사용자 `~/.codex`(규칙·훅·플러그인·MCP)를 그대로 쓰고, 모드를 Codex의 승인 정책·샌드박스 조합으로 고르며, 샌드박스 밖 요청도 사용자에게 묻는다. 비교표는 [권한 문서](13-permissions.md#다른-ade의-방식-2026-12-18-조사-각-저장소-소스-기준).
