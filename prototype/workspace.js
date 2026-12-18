@@ -236,14 +236,16 @@ function contextUsage(s){
  const fmt=n=>n>=1000?Math.round(n/1000)+'k':String(Math.round(n));
  return {used,limit,pct,usedText:fmt(used),limitText:fmt(limit),warn:pct>=75};
 }
-function contextGauge(s){
+// `go` null shows the gauge without an action (the Codex composer).
+function contextGauge(s,go='usage',unknownTip='컨텍스트 사용량 미확인 · 실제 에이전트 연결 시 표시됩니다'){
  const info=contextUsage(s),C=40.84;
+ const wrap=(cls,tip,html)=>go?`<button type="button" data-go="${go}" class="${cls}" title="${tip}" aria-label="${tip}">${html}</button>`:`<span class="${cls}" role="img" title="${tip}" aria-label="${tip}">${html}</span>`;
  if(!info){
-  return `<button type="button" data-go="usage" class="ctxPill unknown" title="컨텍스트 사용량 미확인 · 실제 에이전트 연결 시 표시됩니다" aria-label="컨텍스트 사용량 미확인"><svg class="ctxRing" viewBox="0 0 18 18" aria-hidden="true"><circle class="ctxTrack" cx="9" cy="9" r="6.5"/></svg><span class="ctxLabel">미확인</span></button>`;
+  return wrap('ctxPill unknown',unknownTip,`<svg class="ctxRing" viewBox="0 0 18 18" aria-hidden="true"><circle class="ctxTrack" cx="9" cy="9" r="6.5"/></svg><span class="ctxLabel">미확인</span>`);
  }
  const offset=(C*(1-info.pct/100)).toFixed(2);
  const tip=`컨텍스트 사용량 ${info.pct}% (${info.usedText} / ${info.limitText})`;
- return `<button type="button" data-go="usage" class="ctxPill${info.warn?' warn':''}" title="${tip}" aria-label="${tip}"><svg class="ctxRing" viewBox="0 0 18 18" aria-hidden="true"><circle class="ctxTrack" cx="9" cy="9" r="6.5"/><circle class="ctxFill" cx="9" cy="9" r="6.5" stroke-dasharray="${C}" stroke-dashoffset="${offset}"/></svg><span class="mono">${info.pct}%</span><span class="mono ctxTok">${info.usedText}</span></button>`;
+ return wrap('ctxPill'+(info.warn?' warn':''),tip,`<svg class="ctxRing" viewBox="0 0 18 18" aria-hidden="true"><circle class="ctxTrack" cx="9" cy="9" r="6.5"/><circle class="ctxFill" cx="9" cy="9" r="6.5" stroke-dasharray="${C}" stroke-dashoffset="${offset}"/></svg><span class="mono">${info.pct}%</span><span class="mono ctxTok">${info.usedText}</span>`);
 }
 
 function addressedSend(action,id){

@@ -320,7 +320,54 @@ fn mcp_view(p: &Value) -> Option<Value> {
         "destructive":notes["destructiveHint"] == true,"openWorld":notes["openWorldHint"] == true}))
 }
 
+pub const DEFAULT_MODEL: &str = "gpt-5.6-sol";
+/// A model id as Codex lists it: short, plain ASCII.
+pub fn valid_model(m: &str) -> bool {
+    !m.is_empty() && m.len() <= 64 && m.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c))
+}
 pub(crate) fn exchange(
+    prompt: String,
+    mode: Mode,
+    prior: Option<String>,
+    cancelled: impl Fn() -> bool,
+    event: impl FnMut(Value) -> bool,
+    decide: impl FnMut(&str) -> Option<Value>,
+) -> Result<String, String> {
+    exchange_with(DEFAULT_MODEL, prompt, mode, prior, cancelled, event, decide)
+}
+/// Starts Codex App Server over stdio in `dir`, reading its lines on a thread.
+fn server(dir: &Path, extra: &[&str]) -> Result<(Process, std::process::ChildStdin, mpsc::Receiver<String>), String> {
+    let mut cmd = Command::new(executable()?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = Process(
+        cmd.args(["app-server", "--listen", "stdio://"])
+            .args(extra)
+            .args(test_args())
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "Codex App Server 시작 실패")?,
+    );
+    let input = child.0.stdin.take().unwrap();
+    let output = child.0.stdout.take().unwrap();
+    let (tx, rx) = mpsc::sync_channel(64);
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    Ok((child, input, rx))
+}
+pub(crate) fn exchange_with(
+    model: &str,
     prompt: String,
     mode: Mode,
     prior: Option<String>,
@@ -340,38 +387,14 @@ pub(crate) fn exchange(
             dir
         }
     };
-    let mut cmd = Command::new(executable()?);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
     // Agent runs use the user's Codex setup as it is (rules, hooks, plugins,
     // MCP servers), as other Codex clients do. Text chat turns tools off.
-    let mut args = vec!["app-server", "--listen", "stdio://"];
-    if agent.is_none() {
-        args.extend(["-c", "features.apps=false", "-c", "web_search=\"disabled\"", "-c", "features.shell_tool=false"]);
-    }
-    let mut child = Process(
-        cmd.args(args)
-            .args(test_args())
-            .current_dir(&dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| "Codex App Server 시작 실패")?,
-    );
-    let mut input = child.0.stdin.take().unwrap();
-    let output = child.0.stdout.take().unwrap();
-    let (tx, rx) = mpsc::sync_channel(64);
-    std::thread::spawn(move || {
-        for line in BufReader::new(output).lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
+    let extra: &[&str] = if agent.is_none() {
+        &["-c", "features.apps=false", "-c", "web_search=\"disabled\"", "-c", "features.shell_tool=false"]
+    } else {
+        &[]
+    };
+    let (_child, mut input, rx) = server(&dir, extra)?;
     send(
         &mut input,
         // Plan mode is part of Codex's experimental API.
@@ -536,9 +559,9 @@ pub(crate) fn exchange(
                     }
                 }
                 let mut params = match &agent {
-                    Some(root) => json!({"cwd":plain(root),"model":"gpt-5.6-sol","sandbox":"workspace-write","approvalPolicy":"untrusted","config":config,
+                    Some(root) => json!({"cwd":plain(root),"model":model,"sandbox":"workspace-write","approvalPolicy":"untrusted","config":config,
                         "developerInstructions":AGENT_RULES}),
-                    None => json!({"cwd":dir,"model":"gpt-5.6-sol","sandbox":"read-only","approvalPolicy":"never","config":config,
+                    None => json!({"cwd":dir,"model":model,"sandbox":"read-only","approvalPolicy":"never","config":config,
                         "developerInstructions":"Text chat only. Do not use tools, access files, or execute commands."}),
                 };
                 let method = if let Some(id) = &prior {
@@ -561,7 +584,7 @@ pub(crate) fn exchange(
                     Mode::Agent { plan, .. } => {
                         params["sandboxPolicy"] = json!({"type":"workspaceWrite","writableRoots":[],"networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true});
                         // Every turn names its mode, so a plan turn does not carry over.
-                        params["collaborationMode"] = json!({"mode":if *plan {"plan"} else {"default"},"settings":{"model":"gpt-5.6-sol"}});
+                        params["collaborationMode"] = json!({"mode":if *plan {"plan"} else {"default"},"settings":{"model":model}});
                     }
                     Mode::Chat => {}
                 }
@@ -652,6 +675,15 @@ pub(crate) fn exchange(
                         }
                     }
                 }
+                // How full the model's context window is after this request.
+                Some("thread/tokenUsage/updated") if p["turnId"] == turn => {
+                    let usage = &p["tokenUsage"];
+                    if let (Some(used), Some(limit)) = (usage["last"]["totalTokens"].as_i64(), usage["modelContextWindow"].as_i64()) {
+                        if !event(json!({"usage":{"used":used,"limit":limit}})) {
+                            return stopped(&mut input, &pending, &thread, &turn);
+                        }
+                    }
+                }
                 Some("turn/completed") if p["turn"]["id"] == turn => {
                     // A plan turn's answer is the plan.
                     if let Some(text) = plan.take().filter(|t| !t.trim().is_empty()) {
@@ -716,6 +748,54 @@ pub fn cancel_codex(window: tauri::WebviewWindow, run: String) -> Result<(), Str
     *active = None;
     Ok(())
 }
+/// The models the user's Codex offers, for the composer's model picker.
+fn list_models() -> Result<Value, String> {
+    let dir = std::env::temp_dir().join("skiff-codex-chat");
+    std::fs::create_dir_all(&dir).map_err(|_| "작업 폴더 생성 실패")?;
+    let (_child, mut input, rx) = server(&dir, &[])?;
+    send(&mut input, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"skiff","version":"0.1.0"},"capabilities":{"experimentalApi":false}}}))?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(30) {
+        let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        if v.get("error").is_some() {
+            return Err("Codex 모델 목록을 읽지 못했습니다.".into());
+        }
+        match v["id"].as_u64() {
+            Some(1) => {
+                send(&mut input, json!({"method":"initialized"}))?;
+                send(&mut input, json!({"id":2,"method":"model/list","params":{}}))?;
+            }
+            Some(2) => return Ok(models_view(&v["result"])),
+            _ => {}
+        }
+    }
+    Err("Codex 모델 목록 시간 초과".into())
+}
+fn models_view(r: &Value) -> Value {
+    let list: Vec<Value> = r["data"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|m| m["hidden"] != true)
+                .filter_map(|m| {
+                    let id = m["model"].as_str().or(m["id"].as_str()).filter(|id| valid_model(id))?;
+                    Some(json!({"id":id,"name":clip(m["displayName"].as_str().unwrap_or(id), 60),
+                        "description":clip(m["description"].as_str().unwrap_or_default(), 200),"default":m["isDefault"] == true}))
+                })
+                .take(20)
+                .collect()
+        })
+        .unwrap_or_default();
+    json!(list)
+}
+#[tauri::command]
+pub async fn codex_models(window: tauri::WebviewWindow) -> Result<Value, String> {
+    if window.label() != "main" {
+        return Err("메인 창에서만 열 수 있습니다.".into());
+    }
+    tauri::async_runtime::spawn_blocking(list_models).await.map_err(|_| "Codex 작업 오류")?
+}
 #[tauri::command]
 pub async fn codex_chat(
     window: tauri::WebviewWindow,
@@ -723,9 +803,12 @@ pub async fn codex_chat(
     prompt: String,
     prior: Option<String>,
     workspace: Option<Value>,
+    model: Option<String>,
     events: tauri::ipc::Channel<Value>,
 ) -> Result<Value, String> {
+    let model = model.unwrap_or_else(|| DEFAULT_MODEL.into());
     if window.label() != "main"
+        || !valid_model(&model)
         || prompt.trim().is_empty()
         || prompt.len() > 64000
         || prior.as_ref().is_some_and(|s| {
@@ -764,7 +847,8 @@ pub async fn codex_chat(
     }
     let id = run.clone();
     let answer = tauri::async_runtime::spawn_blocking(move || {
-        exchange(
+        exchange_with(
+            &model,
             prompt,
             mode,
             prior,
@@ -803,6 +887,7 @@ pub async fn codex_chat(
 fn live_chat() {
     let mut id = None;
     let mut streamed = false;
+    let mut usage = None;
     let reply = exchange(
         "Reply only SKIFF_OK".into(),
         Mode::Chat,
@@ -813,12 +898,28 @@ fn live_chat() {
                 id = Some(t.to_owned())
             }
             streamed |= v["delta"].is_string();
+            if v["usage"].is_object() {
+                usage = Some(v["usage"].clone())
+            }
             true
         },
         |_| None,
     )
     .unwrap();
     assert!(streamed && reply.contains("SKIFF_OK") && id.is_some());
+    let usage = usage.expect("token usage event");
+    let (used, limit) = (usage["used"].as_i64().unwrap(), usage["limit"].as_i64().unwrap());
+    println!("context {used} / {limit}");
+    assert!(used > 0 && limit > used);
+    let models = list_models().unwrap();
+    println!("models {models}");
+    // The current default can be a hidden model, so only check the list's shape.
+    let list = models.as_array().unwrap();
+    assert!(!list.is_empty() && list.iter().filter(|m| m["default"] == true).count() == 1);
+    // A model picked from the list answers too.
+    let pick = list.iter().find(|m| m["default"] == true).unwrap()["id"].as_str().unwrap().to_owned();
+    let other = exchange_with(&pick, "Reply only SKIFF_MODEL".into(), Mode::Chat, None, || false, |_| true, |_| None).unwrap();
+    assert!(other.contains("SKIFF_MODEL"), "{pick}: {other}");
     let next = exchange(
         "Repeat your last answer exactly.".into(),
         Mode::Chat,
@@ -1045,6 +1146,21 @@ rl.on('line',l=>{let m;try{m=JSON.parse(l)}catch{return}
             assert!(granted.iter().any(|e| e["resolved"]["id"] == cmd["approval"]["id"] && e["resolved"]["decision"].as_str().is_some_and(|d| d.starts_with("decline"))));
         }
         assert!(!granted.iter().any(|e| e["command"]["status"] == "completed"), "{granted:?}");
+    }
+    #[test]
+    fn model_list_keeps_visible_plain_ids() {
+        let r = json!({"data":[
+            {"model":"gpt-a","displayName":"GPT A","description":"fast","isDefault":true,"hidden":false},
+            {"model":"gpt-hidden","displayName":"H","hidden":true},
+            {"model":"bad id;rm","displayName":"X","hidden":false},
+            {"id":"gpt-b","hidden":false}
+        ]});
+        let v = models_view(&r);
+        assert_eq!(v, json!([
+            {"id":"gpt-a","name":"GPT A","description":"fast","default":true},
+            {"id":"gpt-b","name":"gpt-b","description":"","default":false}
+        ]));
+        assert!(valid_model(DEFAULT_MODEL) && !valid_model("") && !valid_model("a b") && !valid_model(&"x".repeat(65)));
     }
     #[test]
     fn permission_requests_grant_only_what_was_asked() {

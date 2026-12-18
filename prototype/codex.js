@@ -10,15 +10,56 @@ function newCodexChat(root=null){
  state.sessions.push(s);
  openSession(state.sessions.length-1);focusDraft()
 }
+// One input box: what is sent on top, controls below, as other ADEs do.
 function liveComposer(s){
  const busy=s.status==='실행 중';
  return `<div class="composer"><div class="entry compDock">
- <div class="compHead">${dot('accent')}<b>Codex · ${s.localId?esc(s.branch):'ChatGPT 구독'}</b><span class="envLabel cut">이 PC · gpt-5.6-sol${s.localId?' · 권한 '+(localRoot(s)?.level||0)+' '+levelName(localRoot(s)):''}</span>
+ <div class="compHead">${dot('accent')}<b>Codex · ${s.localId?esc(s.branch):'ChatGPT 구독'}</b>
  <span id="delivery">${busy?'응답 중':s.run?.providerSessionId?'이전 대화 이어서':'새 대화'}</span></div>
  ${s.localId?sourceBar(s):''}
  <textarea id="draft" rows="2" aria-label="Codex 메시지" placeholder="Codex에 보낼 메시지…">${esc(s.draft)}</textarea>
- <div class="row inputBar compFoot">${btn('model','Codex · 연결 정보','cPill')}${s.localId?modePill(s):''}<span class="grow"></span>
+ <div class="row inputBar compFoot">${s.localId?localTools(s):''}<span class="grow"></span>
+ ${contextGauge(s,null,'컨텍스트 사용량 미확인 · 첫 응답 뒤 표시됩니다')}
+ ${btn('codexModel','<span>'+esc(modelName(s))+'</span>'+ic('ChevronDown',12),'cPill','모델 · '+modelName(s),'aria-haspopup="listbox" aria-expanded="'+(ui.popup==='model')+'"')}
  ${busy?ib('stop','Square','Codex 응답 중단','sendIcon'):btn('send',ic('ArrowUp',15),'sendIcon','Codex로 보내기 · Enter')}</div></div></div>`
+}
+// Models come from the user's Codex once per app run.
+let codexModels=null;
+const modelOf=s=>s.codexModel||state.codexModel||'gpt-5.6-sol';
+const modelName=s=>(Array.isArray(codexModels)&&codexModels.find(m=>m.id===modelOf(s))?.name)||modelOf(s);
+function modelMenu(s,anchor){
+ const pop=$('#pop'),now=modelOf(s);
+ ui.popup='model';
+ let body;
+ if(!Array.isArray(codexModels))body='<p class="small">'+(codexModels?.error?esc(codexModels.error):'모델 목록을 불러오는 중…')+'</p>';
+ else{
+  const list=codexModels.some(m=>m.id===now)?codexModels:[{id:now,name:now,description:'현재 대화의 모델'},...codexModels];
+  ui.hover=Math.max(0,list.findIndex(m=>m.id===now));
+  body='<div class="choices" role="listbox" aria-label="모델">'+each(list,m=>menuItem('codexModelSet:'+m.id,'Bot',m.name,m.description+(m.default?' · Codex 기본':''),m.id===now))+'</div>'
+ }
+ pop.innerHTML=body;
+ const r=anchor.getBoundingClientRect(),w=Math.min(340,innerWidth-16);
+ pop.style.cssText='display:block;left:'+Math.max(8,Math.min(r.right-w,innerWidth-w-8))+'px;bottom:'+(innerHeight-r.top+6)+'px;width:'+w+'px;max-height:'+(r.top-14)+'px';
+ if(codexModels===null){
+  codexModels='loading';
+  window.__TAURI__.core.invoke('codex_models').then(list=>{codexModels=list},err=>{codexModels={error:String(err)}}).finally(()=>{
+   const a=document.querySelector('[data-go="codexModel"]');
+   if(ui.popup==='model'&&a)modelMenu(cur(),a);else if(cur()?.provider==='codex')render()
+  })
+ }
+}
+function codexModelAction(action,id){
+ const s=cur();
+ if(!s?.provider||!desktop.enabled)return;
+ if(action==='codexModel'){
+  if(ui.popup==='model')return closePop();
+  const a=document.querySelector('[data-go="codexModel"]');
+  return a&&modelMenu(s,a)
+ }
+ if(action==='codexModelSet'&&id){
+  if(liveRun)return toast('응답이 끝난 뒤 모델을 바꾸세요.');
+  s.codexModel=state.codexModel=id;save();update();return focusDraft()
+ }
 }
 async function sendCodex(s){
  if(!desktop.enabled||desktop.child)return toast('데스크톱 메인 창에서 실행해 주세요.');
@@ -46,6 +87,12 @@ async function sendCodex(s){
   events.onmessage=e=>{
    if(liveRun!==run||s.run.id!==run)return;
    if(e.thread){s.run.providerSessionId=e.thread;save()}
+   if(e.usage){
+    s.context={used:e.usage.used,limit:e.usage.limit};save();
+    const g=cur()===s&&document.querySelector('.compFoot .ctxPill');
+    if(g)g.outerHTML=contextGauge(s,null);
+    return
+   }
    if(e.approval||e.question||e.resolved||e.command||e.fileChange||e.mcp||e.note)return agentEvent(s,pending,e);
    if(!e.delta)return;
    pending.text=partial+=e.delta;
@@ -56,7 +103,7 @@ async function sendCodex(s){
     if(end)h.scrollTop=h.scrollHeight
    }
   };
-  const result=await window.__TAURI__.core.invoke('codex_chat',{run,prompt,prior,events,workspace});
+  const result=await window.__TAURI__.core.invoke('codex_chat',{run,prompt,prior,events,workspace,model:modelOf(s)});
   pending.text=result.text;pending.changes=result.changes;
   for(const c of pending.changes)reviewIds.add(c.id);
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:'completed'})

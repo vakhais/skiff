@@ -6,7 +6,7 @@
 
 ## Windows에서 Codex 연결 준비
 
-이 PC에서 검증한 조합은 Windows x64, Codex CLI 0.179.0, ChatGPT 로그인과 gpt-5.6-sol이다. 전역 CLI 0.130.0은 모델 버전 요구 사항을 충족하지 못했다. 다른 PC에서 재현하려면 PowerShell에서 아래 명령으로 Skiff 전용 도구를 설치한다.
+이 PC에서 검증한 조합은 Windows x64, Codex CLI 0.179.0, ChatGPT 로그인과 gpt-5.6-sol이다. 전역 CLI 0.130.0은 모델 버전 요구 사항을 충족하지 못했다. 입력창의 모델 드롭다운은 Codex `model/list`의 숨기지 않은 모델을 보여 주고, 고른 모델을 `thread/start`·`thread/resume`과 계획 모드 설정에 보낸다. 기본값 gpt-5.6-sol은 0.179.0 목록에서 숨김 모델이라 목록 맨 위에 '현재 대화의 모델'로 따로 보인다. 컨텍스트 게이지는 `thread/tokenUsage/updated`의 `last.totalTokens`를 `modelContextWindow`로 나눈 값이다. 다른 PC에서 재현하려면 PowerShell에서 아래 명령으로 Skiff 전용 도구를 설치한다.
 
 ~~~powershell
 npm install --prefix "$env:LOCALAPPDATA/Skiff/tools" --no-audit --no-fund --ignore-scripts @openai/codex@0.179.0

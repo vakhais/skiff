@@ -71,30 +71,37 @@ function fileTree(s){
  return pane('파일','<div class="fileTree" role="group" aria-label="'+esc(r.name)+' 파일">'+level('')+'</div>',
   '<span class="projectCount" title="선택한 파일 / 최대">'+chosen.size+'/8</span>'+ib('localRefresh','RefreshCw','파일 목록 새로고침','flatIc',12))
 }
+// Only what this request carries: the chosen files, or Codex's question.
 function sourceBar(s){
  const root=localRoot(s),selection=pickedFiles.get(s.uid);
- if(!root)return '<div class="small">등록되지 않은 폴더 · 전송 불가</div>';
- if(agentOn(s))return questionPanel(s)+'<div class="sourceBar"><div class="row">'+
-  btn('localPlan',planSessions.has(s.uid)?'계획 먼저 · 켜짐':'계획 먼저',planSessions.has(s.uid)?'bevelBtn gold':'bevelBtn','Codex가 질문하고 계획만 세웁니다. 파일을 바꾸지 않습니다.')+'</div><small>Codex가 프로젝트 폴더의 파일을 직접 읽고, 읽은 내용은 OpenAI에 전달됩니다. 명령과 파일 변경은 Codex가 요청할 때마다 승인합니다. 샌드박스는 폴더 밖 쓰기와 네트워크를 막고, 그 밖의 작업은 Codex가 따로 요청합니다. 이 PC의 Codex 설정(규칙·훅·MCP)이 그대로 적용됩니다.</small></div>';
- return '<div class="sourceBar"><div class="row">'+
- btn('localPick',ic('Paperclip',14)+(selection?'파일 다시 선택':'파일 선택'),'flatBtn')+
- (selection?ib('localClear','X','선택 해제','flatIc end',13):'<small>탐색기 파일 트리에서 선택 · 최대 8개</small>')+'</div>'+
- (selection?'<div class="sourceNames">'+each(selection.files,n=>'<code>'+esc(n)+'</code>')+'</div><small>보낼 때마다 선택한 파일의 현재 내용이 OpenAI에 전달됩니다.'+
-  (modeOf(s)===1?' 변경은 파일별로 승인하기 전까지 디스크에 반영되지 않습니다.':'')+'</small>':'')+'</div>'
+ if(!root)return '<div class="sourceBar"><small>등록되지 않은 폴더 · 전송 불가</small></div>';
+ if(agentOn(s))return questionPanel(s);
+ if(!selection)return '';
+ return '<div class="sourceBar"><div class="row"><div class="sourceNames grow">'+each(selection.files,n=>'<code>'+esc(n)+'</code>')+'</div>'+
+  ib('localClear','X','선택 해제','flatIc',13)+'</div><small>보낼 때마다 선택한 파일의 현재 내용이 OpenAI에 전달됩니다.'+
+  (modeOf(s)===1?' 변경은 파일별로 승인하기 전까지 디스크에 반영되지 않습니다.':'')+'</small></div>'
 }
 const modeIcons=['Eye','PenLine','Bot'];
-// The composer pill; the higher-risk modes keep the warning color.
-function modePill(s){
+// Composer controls left of the input's end: files, run mode, plan.
+function localTools(s){
  const root=localRoot(s);
  if(!root)return '';
- const n=modeOf(s),name=permissionLevels[n].name;
- return btn('localModes',ic(modeIcons[n],12)+'<span>'+esc(name)+'</span>'+ic('ChevronDown',12),'cPill'+(n?' gold':''),'이 대화의 실행 모드 · '+name)
+ const n=modeOf(s),name=permissionLevels[n].name,picked=pickedFiles.get(s.uid);
+ return (agentOn(s)?'':ib('localPick','Paperclip',picked?'파일 다시 선택 · 탐색기 트리에서도 선택 · 최대 8개':'파일 선택 · 탐색기 트리에서도 선택 · 최대 8개','flatIc',15))+
+  // The higher-risk modes keep the warning color.
+  btn('localModes',ic(modeIcons[n],12)+'<span>'+esc(name)+'</span>'+ic('ChevronDown',12),'cPill'+(n?' gold':''),'이 대화의 실행 모드 · '+name,'aria-haspopup="listbox" aria-expanded="'+(ui.popup==='mode')+'"')+
+  (agentOn(s)?btn('localPlan',ic('ListChecks',12)+'<span>계획 먼저</span>','cPill'+(planSessions.has(s.uid)?' gold':''),'Codex가 질문하고 계획만 세웁니다. 파일을 바꾸지 않습니다.','aria-pressed="'+planSessions.has(s.uid)+'"'):'')
 }
-function modeMenu(s){
- const root=localRoot(s),n=modeOf(s);
- return modal('localModes','이 대화의 실행 모드',each([0,1,2],m=>menuItem('localModeSet:'+m,modeIcons[m],permissionLevels[m].name,
-  permissionLevels[m].note+(m>root.level?' · 선택하면 이 폴더의 권한을 '+m+'단계로 올립니다.':''),n===m))+
-  '<p class="small">이 폴더의 권한 상한 · '+root.level+' '+esc(levelName(root))+'. 상한은 이 폴더의 모든 대화에 적용되고, 프로젝트 검사기에서 낮출 수 있습니다.</p>')
+// A dropdown anchored to the mode pill, like the mention list.
+function modeMenu(s,anchor){
+ const root=localRoot(s),n=modeOf(s),pop=$('#pop');
+ const notes=['선택한 파일을 읽고 답합니다.','수정·새 파일·삭제를 제안하고 파일별로 승인합니다.',
+  'Codex가 폴더에서 직접 작업하고 명령과 변경마다 승인합니다. 읽기는 폴더로 제한되지 않고, 이 PC의 Codex 설정이 적용됩니다.'];
+ ui.popup='mode';ui.hover=n;
+ pop.innerHTML='<div class="choices" role="listbox" aria-label="이 대화의 실행 모드">'+each([0,1,2],m=>menuItem('localModeSet:'+m,modeIcons[m],permissionLevels[m].name,
+  notes[m]+(m>root.level?' · 고르면 이 폴더의 권한을 올립니다.':''),n===m))+'</div>';
+ const r=anchor.getBoundingClientRect(),w=Math.min(360,innerWidth-16);
+ pop.style.cssText='display:block;left:'+Math.max(8,Math.min(r.left,innerWidth-w-8))+'px;bottom:'+(innerHeight-r.top+6)+'px;width:'+w+'px;max-height:'+(r.top-14)+'px';
 }
 // Each change says what approval will do to the disk.
 const changeKinds={
@@ -352,7 +359,11 @@ async function localAction(action,key){
    }finally{picking=false}
    return render()
   }
-  if(action==='localModes')return localRoot(s)&&modeMenu(s);
+  if(action==='localModes'){
+   if(ui.popup==='mode')return closePop();
+   const anchor=document.querySelector('[data-go="localModes"]');
+   return localRoot(s)&&anchor&&modeMenu(s,anchor)
+  }
   if(action==='localModeSet'){
    const n=Number(key),root=localRoot(s);
    if(!root||![0,1,2].includes(n))return;
