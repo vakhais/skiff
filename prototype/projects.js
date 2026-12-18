@@ -389,12 +389,15 @@ const levelName=root=>permissionLevels[root?.level||0].name;
 // The ceiling is raised from the composer, where the mode is chosen; here it
 // can only be lowered.
 function levelPicker(root,s){
- const mode=s?modeOf(s):-1;
- return '<div class="levels" role="radiogroup" aria-label="프로젝트 권한 상한">'+each(permissionLevels,(l,n)=>{
+ const mode=s?modeOf(s):-1,rows=each(permissionLevels,(l,n)=>{
   const on=root.level===n,above=n>root.level;
   return btn('localLevel:'+n,'<span class="fileCheck">'+(on?ic('Check',12):'')+'</span><span class="grow"><b>'+n+' · '+esc(l.name)+(n===mode?' <span class="fg3">· 이 대화</span>':'')+'</b><small>'+
    esc(l.note)+'</small></span>','treeItem levelRow'+(on?' selected':''),above?'입력창의 실행 모드에서 올립니다':'','role="radio" aria-checked="'+on+'"'+(above?' disabled':''))
- })+'</div><p class="small">상한은 이 폴더의 모든 대화에 적용되며 입력창의 실행 모드에서 올리고 여기서 낮춥니다. 선택한 파일만 요청에 포함되고, 같은 대화에서는 이전에 보낸 내용도 참조될 수 있습니다. 단계는 이 PC에만 저장됩니다.</p>'
+ });
+ // The ceiling and this conversation's mode stay visible; the six levels unfold to change it.
+ const head='<span class="grow cut">'+root.level+' · '+esc(levelName(root))+'</span>'+
+  (mode>=0?'<small class="end fg3">이 대화 '+mode+' · '+esc(permissionLevels[mode].name)+'</small>':'');
+ return group('levels-'+root.id,head,'<div class="levels" role="radiogroup" aria-label="프로젝트 권한 상한">'+rows+'</div><p class="small">상한은 이 폴더의 모든 대화에 적용되며 입력창의 실행 모드에서 올리고 여기서 낮춥니다. 선택한 파일만 요청에 포함되고, 같은 대화에서는 이전에 보낸 내용도 참조될 수 있습니다. 단계는 이 PC에만 저장됩니다.</p>',false,'levelGroup')
 }
 const deltaLabels={added:['추가','good'],modified:['수정','gold'],deleted:['삭제','red']};
 function changeSummary(m,scope='chat'){
@@ -424,7 +427,7 @@ function projectInspector(){
  const summary=g?pane(esc(g.name),each(g.roots,r=>'<div class="row setting"><span class="grow cut" title="'+esc(r.path)+'">'+esc(r.name)+'<small class="cut">'+esc(g.roles?.[r.id]||r.path)+'</small></span><small class="fg3">'+(root===r?'실행 '+esc(permissionLevels[modeOf(s)].name)+' · ':'')+'상한 '+esc(levelName(r))+'</small></div>'),ib('localEdit:'+g.id,'Settings','프로젝트 설정','flatIc')):'';
  return '<div class="pad">'+(s.parent!==null?btn('parent','메인 대화로 돌아가기','link'):'')+summary+
  (jobs?pane('이번 작업',jobs):'')+pane('실행 레포','<p class="sourcePath">'+esc(root?.path||'등록 해제됨')+'</p>')+
- (root?pane('권한 상한',levelPicker(root,s)):'')+
+ (root?pane('권한 상한 · 폴더의 모든 대화',levelPicker(root,s)):'')+
  pane('변경 내역',s.messages.map(m=>sourceButtons(m)+changeSummary(m,'inspector')).join('')||'<small>아직 변경 내역이 없습니다.</small>')+
  '<p class="small">Git · 브라우저 · 터미널 · DB · 파일 탭은 예시 환경입니다.</p></div>'
 }

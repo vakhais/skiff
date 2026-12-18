@@ -160,7 +160,8 @@ kbd{font:10px/15px var(--mono);white-space:nowrap;background:var(--bg-elev);bord
 .skiffTide{pointer-events:none;position:absolute;inset:auto 0 0;width:100%;height:calc(100% + var(--top-space));color:var(--tone);opacity:.32;z-index:-1;background:linear-gradient(176deg,color-mix(in srgb,var(--tone) 40%,transparent),transparent 88%)}
 .wordmark{font-weight:650;font-size:16px;letter-spacing:-.03em;color:var(--fg);gap:6px;flex:none}
 .travel{gap:1px;margin-left:3px}
-.travel .flatIc{width:19px;height:19px}
+.travel .flatIc{width:24px;height:24px}
+.tree .sideHead>.flatIc{width:26px;height:26px}
 .sideSearch{padding:6px var(--inset) 16px;flex:none}
 .searchIn{
  width:100%;height:32px;background:var(--code);border:1px solid var(--border);
@@ -193,12 +194,12 @@ details[open]>summary .foldCurrent{display:none}
 
 .projectList{padding-bottom:6px}
 .projectNode+.projectNode{margin-top:14px}
-.projectRow{gap:4px;height:30px;padding:0 2px}
+.projectRow{gap:2px;height:30px;padding:0 2px}
 .projectLink{padding:0 4px;gap:7px;font-size:13px;font-weight:600;color:var(--fg2);height:30px;border-radius:4px}
 .activeProject .projectLink{color:var(--fg)}
 .projectLink:hover{color:var(--fg)}
 .projectCount{font-family:var(--mono);font-size:11px;color:var(--fg3);font-weight:400}
-.projectRow .flatIc{width:23px;height:23px}
+.projectRow .flatIc{width:26px;height:26px}
 .sessionBranch{gap:2px}
 .sessionBranch .treeItem{min-width:0;flex:1}
 .sessionBranch .flatBtn{gap:2px;padding:0 3px;color:var(--fg3)}
@@ -720,6 +721,7 @@ footer .small{font-size:10.5px}
 .tools button:hover{background:transparent;color:var(--fg2)}
 .tools button.selected{color:var(--fg);font-weight:500;background:transparent}
 .tools button.selected::after{content:'';position:absolute;left:0;right:0;bottom:0;height:1.5px;background:var(--tone)}
+.toolHead .toolList{display:none}
 .pad{padding:12px 13px}
 
 /* Summary inspector layout with sticky 1-line terminal drawer */
@@ -1001,12 +1003,14 @@ dialog.wideModal{width:min(650px,95vw)}
  .toolHead .tools button{padding:0 5px}
  .toolHead .tools button .ic{display:inline}
  .toolHead .tools button:not(.selected) span{display:none}
+ .toolHead .toolList{display:flex}
  .toolFull .expandTool{padding:0 8px}
 }
 @media(pointer:coarse){
  .toolHead :is(.icon,button){min-height:42px;min-width:42px}
  .toolHead .tools button:not(.selected) span{display:none}
  .toolHead .tools button:not(.selected) .ic{display:inline}
+ .toolHead .toolList{display:flex}
 }
 
 .versions{background:var(--code);border:1px solid var(--border-sub);padding:8px 10px;display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;color:var(--fg2);border-radius:5px;margin-bottom:8px;font-family:var(--mono);font-size:11.5px}
@@ -1070,7 +1074,7 @@ dialog .queue{max-height:55vh}
 }
 @container(max-width:440px){
  .compHead .envLabel,.compHead .envSep{display:none}
- .ctxTok{display:none}
+ .ctxTok,.ctxWord{display:none}
 }
 @container(max-width:405px){
  .sub,.grip{display:none}
@@ -1183,6 +1187,7 @@ dialog .queue{max-height:55vh}
  .native .toolHead .tools button{padding:0 4px}
  .native .toolHead .tools button:not(.selected) span{display:none}
  .native .toolHead .tools button:not(.selected) .ic{display:inline}
+ .native .toolHead .toolList{display:flex}
 }
 
 /* Native tab tear-off and independent edge groups */

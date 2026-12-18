@@ -205,7 +205,7 @@ function message(m,j){
  }
  if(m.link!=null){
   const target=state.sessions[m.link],st=flowState(m.link),warn=lastFailure(target);
-  stepList.push(`<div class="stepItem"><span class="stepDot ${warn?'warn':'ok'}"></span><div class="traceRow moreMsg">${btn('session:'+m.link,`<span class="mono ${warn?'gold':'accent'}" style="font-weight:600">${tag(m.link)}</span><span>${esc(target.name)} ↗</span>`,'linked',sessionTitle(m.link))}${warn?`<span class="gold">${esc(st)}</span>`:''}${btn('tool:3','로그 보기 ›','flatBtn end')}</div></div>`);
+  stepList.push(`<div class="stepItem"><span class="stepDot ${warn?'warn':'ok'}"></span><div class="traceRow moreMsg">${btn('session:'+m.link,`<span class="mono ${warn?'gold':'accent'}" style="font-weight:600">${tag(m.link)}</span><span>${esc(target.name)} ↗</span>`,'linked',sessionTitle(m.link))}${warn?`<span class="gold">${esc(st)}</span>`:''}${st==='재시도 중'?btn('stopRetry:'+m.link,ic('CircleStop',12)+'중단','flatBtn gold end',tag(m.link)+' 재시도 중단'):''}${btn('tool:3','로그 보기 ›','flatBtn'+(st==='재시도 중'?'':' end'))}</div></div>`);
  }
  const warnReply=!!m.error||(s.parent!==null&&lastFailure(s));
  return `<article class="reply${warnReply?' isWarn':''}"><i class="turnNode"></i><div class="col">
@@ -248,7 +248,7 @@ function contextGauge(s,go='usage',unknownTip='컨텍스트 사용량 미확인 
  const info=contextUsage(s),C=40.84;
  const wrap=(cls,tip,html)=>go?`<button type="button" data-go="${go}" class="${cls}" title="${tip}" aria-label="${tip}">${html}</button>`:`<span class="${cls}" role="img" title="${tip}" aria-label="${tip}">${html}</span>`;
  if(!info){
-  return wrap('ctxPill unknown',unknownTip,`<svg class="ctxRing" viewBox="0 0 18 18" aria-hidden="true"><circle class="ctxTrack" cx="9" cy="9" r="6.5"/></svg><span class="ctxLabel">미확인</span>`);
+  return wrap('ctxPill unknown',unknownTip,`<svg class="ctxRing" viewBox="0 0 18 18" aria-hidden="true"><circle class="ctxTrack" cx="9" cy="9" r="6.5"/></svg><span class="ctxLabel"><span class="ctxWord">컨텍스트 </span>미확인</span>`);
  }
  const offset=(C*(1-info.pct/100)).toFixed(2);
  const tip=`컨텍스트 사용량 ${info.pct}% (${info.usedText} / ${info.limitText})`;

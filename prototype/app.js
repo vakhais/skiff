@@ -94,6 +94,15 @@ function paint(){
 function compareLayout(){
  return !!document.querySelector('.pair:not(.vertical):not(.multiDock) .comparing')&&!desktop.child
 }
+// The explorer is either closed by the user (kept after compare ends) or
+// folded by the side-by-side compare from 1160px (back when compare ends).
+function treeState(){
+ const auto=!lay().hidden&&!ui.drawer&&compareLayout()&&innerWidth>=1160;
+ const label=auto?'탐색기 열기 · 좌우 비교 중 자동으로 접힘':lay().hidden?'탐색기 열기 · 직접 접음':'세션 탐색기';
+ for(const b of $$('.treeOpen[data-go="tree"]')){b.title=label;b.setAttribute('aria-label',label)}
+}
+let treeFrame=0;
+addEventListener('resize',()=>{clearTimeout(treeFrame);treeFrame=setTimeout(treeState,50)});
 function sizeLayout(){
  const l=lay(),css=document.documentElement.style;
  const space=l.space??3;
@@ -171,6 +180,7 @@ function syncExpansion(){
   }
  }
  for(const h of document.querySelectorAll('.peerHistory'))peerObserver.observe(h);
+ treeState();
  if(desktop.child)ui.expanded=true;
  const button=$('.expandTool');
  if(!button)ui.expanded=false;
@@ -225,6 +235,11 @@ function render(end=false){
  restoreHistory(end);
  if(lay().mode===3)revealFile(reviewId());
  for(const el of $$('.work'))$('.workBody',el).scrollTop=toolY.get(el.dataset.active)||0;
+ // A narrow tab strip scrolls; keep the active tab in it.
+ for(const t of $$('.work .tools')){
+  const b=$('.selected',t),d=b?.getBoundingClientRect(),c=t.getBoundingClientRect();
+  if(d&&(d.left<c.left||d.right>c.right))t.scrollLeft+=d.left-c.left-4
+ }
  if(sideY&&sideY.bot===!!ui.botPage&&$('.sideBody'))$('.sideBody').scrollTop=sideY.y;
  if(edit&&edit.sid===$('#history').dataset.sid&&!dialog.open){
   const field=$(edit.selector);
@@ -312,6 +327,7 @@ function finishMark(){
  ui.mark=false
 }
 function tool(i){
+ if(ui.popup==='tools')closePop();
  if(desktop.enabled&&desktop.redirect(i))return;
  if(i!==2)finishMark();
  if(lay().mode===3&&i===0&&!desktop.child)return perform('mode:0');
@@ -602,6 +618,7 @@ function perform(go,locked=false){
  case 'tree':if(ui.drawer)ui.drawer=false;else if(innerWidth<=1050||compareLayout()&&innerWidth>=1160)ui.drawer=true;else l.hidden=!l.hidden;break;
  case 'mobile':ui.mobileTool=!ui.mobileTool;l.closed=false;break;
  case 'tool':return tool(i);
+ case 'toolList':return ui.popup==='tools'?closePop():toolMenu();
  case 'devLog':{
   const target=resources()['서버'][0]||'local';
   if(activeLeaf(currentTab()).server!==target)newTerminalTab(target);

@@ -43,7 +43,7 @@ function failurePanel(i){
   ${!versionHtml&&m.text?`<div class="cut" title="${esc(m.text)}">${esc(m.text)}</div>`:''}
   ${sub}
   ${flowState(i)==='재시도 중'?btn('stopRetry:'+i,ic('CircleStop',13)+tag(i)+' 재시도 중단','flatBtn gold'):''}
-  <div class="row retryDiff">${versionHtml}${btn(failureLink(i),'원문','flatBtn end','오류 원문 보기')}${btn('direct:'+i,tag(i)+' 지시 ↗','bevelBtn',tag(i)+'에게 직접 지시')}</div>
+  <div class="row retryDiff">${versionHtml}${btn(failureLink(i),'원문','flatBtn end','오류 원문 보기')}${btn('tool:3','로그','flatBtn','로그 보기')}${btn('direct:'+i,tag(i)+' 지시 ↗','bevelBtn',tag(i)+'에게 직접 지시')}</div>
  </div>`
 }
 
@@ -150,7 +150,7 @@ function peerPanel(){
    '<article class="reply'+(m.error?' isWarn':'')+'"><i class="turnNode"></i><div><div class="row sender">'+agentMark(t,m)+'<b>'+esc(agentLabel(t,m))+'</b><time>'+esc(m.time)+'</time></div>'+renderReply(m)+
     (m.error?(diagnosticText(m)?'<div class="gold mono" style="font-size:11px;margin-top:4px">'+esc(diagnosticText(m))+'</div>':'')+btn('jump:'+i+':'+t.messages.indexOf(m),'오류 원문 보기','link gold'):'')+'</div></article>').join('');
   const timing=deliveryText(t);
-  return '<section class="peerPane'+(slot===(ui.peerSlot||0)?' writing':'')+'"><div class="row peerHead"><b class="cut">'+name+'</b>'+earlier+flag(flowState(i))+ib('direct:'+i,'ArrowUpRight',name+' 전체 대화','flatIc end',14)+'</div>'+
+  return '<section class="peerPane'+(slot===(ui.peerSlot||0)?' writing':'')+'"><div class="row peerHead"><b class="cut">'+name+'</b>'+earlier+flag(flowState(i))+(flowState(i)==='재시도 중'?ib('stopRetry:'+i,'CircleStop',tag(i)+' 재시도 중단','flatIc gold',14):'')+ib('direct:'+i,'ArrowUpRight',name+' 전체 대화','flatIc end',14)+'</div>'+
    '<div class="scroll peerHistory" tabindex="0" data-history="'+i+'">'+(history||'<small>첫 지시 대기</small>')+'</div>'+
    btn('writePeer:'+i,ic('PenLine',14)+'<span class="foldLabel">'+tag(i)+' · '+(t.draft?'초안 이어 쓰기':'직접 지시')+'</span>'+ic('ChevronDown',12),'foldedPeer',name+' 입력창 펼치기')+'<div class="entry compDock workerMode"><div class="compHead workerHead">'+dot('gold')+'<span class="recvLabel cut">'+tag(i)+' · '+esc(t.name)+' (직접 지시)</span><span data-timing="'+i+'">'+timing+'</span></div>'+
    '<div class="peerEnv cut" title="'+esc(hosts[t.h]+' · '+t.branch)+'">'+esc(hosts[t.h]+' · '+t.branch)+'</div>'+
@@ -334,6 +334,16 @@ function webPanel(){
   <p class="small">${ui.mark?'표시할 곳을 드래그하세요.':'펜이나 도형을 선택해 화면에 표시하세요.'} · 데모 페이지</p>
  </div>`
 }
+// When a narrow panel shows tabs as icons, the same tabs by name.
+function toolMenu(){
+ const anchor=document.activeElement?.closest?.('[data-go="toolList"]')||$$('[data-go="toolList"]').find(b=>b.offsetWidth);
+ if(!anchor)return;
+ const work=anchor.closest('.work'),ids=$$('[data-tab]',work).map(b=>+b.dataset.tab),active=+work.dataset.active,pop=$('#pop');
+ ui.popup='tools';ui.hover=Math.max(0,ids.indexOf(active));
+ pop.innerHTML='<div class="choices" role="listbox" aria-label="도구 탭">'+each(ids,i=>menuItem('tool:'+i,toolIcons[i],toolNames[i],'',i===active))+'</div>';
+ const r=anchor.getBoundingClientRect(),w=Math.min(200,innerWidth-16);
+ pop.style.cssText='display:block;left:'+Math.max(8,Math.min(r.right-w,innerWidth-w-8))+'px;top:'+(r.bottom+4)+'px;width:'+w+'px;max-height:'+(innerHeight-r.bottom-14)+'px';
+}
 function toolsPanel(tabs=lay().order,active=lay().tool,side=''){
  const l=lay();
  return `<aside class="work col" data-zone="tools" data-side="${side}" data-active="${active}">
@@ -341,6 +351,7 @@ function toolsPanel(tabs=lay().order,active=lay().tool,side=''){
   <div class="toolContext row">${ic('Folder',14,'accent')}<b>${esc(projects[cur().p])}</b><span class="small cut">${esc(hosts[cur().h])}</span></div>
   <span class="grip" draggable="true" data-grip="tools" title="끌어서 패널 이동">${ic('GripVertical',13,'dim')}</span>
   <div class="tools row">${each(tabs,i=>btn('tool:'+i,ic(toolIcons[i],13)+`<span>${toolNames[i]}</span>`,selected(active===i),toolNames[i],'draggable="'+!desktop.enabled+'" data-tab="'+i+'"'))}</div>
+  ${btn('toolList',ic('LayoutList',13),'flatIc toolList','탭 목록','aria-haspopup="listbox"')}
   ${desktop.enabled&&!desktop.child?ib('detach','ExternalLink','현재 탭 분리 · Ctrl + Shift + D','flatIc detach',13)+ib('dockMenu','ChevronDown','탭 배치 및 창 관리','flatIc dockOptions',13):''}
   ${btn('expandTool','','expandTool flatIc','도구 전체 화면')}
   ${ib(side?'collapse:'+side:'collapse','X','패널 닫기','flatIc',13)}</div>
