@@ -6,7 +6,7 @@
  --rail-bg:#080a0f;--insp-bg:#0d1017;--user-bg:#1c2230;--comp-bg:#151a25;--comp-head:#10141d;
  --bg-hover:rgba(180,198,238,0.055);--bg-elev:rgba(180,198,238,0.048);
  --border:#1d2330;--border-sub:#161b26;--border-strong:#2c3447;
- --fg2:#a7b1c3;--fg3:#788296;--fg4:#4e576a;
+ --fg2:#a7b1c3;--fg3:#7f889b;--fg4:#4e576a;
  --send-bg:#e4e9f4;--send-fg:#0d1017;--send-hover:#ffffff;
  --top-light:rgba(255,255,255,0.055);--shadow-comp:0 12px 32px rgba(0,0,0,0.44);
  --syn-kw:#98a9d9;--syn-var:#d4b584;--syn-str:#8ac4a6;--syn-op:#7c879c;--syn-fn:#cdd6e6;--syn-del:#de9595;
@@ -69,6 +69,8 @@ h3{font-size:12.5px}
 b,strong,h2,h3{font-weight:600}
 time,small,.small,.sub,.dim,.muted{font-size:11.5px;color:var(--fg3);font-weight:400}
 small{display:block}
+/* Meta text on the selection background reads at --fg2; color utilities declared later still win. */
+.selected :where(time,small,.small,.sub),.approvalResult :where(time,small,.small,.sub),.menuItem:where(:hover) :where(time,small,.small,.sub){color:var(--fg2)}
 code,kbd,.mono{font-family:var(--mono);letter-spacing:0}
 kbd{font:10px/15px var(--mono);white-space:nowrap;background:var(--bg-elev);border:1px solid var(--border);color:var(--fg3);padding:0 4.5px;border-radius:3px}
 .row,.col{display:flex;gap:6px;align-items:center}
