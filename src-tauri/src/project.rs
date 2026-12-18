@@ -30,8 +30,9 @@ fn registry(w: &WebviewWindow) -> Result<PathBuf> {
     }))
 }
 /// One registered folder on this PC. `level` is the highest permission step
-/// its sessions may use: 0 read only, 1 change proposals, 2 agent runs where
-/// every command and file change waits for approval. Step 3 is refused.
+/// its sessions may use: 0 read only, 1 change proposals, then agent runs:
+/// 2 ask for every command and change, 3 accept file changes inside the
+/// folder, 4 let Codex's reviewer approve sandbox escapes, 5 full access.
 #[derive(Clone, Debug, PartialEq)]
 struct Entry {
     path: PathBuf,
@@ -39,7 +40,7 @@ struct Entry {
 }
 type Roots = std::collections::BTreeMap<String, Entry>;
 const VERSION: u64 = 2;
-const MAX_LEVEL: u8 = 2;
+const MAX_LEVEL: u8 = 5;
 /// Reads projects.json. Version 1 was a bare id→path map; its folders start
 /// read only and are rewritten as version 2 on the next save.
 fn roots(db: &Path) -> Result<Roots> {
@@ -68,7 +69,7 @@ fn roots(db: &Path) -> Result<Roots> {
         .iter()
         .map(|(k, v)| {
             let path = v["path"].as_str().ok_or_else(bad)?;
-            let level = v["level"].as_u64().filter(|l| *l <= 3).ok_or_else(bad)? as u8;
+            let level = v["level"].as_u64().filter(|l| *l <= MAX_LEVEL as u64).ok_or_else(bad)? as u8;
             Ok((k.clone(), Entry { path: path.into(), level }))
         })
         .collect()
@@ -187,20 +188,25 @@ fn entry(db: &Path, project: &str) -> Result<Entry> {
 fn root(db: &Path, project: &str) -> Result<PathBuf> {
     Ok(entry(db, project)?.path)
 }
-/// The project folder for an agent run, if the stored step allows one.
-pub fn agent_root(w: &WebviewWindow, request: &Value) -> Result<PathBuf> {
+/// The project folder and step for an agent run, if the stored step allows
+/// the one requested (`tier`, 2 when absent).
+pub fn agent_root(w: &WebviewWindow, request: &Value) -> Result<(PathBuf, u8)> {
     agent_root_from(&registry(w)?, request)
 }
-fn agent_root_from(db: &Path, request: &Value) -> Result<PathBuf> {
+fn agent_root_from(db: &Path, request: &Value) -> Result<(PathBuf, u8)> {
     let project = request["project"].as_str().ok_or("프로젝트 ID 누락")?;
     if request["session"].as_str().is_none_or(str::is_empty) {
         return Err("세션 ID 누락".into());
     }
+    let tier = match &request["tier"] {
+        Value::Null => 2,
+        t => t.as_u64().filter(|t| (2..=MAX_LEVEL as u64).contains(t)).ok_or("실행 모드를 확인하세요.")? as u8,
+    };
     let e = entry(db, project)?;
-    if e.level < 2 {
-        return Err("이 프로젝트는 에이전트 실행이 허용되지 않았습니다. 권한 단계를 2로 올리세요.".into());
+    if e.level < tier {
+        return Err(format!("이 프로젝트는 이 실행 모드가 허용되지 않았습니다. 권한 단계를 {tier}로 올리세요."));
     }
-    Ok(e.path)
+    Ok((e.path, tier))
 }
 const READ_ONLY: &str = "이 프로젝트는 읽기 전용입니다. 프로젝트 권한을 변경 제안으로 올리세요.";
 #[derive(Clone)]
@@ -928,7 +934,7 @@ mod tests {
         assert_eq!(describe("a", &list["a"])["level"], 0);
         for bad in [
             json!({"version":3,"projects":{}}),
-            json!({"version":2,"projects":{"a":{"path":"x","level":4}}}),
+            json!({"version":2,"projects":{"a":{"path":"x","level":6}}}),
             json!({"version":2,"projects":{"a":{"path":"x"}}}),
             json!({"a": 1}),
             json!([]),
@@ -940,8 +946,7 @@ mod tests {
     #[test]
     fn level_gates_change_proposals() {
         let f = Fixture::new();
-        assert!(set_level(&f, 3).unwrap_err().contains("지원하지"));
-        assert!(set_level(&f, 4).is_err());
+        assert!(set_level(&f, 6).unwrap_err().contains("지원하지"));
         let mut missing = roots(&f.db).unwrap();
         assert!(change_level(&mut missing, &uid(), 1).is_err());
         let token = uid();
@@ -972,7 +977,16 @@ mod tests {
         let request = json!({"session":f.ctx.session,"project":f.ctx.project,"agent":true});
         assert!(agent_root_from(&f.db, &request).unwrap_err().contains("단계를 2"));
         set_level(&f, 2).unwrap();
-        assert_eq!(agent_root_from(&f.db, &request).unwrap(), f.ctx.root);
+        assert_eq!(agent_root_from(&f.db, &request).unwrap(), (f.ctx.root.clone(), 2));
+        // A higher tier needs that step; unknown tiers are refused.
+        let tier = |t: Value| json!({"session":f.ctx.session,"project":f.ctx.project,"agent":true,"tier":t});
+        assert!(agent_root_from(&f.db, &tier(json!(4))).unwrap_err().contains("단계를 4"));
+        for bad in [json!(1), json!(6), json!("5")] {
+            assert!(agent_root_from(&f.db, &tier(bad)).is_err());
+        }
+        set_level(&f, 5).unwrap();
+        assert_eq!(agent_root_from(&f.db, &tier(json!(4))).unwrap().1, 4);
+        set_level(&f, 2).unwrap();
         assert!(f.pending(), "raising keeps pending proposals");
         assert!(agent_root_from(&f.db, &json!({"project":f.ctx.project,"session":""})).is_err());
         assert!(agent_root_from(&f.db, &json!({"project":uid(),"session":"s"})).is_err());

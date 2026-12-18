@@ -2,13 +2,14 @@
 // Native selection tokens and unapproved diffs live only for this app instance.
 let localRoots=[];
 const pickedFiles=new Map(),reviewIds=new Set(),planSessions=new Set(),approvalIds=new Set(),questionDrafts=new Map();
-// Each conversation picks a mode in the composer: 0 read, 1 propose, 2 agent.
+// Each conversation picks a mode in the composer: 0 read, 1 propose, then the
+// agent tiers 2 ask, 3 accept edits, 4 Codex reviewer, 5 full access.
 // It stays until changed, starts from the project's last choice and never
 // exceeds the project ceiling.
 const sessionModes=new Map(),projectModes=new Map();
 const modeOf=s=>Math.min(sessionModes.get(s.uid)??projectModes.get(s.localId)??0,localRoot(s)?.level||0);
 function setMode(s,n){sessionModes.set(s.uid,n);projectModes.set(s.localId,n)}
-const agentOn=s=>!!s.localId&&modeOf(s)===2;
+const agentOn=s=>!!s.localId&&modeOf(s)>=2;
 const sourceApi=(name,args)=>window.__TAURI__.core.invoke(name,args);
 const localRoot=s=>localRoots.find(r=>r.id===s.localId);
 async function refreshRoots(){
@@ -81,7 +82,7 @@ function sourceBar(s){
   ib('localClear','X','선택 해제','flatIc',13)+'</div><small>보낼 때마다 선택한 파일의 현재 내용이 OpenAI에 전달됩니다.'+
   (modeOf(s)===1?' 변경은 파일별로 승인하기 전까지 디스크에 반영되지 않습니다.':'')+'</small></div>'
 }
-const modeIcons=['Eye','PenLine','Bot'];
+const modeIcons=['Eye','PenLine','ShieldCheck','SquarePen','Bot','ShieldAlert'];
 // Composer controls left of the input's end: files, run mode, plan.
 function localTools(s){
  const root=localRoot(s);
@@ -95,11 +96,9 @@ function localTools(s){
 // A dropdown anchored to the mode pill, like the mention list.
 function modeMenu(s,anchor){
  const root=localRoot(s),n=modeOf(s),pop=$('#pop');
- const notes=['선택한 파일을 읽고 답합니다.','수정·새 파일·삭제를 제안하고 파일별로 승인합니다.',
-  'Codex가 폴더에서 직접 작업하고 명령과 변경마다 승인합니다. 읽기는 폴더로 제한되지 않고, 이 PC의 Codex 설정이 적용됩니다.'];
  ui.popup='mode';ui.hover=n;
- pop.innerHTML='<div class="choices" role="listbox" aria-label="이 대화의 실행 모드">'+each([0,1,2],m=>menuItem('localModeSet:'+m,modeIcons[m],permissionLevels[m].name,
-  notes[m]+(m>root.level?' · 고르면 이 폴더의 권한을 올립니다.':''),n===m))+'</div>';
+ pop.innerHTML='<div class="choices" role="listbox" aria-label="이 대화의 실행 모드">'+each(permissionLevels,(l,m)=>menuItem('localModeSet:'+m,modeIcons[m],l.name,
+  l.note,n===m))+'</div>';
  const r=anchor.getBoundingClientRect(),w=Math.min(360,innerWidth-16);
  pop.style.cssText='display:block;left:'+Math.max(8,Math.min(r.left,innerWidth-w-8))+'px;bottom:'+(innerHeight-r.top+6)+'px;width:'+w+'px;max-height:'+(r.top-14)+'px';
 }
@@ -123,17 +122,24 @@ function agentActivity(m){
  const list=m.activity||[];
  if(!list.length)return '';
  const asks=new Map(list.filter(a=>a.kind&&a.item).map(a=>[a.item,a]));
- const rows=[],count={명령:0,파일:0,MCP:0,권한:0,질문:0};
+ const rows=[],count={명령:0,파일:0,MCP:0,권한:0,질문:0,검토:0};
  // Every answered approval that was not granted, merged into a result row or not.
- const refused=list.filter(a=>a.kind&&a.status&&a.status!=='승인함'&&a.status!=='응답 전달 중');
+ const granted=a=>a.status==='승인함'||a.status==='자동 승인';
+ const refused=list.filter(a=>a.kind&&a.status&&!granted(a)&&a.status!=='응답 전달 중');
  const row=(dot,key,verb,path,end,extra)=>'<div class="stepItem"><span class="stepDot '+dot+'"></span>'+
   (extra?group('act-'+key,'<span class="traceVerb">'+verb+'</span><span class="tracePath cut">'+esc(path)+'</span><span class="end mono fg4">'+esc(end)+'</span>','<div class="extra">'+extra+'</div>'):
   '<div class="traceRow logRow"><span class="traceVerb">'+verb+'</span><span class="tracePath cut">'+esc(path)+'</span><span class="end mono fg4">'+esc(end)+'</span></div>')+'</div>';
- const decided=a=>a?'<div class="'+(a.status==='승인함'?'good':'gold')+'">'+esc(a.status||'')+(a.reason?' · '+esc(a.reason):'')+'</div>':'';
+ const decided=a=>a?'<div class="'+(granted(a)?'good':'gold')+'">'+esc(a.status||'')+(a.reason?' · '+esc(a.reason):'')+'</div>':'';
  for(const a of list){
   if(a.kind&&!a.status&&approvalIds.has(a.id))continue;
   if(a.kind&&a.item&&list.some(x=>!x.kind&&x.id===a.item))continue;
   if(a.note){rows.push('<div class="stepItem"><span class="stepDot"></span><div class="traceRow small">'+esc(a.note)+'</div></div>');continue}
+  if(a.review){
+   const r=a.review;
+   count.검토++;
+   rows.push(row(r.status==='approved'?'ok':'warn',r.id,'자동 검토',r.action,reviewText[r.status]||r.status,
+    (r.risk?'<div>위험도 · '+esc(riskText[r.risk]||r.risk)+'</div>':'')+(r.rationale?'<div>'+esc(r.rationale)+'</div>':'')));continue
+  }
   if(a.questions){
    count.질문++;
    const text=a.questions.map(q=>q.header+' → '+(a.answers?.[q.id]?.join(', ')||'—')).join(' · ');
@@ -143,7 +149,7 @@ function agentActivity(m){
   if(a.kind){
    count[{permissions:'권한',mcp:'MCP',command:'명령'}[a.kind]||'파일']++;
    const path=a.kind==='permissions'?(a.lines||[]).join(', '):a.kind==='mcp'?a.server+' · '+a.tool:a.kind==='command'?a.command:(a.changes||[]).map(c=>c.path).join(', ');
-   rows.push(row(a.status==='승인함'?'ok':'warn',a.id,a.kind==='permissions'?'권한':a.kind==='mcp'?'MCP':a.kind==='command'?'명령':'파일 변경',path,a.status||'',approvalFlags(a)+decided(a)));continue
+   rows.push(row(granted(a)?'ok':'warn',a.id,a.kind==='permissions'?'권한':a.kind==='mcp'?'MCP':a.kind==='command'?'명령':'파일 변경',path,a.status||'',approvalFlags(a)+decided(a)));continue
   }
   if(a.tool){
    count.MCP++;
@@ -215,13 +221,14 @@ function approvalCard(a){
   '<p class="small">'+esc(a.note||a.status||'응답 없음 · 만료')+'</p>')+'</div>'
 }
 const fileKinds={add:'새 파일',delete:'삭제',update:'수정'};
+const reviewText={approved:'승인',denied:'거절',timedOut:'시간 초과',aborted:'중단'},riskText={low:'낮음',medium:'보통',high:'높음',critical:'매우 높음'};
 const decisionText={accept:'승인함',decline:'거절함',cancel:'중단으로 취소됨',closed:'Codex가 요청을 거뒀습니다'};
 // Channel events from a running agent turn.
 function agentEvent(s,pending,e){
  const list=pending.activity||=[];
  if(e.approval){
   const a={...e.approval};
-  approvalIds.add(a.id);
+  if(!a.status)approvalIds.add(a.id);
   list.push(a);
   if(!a.status&&cur()!==s)toast(s.branch+' · 승인 요청')
  }else if(e.question){
@@ -236,6 +243,7 @@ function agentEvent(s,pending,e){
  else if(e.mcp)list.push(e.mcp);
  else if(e.fileChange)list.push(e.fileChange);
  else if(e.note)list.push({note:e.note});
+ else if(e.review)list.push({review:e.review});
  if(!ui.botPage&&cur()===s)render()
 }
 function endApprovals(pending){
@@ -243,12 +251,15 @@ function endApprovals(pending){
   approvalIds.delete(a.id);questionDrafts.delete(a.id);a.status=a.questions?'expired':'응답 없음 · 실행 종료'
  }
 }
-// Project ceiling for every session in the folder. Step 3 is not open yet.
+// Project ceiling for every session in the folder. 2–5 are the usual ADE
+// agent tiers, run through Codex's sandbox and approval settings.
 const permissionLevels=[
  {name:'읽기 전용',note:'선택한 파일을 읽고 답합니다.'},
- {name:'변경 제안',note:'수정·새 파일·삭제를 제안하고 파일별로 승인합니다. 삭제는 휴지통으로 옮깁니다.'},
- {name:'실행 승인',note:'Codex가 프로젝트 폴더에서 작업하고, 명령과 파일 변경은 요청할 때마다 승인합니다. 샌드박스 밖 작업도 요청으로 옵니다.'},
- {name:'작업 폴더 자동',note:'프로젝트 폴더 안의 변경과 명령을 자동으로 실행합니다.',later:true}
+ {name:'변경 제안',note:'수정·새 파일·삭제를 제안하고 파일별로 승인합니다.'},
+ {name:'승인 요청',note:'명령과 파일 변경마다 승인합니다.'},
+ {name:'편집 허용',note:'폴더 안 파일 변경은 바로 반영하고, 명령은 승인합니다.'},
+ {name:'대신 승인',note:'샌드박스 안 작업은 묻지 않고, 밖으로 나가는 요청은 Codex 검토 에이전트가 판단합니다.'},
+ {name:'전체 액세스',note:'샌드박스와 승인 없이 이 PC에서 무엇이든 실행합니다.'}
 ];
 const levelName=root=>permissionLevels[root?.level||0].name;
 // The ceiling is raised from the composer, where the mode is chosen; here it
@@ -257,7 +268,7 @@ function levelPicker(root){
  return '<div class="levels" role="radiogroup" aria-label="프로젝트 권한 상한">'+each(permissionLevels,(l,n)=>{
   const on=root.level===n,above=n>root.level;
   return btn('localLevel:'+n,'<span class="fileCheck">'+(on?ic('Check',12):'')+'</span><span class="grow"><b>'+n+' · '+esc(l.name)+'</b><small>'+
-   esc((l.later?'준비 중 · ':'')+l.note)+'</small></span>','treeItem levelRow'+(on?' selected':''),above?'입력창의 실행 모드에서 올립니다':'','role="radio" aria-checked="'+on+'"'+(above?' disabled':''))
+   esc(l.note)+'</small></span>','treeItem levelRow'+(on?' selected':''),above?'입력창의 실행 모드에서 올립니다':'','role="radio" aria-checked="'+on+'"'+(above?' disabled':''))
  })+'</div><p class="small">상한은 이 폴더의 모든 대화에 적용되며 입력창의 실행 모드에서 올리고 여기서 낮춥니다. 선택한 파일만 요청에 포함되고, 같은 대화에서는 이전에 보낸 내용도 참조될 수 있습니다. 단계는 이 PC에만 저장됩니다.</p>'
 }
 function projectInspector(){
@@ -317,10 +328,11 @@ async function localAction(action,key){
   if(action==='localClear'){pickedFiles.delete(s.uid);return update()}
   if(action==='localLevel'||action==='localRaise'){
    const level=Number(key),root=localRoot(s);
-   if(!root||!(level in permissionLevels)||permissionLevels[level].later||level===root.level)return;
+   if(!root||!Number.isInteger(level)||!(level in permissionLevels)||level===root.level)return;
    if(liveRun)return toast('응답이 끝난 뒤 권한 단계를 바꾸세요.');
    if(action==='localLevel'&&level>root.level)
     return modal('raiseLevel',root.name+' · 권한 단계 올리기','<p class="sourcePath">'+esc(root.path)+'</p><p><b>'+level+' · '+esc(permissionLevels[level].name)+'</b></p><p>'+esc(permissionLevels[level].note)+'</p>'+
+     (level===5?'<p class="gold">폴더 밖 파일 수정, 네트워크 접근, 삭제가 승인 없이 일어날 수 있습니다.</p>':'')+
      (level>=2?'<p>Codex가 이 폴더의 파일을 직접 읽을 수 있고, 읽은 내용은 OpenAI에 전달됩니다. 읽기는 프로젝트 폴더로 제한되지 않습니다. 비밀 파일이 있는 폴더라면 올리지 마세요.</p><p>이 PC의 Codex 설정(규칙·훅·플러그인·MCP 서버)이 그대로 적용됩니다. 설정의 허용 규칙에 맞는 명령은 승인 요청 없이 실행될 수 있습니다.</p><p class="gold">승인한 명령은 이 PC에서 실제로 실행되고, 승인한 파일 변경은 바로 디스크에 반영됩니다. 명령 실행으로 바뀐 파일은 휴지통으로 되돌릴 수 없습니다.</p>':
       '<p>이 폴더의 모든 대화에서 입력창의 실행 모드로 변경 제안을 고를 수 있습니다. 변경은 승인하기 전까지 디스크에 반영되지 않습니다.</p>')+
      '<div class="row">'+btn('close','취소','softBtn')+btn('localRaise:'+level,'단계 올리기','primary act end')+'</div>');
@@ -366,7 +378,7 @@ async function localAction(action,key){
   }
   if(action==='localModeSet'){
    const n=Number(key),root=localRoot(s);
-   if(!root||![0,1,2].includes(n))return;
+   if(!root||!Number.isInteger(n)||!(n in permissionLevels))return;
    if(liveRun)return toast('응답이 끝난 뒤 전환하세요.');
    if(n>root.level)return localAction('localLevel',String(n));
    setMode(s,n);update();return focusDraft()

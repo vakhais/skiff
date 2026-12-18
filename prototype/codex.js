@@ -70,13 +70,13 @@ async function sendCodex(s){
  if(new TextEncoder().encode(prompt).length>64000)return toast('메시지는 64KB까지 보낼 수 있어요.');
  const files=pickedFiles.get(s.uid),agent=agentOn(s);
  if(s.localId&&(!localRoot(s)||(!files&&!agent)))return toast("이 요청에 포함할 파일을 선택하세요.");
- const workspace=!s.localId?null:agent?{session:s.uid,project:s.localId,agent:true,plan:planSessions.has(s.uid)}:
+ const workspace=!s.localId?null:agent?{session:s.uid,project:s.localId,agent:true,tier:modeOf(s),plan:planSessions.has(s.uid)}:
   {session:s.uid,project:s.localId,token:files.token,edit:modeOf(s)===1};
  const prior=s.run?.providerSessionId||null;
  const run=beginRun(s,'codex',prior,!!prior);
  liveRun=run;
  nameOnFirstSend(s,prompt,[]);
- s.messages.push({text:prompt,sources:!workspace?undefined:agent?(workspace.plan?"에이전트 · 계획 먼저":"에이전트 실행 · 명령과 변경마다 승인"):(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "),me:true,runId:run,time:now()});
+ s.messages.push({text:prompt,sources:!workspace?undefined:agent?(workspace.plan?"에이전트 · 계획 먼저":"에이전트 · "+permissionLevels[workspace.tier].name):(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "),me:true,runId:run,time:now()});
  // The file selection and the mode stay for the next message.
  s.draft='';
  const pending={text:agent?(workspace.plan?'Codex가 계획을 세우고 있어요…':'Codex가 프로젝트 폴더에서 작업 중이에요…'):workspace?.edit?'변경 제안을 만들고 있어요…':'Codex 연결 중…',model:2,time:now(),runId:run,streaming:true};
@@ -93,7 +93,7 @@ async function sendCodex(s){
     if(g)g.outerHTML=contextGauge(s,null);
     return
    }
-   if(e.approval||e.question||e.resolved||e.command||e.fileChange||e.mcp||e.note)return agentEvent(s,pending,e);
+   if(e.approval||e.question||e.resolved||e.command||e.fileChange||e.mcp||e.note||e.review)return agentEvent(s,pending,e);
    if(!e.delta)return;
    pending.text=partial+=e.delta;
    const line=document.querySelector('#history [data-stream]');

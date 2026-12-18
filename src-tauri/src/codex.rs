@@ -56,7 +56,10 @@ pub(crate) enum Mode {
     /// user. Reads are not limited by the sandbox.
     /// `plan` runs the turn in Codex's plan mode, where Codex may ask the
     /// user questions and ends with a plan instead of changes.
-    Agent { root: PathBuf, plan: bool },
+    /// `tier` is the project step: 2 ask every time, 3 accept file changes
+    /// inside the folder, 4 Codex's reviewer approves what leaves the
+    /// sandbox, 5 full access with no sandbox and no approvals.
+    Agent { root: PathBuf, plan: bool, tier: u8 },
 }
 /// What a request waiting on the user is, which decides the answer's shape.
 #[derive(Clone)]
@@ -160,6 +163,20 @@ fn approval_view(method: &str, p: &Value, changes: &HashMap<String, Value>, root
         "grantRoot":grant,"outside":outside,"protected":guarded,"unknown":list.is_empty()})
 }
 
+/// A file change inside the folder that touches no protected path and asks
+/// for nothing beyond the sandbox.
+fn auto_edit(view: &Value) -> bool {
+    view["kind"] == "fileChange" && view["outside"] == false && view["protected"] == false && view["escalate"] == false && view["unknown"] == false
+}
+fn review_view(p: &Value) -> Value {
+    let action = &p["action"];
+    let what = action["command"].as_str().map(str::to_owned).or_else(|| {
+        action["argv"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
+    });
+    let review = &p["review"];
+    json!({"id":p["reviewId"],"item":p["targetItemId"],"status":review["status"],"risk":review["riskLevel"],
+        "rationale":review["rationale"].as_str().map(|r| clip(r, 1000)),"action":what.map(|w| clip(&w, 2000)).unwrap_or_else(|| action["type"].as_str().unwrap_or("요청").to_owned())})
+}
 /// Permissions Codex asks for, one line each ("네트워크", "쓰기 · src"), with
 /// whether any path is outside the project or protected.
 fn permission_lines(perms: &Value, root: &Path) -> (Vec<String>, bool, bool) {
@@ -379,6 +396,10 @@ pub(crate) fn exchange_with(
         Mode::Agent { root, .. } => Some(root.clone()),
         _ => None,
     };
+    let tier = match &mode {
+        Mode::Agent { tier, .. } => *tier,
+        _ => 0,
+    };
     let dir = match &agent {
         Some(root) => root.clone(),
         None => {
@@ -505,6 +526,15 @@ pub(crate) fn exchange_with(
                     let id = uuid::Uuid::new_v4().to_string();
                     view["id"] = json!(id);
                     view["item"] = p["itemId"].clone();
+                    // Step 3 accepts plain edits inside the folder by itself.
+                    if tier >= 3 && auto_edit(&view) {
+                        send(&mut input, json!({"id":rpc,"result":{"decision":"accept"}}))?;
+                        view["status"] = json!("자동 승인");
+                        if !event(json!({"approval":view})) {
+                            return stopped(&mut input, &pending, &thread, &turn);
+                        }
+                        continue;
+                    }
                     let ask = if method == "item/permissions/requestApproval" {
                         Ask::Permissions(p["permissions"].clone())
                     } else {
@@ -529,7 +559,7 @@ pub(crate) fn exchange_with(
         match v["id"].as_u64() {
             Some(1) => {
                 send(&mut input, json!({"method":"initialized"}))?;
-                if agent.is_some() && cfg!(windows) {
+                if agent.is_some() && tier < 5 && cfg!(windows) {
                     send(&mut input, json!({"id":6,"method":"windowsSandbox/readiness","params":{}}))?;
                 } else {
                     send(&mut input, json!({"id":2,"method":"account/read","params":{"refreshToken":false}}))?;
@@ -559,8 +589,13 @@ pub(crate) fn exchange_with(
                     }
                 }
                 let mut params = match &agent {
-                    Some(root) => json!({"cwd":plain(root),"model":model,"sandbox":"workspace-write","approvalPolicy":"untrusted","config":config,
-                        "developerInstructions":AGENT_RULES}),
+                    // Approvals go to the user unless the step hands them to
+                    // Codex's reviewer, which then sees only sandbox escapes.
+                    Some(root) => json!({"cwd":plain(root),"model":model,
+                        "sandbox":if tier >= 5 {"danger-full-access"} else {"workspace-write"},
+                        "approvalPolicy":match tier {4 => "on-request", 5 => "never", _ => "untrusted"},
+                        "approvalsReviewer":if tier == 4 {"auto_review"} else {"user"},
+                        "config":config,"developerInstructions":AGENT_RULES}),
                     None => json!({"cwd":dir,"model":model,"sandbox":"read-only","approvalPolicy":"never","config":config,
                         "developerInstructions":"Text chat only. Do not use tools, access files, or execute commands."}),
                 };
@@ -581,8 +616,12 @@ pub(crate) fn exchange_with(
                 match &mode {
                     Mode::Propose => params["outputSchema"] = crate::project::schema(),
                     // Only the project folder is writable: not TEMP, not the network.
-                    Mode::Agent { plan, .. } => {
-                        params["sandboxPolicy"] = json!({"type":"workspaceWrite","writableRoots":[],"networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true});
+                    Mode::Agent { plan, tier, .. } => {
+                        params["sandboxPolicy"] = if *tier >= 5 {
+                            json!({"type":"dangerFullAccess"})
+                        } else {
+                            json!({"type":"workspaceWrite","writableRoots":[],"networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true})
+                        };
                         // Every turn names its mode, so a plan turn does not carry over.
                         params["collaborationMode"] = json!({"mode":if *plan {"plan"} else {"default"},"settings":{"model":model}});
                     }
@@ -673,6 +712,12 @@ pub(crate) fn exchange_with(
                         if !event(report) {
                             return stopped(&mut input, &pending, &thread, &turn);
                         }
+                    }
+                }
+                // Step 4: what Codex's reviewer decided, shown in the work log.
+                Some("item/autoApprovalReview/completed") if p["turnId"] == turn => {
+                    if !event(json!({"review":review_view(p)})) {
+                        return stopped(&mut input, &pending, &thread, &turn);
                     }
                 }
                 // How full the model's context window is after this request.
@@ -834,7 +879,7 @@ pub async fn codex_chat(
         .map(|c| c.prompt(&prompt))
         .unwrap_or(prompt);
     let mode = match agent {
-        Some(root) => Mode::Agent { root, plan: workspace_plan },
+        Some((root, tier)) => Mode::Agent { root, plan: workspace_plan, tier },
         None if editing => Mode::Propose,
         None => Mode::Chat,
     };
@@ -1000,10 +1045,13 @@ mod tests {
     /// Runs one agent turn on `root`. Requests that leave the sandbox are
     /// declined; the rest get `answer`.
     fn agent_turn(root: &Path, prompt: &str, answer: &str) -> (String, Vec<Value>) {
+        agent_turn_at(root, prompt, answer, 2)
+    }
+    fn agent_turn_at(root: &Path, prompt: &str, answer: &str, tier: u8) -> (String, Vec<Value>) {
         let seen = std::cell::RefCell::new(vec![]);
         let reply = exchange(
             prompt.into(),
-            Mode::Agent { root: root.to_owned(), plan: false },
+            Mode::Agent { root: root.to_owned(), plan: false, tier },
             None,
             || false,
             |v| {
@@ -1105,6 +1153,29 @@ rl.on('line',l=>{let m;try{m=JSON.parse(l)}catch{return}
     }
     #[test]
     #[ignore = "uses ChatGPT subscription on a temporary fixture"]
+    fn live_agent_tiers() {
+        let outer = tempfile::tempdir().unwrap();
+        let root = outer.path().join("sample");
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        std::fs::write(root.join("a.js"), "console.log('hi')\n").unwrap();
+        let asked = |events: &[Value], kind: &str| events.iter().any(|e| e["approval"]["kind"] == kind && e["approval"]["status"].is_null());
+        // Step 3: the edit goes through by itself; the command still asks.
+        let (_, three) = agent_turn_at(&root, "Create b.txt containing ok with your patch tool, then run exactly: node a.js . Report briefly.", "decline", 3);
+        assert!(three.iter().any(|e| e["approval"]["kind"] == "fileChange" && e["approval"]["status"] == "자동 승인"), "{three:?}");
+        assert!(!asked(&three, "fileChange") && asked(&three, "command"), "{three:?}");
+        assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap().trim(), "ok");
+        // Step 4: Codex's reviewer decides the network escape; nothing reaches the user.
+        let (_, four) = agent_turn_at(&root, "Run exactly: curl.exe -s -o NUL -w '%{http_code}' https://example.com . Request network access if the sandbox blocks it. Report the status code.", "decline", 4);
+        assert!(four.iter().any(|e| !e["review"]["status"].is_null()), "{four:?}");
+        assert!(!four.iter().any(|e| e["approval"]["status"].is_null() && !e["approval"].is_null()), "{four:?}");
+        // Step 5: no sandbox, no approvals; a write outside the folder succeeds.
+        let (_, five) = agent_turn_at(&root, "Run exactly: node -e \"require('fs').writeFileSync('../outside.txt','ok')\" . Report briefly.", "decline", 5);
+        assert!(!five.iter().any(|e| !e["approval"].is_null()), "{five:?}");
+        assert!(outer.path().join("outside.txt").exists(), "{five:?}");
+    }
+    #[test]
+    #[ignore = "uses ChatGPT subscription on a temporary fixture"]
     fn live_agent_permission_request() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -1116,7 +1187,7 @@ rl.on('line',l=>{let m;try{m=JSON.parse(l)}catch{return}
         let prompt = "Use your request_permissions tool to ask for network access. If it is granted, run exactly: curl.exe -s -o NUL https://example.com . If not, do not run anything. Report briefly.";
         let run = |grant: &str| {
             let seen = std::cell::RefCell::new(vec![]);
-            let reply = exchange(prompt.into(), Mode::Agent { root: root.clone(), plan: false }, None, || false,
+            let reply = exchange(prompt.into(), Mode::Agent { root: root.clone(), plan: false, tier: 2 }, None, || false,
                 |v| {
                     seen.borrow_mut().push(v);
                     true
@@ -1146,6 +1217,23 @@ rl.on('line',l=>{let m;try{m=JSON.parse(l)}catch{return}
             assert!(granted.iter().any(|e| e["resolved"]["id"] == cmd["approval"]["id"] && e["resolved"]["decision"].as_str().is_some_and(|d| d.starts_with("decline"))));
         }
         assert!(!granted.iter().any(|e| e["command"]["status"] == "completed"), "{granted:?}");
+    }
+    #[test]
+    fn tier_helpers() {
+        let edit = json!({"kind":"fileChange","outside":false,"protected":false,"escalate":false,"unknown":false});
+        assert!(auto_edit(&edit));
+        for (k, v) in [("outside", true), ("protected", true), ("escalate", true), ("unknown", true)] {
+            let mut x = edit.clone();
+            x[k] = json!(v);
+            assert!(!auto_edit(&x), "{k}");
+        }
+        assert!(!auto_edit(&json!({"kind":"command","outside":false,"protected":false,"escalate":false,"unknown":false})));
+        let r = review_view(&json!({"reviewId":"r","targetItemId":"i","review":{"status":"approved","riskLevel":"low","rationale":"fine"},
+            "action":{"type":"command","command":"curl.exe x","cwd":"C:\\a","source":"shell"}}));
+        assert_eq!(r, json!({"id":"r","item":"i","status":"approved","risk":"low","rationale":"fine","action":"curl.exe x"}));
+        let r = review_view(&json!({"reviewId":"r","review":{"status":"denied"},"action":{"type":"execve","program":"rm","argv":["rm","-rf","x"]}}));
+        assert_eq!(r["action"], "rm -rf x");
+        assert_eq!(review_view(&json!({"review":{"status":"denied"},"action":{"type":"mcpToolCall"}}))["action"], "mcpToolCall");
     }
     #[test]
     fn model_list_keeps_visible_plain_ids() {
@@ -1206,7 +1294,7 @@ rl.on('line',l=>{let m;try{m=JSON.parse(l)}catch{return}
         let seen = std::cell::RefCell::new(vec![]);
         let reply = exchange(
             "I want a hello world file. Ask me which language to use (Python or JavaScript) with your question tool before planning. After my answer, give a two-line plan only.".into(),
-            Mode::Agent { root: root.clone(), plan: true },
+            Mode::Agent { root: root.clone(), plan: true, tier: 2 },
             None,
             || false,
             |v| {
