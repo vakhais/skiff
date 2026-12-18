@@ -1,5 +1,6 @@
 #![cfg_attr(not(feature = "smoke"), windows_subsystem = "windows")]
 mod agent;
+mod antigravity;
 mod claude;
 mod codex;
 mod project;

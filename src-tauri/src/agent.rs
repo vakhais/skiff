@@ -121,17 +121,14 @@ struct Provider {
 const PROVIDERS: &[Provider] = &[
     Provider { id: "codex", name: "Codex", default_model: crate::codex::DEFAULT_MODEL, connected: true, missing: || crate::codex::executable().err().map(|_| "설치 안 됨") },
     Provider { id: "claude", name: "Claude Code", default_model: crate::claude::DEFAULT_MODEL, connected: true, missing: crate::claude::missing },
-    Provider { id: "antigravity", name: "Antigravity", default_model: "", connected: false, missing: || (!on_path("agy", &["AppData/Local/agy/bin"])).then_some("설치 안 됨") },
+    Provider { id: "antigravity", name: "Antigravity", default_model: crate::antigravity::DEFAULT_MODEL, connected: true, missing: || crate::antigravity::executable().is_none().then_some("설치 안 됨") },
 ];
 fn provider(id: &str) -> Result<&'static Provider, String> {
     PROVIDERS.iter().find(|p| p.id == id && p.connected).ok_or_else(|| "연결되지 않은 에이전트입니다.".into())
 }
 /// Whether `name` is on PATH or in one of the usual folders under the
 /// user's home.
-fn on_path(name: &str, home: &[&str]) -> bool {
-    find_on_path(name, home).is_some()
-}
-fn find_on_path(name: &str, home: &[&str]) -> Option<PathBuf> {
+pub(crate) fn find_on_path(name: &str, home: &[&str]) -> Option<PathBuf> {
     let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).filter(|d| d.is_absolute()).collect()).unwrap_or_default();
     if let Some(h) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
@@ -166,7 +163,7 @@ fn auth_commands(id: &str) -> Result<(PathBuf, Vec<&'static str>, Vec<&'static s
     match id {
         "codex" => Ok((crate::codex::executable()?, vec!["login"], vec!["login", "status"])),
         "claude" => Ok((crate::claude::executable().ok_or_else(missing)?, vec!["auth", "login"], vec!["auth", "status", "--json"])),
-        "antigravity" => Ok((find_on_path("agy", &["AppData/Local/agy/bin"]).ok_or_else(missing)?, vec!["login"], vec!["login", "--status"])),
+        "antigravity" => Ok((crate::antigravity::executable().ok_or_else(missing)?, vec!["login"], vec!["login", "--status"])),
         _ => Err("알 수 없는 에이전트입니다.".into()),
     }
 }
@@ -232,6 +229,7 @@ pub async fn agent_models(window: tauri::WebviewWindow, provider: String) -> Res
     tauri::async_runtime::spawn_blocking(move || match p.id {
         "codex" => crate::codex::list_models(),
         "claude" => crate::claude::list_models(),
+        "antigravity" => crate::antigravity::list_models(),
         _ => Err("연결되지 않은 에이전트입니다.".into()),
     })
     .await
@@ -298,6 +296,7 @@ pub async fn agent_chat(
         match p.id {
             "codex" => crate::codex::exchange_with(&model, prompt, mode, prior, cancelled, event, decide),
             "claude" => crate::claude::exchange(&model, prompt, mode, prior, cancelled, event, decide),
+            "antigravity" => crate::antigravity::exchange(&model, prompt, mode, prior, cancelled, event, decide),
             _ => Err("연결되지 않은 에이전트입니다.".into()),
         }
     })
@@ -363,7 +362,7 @@ mod tests {
         }
         assert!(valid_model("gpt-5.6-sol") && !valid_model("gpt 5") && !valid_model(""));
         assert_eq!(provider("codex").unwrap().default_model, crate::codex::DEFAULT_MODEL);
-        assert!(provider("claude").is_ok() && provider("antigravity").is_err() && provider("nope").is_err());
+        assert!(provider("claude").is_ok() && provider("nope").is_err());
         assert!(valid_model("sonnet[1m]") && !valid_model("a;b"));
         assert_eq!(auth_view("claude", true, r#"{"loggedIn":true,"authMethod":"claude.ai"}"#), json!({"signedIn":true,"method":"구독"}));
         assert_eq!(auth_view("claude", false, "{}")["signedIn"], false);

@@ -1,0 +1,592 @@
+//! Antigravity through the Agent Client Protocol (`agy acp`), as Paseo and
+//! T3 Code connect it. Skiff runs the user's own installed and signed-in
+//! `agy` and never handles its credentials. This module is a small ACP
+//! client over JSON-RPC stdio that maps session updates, permission
+//! requests and question forms to Skiff's events.
+use crate::agent::{clip, inside, plain, send, spawn_lines, Mode, Process};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    process::{ChildStdin, Command},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+/// agy's own default model choice.
+pub const DEFAULT_MODEL: &str = "gemini-4-neon-high";
+const AGENT_RULES: &str = "You are working in the user's local project folder through Skiff. Skiff shows every permission request to the user, who answers each one.";
+const CHAT_RULES: &str = "Text chat only. Do not use tools, access files, or execute commands.";
+
+pub(crate) fn executable() -> Option<PathBuf> {
+    crate::agent::find_on_path("agy", &["AppData/Local/agy/bin"])
+}
+fn scratch() -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join("skiff-antigravity-chat");
+    std::fs::create_dir_all(&dir).map_err(|_| "작업 폴더 생성 실패")?;
+    Ok(dir)
+}
+fn friendly(error: &str) -> String {
+    let e = error.to_lowercase();
+    if e.contains("sign in") || e.contains("signin") || e.contains("login") || e.contains("unauthenticated") || e.contains("auth required") {
+        return "Antigravity에 로그인되어 있지 않습니다. 설정 › 에이전트에서 로그인한 뒤 다시 보내세요.".into();
+    }
+    clip(error, 600)
+}
+
+/// One `agy acp` process and its JSON-RPC stream.
+struct Rpc {
+    _child: Process,
+    input: ChildStdin,
+    rx: mpsc::Receiver<String>,
+    next: u64,
+}
+impl Rpc {
+    fn start(dir: &Path) -> Result<Self, String> {
+        let mut cmd = Command::new(executable().ok_or("Antigravity CLI(agy)를 찾지 못했습니다.")?);
+        cmd.arg("acp");
+        crate::claude::clean_env(&mut cmd);
+        let (child, input, rx) = spawn_lines(cmd, dir).map_err(|_| "Antigravity 연결 시작 실패")?;
+        Ok(Rpc { _child: child, input, rx, next: 0 })
+    }
+    fn request(&mut self, method: &str, params: Value) -> Result<u64, String> {
+        self.next += 1;
+        send(&mut self.input, json!({"jsonrpc":"2.0","id":self.next,"method":method,"params":params}))?;
+        Ok(self.next)
+    }
+    fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
+        send(&mut self.input, json!({"jsonrpc":"2.0","method":method,"params":params}))
+    }
+    fn reply(&mut self, id: &Value, result: Value) -> Result<(), String> {
+        send(&mut self.input, json!({"jsonrpc":"2.0","id":id,"result":result}))
+    }
+    /// Sends a request and waits for its answer. Messages in between
+    /// (history replay, command lists) are not part of a turn and are
+    /// dropped; requests from agy are refused.
+    fn call(&mut self, method: &str, params: Value, secs: u64) -> Result<Value, String> {
+        let id = self.request(method, params)?;
+        let until = Instant::now() + Duration::from_secs(secs);
+        loop {
+            let left = until.checked_duration_since(Instant::now()).ok_or("Antigravity 응답 시간 초과")?;
+            let line = match self.rx.recv_timeout(left) {
+                Ok(l) => l,
+                Err(mpsc::RecvTimeoutError::Timeout) => return Err("Antigravity 응답 시간 초과".into()),
+                Err(_) => return Err("Antigravity 연결이 끊겼습니다.".into()),
+            };
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            if v.get("method").is_none() && v["id"] == id {
+                if let Some(e) = v.get("error") {
+                    return Err(friendly(e["message"].as_str().unwrap_or("Antigravity 실행 오류")));
+                }
+                return Ok(v["result"].clone());
+            }
+            if v.get("method").is_some() && !v["id"].is_null() {
+                send(&mut self.input, json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"not supported"}}))?;
+            }
+        }
+    }
+    /// Starts or resumes a session; returns its id and whether agy takes
+    /// Skiff's rules as a system prompt addition.
+    fn open(&mut self, dir: &Path, prior: Option<&str>, rules: &str) -> Result<(String, bool), String> {
+        let init = self.call(
+            "initialize",
+            json!({"protocolVersion":1,"clientInfo":{"name":"skiff","version":env!("CARGO_PKG_VERSION")},
+                "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"elicitation":{"form":{}}}}),
+            60,
+        )?;
+        let append = init["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == true;
+        let meta = if append { json!({"antigravity":{"systemPrompt":{"append":rules}}}) } else { Value::Null };
+        let mut params = json!({"cwd":plain(dir),"mcpServers":[],"_meta":meta});
+        if let Some(p) = prior {
+            if p.is_empty() || p.len() > 128 || !p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+                return Err("대화 ID 형식 오류".into());
+            }
+            params["sessionId"] = json!(p);
+            // Resume does not replay the history as load does.
+            self.call("session/resume", params, 120).map_err(|e| format!("이전 대화를 이어 가지 못했습니다: {e}"))?;
+            return Ok((p.to_owned(), append));
+        }
+        let r = self.call("session/new", params, 120)?;
+        let id = r["sessionId"].as_str().ok_or("Antigravity 세션을 만들지 못했습니다.")?;
+        Ok((id.to_owned(), append))
+    }
+}
+
+/// The models the user's agy offers. Starts no model turn.
+pub(crate) fn list_models() -> Result<Value, String> {
+    let dir = scratch()?;
+    let mut rpc = Rpc::start(&dir)?;
+    rpc.call("initialize", json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}), 60)?;
+    let r = rpc.call("session/new", json!({"cwd":plain(&dir),"mcpServers":[]}), 120)?;
+    Ok(models_view(&r["models"]))
+}
+fn models_view(models: &Value) -> Value {
+    let current = models["currentModelId"].as_str().unwrap_or(DEFAULT_MODEL);
+    json!(models["availableModels"]
+        .as_array()
+        .map(|a| a
+            .iter()
+            .filter_map(|m| {
+                let id = m["modelId"].as_str().filter(|id| crate::agent::valid_model(id))?;
+                Some(json!({"id":id,"name":clip(m["name"].as_str().unwrap_or(id), 60),"description":"","default":id == current}))
+            })
+            .take(40)
+            .collect::<Vec<_>>())
+        .unwrap_or_default())
+}
+
+/// agy writes some paths as "/C:/...".
+fn native_path(p: &str) -> String {
+    let b = p.as_bytes();
+    if b.len() > 3 && b[0] == b'/' && b[2] == b':' && b[1].is_ascii_alphabetic() {
+        return p[1..].replace('/', "\\");
+    }
+    p.to_owned()
+}
+fn path_of(call: &Value) -> String {
+    let raw = &call["rawInput"];
+    let p = call["locations"][0]["path"].as_str().or(raw["Path"].as_str()).or(raw["TargetFile"].as_str()).or(raw["AbsolutePath"].as_str()).unwrap_or_default();
+    native_path(p)
+}
+fn command_of(call: &Value) -> String {
+    let raw = &call["rawInput"];
+    clip(raw["CommandLine"].as_str().or(raw["command_line"].as_str()).or(raw["command"].as_str()).or(call["title"].as_str()).unwrap_or_default(), 4000)
+}
+fn lines(prefix: char, text: &str) -> String {
+    text.lines().map(|l| format!("{prefix}{l}\n")).collect()
+}
+fn edit_diff(call: &Value) -> String {
+    if let Some(d) = call["content"].as_array().and_then(|c| c.iter().find(|c| c["type"] == "diff")) {
+        return lines('-', d["oldText"].as_str().unwrap_or_default()) + &lines('+', d["newText"].as_str().unwrap_or_default());
+    }
+    let raw = &call["rawInput"];
+    if let Some(new) = raw["Replacement"].as_str() {
+        return lines('-', raw["Target"].as_str().unwrap_or_default()) + &lines('+', new);
+    }
+    lines('+', raw["CodeContent"].as_str().or(raw["Content"].as_str()).or(raw["content"].as_str()).unwrap_or_default())
+}
+/// What the user sees for one permission request.
+fn approval_view(call: &Value, root: &Path) -> Value {
+    let reason = call["rawInput"]["toolSummary"].as_str().filter(|r| !r.trim().is_empty()).map(|r| clip(r, 1000));
+    match call["kind"].as_str() {
+        Some("execute") => json!({"kind":"command","command":command_of(call),"cwd":"","reason":reason,"escalate":false,"network":Value::Null,"outside":false,"extra":[]}),
+        Some("edit") | Some("delete") | Some("move") => {
+            let path = path_of(call);
+            let rel = inside(root, &path);
+            let guarded = rel.as_deref().is_some_and(|r| r.split('/').any(crate::project::protected));
+            let kind = match call["kind"].as_str() {
+                Some("delete") => "delete",
+                _ if !path.is_empty() && !Path::new(&path).exists() => "add",
+                _ => "update",
+            };
+            json!({"kind":"fileChange","changes":[{"path":rel.clone().unwrap_or_else(|| path.clone()),"kind":kind,"diff":clip(&edit_diff(call), 20000)}],
+                "reason":reason,"escalate":false,"grantRoot":Value::Null,"outside":rel.is_none(),"protected":guarded,"unknown":path.is_empty()})
+        }
+        _ => {
+            let name = call["name"].as_str().unwrap_or("tool");
+            let summary = call["title"].as_str().map(str::to_owned).unwrap_or_else(|| clip(&call["rawInput"].to_string(), 600));
+            json!({"kind":"tool","tool":clip(name, 80),"summary":clip(&summary, 600),"reason":reason,"outside":false,
+                "network":call["kind"] == "fetch" || name.contains("browser") || name.contains("url") || name.contains("web")})
+        }
+    }
+}
+/// A finished tool call as a work-log event, or None for calls the log
+/// does not show (reads, searches, questions).
+fn result_event(call: &Value, id: &str, declined: bool, root: Option<&Path>) -> Option<Value> {
+    let failed = call["status"] == "failed";
+    let raw = &call["rawOutput"];
+    let text = raw["output"].as_str().map(str::to_owned).or_else(|| raw.as_str().map(str::to_owned)).unwrap_or_else(|| {
+        call["content"].as_array().map(|c| c.iter().filter_map(|c| c["content"]["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default()
+    });
+    match call["kind"].as_str() {
+        Some("execute") => Some(json!({"command":{"id":id,"command":command_of(call),
+            "status":if declined {"declined"} else if failed {"failed"} else {"completed"},
+            "exitCode":if declined {Value::Null} else {raw["exit_code"].as_i64().map(Value::from).unwrap_or(if failed {json!(1)} else {json!(0)})},
+            "output":clip(&text, 4000)}})),
+        Some("edit") | Some("delete") | Some("move") => {
+            let path = path_of(call);
+            let shown = root.and_then(|r| inside(r, &path)).unwrap_or(path);
+            Some(json!({"fileChange":{"id":id,"status":if declined {"declined"} else if failed {"failed"} else {"completed"},"paths":[shown]}}))
+        }
+        _ => None,
+    }
+}
+
+/// A request waiting on the user.
+enum Ask {
+    /// Permission options: allow and reject option ids.
+    Permission(Option<String>, Option<String>),
+    /// Question form fields: (field, options as (value, label), multi, other field).
+    Form(Vec<(String, Vec<(String, String)>, bool, Option<String>)>),
+}
+fn option_id(options: &Value, kind: &str) -> Option<String> {
+    options.as_array()?.iter().find(|o| o["kind"] == kind)?["optionId"].as_str().map(str::to_owned)
+}
+fn answer(ask: &Ask, decision: &Value) -> (Value, Value) {
+    match ask {
+        Ask::Permission(allow, reject) => {
+            let pick = |id: &Option<String>| id.as_ref().map(|o| json!({"outcome":{"outcome":"selected","optionId":o}}));
+            match decision.as_str() {
+                Some("accept") => (pick(allow).unwrap_or(json!({"outcome":{"outcome":"cancelled"}})), json!("accept")),
+                Some("cancel") => (json!({"outcome":{"outcome":"cancelled"}}), json!("cancel")),
+                _ => (pick(reject).unwrap_or(json!({"outcome":{"outcome":"cancelled"}})), json!("decline")),
+            }
+        }
+        Ask::Form(fields) => {
+            if decision.as_str() == Some("cancel") {
+                return (json!({"action":"cancel"}), json!("cancel"));
+            }
+            let mut content = serde_json::Map::new();
+            for (field, options, multi, other) in fields {
+                let given: Vec<String> = decision["answers"][field].as_array().map(|a| a.iter().filter_map(Value::as_str).map(|s| clip(s, 2000)).collect()).unwrap_or_default();
+                let (chosen, extra): (Vec<_>, Vec<_>) = given.into_iter().partition(|g| options.iter().any(|(_, l)| l == g));
+                let values: Vec<String> = chosen.iter().filter_map(|g| options.iter().find(|(_, l)| l == g).map(|(v, _)| v.clone())).collect();
+                if options.is_empty() {
+                    if !extra.is_empty() {
+                        content.insert(field.clone(), json!(extra.join("\n")));
+                    }
+                    continue;
+                }
+                match (*multi, values.first()) {
+                    (true, Some(_)) => {
+                        content.insert(field.clone(), json!(values));
+                    }
+                    (false, Some(v)) => {
+                        content.insert(field.clone(), json!(v));
+                    }
+                    _ => {}
+                }
+                if let Some(o) = other {
+                    if !extra.is_empty() {
+                        content.insert(o.clone(), json!(extra.join("\n")));
+                    }
+                }
+            }
+            if content.is_empty() {
+                return (json!({"action":"decline"}), json!("skipped"));
+            }
+            (json!({"action":"accept","content":content}), json!("answered"))
+        }
+    }
+}
+/// A form elicitation (agy's ask_question, or an MCP server's form) as
+/// Skiff's question panel shows it.
+fn question_view(schema: &Value) -> (Value, Ask) {
+    let props = schema["properties"].as_object().cloned().unwrap_or_default();
+    let mut keys: Vec<&String> = props.keys().filter(|k| !(k.ends_with("_other") && props.contains_key(k.trim_end_matches("_other")))).collect();
+    // agy numbers its questions q1, q2 … q10; keep that order.
+    keys.sort_by_key(|k| (k.strip_prefix('q').and_then(|n| n.parse::<u32>().ok()).unwrap_or(u32::MAX), (*k).clone()));
+    let mut fields = vec![];
+    let mut view = vec![];
+    for key in keys.into_iter().take(8) {
+        let p = &props[key];
+        let multi = p["type"] == "array";
+        let entries = if multi { &p["items"]["anyOf"] } else { &p["oneOf"] };
+        let options: Vec<(String, String)> = entries
+            .as_array()
+            .map(|e| e.iter().take(8).filter_map(|e| Some((e["const"].as_str()?.to_owned(), clip(e["title"].as_str().or(e["const"].as_str())?, 200)))).collect())
+            .unwrap_or_default();
+        let other = format!("{key}_other");
+        let other = props.contains_key(&other).then_some(other);
+        let question = p["title"].as_str().or(p["description"].as_str()).unwrap_or(key);
+        view.push(json!({"id":key,"header":"질문","question":clip(question, 2000),"isOther":options.is_empty() || other.is_some(),"isSecret":false,
+            "options":options.iter().map(|(_, l)| json!({"label":l,"description":""})).collect::<Vec<_>>()}));
+        fields.push((key.clone(), options, multi, other));
+    }
+    (json!(view), Ask::Form(fields))
+}
+/// The JSON object in a text reply (agy has no output schema over ACP).
+fn json_reply(text: &str) -> Option<String> {
+    let (a, b) = (text.find('{')?, text.rfind('}')?);
+    let v: Value = serde_json::from_str(text.get(a..=b)?).ok()?;
+    v.is_object().then(|| v.to_string())
+}
+fn session_mode(plan: bool, tier: u8) -> &'static str {
+    if plan {
+        return "plan";
+    }
+    match tier {
+        3 => "accept-edits",
+        4 => "auto",
+        _ => "default",
+    }
+}
+
+pub(crate) fn exchange(
+    model: &str,
+    prompt: String,
+    mode: Mode,
+    prior: Option<String>,
+    cancelled: impl Fn() -> bool,
+    mut event: impl FnMut(Value) -> bool,
+    mut decide: impl FnMut(&str) -> Option<Value>,
+) -> Result<String, String> {
+    let proposal = matches!(mode, Mode::Propose);
+    let (dir, root, session_mode, rules, allow_all) = match &mode {
+        Mode::Agent { root, plan, tier } => (root.clone(), Some(root.clone()), session_mode(*plan, *tier), AGENT_RULES.to_owned(), *tier == 5 && !plan),
+        Mode::Propose => (
+            scratch()?,
+            None,
+            "default",
+            format!("{CHAT_RULES} Reply with only one JSON object, no other text, matching this JSON schema: {}", crate::project::schema()),
+            false,
+        ),
+        Mode::Chat => (scratch()?, None, "default", CHAT_RULES.to_owned(), false),
+    };
+    let mut rpc = Rpc::start(&dir)?;
+    let (sid, appended) = rpc.open(&dir, prior.as_deref(), &rules)?;
+    if !event(json!({"thread":sid})) {
+        return Err("stopped".into());
+    }
+    rpc.call("session/set_mode", json!({"sessionId":sid,"modeId":session_mode}), 60)?;
+    if model != DEFAULT_MODEL {
+        rpc.call("session/set_model", json!({"sessionId":sid,"modelId":model}), 60)?;
+    }
+    let text_in = if appended { prompt } else { format!("{rules}\n\n{prompt}") };
+    let prompt_id = rpc.request("session/prompt", json!({"sessionId":sid,"prompt":[{"type":"text","text":text_in}]}))?;
+    let begun = Instant::now();
+    let mut last = Instant::now();
+    let mut text = String::new();
+    let mut pending: HashMap<String, (Value, Ask)> = HashMap::new();
+    let mut calls: HashMap<String, Value> = HashMap::new();
+    let mut declined: HashSet<String> = HashSet::new();
+    let mut logged: HashSet<String> = HashSet::new();
+    // Stops the turn and waits briefly for agy to end it, so its commands stop too.
+    let stop = |rpc: &mut Rpc, pending: &mut HashMap<String, (Value, Ask)>| {
+        for (_, (server_id, ask)) in pending.drain() {
+            let _ = rpc.reply(&server_id, answer(&ask, &json!("cancel")).0);
+        }
+        let _ = rpc.notify("session/cancel", json!({"sessionId":sid}));
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            match rpc.rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(l) if serde_json::from_str::<Value>(&l).is_ok_and(|v| v["id"] == prompt_id && v.get("method").is_none()) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                _ => {}
+            }
+        }
+        Err::<String, String>("stopped".into())
+    };
+    loop {
+        if cancelled() {
+            for id in pending.keys() {
+                let _ = event(json!({"resolved":{"id":id,"decision":"cancel"}}));
+            }
+            return stop(&mut rpc, &mut pending);
+        }
+        let idle = match &root {
+            Some(_) => pending.is_empty() && last.elapsed() > Duration::from_secs(600),
+            None => begun.elapsed() > Duration::from_secs(180),
+        };
+        if idle {
+            let _ = stop(&mut rpc, &mut pending);
+            return Err("Antigravity 응답 제한 시간 초과".into());
+        }
+        let ready: Vec<(String, Value)> = pending.keys().filter_map(|id| decide(id).map(|d| (id.clone(), d))).collect();
+        for (id, decision) in ready {
+            let (server_id, ask) = pending.remove(&id).unwrap();
+            let (result, decision) = answer(&ask, &decision);
+            if decision == "decline" {
+                if let Some(call) = calls.iter().find(|(_, c)| c["_ask"] == json!(id)).map(|(k, _)| k.clone()) {
+                    declined.insert(call);
+                }
+            }
+            rpc.reply(&server_id, result)?;
+            last = Instant::now();
+            if !event(json!({"resolved":{"id":id,"decision":decision}})) {
+                return stop(&mut rpc, &mut pending);
+            }
+        }
+        let line = match rpc.rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(x) => x,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => return Err("Antigravity 연결이 끊겼습니다.".into()),
+        };
+        last = Instant::now();
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        let method = v["method"].as_str();
+        if method.is_none() {
+            if v["id"] != prompt_id {
+                continue;
+            }
+            if let Some(e) = v.get("error") {
+                return Err(friendly(e["message"].as_str().unwrap_or("Antigravity 실행 오류")));
+            }
+            if v["result"]["stopReason"] == "cancelled" {
+                return Err("stopped".into());
+            }
+            if proposal {
+                return json_reply(&text).ok_or_else(|| "변경 응답 형식 오류".into());
+            }
+            return Ok(text);
+        }
+        let p = &v["params"];
+        let keep = match method.unwrap() {
+            "session/update" => {
+                let u = &p["update"];
+                match u["sessionUpdate"].as_str() {
+                    Some("agent_message_chunk") => match u["content"]["text"].as_str() {
+                        Some(t) => {
+                            text.push_str(t);
+                            proposal || event(json!({"delta":t}))
+                        }
+                        None => true,
+                    },
+                    Some("usage_update") => {
+                        let (used, limit) = (u["used"].as_u64().unwrap_or(0), u["size"].as_u64().unwrap_or(0));
+                        used == 0 || limit == 0 || event(json!({"usage":{"used":used,"limit":limit}}))
+                    }
+                    Some("tool_call") | Some("tool_call_update") => {
+                        let Some(id) = u["toolCallId"].as_str() else { continue };
+                        let call = calls.entry(id.to_owned()).or_insert_with(|| json!({}));
+                        for (k, val) in u.as_object().into_iter().flatten() {
+                            call[k] = val.clone();
+                        }
+                        let done = matches!(u["status"].as_str(), Some("completed") | Some("failed"));
+                        if done && logged.insert(id.to_owned()) {
+                            match result_event(call, id, declined.contains(id), root.as_deref()) {
+                                Some(e) => event(e),
+                                None => true,
+                            }
+                        } else {
+                            true
+                        }
+                    }
+                    _ => true,
+                }
+            }
+            "session/request_permission" => {
+                let call = &p["toolCall"];
+                let (allow, reject) = (option_id(&p["options"], "allow_once"), option_id(&p["options"], "reject_once"));
+                let Some(r) = &root else {
+                    // Text turns have no tools; anything asked is refused.
+                    rpc.reply(&v["id"], answer(&Ask::Permission(allow, reject), &json!("decline")).0)?;
+                    continue;
+                };
+                if allow_all {
+                    rpc.reply(&v["id"], answer(&Ask::Permission(allow, reject), &json!("accept")).0)?;
+                    continue;
+                }
+                let id = uuid::Uuid::new_v4().to_string();
+                let mut view = approval_view(call, r);
+                view["id"] = json!(id);
+                view["item"] = call["toolCallId"].clone();
+                if let Some(c) = call["toolCallId"].as_str() {
+                    calls.entry(c.to_owned()).or_insert_with(|| call.clone())["_ask"] = json!(id);
+                }
+                pending.insert(id, (v["id"].clone(), Ask::Permission(allow, reject)));
+                event(json!({"approval":view}))
+            }
+            "elicitation/create" | "session/elicitation" => {
+                if root.is_none() || p["mode"] != "form" {
+                    rpc.reply(&v["id"], json!({"action":"cancel"}))?;
+                    continue;
+                }
+                let (view, ask) = question_view(&p["requestedSchema"]);
+                let id = uuid::Uuid::new_v4().to_string();
+                pending.insert(id.clone(), (v["id"].clone(), ask));
+                event(json!({"question":{"id":id,"item":p["toolCallId"],"questions":view}}))
+            }
+            _ => {
+                if !v["id"].is_null() {
+                    send(&mut rpc.input, json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"not supported"}}))?;
+                }
+                true
+            }
+        };
+        if !keep {
+            return stop(&mut rpc, &mut pending);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn turn(mode: Mode, prompt: &str, answer: &str) -> (Result<String, String>, Vec<Value>) {
+        let seen = std::cell::RefCell::new(vec![]);
+        let reply = exchange("gemini-4-neon-low", prompt.into(), mode, None, || false, |v| {
+            seen.borrow_mut().push(v);
+            true
+        }, |id| {
+            let seen = seen.borrow();
+            let ask = seen.iter().find(|e| e["approval"]["id"] == id || e["question"]["id"] == id)?;
+            Some(if ask["question"].is_object() { json!({"answers":{"q1":[ask["question"]["questions"][0]["options"][0]["label"]]}}) } else { json!(answer) })
+        });
+        (reply, seen.into_inner())
+    }
+    #[test]
+    fn views_and_answers() {
+        let root = Path::new(r"C:\work\sample");
+        let cmd = json!({"toolCallId":"c1","name":"run_command","kind":"execute","title":"node a.js","rawInput":{"CommandLine":"node a.js","toolSummary":"Run it"}});
+        let v = approval_view(&cmd, root);
+        assert_eq!((v["kind"].as_str(), v["command"].as_str(), v["reason"].as_str()), (Some("command"), Some("node a.js"), Some("Run it")));
+        let edit = json!({"kind":"edit","name":"edit_file","locations":[{"path":"/C:/work/sample/src/a.js"}],"rawInput":{"Target":"41","Replacement":"42"}});
+        let v = approval_view(&edit, root);
+        assert_eq!(v["changes"][0]["path"], "src/a.js");
+        assert_eq!(v["changes"][0]["diff"], "-41\n+42\n");
+        assert_eq!(approval_view(&json!({"kind":"edit","locations":[{"path":r"C:\other\x.txt"}]}), root)["outside"], true);
+        assert_eq!(approval_view(&json!({"kind":"edit","locations":[{"path":r"C:\work\sample\.env"}]}), root)["protected"], true);
+        assert_eq!(approval_view(&json!({"kind":"fetch","name":"read_url","title":"Fetch example.com"}), root)["network"], true);
+        let opts = json!([{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]);
+        let ask = Ask::Permission(option_id(&opts, "allow_once"), option_id(&opts, "reject_once"));
+        assert_eq!(answer(&ask, &json!("accept")).0["outcome"]["optionId"], "allow");
+        assert_eq!(answer(&ask, &json!("decline")).0["outcome"]["optionId"], "deny");
+        assert_eq!(answer(&ask, &json!("cancel")).0["outcome"]["outcome"], "cancelled");
+        let schema = json!({"type":"object","properties":{
+            "q2":{"type":"array","title":"Which tools?","items":{"anyOf":[{"const":"1","title":"Lint"},{"const":"2","title":"Test"}]}},
+            "q1":{"type":"string","title":"Which language?","oneOf":[{"const":"1","title":"Python"},{"const":"2","title":"JS"}]},
+            "q1_other":{"type":"string","title":"Other"}}});
+        let (view, ask) = question_view(&schema);
+        assert_eq!((view[0]["id"].as_str(), view[0]["isOther"].as_bool(), view[1]["id"].as_str()), (Some("q1"), Some(true), Some("q2")));
+        let (r, d) = answer(&ask, &json!({"answers":{"q1":["JS"],"q2":["Lint","Test"]}}));
+        assert_eq!((r, d), (json!({"action":"accept","content":{"q1":"2","q2":["1","2"]}}), json!("answered")));
+        assert_eq!(answer(&ask, &json!({"answers":{"q1":["Rust"]}})).0["content"], json!({"q1_other":"Rust"}));
+        assert_eq!(answer(&ask, &json!({"answers":{}})).0["action"], "decline");
+    }
+    #[test]
+    fn work_log_and_helpers() {
+        let root = Path::new(r"C:\work\sample");
+        let ran = json!({"kind":"execute","status":"completed","rawInput":{"CommandLine":"node a.js"},"rawOutput":{"output":"bye\n","exit_code":0}});
+        assert_eq!(result_event(&ran, "c1", false, Some(root)).unwrap()["command"], json!({"id":"c1","command":"node a.js","status":"completed","exitCode":0,"output":"bye\n"}));
+        let no = json!({"kind":"execute","status":"failed","rawInput":{"CommandLine":"rm x"},"rawOutput":"user denied permission"});
+        assert_eq!(result_event(&no, "c2", true, Some(root)).unwrap()["command"]["status"], "declined");
+        let edit = json!({"kind":"edit","status":"completed","locations":[{"path":"/C:/work/sample/b.txt"}]});
+        assert_eq!(result_event(&edit, "c3", false, Some(root)).unwrap()["fileChange"]["paths"][0], "b.txt");
+        assert!(result_event(&json!({"kind":"read","status":"completed"}), "c4", false, Some(root)).is_none());
+        assert_eq!([2, 3, 4, 5].map(|t| session_mode(false, t)), ["default", "accept-edits", "auto", "default"]);
+        assert_eq!(session_mode(true, 4), "plan");
+        assert_eq!(json_reply("```json\n{\"edits\":[]}\n```").as_deref(), Some(r#"{"edits":[]}"#));
+        assert!(json_reply("no json").is_none());
+        let m = models_view(&json!({"currentModelId":"b","availableModels":[{"modelId":"a","name":"A"},{"modelId":"b","name":"B"},{"modelId":"bad id"}]}));
+        assert_eq!((m.as_array().unwrap().len(), m[1]["default"].as_bool()), (2, Some(true)));
+        assert!(friendly("Please sign in to continue").contains("로그인"));
+    }
+    #[test]
+    #[ignore = "uses the Antigravity sign-in on a temporary fixture"]
+    fn live_antigravity() {
+        let (chat, events) = turn(Mode::Chat, "Reply with exactly SKIFF_AGY", "decline");
+        assert!(chat.unwrap().contains("SKIFF_AGY"), "{events:?}");
+        assert!(events.iter().any(|e| e["thread"].is_string()) && events.iter().any(|e| e["usage"]["limit"].as_u64() > Some(0)));
+        let (proposal, _) = turn(Mode::Propose, &format!("Change the greeting to bye. Files: {}", json!({"a.js":"console.log('hi')\n"})), "decline");
+        let proposal: Value = serde_json::from_str(&proposal.unwrap()).unwrap();
+        assert!(proposal["edits"].as_array().is_some_and(|e| !e.is_empty()), "{proposal}");
+        assert!(list_models().unwrap().as_array().is_some_and(|m| m.iter().any(|m| m["id"] == "gemini-4-neon-low")));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.js"), "console.log('hi')\n").unwrap();
+        let agent = |tier| Mode::Agent { root: root.clone(), plan: false, tier };
+        // Step 2: the command is asked and declined, so it never runs.
+        let (_, two) = turn(agent(2), "Run exactly: node a.js . Report briefly.", "decline");
+        assert!(two.iter().any(|e| e["approval"]["kind"] == "command") && two.iter().any(|e| e["command"]["status"] == "declined"), "{two:?}");
+        // Step 5: requests are answered without asking.
+        let (_, five) = turn(agent(5), "Run exactly: node a.js . Report the output briefly.", "decline");
+        assert!(!five.iter().any(|e| e["approval"].is_object()) && five.iter().any(|e| e["command"]["status"] == "completed"), "{five:?}");
+        // Plan first: the question reaches the panel and is answered.
+        let (plan, asked) = turn(Mode::Agent { root: root.clone(), plan: true, tier: 2 },
+            "Before planning, ask me with your ask_question tool whether the new script should be Python or JavaScript. Then write a two-step plan to add it. Do not run commands.", "decline");
+        assert!(asked.iter().any(|e| e["question"].is_object()) && asked.iter().any(|e| e["resolved"]["decision"] == "answered"), "{asked:?}");
+        assert!(!plan.unwrap().trim().is_empty());
+        assert!(!root.join("hello.py").exists() && !root.join("hello.js").exists());
+    }
+}

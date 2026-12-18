@@ -36,6 +36,15 @@ claude
 - 명령·파일 편집·MCP 호출 결과는 작업 기록에 남기고, 읽기·검색 도구는 남기지 않는다. 그 밖의 도구 승인(웹 가져오기 등)은 '도구 사용 승인' 카드다. 컨텍스트 게이지는 턴 뒤 `getContextUsage`, 모델 목록은 `supportedModels`(모델 턴 없음).
 - 다른 Claude Code 세션 안에서 실행되면(개발 중) 부모 세션의 `CLAUDE_CODE_*`·`ANTHROPIC_BASE_URL` 등을 지우고 실행한다.
 
+## Windows에서 Antigravity 연결 준비
+
+Skiff는 사용자가 설치하고 로그인한 agy CLI를 [ACP](https://agentclientprotocol.com/)(`agy acp`)로 실행한다(Paseo·T3 Code와 같은 방식). 로그인은 **설정 › 에이전트**에서 `agy login`을 열거나 터미널에서 `agy`를 실행해 한다. Skiff는 Google 인증 정보를 다루지 않는다. Antigravity [약관](https://antigravity.google/terms/)과 FAQ는 지원되는 인터페이스(`agy acp` 포함)로 수정하지 않은 하네스를 실행하는 것을 허용한다(Paseo 문서, 2026-12-18 확인). 이 PC에서 확인한 버전은 agy 1.6.0이다.
+
+- [Rust 어댑터](../src-tauri/src/antigravity.rs)가 JSON-RPC stdio로 `initialize`(클라이언트 기능: 파일·터미널 없음, 폼 질문 있음) → `session/new` 또는 `session/resume` → `session/set_mode`·`session/set_model` → `session/prompt`를 보낸다. Skiff 규칙은 agy가 지원하면 `_meta.antigravity.systemPrompt.append`로, 아니면 프롬프트 앞에 붙인다.
+- 단계 2~4는 agy 모드 `default`·`accept-edits`·`auto`, 계획 먼저는 `plan`이다. agy에는 전체 액세스 모드가 없어 단계 5는 `default`에서 Skiff가 요청마다 '이번만 허용'을 고른다(Paseo의 Full access와 같다). 단계 2에서도 agy 자체 정책이 허용하는 작업(예: 작업 폴더 안 편집)은 묻지 않고 진행될 수 있다.
+- `session/request_permission`은 승인 카드(실행 → 명령, 편집·삭제·이동 → 파일 변경, 그 밖 → 도구 사용)로, `elicitation/create` 폼(agy `ask_question`, `qN`·`qN_other` 필드)은 질문 패널로 보낸다. `tool_call` 완료는 작업 기록의 명령·파일 변경 줄, `usage_update`는 컨텍스트 게이지, `session/new`의 `models.availableModels`는 모델 드롭다운이다. 중단은 `session/cancel` 후 프롬프트 응답을 3초까지 기다린다.
+- 텍스트 대화·변경 제안은 임시 폴더에서 권한 요청과 질문을 모두 거절한다. ACP에는 출력 스키마가 없어 변경 제안은 스키마를 규칙으로 주고 답변의 JSON 객체를 꺼내 기존 검증(`proposals`)을 거친다.
+
 ## 프런트엔드 실행 상태 계약
 
 현재 [runs.js](../prototype/runs.js)는 세션마다 최신 실행 한 건을 보관한다. 기존 status는 목록과 대기열의 호환 표시값이다. 저장된 세션에는 initRun이 최초 한 번만 실행 상태를 보충한다. 미연결 공급자의 세션에 로컬 모의 응답을 작성하지 않는다.
@@ -119,7 +128,7 @@ running에서 진행·재시도·승인 대기·실패·중단·완료를 처리
 
 1. **공통 계층.** (2026-12-18 완료: `agent.rs`, `agent_*` IPC, 새 대화의 공급자 목록) `codex.rs`의 프로세스 관리, 승인 대기, 중단, 이벤트 형식(`approval`·`question`·`resolved`·`command`·`fileChange`·`review`·`usage`·`thread`)을 공급자 공통으로 뺀다. 화면은 지금 이벤트를 그대로 쓴다. 입력창에 공급자 선택을 두고, 공급자를 바꾸면 새 대화로 시작한다(대화는 공급자 세션 ID로 재개하므로).
 2. **Claude Code.** (2026-12-18 구현, 실연결 `live_claude` 통과) 세 ADE와 같이 공식 Agent SDK를 쓰는 작은 Node 보조 프로세스를 tools 폴더에 설치하고, Rust가 stdio JSON으로 대화한다. SDK가 사용자 `claude.exe`를 실행하고(`pathToClaudeCodeExecutable`), 사용자 설정·훅·MCP를 그대로 쓴다. `canUseTool` → 승인 카드, `AskUserQuestion` → 질문 패널, `getContextUsage` → 컨텍스트 게이지, 모델 목록 → 모델 드롭다운. stream-json 제어 메시지를 Rust에서 직접 구현하는 방법도 있지만, 공개 계약이 아니라 SDK 버전마다 깨질 수 있어 택하지 않는다.
-3. **Antigravity.** Rust에 범용 ACP 클라이언트(JSON-RPC stdio: `initialize`, `session/new`·`session/load`, `session/prompt`, `session/update`, `session/request_permission`, `session/cancel`)를 만들고 `agy acp`를 첫 대상으로 한다. 이후 Gemini CLI 등은 실행 사양만 추가한다. 사용량은 사용자가 누를 때만 `agy -p "/usage" --output-format json`.
+3. **Antigravity.** (2026-12-18 구현, 실연결 `live_antigravity` 통과) Rust에 범용 ACP 클라이언트(JSON-RPC stdio: `initialize`, `session/new`·`session/load`, `session/prompt`, `session/update`, `session/request_permission`, `session/cancel`)를 만들고 `agy acp`를 첫 대상으로 한다. 이후 Gemini CLI 등은 실행 사양만 추가한다. 사용량은 사용자가 누를 때만 `agy -p "/usage" --output-format json`.
 4. **사용량과 인계.** 공급자별 한도 표시, REQ-049/050의 신규 작업 배분과 한도 소진 인계는 위 연결이 안정된 뒤.
 
 검증은 지금처럼 공급자마다 오프라인 단위 테스트와, 임시 샘플에서만 도는 실연결 테스트(`live_*`)로 한다. 시작 전에 Claude 구독으로 Agent SDK를 쓰는 조건([안내](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan))과 Antigravity 약관([Terms](https://antigravity.google/terms/), Paseo 문서는 `agy acp` 사용이 허용된다고 적는다)을 다시 확인한다.

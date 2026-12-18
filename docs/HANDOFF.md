@@ -55,6 +55,13 @@ Tauri 2 Windows 메인 창에서 [Codex 구독 대화](17-agent-connections.md)�
 - `prototype/style.css`에 풀-서피스 토큰, 전체 높이 38px 레일·238px 탐색기, 35px 단일 통합 헤더, 이벤트 타임라인·구문 강조 diff, C1 Command Dock 입력창, 1줄 하단 터미널 드로어, 반응형·네이티브 규칙을 반영했다. `data.js`는 기존 테마 인덱스(`0..10`)를 보존한 채 Slate/Titanium/Dusk/Copper/페이퍼의 풀-서피스 팔레트를 정의하고, `app.js`의 `paint()`가 모든 다크/라이트 및 커스텀 테마의 파생 표면 토큰을 계산한다. 기본 우측 도구 폭은 `clamp(326px, 22.64vw, 460px)`이며 사용자 조정 비율을 우선한다.
 - `workspace.js`와 `bots.js`는 통합 헤더·대화 타임라인·Command Dock(상단 수신자·호스트·브랜치·전달 시점 바, 하단 원형 SVG 컨텍스트 게이지, 아이콘 전용 `↑` 전송 버튼)을 렌더링한다. 컨텍스트 게이지는 실제 `session.context` / `session.run.context` 데이터가 없으면 `미확인`으로 표시한다. `panels.js`와 `dialogs.js`는 승인 대기(범위 불일치 직접 승인 차단 포함), 확인할 작업, 5칸 diff 바, 하단 1줄 터미널 드로어를 담당한다. `desktop.js`·`docking.js`·`inner.js`의 네이티브 창·드래그·도킹·IPC 계약을 유지했다.
 
+### 2026-12-18 · Antigravity 연결 (연결 계획 3단계)
+
+- 새 `antigravity.rs`: `agy acp`용 ACP 클라이언트. 세션 시작·재개, 모드·모델 설정, 응답 조각, 컨텍스트, 권한 요청 → 승인 카드, `ask_question` 폼 → 질문 패널, 도구 완료 → 작업 기록. 공급자 목록에서 Antigravity가 연결됨이 됐다. 세부 사항은 [Antigravity 연결 준비](17-agent-connections.md#windows에서-antigravity-연결-준비).
+- 단계 5는 agy에 전체 액세스 모드가 없어 Skiff가 요청마다 허용한다. 단계 2에서도 agy 자체 정책이 허용하는 폴더 안 편집은 묻지 않는다(실측).
+- 통과: `cargo test --locked`(36, 새 `antigravity::tests` 2건), `bundle`, `runs.test.cjs`, `./desktop.ps1 -Test`, 릴리스 빌드. 실연결 `live_antigravity`(gemini-4-neon-low, 임시 폴더, 47초): 텍스트 대화와 세션·컨텍스트 이벤트, 변경 제안 JSON, 모델 목록, 단계 2 명령 거절(실행 안 됨), 단계 5 자동 허용 후 명령 완료, 계획 먼저 질문 답변과 계획 답변(파일 변경 없음).
+- 미검증: 실제 창의 Antigravity 대화, 단계 3·4 실연결, 이전 대화 재개(`session/resume`), MCP 폼 질문, 중단 시 agy 프로세스 정리.
+
 ### 2026-12-18 · Claude Code 연결 (연결 계획 2단계)
 
 - 사용자 결정: 인증은 사용자 CLI 자체 로그인을 그대로 쓴다(세 ADE와 같은 방식, Skiff는 인증 정보를 다루지 않음). 조건은 [Claude Code 연결 준비](17-agent-connections.md#windows에서-claude-code-연결-준비)에 적었다.
