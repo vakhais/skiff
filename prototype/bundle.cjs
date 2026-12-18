@@ -9,18 +9,23 @@ const html = read('index.html')
   .replace('</body>',process.argv.includes('--smoke')?'<script src="native-smoke.js"></script></body>':'</body>')
   .replace('href="sail.svg"', () => 'href="data:image/svg+xml;base64,' + Buffer.from(read('sail.svg')).toString('base64') + '"')
   .replace('<link rel="stylesheet" href="style.css">', () => '<style>\n' + read('style.css')
+    .replace(/url\("(marks\/[a-z-]+\.svg)"\)/g, (_,file) => 'url("data:image/svg+xml;base64,' + Buffer.from(read(file)).toString('base64') + '")')
     .replace('url("aurora.svg")', () => 'url("data:image/svg+xml;base64,' + Buffer.from(read('aurora.svg')).toString('base64') + '")') + '</style>')
   .replace(/<script src="([^"]+)"><\/script>/g, (_,file) => {
     let code = read(file);
     if(process.argv.includes('--smoke')){
       code=code.replace('skiff-demo-v1','skiff-smoke-v2');
       // Reset only the smoke fixture, once in the parent before data.js loads.
-      if(file==='data.js')code=`'use strict';
+      if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST)code=read('restart-smoke.js');
+      if(file==='data.js'&&!process.env.SKIFF_RESTART_TEST)code=`'use strict';
       if(window.__TAURI__.window.getCurrentWindow().label==='main'){
         for(const k of Object.keys(localStorage)){
           if(k==='skiff-smoke-v2'||k.startsWith('skiff-smoke-v2.'))localStorage.removeItem(k)
         }
       }\n`+code;
+      if(file==='native-smoke.js'&&process.env.SKIFF_TREE_TEST)code=process.env.SKIFF_MIXED_TEST==='1'?code.replace('const mixedTest=false','const mixedTest=true'):process.env.SKIFF_MULTI_TEST==='1'?code.replace('const multiTest=false','const multiTest=true').replace('const sequentialTest=false','const sequentialTest='+String(process.env.SKIFF_DEPENDENCY_TEST==='1')):process.env.SKIFF_WORKER_RESUME==='1'?code.replace('const resumeWorkers=false','const resumeWorkers=true'):code.replace('const treeTest=false','const treeTest=true');
+      if(file==='native-smoke.js'&&process.env.SKIFF_TEAM_TEST==='1')code=code.replace('const teamTest=false','const teamTest=true');
+      if(file==='native-smoke.js'&&process.env.SKIFF_AGENT_TEST==='1')code=code.replace('const agentTest=false','const agentTest=true');
       if(file==='native-smoke.js'&&process.env.SKIFF_LIVE_TEST==='1'){
         code=code.replace('const liveTest=false','const liveTest=true');
       }
@@ -29,7 +34,7 @@ const html = read('index.html')
     return '<script>' + code + '</script>';
   })
   .replace("script-src 'self'", 'script-src ' + scripts.join(' '))
-  .replace('</head>', () => '<!--\n' + read('LICENSE-lucide.txt') + '\n-->\n</head>');
+  .replace('</head>', () => '<!--\n' + read('LICENSE-lucide.txt') + '\nLobe Icons 1.107.0\n' + read('marks/LICENSE.txt') + '\n' + read('LICENSE-markdown-it.txt') + '\n' + read('LICENSE-highlight.txt') + '\n-->\n</head>');
 if(!process.argv.includes('--smoke'))fs.writeFileSync(path.join(__dirname,'..','Skiff.html'),html);
 const dist=path.join(__dirname,'..','desktop-dist');
 fs.mkdirSync(dist,{recursive:true});

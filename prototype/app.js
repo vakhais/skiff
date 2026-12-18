@@ -104,7 +104,7 @@ function sizeLayout(){
  const desired={3:'clamp(360px,26vw,500px)',4:'clamp(390px,34vw,640px)',5:'clamp(246px,18vw,310px)'}[l.mode];
  const auto=l.vertical?'min(210px,45%)':desired?'min(48%,'+desired+')':'min(44%,clamp(326px,'+width+','+max+'px))';
  css.setProperty('--compare-width',l.compareRatio==null?'66%':l.compareRatio*100+'%');
- css.setProperty('--tree',l.tree+'px');css.setProperty('--tool',l.ratio==null?auto:l.ratio*100+'%');
+ css.setProperty('--tree',l.tree===238&&!l.treeManual?'clamp(238px,16vw,326px)':l.tree+'px');css.setProperty('--tool',l.ratio==null?auto:l.ratio*100+'%');
 }
 const scrolls={};
 function rememberHistory(){
@@ -295,6 +295,12 @@ function openSession(i,travel=false){
  const prev=cur().p;
  rememberProject();
  state.current=i;ui.projectCollapsed=false;
+ if(cur().localId){
+  const project=projectFor(cur());
+  if(project)(state.lastProjectSession||={})[project.id]=cur().parentUid||cur().uid;
+  if(cur().parentUid)state.folds['workers-'+cur().parentUid]=true;
+  refreshFileTree(cur().localId)
+ }
  if(prev!==cur().p)restoreProject();
  exitReview();
  ui.drawer=false;ui.detail=null;ui.mobileTool=false;update()
@@ -325,7 +331,7 @@ function attach(ref){
  if(desktop.child&&ref)return desktop.attach(ref);
  ui.botPage=false;
  if(!ref)return;
- if(cur().provider)return toast('Codex 연결은 텍스트만 지원해요.');
+ if(cur().provider)return toast(agentLabel(cur())+' 대화에서는 이 참조를 첨부할 수 없어요.');
  exitReview();cur().refs.push(ref);ui.mobileTool=false;ui.expanded=false;update();focusDraft()
 }
 const getRef=(type,id)=>references().find(r=>r.type===type&&String(r.id)===String(id));
@@ -409,7 +415,7 @@ function send(sid=state.current){
 const commands=[['search','통합 검색','Search'],['new','새 대화','SquarePen'],['bots','봇','Bot'],['routines','전체 루틴','Workflow'],['worker','워커 추가','Plus'],['parent',keyNames.parent,'Infinity'],['layouts','레이아웃 관리','PanelsTopLeft'],['theme','테마 변경','Palette'],['inbox','승인함','Inbox'],['settings:1','단축키 편집','Keyboard'],...toolNames.map((n,i)=>['tool:'+i,n,toolIcons[i]]),...modes.map((n,i)=>['mode:'+i,n,layoutIcons[i]])];
 function filterCommands(q){
  const items=$('.work')?.clientWidth?[...commands,['expandTool',keyNames.expandTool,ui.expanded?'Minimize2':'Maximize2']]:commands;
- $('#commands').innerHTML=each(items.filter(a=>a[1].toLowerCase().includes(q.toLowerCase())),a=>menuItem(a[0],a[2],a[1]))
+ $('#commands').innerHTML=each(items.filter(a=>(!cur().provider||a[0]!=='worker')&&a[1].toLowerCase().includes(q.toLowerCase())),a=>menuItem(a[0],a[2],a[1]))
 }
 function changeKey(k,combo){
  if(combo==='Ctrl+Enter'){
@@ -459,6 +465,7 @@ window.addEventListener('storage',e=>{
  }
 });
 function perform(go,locked=false){
+ if(go.startsWith('team:'))return teamAction(...go.split(':').slice(1));
  if(go.startsWith('local'))return localAction(...go.split(':'));
  if(go.startsWith('codexModel'))return codexModelAction(...go.split(':'));
  if(go.startsWith('agentAuth')||go.startsWith('agentLogin')||go.startsWith('agentUsage'))return agentAuthAction(...go.split(':'));
@@ -668,8 +675,8 @@ function perform(go,locked=false){
   state.sessions[r.sid].messages.push({time:now(),text:msg,model:state.sessions[r.sid].model});render();return inbox(i,true)
  }
  case 'inbox':return inbox();
- case 'new':return startChat(s.p,v===undefined?s.h:i);
- case 'worker':if(s.provider)return toast('연결된 대화에서는 워커를 아직 지원하지 않아요.');return workerForm();
+ case 'new':if(nativeProjects()&&projectFor(s))return projectStart(projectFor(s));return startChat(s.p,v===undefined?s.h:i);
+ case 'worker':if(!s.provider)return workerForm();return;
  case 'rename':return renameDialog();
  case 'session':case 'direct':openSession(i);if(a==='direct')focusDraft();return;
  case 'detail':ui.detail=i;l.tool=0;l.closed=false;ui.mobileTool=true;update();$('.workBody').scrollTop=0;return;
@@ -740,7 +747,7 @@ function perform(go,locked=false){
  case 'found':return attach(getRef(v,b));
  case 'quotes':{
   const refs=ui.checked.map(id=>{const [p,j]=id.split('-'),t=state.sessions[p];return {label:t.name+' · '+t.messages[j].time,text:t.messages[j].text,icon:'MessageSquare'}});
-  if(s.provider)return toast('Codex 대화는 텍스트만 지원해요.');
+  if(s.provider)return toast(agentLabel(s)+' 대화에서는 이 참조를 첨부할 수 없어요.');
   s.refs.push(...refs);ui.mobileTool=false;update();return focusDraft()
  }
  case 'mention':focusDraft();{const el=$('#draft');ui.at=el.selectionStart;ui.atEnd=el.selectionEnd}return showMention();
@@ -791,6 +798,7 @@ document.addEventListener('mousedown',e=>{
 });
 document.addEventListener('click',e=>{
  const b=e.target.closest('[data-go]');
+ if(b?.closest('.mdCode'))return codeAction(b);
  if(b){if(b.closest('summary'))e.preventDefault();perform(b.dataset.go);return}
  if(!e.target.closest('#pop'))closePop();
  if(e.target===dialog&&e.target.closest('dialog')===dialog){
@@ -989,7 +997,7 @@ function move(e){
  el.innerHTML=shapes(ui.strokes);return
  }
  const l=lay(),r=$('.pair').getBoundingClientRect();
- if(moving==='tree')l.tree=clamp(e.clientX-$('.tree').getBoundingClientRect().x,195,355);
+ if(moving==='tree'){l.treeManual=true;l.tree=clamp(e.clientX-$('.tree').getBoundingClientRect().x,195,420)}
  else{
  const pair=$('.pair');
  const ratio=pair.classList.contains('vertical')?(e.clientY-r.y)/r.height:(e.clientX-r.x)/r.width;

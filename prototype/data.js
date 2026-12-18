@@ -199,6 +199,11 @@ function identify(data){
   }
   s.queue.forEach((m,j)=>{m.id??='legacy-'+j;m.rank??=j*1024})
  });
+ for(const s of data.sessions)if(s.parentUid){
+  // Worker scope is its own repository. The parent can execute in another one.
+  const parent=data.sessions.findIndex(p=>p!==s&&p.uid===s.parentUid&&!p.parentUid&&p.parent===null);
+  s.parent=parent<0?null:parent
+ }
  data.approvals.forEach((r,i)=>r.uid??='request-'+i);
  return data
 }

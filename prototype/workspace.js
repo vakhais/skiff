@@ -27,11 +27,11 @@ function topbar(){
  const statusHint=st==='실행 중'?'':st==='재시도 중'?'재시도':st;
  return `<header class="appbar row" ${drag}>
   ${ib('tree','PanelLeft','탐색기 열기','flatIc treeOpen',15)}
-  <span class="crumbParent cut">${esc(s.localId?s.branch:s.parent!==null?state.sessions[s.parent].name:projects[s.p])}</span>
+  <span class="crumbParent cut">${esc(s.localId?projectLabel(s):s.parent!==null?state.sessions[s.parent].name:projects[s.p])}</span>
   <span class="crumbSep">/</span>
   ${s.parent!==null?workerBadge(state.current):''}${editTitle(s.name)}
-  <span class="runPill" title="${esc(models[s.model]+' · '+st)}">
-   ${dot(statusColor(st))}<span class="mono">${s.provider?"Codex · 구독":models[s.model]}</span>
+  <span class="runPill" title="${esc(agentLabel(s)+' · '+st)}">
+   ${dot(statusColor(st))}${agentMark(s)}<span class="mono">${esc(agentLabel(s))+(s.provider?' · 구독':'')}</span>
    ${statusHint?`<span class="treeMeta ${statusColor(st)}">${esc(statusHint)}</span>`:''}
    ${s.provider&&!running?'':ib(running?'stop':'resume',running?'Square':'Play',running?'작업 중단':'작업 재개','runStop'+(running?'':' resume'),10)}
   </span>
@@ -83,7 +83,7 @@ function projectNode(p){
    :(merge?'<span class="end treeMeta gold">병합</span>':'')+
     (t.queue.length?`<span class="${merge?'':'end '}qPill">${t.queue.length}</span>`:'');
   return btn('session:'+i,
-   lead+(isWorker?`<span class="workerTag">${tag(i)}</span>`:'')+`<span class="cut">${esc(t.name)}</span>`+tail,
+   lead+providerMark(t.provider)+(isWorker?`<span class="workerTag">${tag(i)}</span>`:'')+`<span class="cut">${esc(t.name)}</span>`+tail,
    'treeItem'+selected(state.current===i)+(warn&&isWorker?' isWarn':''),
    t.name+' · '+hosts[t.h]+' · '+st+(merge?' · 병합 대기':''),
    state.current===i?'aria-current="true"':'')
@@ -105,7 +105,14 @@ function sideTree(){
  const wtNames=[...new Set(treeIds().map(i=>state.sessions[i].branch))];
  return `<aside class="tree col ${ui.drawer?'shown':''}" aria-label="프로젝트 탐색기">
   <div class="panelTitle sideHead row" ${drag}>
-   <span class="wordmark">Skiff</span>
+   <svg class="skiffTide" aria-hidden="true" viewBox="0 0 320 90" preserveAspectRatio="none">
+    <path fill="currentColor" opacity=".12" d="M0 35 Q58 -1 151 23 T320 9 V0 H0Z"/>
+    <g fill="none" stroke="currentColor" stroke-width="1">
+     <path d="M-10 40 Q58 -1 151 23 T332 3"/>
+     <path d="M-10 47 Q61 0 154 28 T332 12" opacity=".64"/>
+     <path d="M-10 56 Q65 2 157 34 T332 21" opacity=".4"/>
+    </g>
+   </svg><span class="wordmark">Skiff</span>
    <nav class="travel row" aria-label="대화 이동">
     ${btn('backChat',ic('ChevronLeft',13),'flatIc','이전 대화 · Alt + ←',backStack.length?'':'disabled')}
     ${btn('nextChat',ic('ChevronRight',13),'flatIc','다음 대화 · Alt + →',forwardStack.length?'':'disabled')}
@@ -116,10 +123,10 @@ function sideTree(){
   <div class="sideSearch">${btn('search',ic('Search',12)+'<span>검색 · 명령</span>'+shortKey('search'),'searchIn','통합 검색')}</div>
   <div class="scroll sideBody">
    ${localTree()}
-   <div class="projectList">${each(projects,(_,p)=>projectNode(p))}</div>
+   ${nativeProjects()?'':'<div class="projectList">'+each(projects,(_,p)=>projectNode(p))+'</div>'}
    ${s.localId?fileTree(s):''}
-   ${s.localId?'':pane('저장소',each(repos[s.p],(name,i)=>btn('pickRepo:'+i,`<span class="cut${i===ui.repo?' fg':''}">${name}</span>`+(i===ui.repo?'<span class="end good" style="font-size:10.5px">✓</span>':''),'treeItem repoItem',name+' Git 이력')),`<span class="projectCount">${repos[s.p].length}</span>`)}
-   ${s.localId?'':pane('워크트리',each(wtNames,name=>{
+   ${s.localId||nativeProjects()?'':pane('저장소',each(repos[s.p],(name,i)=>btn('pickRepo:'+i,`<span class="cut${i===ui.repo?' fg':''}">${name}</span>`+(i===ui.repo?'<span class="end good" style="font-size:10.5px">✓</span>':''),'treeItem repoItem',name+' Git 이력')),`<span class="projectCount">${repos[s.p].length}</span>`)}
+   ${s.localId||nativeProjects()?'':pane('워크트리',each(wtNames,name=>{
     const id=treeIds().find(i=>state.sessions[i].branch===name);
     const wTag=id===topId(id)?'main':tag(id);
     const isWarn=lastFailure(state.sessions[id]);
@@ -202,9 +209,9 @@ function message(m,j){
  }
  const warnReply=!!m.error||(s.parent!==null&&lastFailure(s));
  return `<article class="reply${warnReply?' isWarn':''}"><i class="turnNode"></i><div class="col">
-  <div class="row sender"><b>${models[m.model??s.model]}</b>${s.parent!==null?`<span class="mono gold" style="font-size:10.5px">${tag(id)}</span>`:''}<time>${m.time}</time>${ib('copyMsg:'+j,'Copy','답변 복사','flatIc end copy',12)}</div>
-  <p${m.streaming?' data-stream':''}>${esc(m.text)}</p>
-  ${sourceButtons(m)}${agentActivity(m)}${m.limit?handoffButtons(s,j):''}
+  <div class="row sender">${agentMark(s,m)}<b>${esc(agentLabel(s,m))}</b>${s.parent!==null?`<span class="mono gold" style="font-size:10.5px">${tag(id)}</span>`:''}<time>${m.time}</time>${ib('copyMsg:'+j,'Copy','답변 복사','flatIc end copy',12)}</div>
+  ${renderReply(m)}
+  ${sourceButtons(m)}${agentActivity(m)}${changeSummary(m)}${m.limit?handoffButtons(s,j):''}
   ${stepList.length?`<div class="steps">${stepList.join('')}</div>`:''}
  </div></article>`
 }
@@ -289,8 +296,11 @@ function composer(){
 const editTitle=name=>btn('rename','<span class="cut">'+esc(name)+'</span>'+ic('Pencil',12),'editTitle',name+' · 제목 수정 (F2)');
 
 function emptyConversation(t,project){
+ const g=projectFor(t);
+ if(g?.roots.length>1&&t.parent===null)return '<div class="welcome"><h2>'+esc(g.name)+'</h2><p>'+esc(g.roots.map(r=>r.name).join(' · '))+'<br>'+(agentOn(t)?'작업에 따라 레포를 선택합니다. @레포명으로 대상을 지정할 수 있습니다.':'시작 레포에서 파일을 선택하거나 에이전트 모드로 전환하세요.')+'</p></div>';
+ if(t.localId&&agentOn(t))return '<div class="welcome"><h2>'+esc(agentLabel(t))+' · '+esc(t.branch)+'</h2><p>'+esc(permissionLevels[modeOf(t)].name)+' 모드로 프로젝트 폴더에서 작업합니다.</p></div>';
  if(t.localId)return '<div class="welcome"><h2>'+esc(t.branch)+'</h2><p>파일을 선택하고 질문하세요. 기본 권한은 읽기 전용입니다.<br>변경 제안은 승인한 뒤에만 파일에 반영됩니다.</p></div>';
- if(t.provider)return '<div class="welcome"><h2>Codex · 텍스트 대화</h2><p>이 PC의 ChatGPT 구독을 사용합니다.<br>입력한 메시지는 OpenAI로 전송되며 대화 기록은 로컬에 저장됩니다.<br>예시 프로젝트와 파일은 자동으로 첨부되지 않습니다.</p></div>';
+ if(t.provider)return '<div class="welcome"><h2>'+esc(agentLabel(t))+' · 텍스트 대화</h2><p>이 PC에서 로그인한 '+esc(agentLabel(t))+' 계정을 사용합니다.<br>메시지는 해당 서비스로 전송되며 대화 기록은 로컬에 저장됩니다.<br>예시 프로젝트와 파일은 자동으로 첨부되지 않습니다.</p></div>';
  return `<div class="welcome">
   <svg viewBox="0 0 220 80" width="204" height="74" fill="none" aria-hidden="true">
    <g stroke="currentColor" stroke-linecap="round">
@@ -310,7 +320,19 @@ function recentMessages(s){
  const start=Math.max(0,s.messages.length-(historyLimits.get(s.uid)||80));
  historyStarts.set(s.uid,start);
  return (start?btn('earlier','이전 메시지 '+Math.min(start,80)+'개 보기','softBtn earlier'):'')+
-  each(s.messages.slice(start),(m,i)=>message(m,start+i))
+  each(s.messages.slice(start),(m,i)=>{
+   const j=start+i;
+   if(m.testResult){
+    const t=m.testResult,failed=t.code!==0||t.status!=='passed';
+    return group('test-'+s.uid+'-'+j,esc(m.text),'<pre class="sourceDiff">'+esc([t.command,t.reason,t.stdout&&'stdout\n'+t.stdout,t.stderr&&'stderr\n'+t.stderr].filter(Boolean).join('\n'))+'</pre>',failed,failed?'failure':'')
+   }
+   if(m.mergeResult)return '<div class="traceRow">'+esc(m.text)+'</div>';
+   if(!m.workerReport)return message(m,j);
+   if(i&&s.messages[j-1].workerReport)return '';
+   let end=j+1;
+   while(s.messages[end]?.workerReport)end++;
+   return workerSummary(s,j,end)
+  })
 }
 
 function reviewId(){
@@ -361,7 +383,7 @@ function chatPanel(){
  return `<main class="chat col" data-zone="chat">
   ${lay().mode===3?reviewCenter():''}
   ${lay().mode===5&&lay().hidden?peerStrip([],true):''}
-  <div class="scroll dialogue" ${lay().mode===3?'hidden':''} id="history"><div class="historyInner">${s.messages.length?recentMessages(s):emptyConversation(s,projects[s.p])}${inlineWorkers()}</div></div>
+  <div class="scroll dialogue" ${lay().mode===3?'hidden':''} id="history"><div class="historyInner">${s.messages.length?recentMessages(s):emptyConversation(s,projectLabel(s))}${inlineWorkers()}</div></div>
   ${composer()}</main>`
 }
 

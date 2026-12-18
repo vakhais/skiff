@@ -1,4 +1,6 @@
 //! Native capabilities: the webview never supplies a filesystem path.
+pub(crate) mod changes;
+pub(crate) mod team;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -20,6 +22,18 @@ fn uid() -> String {
 fn registry(w: &WebviewWindow) -> Result<PathBuf> {
     if w.label() != "main" {
         return Err("메인 창에서만 사용할 수 있습니다.".into());
+    }
+    #[cfg(feature = "smoke")]
+    if let Ok(id) = std::env::var("SKIFF_RESTART_TEST") {
+        let uuid = Uuid::parse_str(&id).map_err(|_| "Invalid test ID")?;
+        return Ok(std::env::temp_dir().join(format!("skiff-restart-{uuid}")).join("registry.json"));
+    }
+    #[cfg(feature = "smoke")]
+    if let Ok(id) = std::env::var("SKIFF_TREE_TEST") {
+        let key = Uuid::parse_str(&id).map_err(|_| "Invalid test ID")?;
+        let path = std::env::temp_dir().join(format!("skiff-tree-{key}"));
+        fs::create_dir_all(&path).map_err(|e|e.to_string())?;
+        return Ok(path.join("registry.json"));
     }
     let base = w.path().app_local_data_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&base).map_err(|e| e.to_string())?;
@@ -108,17 +122,96 @@ pub async fn local_projects(
     level: Option<u8>,
 ) -> Result<Value> {
     let db = registry(&window)?;
-    let pick = if action == "add" {
-        let Some(folder) = rfd::AsyncFileDialog::new()
-            .set_title("Skiff · 로컬 프로젝트 등록")
-            .pick_folder()
-            .await
-        else {
-            return Ok(Value::Null);
+    #[cfg(feature = "smoke")]
+    if action == "restartPhase" && std::env::var_os("SKIFF_RESTART_TEST").is_some() {
+        return Ok(json!(std::env::var("SKIFF_TEST_PHASE").map_err(|_| "Missing phase")?));
+    }
+    #[cfg(feature = "smoke")]
+    if action.starts_with("fixture") && (std::env::var_os("SKIFF_TREE_TEST").is_some() || ["SKIFF_AGENT_TEST", "SKIFF_TEAM_TEST"].iter().any(|key| std::env::var(key).as_deref() == Ok("1"))) {
+        static TEMP: Mutex<Option<tempfile::TempDir>> = Mutex::new(None);
+        let mut temp = TEMP.lock().unwrap();
+        let _lock = STORE.lock().unwrap();
+        let mut list = roots(&db)?;
+        if action == "fixture" {
+            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let path = dir.path().canonicalize().map_err(|e| e.to_string())?;
+            if std::env::var_os("SKIFF_MULTI_TEST").is_some() && std::env::var_os("SKIFF_TREE_TEST").is_some() {
+                let mut result=Vec::new();
+                let mut names=vec!["web-client","api-server"];
+                if std::env::var_os("SKIFF_MIXED_TEST").is_some(){names.push("qa-tests");}
+                for name in names {
+                    let repo=path.join(name);
+                    fs::create_dir(&repo).map_err(|e|e.to_string())?;
+                    fs::write(repo.join("probe.js"),team::PROBE).map_err(|e|e.to_string())?;
+                    team::fixture(&repo)?;
+                    let key=uid();
+                    let entry=Entry{path:repo,level:4};
+                    result.push(describe(&key,&entry));
+                    list.insert(key,entry);
+                }
+                save(&db,&list)?;
+                *temp=Some(dir);
+                return Ok(Value::Array(result))
+            }
+            fs::write(
+                path.join("probe.js"),
+                "require('fs').writeFileSync('ran.txt','ran')",
+            )
+            .map_err(|e| e.to_string())?;
+            let key = uid();
+            let level = if std::env::var_os("SKIFF_TREE_TEST").is_some() {
+                team::fixture(&path)?;
+                4
+            } else { 2 };
+            let entry = Entry { path, level };
+            let info = describe(&key, &entry);
+            list.insert(key, entry);
+            save(&db, &list)?;
+            *temp = Some(dir);
+            return Ok(info);
+        }
+        let dir = temp.as_ref().ok_or("missing fixture")?;
+        let ran = dir.path().join("ran.txt").exists();
+        if action == "fixtureGone" || action == "fixtureRestored" {
+            return team::inspect_resume(&db, dir.path(), id.as_deref().ok_or("missing worker")?, action == "fixtureGone");
+        }
+        if action == "fixtureMulti" {
+            return Ok(json!([("web-client","page","route"),("api-server","route","page")].iter().all(|(repo,own,other)|{
+                let p=dir.path().join(repo);
+                !p.join(format!("{other}.txt")).exists() && fs::read_to_string(p.join(format!("{own}.txt"))).is_ok_and(|s| s.trim()==*own)
+            })))
+        }
+        if action == "fixtureMerged" {
+            let shared=fs::read_to_string(dir.path().join("shared.txt")).unwrap_or_default();
+            return Ok(json!(shared.lines().eq(["alpha","beta"]) && ["alpha","beta"].iter().all(|name|fs::read_to_string(dir.path().join(format!("{name}.txt"))).is_ok_and(|v|v.trim()==*name))));
+        }
+        if action == "fixtureEdited" {
+            return Ok(json!(fs::read_to_string(dir.path().join("edit.txt"))
+                .is_ok_and(|s| s.trim() == "SKIFF_EDIT")));
+        }
+        if action == "fixtureEnd" {
+            let path = dir.path().canonicalize().map_err(|e| e.to_string())?;
+            list.retain(|_, e| !e.path.starts_with(&path));
+            save(&db, &list)?;
+            temp.take();
+        }
+        return Ok(json!(ran));
+    }
+    let pick = if action == "add" || action == "addMany" {
+        let dialog = rfd::AsyncFileDialog::new().set_title("Skiff · 프로젝트 레포지토리 선택");
+        let selection = if action == "addMany" {
+            dialog.pick_folders().await
+        } else {
+            dialog.pick_folder().await.map(|one| vec![one])
         };
-        let p = folder.path().canonicalize().map_err(|e| e.to_string())?;
-        check_root(&p)?;
-        Some(p)
+        let Some(folders) = selection else { return Ok(Value::Null) };
+        let mut paths = Vec::new();
+        for folder in folders {
+            let path = folder.path().canonicalize().map_err(|e| e.to_string())?;
+            check_root(&path)?;
+            if !paths.contains(&path) { paths.push(path); }
+        }
+        Some(paths)
     } else {
         None
     };
@@ -129,15 +222,19 @@ pub async fn local_projects(
             list.iter().map(|(k, v)| describe(k, v)).collect(),
         ));
     }
-    let value = if let Some(p) = pick {
-        if let Some((k, v)) = list.iter().find(|(_, v)| v.path == p) {
-            return Ok(describe(k, v));
+    let value = if let Some(paths) = pick {
+        let mut result = Vec::new();
+        for path in paths {
+            if let Some((k, v)) = list.iter().find(|(_, v)| v.path == path) {
+                result.push(describe(k, v));
+                continue;
+            }
+            let key = uid();
+            let entry = Entry { path, level: 0 };
+            result.push(describe(&key, &entry));
+            list.insert(key, entry);
         }
-        let key = uid();
-        let entry = Entry { path: p, level: 0 };
-        let info = describe(&key, &entry);
-        list.insert(key, entry);
-        info
+        if action == "add" { result.pop().unwrap_or(Value::Null) } else { Value::Array(result) }
     } else if action == "remove" {
         let key = id.ok_or("프로젝트 ID 누락")?;
         list.remove(&key);
@@ -191,7 +288,13 @@ fn root(db: &Path, project: &str) -> Result<PathBuf> {
 /// The project folder and step for an agent run, if the stored step allows
 /// the one requested (`tier`, 2 when absent).
 pub fn agent_root(w: &WebviewWindow, request: &Value) -> Result<(PathBuf, u8)> {
-    agent_root_from(&registry(w)?, request)
+    let db = registry(w)?;
+    let (root, tier) = agent_root_from(&db, request)?;
+    if request["worktree"] == true {
+        if tier < 4 { return Err("워크트리 실행 권한을 확인하세요.".into()); }
+        return Ok((team::worker(&db, &root, request["session"].as_str().unwrap())?, tier));
+    }
+    Ok((root, tier))
 }
 fn agent_root_from(db: &Path, request: &Value) -> Result<(PathBuf, u8)> {
     let project = request["project"].as_str().ok_or("프로젝트 ID 누락")?;

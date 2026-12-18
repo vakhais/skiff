@@ -16,17 +16,85 @@ async function refreshRoots(){
  if(!desktop.enabled||desktop.child)return;
  localRoots=await sourceApi('local_projects',{action:'list',id:null})
 }
+const nativeProjects=()=>desktop.enabled&&!desktop.child;
+function projectCatalog(){
+ const assigned=new Set(),groups=[];
+ for(const g of state.repoGroups||[]){
+  const roots=g.ids.map(id=>localRoots.find(r=>r.id===id)).filter(r=>r&&!assigned.has(r.id)&&assigned.add(r.id));
+  if(roots.length)groups.push({...g,roots})
+ }
+ for(const r of localRoots)if(!assigned.has(r.id))groups.push({id:r.id,name:r.name,ids:[r.id],roots:[r]});
+ return groups
+}
+// A provider thread keeps its original working directory. Child sessions
+// follow the project of the parent even when they execute in a different repo.
+function projectFor(s){
+ if(!s?.localId)return;
+ const main=s.parentUid?state.sessions.find(x=>x.uid===s.parentUid)||s:s;
+ return projectCatalog().find(g=>g.roots.some(r=>r.id===main.localId))
+}
+const projectLabel=s=>projectFor(s)?.name||localRoot(s)?.name||projects[s.p];
+let projectEdit=null;
+function projectEditor(){
+ const g=projectEdit;
+ const choices=localRoots.filter(r=>!g.ids.includes(r.id)&&!(state.repoGroups||[]).some(x=>x.id!==g.id&&x.ids.length>1&&x.ids.includes(r.id)));
+ const repository=(r,i)=>{
+  const id=esc(r.id),name=esc(r.name),cap=g.caps[r.id]??r.level;
+  return '<section class="repoEntry"><div class="row wrap">'+ic('Folder',14)+'<b class="cut">'+name+'</b>'+
+   (i===0?'<span class="accent">기본 레포</span>':btn('localLead:'+id,'기본으로','flatBtn'))+
+   '<span class="end"></span>'+btn('localDetach:'+id,'분리','flatBtn','폴더와 대화를 유지하고 단일 프로젝트로 분리')+
+   ib('localRemove:'+id,'Trash2','이 PC에서 폴더 등록 해제','flatIc')+'</div>'+
+   '<div class="mono fg3 repoPath">'+esc(r.path)+'</div>'+
+   '<div class="repoFields"><label>역할<input data-role="'+id+'" placeholder="예: 결제 API와 인증" maxlength="120" value="'+esc(g.roles[r.id]||'')+'"></label>'+
+   '<label>권한 상한<select data-cap="'+id+'">'+each(permissionLevels,(l,n)=>'<option value="'+n+'"'+(n===cap?' selected':'')+'>'+n+' · '+esc(l.name)+'</option>')+'</select></label>'+
+   btn('localCap:'+id,'권한 적용','softBtn','이 레포에만 즉시 적용',cap===r.level?'disabled':'')+'</div>'+
+   '<small class="fg3" data-cap-note>'+esc(permissionLevels[cap].note)+'</small></section>'
+ };
+ modal('projectEditor',g.editing?'프로젝트 설정':'프로젝트 추가','<div class="repoEditor">'+
+  '<label>프로젝트 이름<input id="projectTitle" maxlength="80" placeholder="프로젝트 이름 입력" value="'+esc(g.name)+'"></label>'+
+  '<div class="row wrap"><b>레포지토리 <span class="fg3">'+g.ids.length+'</span></b>'+btn('localAdd',ic('Plus',13)+' 레포 폴더 선택','softBtn end','여러 폴더 선택 가능')+'</div>'+
+  (g.ids.length?'<div>'+each(g.ids,(id,i)=>repository(localRoots.find(r=>r.id===id),i))+'</div>':'<div class="fg3">폴더를 여러 개 선택하거나 기존 레포를 추가하세요.</div>')+
+  (choices.length?'<div><b>기존 레포 연결</b>'+each(choices,r=>'<div class="row setting">'+ic('Folder',13)+'<span class="grow cut" title="'+esc(r.path)+'">'+esc(r.name)+'<small class="cut">'+esc(r.path)+'</small></span>'+btn('localAttach:'+r.id,'추가','softBtn')+'</div>')+'</div>':'')+
+  '<details class="group" '+(g.integration||g.testCommand?'open':'')+'><summary>'+ic('ChevronRight',13,'caret')+'통합 테스트 설정</summary><label>기본 레포에서 실행할 명령<input id="projectCommand" maxlength="1200" placeholder="node scripts/integration.js" value="'+esc(g.testCommand)+'"></label><small class="fg3">멀티 레포 자동 병합에 필요합니다. PATH의 실행 파일을 직접 실행합니다. 인수에 공백이 있으면 JSON 배열을 사용하세요. SKIFF_REPOS에 레포별 경로가 전달됩니다. 첫 실행 시 로컬 실행 권한을 확인합니다.</small>'+
+  (g.integration?'<p class="small">이전 지침 (자동 실행 안 함)</p><div class="repoPath">'+esc(g.integration)+'</div>':'')+'</details>'+
+  '<small class="fg3">폴더 등록과 권한 적용은 즉시 저장됩니다. 프로젝트 저장 시 연결한 레포의 기존 대화도 함께 표시됩니다.</small>'+
+  '<div class="row repoFooter">'+btn('close','닫기','flatBtn')+btn('localSave',g.editing?'변경 저장':'저장 후 새 대화','primary act end')+'</div></div>',true);
+ for(const el of dialog.querySelectorAll('[data-cap]'))el.onchange=()=>{
+  const root=localRoots.find(r=>r.id===el.dataset.cap),entry=el.closest('.repoEntry');
+  g.caps[root.id]=Number(el.value);
+  entry.querySelector('[data-cap-note]').textContent=permissionLevels[el.value].note;
+  entry.querySelector('[data-go^="localCap:"]').disabled=root.level===Number(el.value)
+ }
+}
+function projectStart(g){
+ modal('projectStart',g.name+' · 새 대화','<div class="teamForm"><label>시작 레포 <select id="startRepo">'+each(g.roots,r=>'<option value="'+esc(r.id)+'">'+esc(r.name)+' · 권한 '+r.level+'</option>')+'</select></label>'+
+  '<p class="small">에이전트 모드에서 메인이 필요한 레포를 선택합니다. @레포명으로 대상을 지정할 수 있습니다. 레포별 권한을 적용합니다.</p><div>'+agentChoices().replaceAll('agentNew:','localStart:')+'</div></div>')
+}
+function sessionBranch(i){
+ const kids=children(i),main=state.sessions[i];
+ if(!kids.length)return liveTreeRow(i);
+ const key='workers-'+main.uid;
+ const expanded=state.folds[key]??kids.includes(state.current);
+ const pending=kids.filter(id=>['승인 대기','질문 대기','실패'].includes(workerState(state.sessions[id]))).length;
+ return '<div class="row sessionBranch">'+liveTreeRow(i)+btn('localWorkers:'+i,
+  (pending?'<span class="gold">'+pending+'!</span>':String(kids.length))+ic(expanded?'ChevronDown':'ChevronRight',12),'flatBtn',expanded?'워커 접기':'워커 '+kids.length+'개 보기','aria-expanded="'+expanded+'"')+'</div>'+
+  (expanded?each(kids,liveTreeRow):'')
+}
 function localTree(){
- if(!desktop.enabled||desktop.child)return '';
- const rows=each(localRoots,r=>{
-  const chats=state.sessions.map((s,i)=>s.localId===r.id?i:-1).filter(i=>i>=0);
-  return '<section class="projectNode"><div class="row projectRow">'+
-    btn('localOpen:'+r.id,ic('Folder',13)+'<span class="cut">'+esc(r.name)+'</span>','projectLink grow',r.path)+
-    ib('localNew:'+r.id,'Plus','새 대화','flatIc',13)+
-    ib('localRemove:'+r.id,'X','폴더 등록 해제','flatIc',13)+'</div>'+
-    (cur().localId===r.id?'<div class="sessionList">'+each(chats,i=>btn('session:'+i,dot(statusColor(state.sessions[i].status))+'<span class="cut">'+esc(state.sessions[i].name)+'</span>','treeItem'+selected(i===state.current)))+'</div>':'')+'</section>'
+ if(!nativeProjects())return '';
+ const groups=projectCatalog();
+ const rows=each(groups,g=>{
+  const chats=state.sessions.map((s,i)=>g.ids.includes(s.localId)&&s.parent===null?i:-1).filter(i=>i>=0);
+  const active=g.id===projectFor(cur())?.id;
+  return '<section class="projectNode'+(active?' activeProject':'')+'"><div class="row projectRow">'+
+    btn('localOpen:'+g.id,ic(g.roots.length>1?'Layers':'Folder',16,'projectGlyph')+'<span class="cut">'+esc(g.name)+'</span><span class="projectCount">'+chats.length+'</span>'+ic(active&&!ui.projectCollapsed?'ChevronDown':'ChevronRight',11,'projectCaret'),'projectLink grow',g.roots.map(r=>r.name).join(' · '), 'aria-expanded="'+(active&&!ui.projectCollapsed)+'"')+
+    ib('localEdit:'+g.id,'Settings','프로젝트 설정','flatIc',13)+ib('localNew:'+g.id,'Plus','새 대화','flatIc',13)+'</div>'+
+    (active&&!ui.projectCollapsed?'<div class="sessionList">'+each(chats,sessionBranch)+'</div>':'')+'</section>'
  });
- return '<div class="projectList">'+btn('localAdd',ic('Folder',14)+'로컬 폴더 등록','treeItem','이 PC의 프로젝트 폴더 등록')+rows+each(state.sessions,(t,i)=>t.localId&&!localRoot(t)?btn('session:'+i,'등록 해제 · '+esc(t.name),'treeItem cut'):'')+'</div>'
+ const loose=state.sessions.map((t,i)=>t.parent===null&&(t.localId?!localRoot(t):t.provider)?i:-1).filter(i=>i>=0);
+ return '<div class="projectList liveProjects"><div class="row projectHeading">프로젝트'+btn('localCreate',ic('Plus',13)+' 추가','flatBtn end','프로젝트 추가')+'</div>'+rows+
+  (loose.length?group('unbound','기타 대화 · '+loose.length,each(loose,sessionBranch)):'')+
+  group('examples','예시 프로젝트',each(projects,(_,p)=>projectNode(p)))+'</div>'
 }
 // Folder listings carry names only. File contents leave the PC only when a
 // message is sent with the session's selection.
@@ -37,13 +105,57 @@ function treeOf(id){
  if(!t)fileTrees.set(id,t={open:new Set(),dirs:new Map()});
  return t
 }
+// Replace the cache, not the expansion state. A late IPC reply can then only
+// update its own (discarded) generation. Avoid replacing the active composer.
+function refreshFileTree(id){
+ const t=fileTrees.get(id);
+ if(!t)return;
+ fileTrees.set(id,{open:t.open,dirs:new Map()});
+ if(cur().localId===id&&$('.fileTree'))loadDir(id,'')
+}
+window.addEventListener('focus',()=>{
+ if(!desktop.child&&cur()?.localId)refreshFileTree(cur().localId)
+});
+// Also pick up external edits while the user keeps Skiff focused. Check only
+// expanded directories, rotating a small batch to bound work on large trees.
+let checkingTree=false,treeCursor=0;
+async function checkVisibleTree(){
+ const id=cur().localId,t=fileTrees.get(id);
+ if(checkingTree||!id||!t||!document.hasFocus()||document.hidden||dialog.open||!$('.fileTree'))return;
+ const dirs=[...t.dirs.keys()].filter(dir=>!dir||dir.split('/').every((_,i,p)=>t.open.has(p.slice(0,i+1).join('/'))));
+ checkingTree=true;
+ try{
+  for(let i=0;i<Math.min(dirs.length,5);i++){
+   const dir=dirs[treeCursor++%dirs.length],old=t.dirs.get(dir);
+   if(!old||old.loading)continue;
+   let next;
+   try{next=await sourceApi('list_tree',{project:id,dir})}
+   catch(err){next={error:String(err)}}
+   if(fileTrees.get(id)!==t||cur().localId!==id)return;
+   if(JSON.stringify(old)!==JSON.stringify(next)){
+    t.dirs.set(dir,next);paintTree(id,t)
+   }
+  }
+ }finally{checkingTree=false}
+}
+window.setInterval(checkVisibleTree,5000);
 async function loadDir(id,dir){
  const t=treeOf(id);
  if(t.dirs.has(dir))return;
  t.dirs.set(dir,{loading:true});
  try{t.dirs.set(dir,await sourceApi('list_tree',{project:id,dir}))}
  catch(err){t.dirs.set(dir,{error:String(err)})}
- if(fileTrees.get(id)===t&&cur().localId===id&&!dialog.open)render()
+ paintTree(id,t)
+}
+function paintTree(id,t){
+ if(fileTrees.get(id)!==t||cur().localId!==id||!localRoot(cur()))return;
+ const tree=$('.fileTree');
+ if(!tree)return;
+ const focused=tree.contains(document.activeElement)?document.activeElement.dataset.go:null;
+ const view=document.createElement('template');
+ view.innerHTML=fileTree(cur());
+ tree.replaceChildren(...view.content.querySelector('.fileTree').childNodes);
+ if(focused)Array.from(tree.querySelectorAll('[data-go]')).find(el=>el.dataset.go===focused)?.focus({preventScroll:true})
 }
 function fileTree(s){
  const r=localRoot(s);
@@ -79,7 +191,7 @@ function sourceBar(s){
  if(agentOn(s))return questionPanel(s);
  if(!selection)return '';
  return '<div class="sourceBar"><div class="row"><div class="sourceNames grow">'+each(selection.files,n=>'<code>'+esc(n)+'</code>')+'</div>'+
-  ib('localClear','X','선택 해제','flatIc',13)+'</div><small>보낼 때마다 선택한 파일의 현재 내용이 OpenAI에 전달됩니다.'+
+  ib('localClear','X','선택 해제','flatIc',13)+'</div><small>보낼 때마다 선택한 파일의 현재 내용이 '+esc(agentLabel(s))+' 서비스에 전달됩니다.'+
   (modeOf(s)===1?' 변경은 파일별로 승인하기 전까지 디스크에 반영되지 않습니다.':'')+'</small></div>'
 }
 const modeIcons=['Eye','PenLine','ShieldCheck','SquarePen','Bot','ShieldAlert'];
@@ -244,7 +356,10 @@ function agentEvent(s,pending,e){
  else if(e.fileChange)list.push(e.fileChange);
  else if(e.note)list.push({note:e.note});
  else if(e.review)list.push({review:e.review});
- if(!ui.botPage&&cur()===s)render()
+ if(!ui.botPage&&!dialog.open){
+  if(cur()===s)render();
+  else if(s.parentUid===cur().uid&&(e.approval||e.question||e.resolved))refreshWorkerStrip()
+ }
 }
 function endApprovals(pending){
  for(const a of pending.activity||[])if((a.kind||a.questions)&&(!a.status||a.status==='응답 전달 중')){
@@ -271,11 +386,36 @@ function levelPicker(root){
    esc(l.note)+'</small></span>','treeItem levelRow'+(on?' selected':''),above?'입력창의 실행 모드에서 올립니다':'','role="radio" aria-checked="'+on+'"'+(above?' disabled':''))
  })+'</div><p class="small">상한은 이 폴더의 모든 대화에 적용되며 입력창의 실행 모드에서 올리고 여기서 낮춥니다. 선택한 파일만 요청에 포함되고, 같은 대화에서는 이전에 보낸 내용도 참조될 수 있습니다. 단계는 이 PC에만 저장됩니다.</p>'
 }
+const deltaLabels={added:['추가','good'],modified:['수정','gold'],deleted:['삭제','red']};
+function changeSummary(m,scope='chat'){
+ const d=m.workspaceChanges;
+ if(!d)return '';
+ const total=d.counts.reduce((n,c)=>n+c,0);
+ const stats=Object.values(deltaLabels).map(([label,cls],i)=>d.counts[i]?'<span class="'+cls+'">'+label+' '+d.counts[i]+'</span>':'').join('');
+ const title=total?'파일 변경 '+total:d.partial?'변경 확인 제한':'감지된 변경 없음';
+ const rows=each(d.rows,row=>{
+  const [label,cls]=deltaLabels[row.kind];
+  return '<div class="row fileDelta"><span class="'+cls+'">'+label+'</span><code>'+esc(row.path)+'</code></div>'
+ });
+ const note='실행 전후 크기·수정 시각 기준 · 외부 편집 포함 가능 · 보호 경로, 링크, 일부 빌드·의존성 폴더 제외';
+ return group('files-'+scope+'-'+esc(m.runId),'<span class="traceVerb">'+title+'</span>'+stats+
+  (d.partial?'<span class="gold">일부만 확인</span>':''),
+  rows+(total>d.rows.length?'<small>외 '+(total-d.rows.length)+'개</small>':'')+'<small>'+note+'</small>',total>0&&total<=4,'changeSummary')
+}
 function projectInspector(){
- const s=cur(),root=localRoot(s);
- return '<div class="pad">'+pane('로컬 프로젝트','<p class="sourcePath">'+esc(root?.path||'등록 해제됨')+'</p>')+
+ const s=cur(),root=localRoot(s),g=projectFor(s),main=state.sessions[topId()];
+ const members=main.team?.members||[],ids=children(topId()).filter(i=>members.includes(state.sessions[i].uid));
+ const jobs=each(ids,i=>{
+  const t=state.sessions[i],repo=localRoot(t)?.name||'등록 해제됨';
+  const before=(t.needs||[]).map(index=>state.sessions.findIndex(x=>x.uid===members[index])).filter(id=>id>=0);
+  const note=before.length?before.map(tag).join(', ')+' → ':'';
+  return btn('session:'+i,agentMark(t)+'<span class="cut">'+esc(note+tag(i)+' · '+repo)+'</span><small class="end">'+esc(workerState(t))+'</small>','treeItem'+selected(i===state.current),t.name)
+ });
+ const summary=g?pane(esc(g.name),each(g.roots,r=>'<div class="row setting"><span class="grow cut" title="'+esc(r.path)+'">'+esc(r.name)+'<small class="cut">'+esc(g.roles?.[r.id]||r.path)+'</small></span><small class="fg3">'+(root===r?'현재 · ':'')+esc(levelName(r))+'</small></div>'),ib('localEdit:'+g.id,'Settings','프로젝트 설정','flatIc')):'';
+ return '<div class="pad">'+(s.parent!==null?btn('parent','메인 대화로 돌아가기','link'):'')+summary+
+ (jobs?pane('이번 작업',jobs):'')+pane('실행 레포','<p class="sourcePath">'+esc(root?.path||'등록 해제됨')+'</p>')+
  (root?pane('권한 상한',levelPicker(root)):'')+
- pane('변경 내역',s.messages.map(sourceButtons).join('')||'<small>아직 변경 제안이 없습니다.</small>')+
+ pane('변경 내역',s.messages.map(m=>sourceButtons(m)+changeSummary(m,'inspector')).join('')||'<small>아직 변경 내역이 없습니다.</small>')+
  '<p class="small">Git · 브라우저 · 터미널 · DB · 파일 탭은 예시 환경입니다.</p></div>'
 }
 function changePreview(data){
@@ -293,32 +433,87 @@ function changePreview(data){
  '<span class="red">'+lines(a.slice(i,a.length-j),'−')+'</span>\n<span class="good">'+lines(b.slice(i,b.length-j),'+')+'</span></pre>'+
  '<details><summary>적용 후 전체 파일</summary><pre class="sourceDiff">'+esc(data.after)+'</pre></details>'
 }
-async function localAction(action,key){
+async function localAction(action,key,repoId){
  const s=cur(),r=localRoots.find(x=>x.id===key);
  try{
-  if(action==='localAdd'){
-   const info=await sourceApi('local_projects',{action:'add',id:null});
-   if(!info)return;
-   await refreshRoots();return localAction('localOpen',info.id)
+  const g=projectCatalog().find(x=>x.id===key);
+  if(action==='localWorkers'){
+   const i=Number(key),main=state.sessions[i],fold='workers-'+main.uid;
+   state.folds[fold]=!(state.folds[fold]??children(i).includes(state.current));save();return render()
+  }
+  if(action==='localCreate'||action==='localEdit'){
+   projectEdit={testCommand:g?.testCommand||'',integration:g?.integration||'',caps:{},roles:{...g?.roles},id:g?.id||crypto.randomUUID(),name:g?.name||'',ids:g?g.roots.map(x=>x.id):[],editing:!!g};
+   return projectEditor()
+  }
+  if(action==='localBack'&&projectEdit)return projectEditor();
+  if(action==='localStart'&&ui.modal==='projectStart'){
+   const root=localRoots.find(x=>x.id===$('#startRepo').value);
+   if(root){closeModal();newAgentChat(key,root)}
+   return
   }
   if(action==='localOpen'||action==='localNew'){
-   if(!r)return;
-   const i=state.sessions.findLastIndex(t=>t.localId===key);
-   if(i>=0&&action==='localOpen')return openSession(i);
-   return newAgentChat(s?.localId===r.id&&s.provider?s.provider:'codex',r)
+   if(!g)return;
+   if(action==='localOpen'){
+    if(g.id===projectFor(s)?.id){ui.projectCollapsed=!ui.projectCollapsed;return render()}
+    const last=state.sessions.findIndex(t=>t.uid===state.lastProjectSession?.[g.id]&&g.ids.includes(t.localId));
+    const i=last>=0?last:state.sessions.findLastIndex(t=>g.ids.includes(t.localId)&&t.parent===null);
+    if(i>=0)return openSession(i)
+   }
+   return projectStart(g)
   }
-  if(action==='localRemove'&&r)return modal('removeProject','폴더 등록 해제','<p class="sourcePath">'+esc(r.path)+'</p><p>원본 파일과 대화 기록은 남고 미승인 제안은 만료됩니다.</p>'+btn('localForget:'+key,'등록 해제','primary act'));
+  if(ui.modal==='projectEditor'&&projectEdit&&!repoId){
+   const edit=projectEdit;
+   edit.name=$('#projectTitle').value.trim();
+   edit.testCommand=$('#projectCommand').value.trim();
+   for(const el of dialog.querySelectorAll('[data-role]'))edit.roles[el.dataset.role]=el.value.trim();
+   if(action==='localRemove'&&r)return localAction('localRemove',key,key);
+   if(action==='localCap'&&r){
+    const level=Array.from(dialog.querySelectorAll('[data-cap]')).find(el=>el.dataset.cap===key).value;
+    return localAction('localLevel',level,key)
+   }
+   if(action==='localAdd'){
+    const list=await sourceApi('local_projects',{action:'addMany',id:null});
+    if(!list?.length)return;
+    await refreshRoots();
+    if(edit!==projectEdit||ui.modal!=='projectEditor')return;
+    for(const info of list){
+     if((state.repoGroups||[]).some(x=>x.id!==edit.id&&x.ids.length>1&&x.ids.includes(info.id))){
+      toast(info.name+' · 다른 프로젝트에 등록된 레포입니다.');continue
+     }
+     if(!edit.ids.includes(info.id))edit.ids.push(info.id);
+     if(!edit.name&&list.length===1)edit.name=info.name
+    }
+   }else if(action==='localAttach'&&r&&!edit.ids.includes(key))edit.ids.push(key);
+   else if(action==='localDetach')edit.ids=edit.ids.filter(id=>id!==key);
+   else if(action==='localLead')edit.ids=[key,...edit.ids.filter(id=>id!==key)];
+   else if(action==='localSave'){
+    if(edit.ids.some(id=>edit.caps[id]!=null&&edit.caps[id]!==localRoots.find(r=>r.id===id)?.level))return toast('변경한 권한을 적용하거나 기존 값으로 되돌리세요.');
+    if(!edit.name||!edit.ids.length)return toast('프로젝트 이름과 레포를 지정하세요.');
+    if(edit.ids.some(id=>!localRoots.some(r=>r.id===id)))return toast('레포 등록을 다시 확인하세요.');
+    const prior=projectCatalog().find(x=>x.id===edit.id);
+    if([...edit.ids,...(prior?.ids||[])].some(projectInUse))return toast('진행 중인 작업이 끝난 뒤 변경하세요.');
+    const others=(state.repoGroups||[]).filter(x=>x.id!==edit.id&&!(x.ids.length===1&&edit.ids.includes(x.ids[0])));
+    if(others.some(x=>x.ids.some(id=>edit.ids.includes(id))))return toast('다른 프로젝트와 레포가 겹칩니다.');
+    const saved={id:prior&&prior.id===prior.roots[0].id?crypto.randomUUID():edit.id,name:edit.name,ids:edit.ids,roles:edit.roles,testCommand:edit.testCommand,integration:edit.integration};
+    state.repoGroups=[...others,saved];projectEdit=null;save();update();
+    if(!edit.editing)return localAction('localNew',saved.id);
+    return
+   }else return;
+   return projectEditor()
+  }
+  if(action==='localRemove'&&r)return modal('removeProject','폴더 등록 해제','<p class="sourcePath">'+esc(r.path)+'</p><p>원본 파일과 대화 기록은 남고 미승인 제안은 만료됩니다.</p>'+btn('localBack','돌아가기','flatBtn')+btn('localForget:'+key,'등록 해제','primary act'));
   if(action==='localForget'&&r){
-   if(liveRun)return toast('응답이 끝난 뒤 등록을 해제하세요.');
+   if(projectInUse(key))return toast('응답이 끝난 뒤 등록을 해제하세요.');
    await sourceApi('local_projects',{action:'remove',id:key});
+   state.repoGroups=(state.repoGroups||[]).map(g=>({...g,ids:g.ids.filter(id=>id!==key)})).filter(g=>g.ids.length);save();
    fileTrees.delete(key);
    for(const t of state.sessions.filter(t=>t.localId===key)){
     pickedFiles.delete(t.uid);sessionModes.delete(t.uid);planSessions.delete(t.uid);
     for(const m of t.messages)for(const c of m.changes||[])reviewIds.delete(c.id)
    }
-   await refreshRoots();return update()
+   await refreshRoots();if(projectEdit&&ui.modal==='removeProject'){projectEdit.ids=projectEdit.ids.filter(id=>id!==key);render();return projectEditor()}return update()
   }
-  if(!s.localId)return;
+  if(!s.localId&&!repoId)return;
   const scope={project:s.localId,session:s.uid};
   if(action==='localPick'){
    const pick=await sourceApi('pick_sources',scope);
@@ -327,15 +522,15 @@ async function localAction(action,key){
   }
   if(action==='localClear'){pickedFiles.delete(s.uid);return update()}
   if(action==='localLevel'||action==='localRaise'){
-   const level=Number(key),root=localRoot(s);
+   const level=Number(key),root=repoId?localRoots.find(t=>t.id===repoId):localRoot(s);
    if(!root||!Number.isInteger(level)||!(level in permissionLevels)||level===root.level)return;
-   if(liveRun)return toast('응답이 끝난 뒤 권한 단계를 바꾸세요.');
+   if(projectInUse(root.id))return toast('응답이 끝난 뒤 권한 단계를 바꾸세요.');
    if(action==='localLevel'&&level>root.level)
     return modal('raiseLevel',root.name+' · 권한 단계 올리기','<p class="sourcePath">'+esc(root.path)+'</p><p><b>'+level+' · '+esc(permissionLevels[level].name)+'</b></p><p>'+esc(permissionLevels[level].note)+'</p>'+
      (level===5?'<p class="gold">폴더 밖 파일 수정, 네트워크 접근, 삭제가 승인 없이 일어날 수 있습니다.</p>':'')+
      (level>=2?'<p>에이전트가 이 폴더의 파일을 직접 읽을 수 있고, 읽은 내용은 에이전트 공급자에게 전달됩니다. 읽기는 프로젝트 폴더로 제한되지 않습니다. 비밀 파일이 있는 폴더라면 올리지 마세요.</p><p>이 PC의 에이전트 설정(규칙·훅·플러그인·MCP 서버)이 그대로 적용됩니다. 설정의 허용 규칙에 맞는 명령은 승인 요청 없이 실행될 수 있습니다.</p><p class="gold">승인한 명령은 이 PC에서 실제로 실행되고, 승인한 파일 변경은 바로 디스크에 반영됩니다. 명령 실행으로 바뀐 파일은 휴지통으로 되돌릴 수 없습니다.</p>':
       '<p>이 폴더의 모든 대화에서 입력창의 실행 모드로 변경 제안을 고를 수 있습니다. 변경은 승인하기 전까지 디스크에 반영되지 않습니다.</p>')+
-     '<div class="row">'+btn('close','취소','softBtn')+btn('localRaise:'+level,'단계 올리기','primary act end')+'</div>');
+     '<div class="row">'+btn(repoId?'localBack':'close','취소','softBtn')+btn('localRaise:'+level+(repoId?':'+repoId:''),'단계 올리기','primary act end')+'</div>');
    if(action==='localRaise'&&ui.modal!=='raiseLevel')return;
    await sourceApi('local_projects',{action:'level',id:root.id,level});
    for(const t of state.sessions.filter(t=>t.localId===root.id)){
@@ -346,7 +541,8 @@ async function localAction(action,key){
    }
    if(projectModes.get(root.id)>level)projectModes.set(root.id,level);
    // Raising happens from the composer, so it also picks that mode here.
-   if(action==='localRaise')setMode(s,level);
+   if(action==='localRaise'&&!repoId)setMode(s,level);
+   if(repoId){await refreshRoots();delete projectEdit.caps[repoId];projectEditor();return toast(root.name+' · 권한 '+level)}
    await refreshRoots();update();return toast(root.name+' · 권한 '+level+' · '+permissionLevels[level].name)
   }
   if(action==='localDir'){
@@ -354,7 +550,7 @@ async function localAction(action,key){
    t.open.has(key)?t.open.delete(key):t.open.add(key);
    return render()
   }
-  if(action==='localRefresh'){treeOf(s.localId).dirs.clear();return render()}
+  if(action==='localRefresh')return refreshFileTree(s.localId)
   if(action==='localFile'){
    // One request at a time keeps the native token in step with the view.
    if(picking)return;
@@ -379,12 +575,12 @@ async function localAction(action,key){
   if(action==='localModeSet'){
    const n=Number(key),root=localRoot(s);
    if(!root||!Number.isInteger(n)||!(n in permissionLevels))return;
-   if(liveRun)return toast('응답이 끝난 뒤 전환하세요.');
+   if(running(s)||s.workerWaiting||teamBusy(s))return toast('응답이 끝난 뒤 전환하세요.');
    if(n>root.level)return localAction('localLevel',String(n));
    setMode(s,n);update();return focusDraft()
   }
   if(action==='localPlan'){
-   if(liveRun)return toast('응답이 끝난 뒤 전환하세요.');
+   if(running(s)||s.workerWaiting||teamBusy(s))return toast('응답이 끝난 뒤 전환하세요.');
    planSessions.has(s.uid)?planSessions.delete(s.uid):planSessions.add(s.uid);
    return update()
   }
@@ -397,7 +593,7 @@ async function localAction(action,key){
   }
   if(action==='localReply'||action==='localSkip'){
    const q=pendingQuestion(s);
-   if(!q||q.id!==key||liveRun!==s.run?.id)return;
+   if(!q||q.id!==key||liveRuns.get(s.uid)?.id!==s.run?.id)return;
    const draft=questionDrafts.get(q.id)||{},answers={};
    if(action==='localReply')for(const x of q.questions){
     const typed=document.querySelector('[data-question="'+CSS.escape(x.id)+'"]')?.value.trim();
@@ -412,7 +608,7 @@ async function localAction(action,key){
    return update()
   }
   if(action==='localAccept'||action==='localDecline'){
-   if(!approvalIds.has(key)||liveRun!==s.run?.id)return;
+   if(!approvalIds.has(key)||liveRuns.get(s.uid)?.id!==s.run?.id)return;
    const ask=s.messages.flatMap(m=>m.activity||[]).find(x=>x.id===key);
    await sourceApi('agent_answer',{run:s.run.id,id:key,decision:action==='localAccept'?'accept':'decline'});
    // The native side confirms with a resolved event; hide the buttons meanwhile.
@@ -434,7 +630,7 @@ async function localAction(action,key){
   reviewIds.delete(key);change.status=apply?changeKind(change).done:'거절됨';
   if(apply){
    // The disk changed: reload the tree, and stop sending a deleted file.
-   treeOf(s.localId).dirs.clear();
+   refreshFileTree(s.localId);
    const pick=pickedFiles.get(s.uid);
    if(change.op==='delete'&&pick?.files.includes(change.name)){
     const files=pick.files.filter(f=>f!==change.name);

@@ -44,19 +44,20 @@ fn friendly(error: &str) -> String {
 }
 
 /// One `agy acp` process and its JSON-RPC stream.
-struct Rpc {
+struct Rpc<'a> {
+    cancelled: &'a dyn Fn() -> bool,
     _child: Process,
     input: ChildStdin,
     rx: mpsc::Receiver<String>,
     next: u64,
 }
-impl Rpc {
-    fn start(dir: &Path) -> Result<Self, String> {
+impl<'a> Rpc<'a> {
+    fn start(dir: &Path, cancelled: &'a dyn Fn() -> bool) -> Result<Self, String> {
         let mut cmd = Command::new(executable().ok_or("Antigravity CLI(agy)를 찾지 못했습니다.")?);
         cmd.arg("acp");
         crate::claude::clean_env(&mut cmd);
         let (child, input, rx) = spawn_lines(cmd, dir).map_err(|_| "Antigravity 연결 시작 실패")?;
-        Ok(Rpc { _child: child, input, rx, next: 0 })
+        Ok(Rpc { cancelled, _child: child, input, rx, next: 0 })
     }
     fn request(&mut self, method: &str, params: Value) -> Result<u64, String> {
         self.next += 1;
@@ -73,13 +74,15 @@ impl Rpc {
     /// (history replay, command lists) are not part of a turn and are
     /// dropped; requests from agy are refused.
     fn call(&mut self, method: &str, params: Value, secs: u64) -> Result<Value, String> {
+        if (self.cancelled)() { return Err("stopped".into()); }
         let id = self.request(method, params)?;
         let until = Instant::now() + Duration::from_secs(secs);
         loop {
+            if (self.cancelled)() { return Err("stopped".into()); }
             let left = until.checked_duration_since(Instant::now()).ok_or("Antigravity 응답 시간 초과")?;
-            let line = match self.rx.recv_timeout(left) {
+            let line = match self.rx.recv_timeout(left.min(Duration::from_millis(100))) {
                 Ok(l) => l,
-                Err(mpsc::RecvTimeoutError::Timeout) => return Err("Antigravity 응답 시간 초과".into()),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => return Err("Antigravity 연결이 끊겼습니다.".into()),
             };
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
@@ -124,7 +127,7 @@ impl Rpc {
 /// The models the user's agy offers. Starts no model turn.
 pub(crate) fn list_models() -> Result<Value, String> {
     let dir = scratch()?;
-    let mut rpc = Rpc::start(&dir)?;
+    let mut rpc = Rpc::start(&dir, &|| false)?;
     rpc.call("initialize", json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}), 60)?;
     let r = rpc.call("session/new", json!({"cwd":plain(&dir),"mcpServers":[]}), 120)?;
     Ok(models_view(&r["models"]))
@@ -155,7 +158,7 @@ pub(crate) fn usage() -> Result<Value, String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let mut child = Process(cmd.spawn().map_err(|_| "Antigravity 사용량 확인 실패")?);
+    let mut child = Process::spawn(&mut cmd).map_err(|_| "Antigravity 사용량 확인 실패")?;
     let mut out = child.0.stdout.take().ok_or("Antigravity 사용량 확인 실패")?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -384,7 +387,7 @@ pub(crate) fn exchange(
         ),
         Mode::Chat => (scratch()?, None, "default", CHAT_RULES.to_owned(), false),
     };
-    let mut rpc = Rpc::start(&dir)?;
+    let mut rpc = Rpc::start(&dir, &cancelled)?;
     let (sid, appended) = rpc.open(&dir, prior.as_deref(), &rules)?;
     if !event(json!({"thread":sid})) {
         return Err("stopped".into());
@@ -558,6 +561,20 @@ pub(crate) fn exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancel_during_initialization() {
+        // A silent server should not hold the slot until the ACP startup timeout.
+        let mut cmd = Command::new("node");
+        cmd.args(["-e", "process.stdin.resume(); setTimeout(()=>process.exit(), 10000)"]);
+        let (child, input, rx) = spawn_lines(cmd, &std::env::temp_dir()).unwrap();
+        let start = Instant::now();
+        let stop = || start.elapsed() >= Duration::from_millis(150);
+        let mut rpc = Rpc { cancelled: &stop, _child: child, input, rx, next: 0 };
+        assert_eq!(rpc.call("initialize", json!({}), 5).unwrap_err(), "stopped");
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
     fn turn(mode: Mode, prompt: &str, answer: &str) -> (Result<String, String>, Vec<Value>) {
         let seen = std::cell::RefCell::new(vec![]);
         let reply = exchange("gemini-4-neon-low", prompt.into(), mode, None, || false, |v| {

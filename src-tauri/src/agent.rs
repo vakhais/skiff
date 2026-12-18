@@ -12,15 +12,74 @@ use std::{
     sync::{mpsc, LazyLock, Mutex},
 };
 
-/// The run that owns the one agent turn this app allows at a time.
-static ACTIVE: Mutex<Option<String>> = Mutex::new(None);
+/// Live slots include turns still shutting down. A registered directory has
+/// only one tool-enabled owner. Selected-file analysis has no write access.
+const CAPACITY: usize = 6;
+struct Turn {
+    id: String,
+    session: String,
+    thread: Option<(String,String)>,
+    root: Option<PathBuf>,
+    stopping: bool,
+}
+impl Turn {
+    fn running(&self, id: &str) -> bool {
+        self.id == id && !self.stopping
+    }
+}
+type Turns = HashMap<String, Turn>;
+static ACTIVE: LazyLock<Mutex<Turns>> = LazyLock::new(Default::default);
+fn reserve(active: &mut Turns, turn: Turn) -> Result<(), String> {
+    if active.len() >= CAPACITY { return Err("동시 실행은 최대 6개입니다.".into()); }
+    if active.contains_key(&turn.id) || active.values().any(|other|
+        other.session == turn.session || (turn.thread.is_some() && other.thread == turn.thread)) {
+        return Err("같은 세션의 실행이 진행 중입니다.".into());
+    }
+    if turn.root.is_some() && active.values().any(|other| other.root == turn.root) {
+        return Err("이 폴더에서 다른 에이전트가 실행 중입니다.".into());
+    }
+    active.insert(turn.id.clone(), turn);
+    Ok(())
+}
 /// Request id → (run, the user's decision once given).
 static DECISIONS: LazyLock<Mutex<HashMap<String, (String, Option<Value>)>>> = LazyLock::new(Default::default);
 
 /// A provider process that is killed when the turn ends, however it ends.
-pub(crate) struct Process(pub Child);
+pub(crate) struct Process(pub Child, #[cfg(windows)] Option<std::os::windows::io::OwnedHandle>);
+impl Process {
+    pub(crate) fn spawn(cmd: &mut Command) -> std::io::Result<Self> {
+        let mut child = Self(cmd.spawn()?, #[cfg(windows)] None);
+        #[cfg(windows)]
+        {
+            // Before writing any requests, put the bridge and its future children
+            // in a private kill-on-close job. Never terminate by executable name.
+            use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+            use windows_sys::Win32::System::JobObjects::*;
+            // SAFETY: job is an unnamed handle owned exactly once, child is alive,
+            // and the limits struct stays valid throughout SetInformationJobObject.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return Err(std::io::Error::last_os_error());
+                }
+                child.1 = Some(OwnedHandle::from_raw_handle(job));
+                let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                if SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+                    (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    std::mem::size_of_val(&limits) as u32) == 0
+                    || AssignProcessToJobObject(job, child.0.as_raw_handle()) == 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+        }
+        Ok(child)
+    }
+}
 impl Drop for Process {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        drop(self.1.take());
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -33,7 +92,7 @@ pub(crate) fn spawn_lines(mut cmd: Command, dir: &Path) -> std::io::Result<(Proc
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let mut child = Process(cmd.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?);
+    let mut child = Process::spawn(cmd.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()))?;
     let input = child.0.stdin.take().unwrap();
     let output = child.0.stdout.take().unwrap();
     let (tx, rx) = mpsc::sync_channel(64);
@@ -109,6 +168,10 @@ pub fn valid_model(m: &str) -> bool {
 /// A provider's session id to resume: short, plain ASCII.
 fn valid_session(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+}
+
+fn matches_session(expected: Option<&str>, received: &str) -> bool {
+    valid_session(received) && expected.is_none_or(|old| old == received)
 }
 
 /// The providers Skiff knows. `missing` says what keeps one from running
@@ -262,6 +325,7 @@ pub async fn agent_chat(
     window: tauri::WebviewWindow,
     provider: String,
     run: String,
+    session: Option<String>,
     prompt: String,
     prior: Option<String>,
     workspace: Option<Value>,
@@ -272,6 +336,11 @@ pub async fn agent_chat(
     let model = model.unwrap_or_else(|| p.default_model.into());
     if window.label() != "main" || !valid_model(&model) || prompt.trim().is_empty() || prompt.len() > 64000 || prior.as_deref().is_some_and(|s| !valid_session(s)) {
         return Err("요청을 확인해 주세요. 텍스트는 최대 64KB입니다.".into());
+    }
+    let scope = workspace.as_ref().and_then(|w|w["session"].as_str());
+    let session = session.or_else(||scope.map(str::to_owned)).unwrap_or_else(||run.clone());
+    if !valid_session(&run) || !valid_session(&session) || scope.is_some_and(|value| value != session) {
+        return Err("실행 세션을 확인하세요.".into());
     }
     let agent = match &workspace {
         Some(w) if w["agent"] == true => Some(crate::project::agent_root(&window, w)?),
@@ -289,17 +358,26 @@ pub async fn agent_chat(
         None if editing => Mode::Propose,
         None => Mode::Chat,
     };
-    {
-        let mut active = ACTIVE.lock().unwrap();
-        if active.is_some() {
-            return Err("다른 에이전트 응답이 진행 중입니다.".into());
-        }
-        *active = Some(run.clone())
-    }
+    reserve(&mut ACTIVE.lock().unwrap(), Turn {
+        id: run.clone(), session, stopping: false,
+        thread: prior.as_ref().map(|sid| (provider.clone(),sid.clone())),
+        root: match &mode { Mode::Agent{root,..} => Some(root.clone()), _=>None },
+    })?;
     let id = run.clone();
+    let expected = prior.clone();
     let answer = tauri::async_runtime::spawn_blocking(move || {
-        let cancelled = || ACTIVE.lock().unwrap().as_ref() != Some(&id);
+        let cancelled = || !ACTIVE.lock().unwrap().get(&id).is_some_and(|t| t.running(&id));
+        let mismatch = std::cell::Cell::new(false);
         let event = |v: Value| {
+            if let Some(sid) = v["thread"].as_str() {
+                if !matches_session(expected.as_deref(), sid) {
+                    mismatch.set(true);
+                    return false;
+                }
+            }
+            if cancelled() && v.get("resolved").is_none() {
+                return false;
+            }
             // Register before the view can answer.
             if let Some(key) = v["approval"]["id"].as_str().or(v["question"]["id"].as_str()) {
                 if v["approval"]["status"].is_null() {
@@ -309,30 +387,54 @@ pub async fn agent_chat(
             events.send(v).is_ok()
         };
         let decide = |key: &str| {
+            let active = ACTIVE.lock().unwrap();
+            if !active.get(&id).is_some_and(|t| t.running(&id)) { return None; }
             let mut all = DECISIONS.lock().unwrap();
-            let decision = all.get(key)?.1.clone()?;
+            let (owner, slot) = all.get(key)?;
+            if owner != &id { return None; }
+            let decision = slot.clone()?;
             all.remove(key);
             Some(decision)
         };
-        match p.id {
+        if cancelled() { return Err("stopped".into()); }
+        use crate::project::changes::Snapshot;
+        let before = match &mode {
+            Mode::Agent { root, .. } => Some((root.clone(), Snapshot::capture(root))),
+            _ => None,
+        };
+        if cancelled() { return Err("stopped".into()); }
+        let reply = match p.id {
             "codex" => crate::codex::exchange_with(&model, prompt, mode, prior, cancelled, event, decide),
             "claude" => crate::claude::exchange(&model, prompt, mode, prior, cancelled, event, decide),
             "antigravity" => crate::antigravity::exchange(&model, prompt, mode, prior, cancelled, event, decide),
             _ => Err("연결되지 않은 에이전트입니다.".into()),
+        };
+        let summary = before.map(|(root, snapshot)| {
+            let diff = snapshot.compare(&Snapshot::capture(&root));
+            // The result IPC can reject on stop/error after files have changed.
+            let _ = events.send(json!({"workspaceChanges":diff}));
+            diff
+        });
+        if mismatch.get() {
+            return Err("이전 세션을 확인할 수 없어 연결을 종료했습니다. 기존 대화 ID는 유지됩니다.".into());
         }
+        reply.map(|text| (text, summary))
     })
     .await;
     DECISIONS.lock().unwrap().retain(|_, (owner, _)| owner != &run);
     let mut active = ACTIVE.lock().unwrap();
-    if active.as_ref() != Some(&run) {
+    if !active.contains_key(&run) {
         return Err("stopped".into());
     }
-    *active = None;
-    let reply = answer.map_err(|_| "에이전트 작업 오류")??;
+    if active.remove(&run).unwrap().stopping {
+        return Err("stopped".into());
+    }
+    drop(active);
+    let (reply, summary) = answer.map_err(|_| "에이전트 작업 오류")??;
     if let Some(ctx) = context.filter(|c| c.edit) {
         return ctx.proposals(&reply);
     }
-    Ok(json!({"text":reply,"changes":[]}))
+    Ok(json!({"text":reply,"changes":[],"workspaceChanges":summary}))
 }
 /// The user's answer to one request of the running turn: `accept` or
 /// `decline` for approvals, `{"answers":{question id:[text]}}` for questions.
@@ -346,7 +448,8 @@ pub fn agent_answer(window: tauri::WebviewWindow, run: String, id: String, decis
     if window.label() != "main" || !valid || decision.to_string().len() > 64000 {
         return Err("잘못된 응답입니다.".into());
     }
-    if ACTIVE.lock().unwrap().as_ref() != Some(&run) {
+    let active = ACTIVE.lock().unwrap();
+    if !active.get(&run).is_some_and(|t| t.running(&run)) {
         return Err("실행이 종료됐습니다.".into());
     }
     let mut all = DECISIONS.lock().unwrap();
@@ -362,19 +465,83 @@ pub fn agent_answer(window: tauri::WebviewWindow, run: String, id: String, decis
 #[tauri::command]
 pub fn agent_cancel(window: tauri::WebviewWindow, run: String) -> Result<(), String> {
     let mut active = ACTIVE.lock().unwrap();
-    if window.label() != "main" || active.as_ref() != Some(&run) {
+    if window.label() != "main" || !active.contains_key(&run) {
         return Err("실행이 종료됐습니다.".into());
     }
-    *active = None;
+    // Keep the slot until the adapter and its child processes have exited.
+    active.get_mut(&run).unwrap().stopping = true;
     Ok(())
 }
 pub fn shutdown() {
-    *ACTIVE.lock().unwrap() = None
+    ACTIVE.lock().unwrap().clear()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resume_requires_original_id() {
+        assert!(matches_session(None, "new-session"));
+        assert!(matches_session(Some("original"), "original"));
+        assert!(!matches_session(Some("original"), "other"));
+        assert!(!matches_session(None, ""));
+    }
+
+    #[test]
+    fn simultaneous_sessions_are_independent() {
+        let make = |id:&str, root:Option<&str>| Turn {
+            id:id.into(), session:id.into(), thread:None, root:root.map(PathBuf::from), stopping:false,
+        };
+        let mut turns=Turns::new();
+        reserve(&mut turns,make("a",Some("project"))).unwrap();
+        reserve(&mut turns,make("b",None)).unwrap();
+        turns.get_mut("a").unwrap().stopping=true;
+        assert!(turns["b"].running("b"));
+        assert!(reserve(&mut turns,make("c",Some("project"))).is_err());
+        assert!(reserve(&mut turns,Turn{session:"b".into(),..make("c",None)}).is_err());
+        turns.remove("a");
+        reserve(&mut turns,make("c",Some("project"))).unwrap();
+        for id in ["d","e","f","g"] { reserve(&mut turns,make(id,None)).unwrap(); }
+        assert!(reserve(&mut turns,make("h",None)).is_err());
+    }
+
+    #[test]
+    fn stopping_turn_refuses_answers() {
+        let mut turn = Turn { id: "a".into(), session: "a".into(), root: None, thread: None, stopping: false };
+        assert!(turn.running("a"));
+        assert!(!turn.running("b"));
+        turn.stopping = true;
+        assert!(!turn.running("a"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dropping_bridge_terminates_its_worker() {
+        use std::time::Duration;
+        let mut cmd = Command::new("node");
+        cmd.args(["-e", r#"
+            process.stdin.once('data', () => {
+                const worker = require('child_process').spawn(process.execPath,
+                    ['-e','setTimeout(()=>{},15000)'], {windowsHide:true,stdio:'ignore'});
+                console.log(worker.pid);
+            });
+        "#]);
+        let (bridge, mut input, lines) = spawn_lines(cmd, &std::env::temp_dir()).unwrap();
+        send(&mut input, json!({})).unwrap();
+        let pid = lines.recv_timeout(Duration::from_secs(5)).unwrap().parse::<u32>().unwrap();
+        use std::os::windows::io::{OwnedHandle, FromRawHandle, AsRawHandle};
+        use windows_sys::Win32::{Foundation::{WAIT_TIMEOUT, WAIT_OBJECT_0}, System::Threading::*};
+        // SAFETY: open a wait-only handle to our test worker and own it once.
+        unsafe {
+            let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            assert!(!handle.is_null());
+            let handle = OwnedHandle::from_raw_handle(handle);
+            assert_eq!(WaitForSingleObject(handle.as_raw_handle(), 0), WAIT_TIMEOUT);
+            drop(bridge);
+            assert_eq!(WaitForSingleObject(handle.as_raw_handle(), 3000), WAIT_OBJECT_0);
+        }
+    }
+
     #[test]
     fn ids_and_providers() {
         assert!(valid_session("01a2890f-6599-77a0-95c0-f2955239d370"));

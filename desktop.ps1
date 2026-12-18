@@ -10,16 +10,26 @@ if (Test-Path -LiteralPath "$cache\cargo\bin\cargo.exe") {
 }
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "$PSScriptRoot\src-tauri\target" }
 if ($Test) {
+    $smokeLog = [System.IO.Path]::GetTempFileName()
     try {
         node prototype/bundle.cjs --smoke
         if ($LASTEXITCODE) { throw 'Smoke frontend build failed' }
         cargo build --locked --manifest-path src-tauri/Cargo.toml --features smoke
         if ($LASTEXITCODE) { throw 'Smoke build failed' }
-        $proc = Start-Process -FilePath "$target\debug\skiff.exe" -PassThru -WindowStyle Hidden
-        if (!$proc.WaitForExit(60000)) { $proc.Kill(); throw 'Smoke timeout' }
-        if ($proc.ExitCode) { throw "Smoke failed ($($proc.ExitCode))" }
+        $proc = Start-Process -FilePath "$target\debug\skiff.exe" -PassThru -WindowStyle Hidden -RedirectStandardOutput $smokeLog
+        $timeout = if ($env:SKIFF_AGENT_TEST -eq '1' -or $env:SKIFF_TEAM_TEST -eq '1' -or $env:SKIFF_TREE_TEST -or $env:SKIFF_RESTART_TEST) { 600000 } else { 60000 }
+        if (!$proc.WaitForExit($timeout)) { $proc.Kill(); throw 'Smoke timeout' }
+        if ($env:SKIFF_RESTART_TEST) {
+            Write-Output "Exited Skiff PID $($proc.Id)"
+            Get-Content -LiteralPath $smokeLog -Encoding UTF8 | Where-Object { $_ -match '^CHECK ' }
+        }
+        if ($proc.ExitCode) {
+            $details = Get-Content -LiteralPath $smokeLog -Encoding UTF8 | Select-String '^SKIFF ' | Select-Object -Last 1
+            throw "Smoke failed ($($proc.ExitCode)) $details"
+        }
         Write-Output 'Native checks passed'
     } finally {
+        Remove-Item -LiteralPath $smokeLog -ErrorAction SilentlyContinue
         node prototype/bundle.cjs
     }
     return

@@ -1,5 +1,17 @@
 # Skiff Component Guidelines
 
+## 대화 본문과 변경 요약
+
+- 응답은 [renderReply](../../prototype/markdown.js)로 통일한다. 메시지에는 Markdown 원문만 저장한다. 사용자 입력과 오류는 텍스트로 유지한다. 공급자가 보낸 HTML, 이미지, 링크에 웹뷰 실행·탐색 권한을 주지 않는다.
+- 코드 블록은 기존 구문 색상 토큰을 사용한다. 언어를 알 수 없으면 일반 코드로 표시한다. 기본은 가로 스크롤이며 줄바꿈은 표시만 바꾼다. 코드 복사는 해당 블록의 텍스트, 답변 복사는 저장된 Markdown 원문을 사용한다.
+- 실행 중 작업 기록과 실행 전후 차이를 구분한다. 파일 요약은 경로와 추가·수정·삭제 표기를 함께 보여 준다. 읽지 못한 영역이 있으면 일부만 확인했다는 사실을 표시한다.
+
+## 공급자 이름과 마크
+
+- 실연결 대화는 세션의 provider를 우선한다. 예전 데이터의 숫자 모델 인덱스는 실연결 작성자를 판단하는 데 사용하지 않는다. 데모 대화에서는 메시지별 모델을 우선한다.
+- prototype/codex.js의 agentLabel, agentMark, providerMark를 사용한다. 실행 상태 점은 유지하고 공급자 마크는 상태 색으로 바꾸지 않는다. 응답에서는 16px 마크와 이름을 함께 표시한다.
+- [Lobe Icons](https://github.com/lobehub/lobe-icons)의 @lobehub/icons-static-svg 1.107.0에서 Codex, Claude Code, Antigravity 색상 SVG를 가져왔다. [MIT 고지](../../prototype/marks/LICENSE.txt)와 SVG를 번들에 포함한다. 외부 URL에서 가져오지 않는다.
+
 [Design System](DESIGN_SYSTEM.md) · [V3 HTML](references/skiff-ade-design-v3.html)
 
 V3의 시각 문법을 기존 Skiff의 도메인·상태·도킹 구조에 적용한다. V3의 샘플 기능과 가짜 데이터로 기존 구현을 대체하지 않는다.

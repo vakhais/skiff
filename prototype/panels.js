@@ -114,7 +114,7 @@ function compactPanel(){
  return '<div class="pad compactPanel">'+pane(esc(projects[cur().p]),'<div class="row small" style="padding:2px 6px">'+ic('GitBranch',13)+esc(cur().branch)+'</div>'+
   btn('mode:3',ic('FileCode2',14)+'변경 검토','treeItem')+btn('tool:1',ic('GitBranch',14)+'커밋 이력','treeItem'))+
   pane('승인 대기',btn('inbox',ic('ShieldCheck',14)+pending()+'건 검토','treeItem'))+
-  pane('워커',each(children(),i=>btn('direct:'+i,workerBadge(i)+models[state.sessions[i].model]+'<small class="cut end">'+esc(state.sessions[i].name)+'</small>','treeItem',sessionTitle(i))))+'</div>'
+  pane('워커',each(children(),i=>btn('direct:'+i,workerBadge(i)+esc(agentLabel(state.sessions[i]))+'<small class="cut end">'+esc(state.sessions[i].name)+'</small>','treeItem',sessionTitle(i))))+'</div>'
 }
 
 function peerStrip(ids,compact=false){
@@ -147,7 +147,7 @@ function peerPanel(){
   const earlier=start?btn('peerEarlier:'+i,'이전 '+start+'건','link','이전 기록 '+Math.min(start,12)+'건 더 보기 · '+start+'건 남음'):'';
   const history=t.messages.slice(start).map(m=>m.me?
    '<div class="mine row"><div class="utter">'+esc(m.text||'첨부 자료')+'</div></div>':
-   '<article class="reply'+(m.error?' isWarn':'')+'"><i class="turnNode"></i><div><div class="row sender"><b>'+models[m.model??t.model]+'</b><time>'+esc(m.time)+'</time></div><p>'+esc(m.text)+'</p>'+
+   '<article class="reply'+(m.error?' isWarn':'')+'"><i class="turnNode"></i><div><div class="row sender">'+agentMark(t,m)+'<b>'+esc(agentLabel(t,m))+'</b><time>'+esc(m.time)+'</time></div>'+renderReply(m)+
     (m.error?(diagnosticText(m)?'<div class="gold mono" style="font-size:11px;margin-top:4px">'+esc(diagnosticText(m))+'</div>':'')+btn('jump:'+i+':'+t.messages.indexOf(m),'오류 원문 보기','link gold'):'')+'</div></article>').join('');
   const timing=deliveryText(t);
   return '<section class="peerPane'+(slot===(ui.peerSlot||0)?' writing':'')+'"><div class="row peerHead"><b class="cut">'+name+'</b>'+earlier+flag(flowState(i))+ib('direct:'+i,'ArrowUpRight',name+' 전체 대화','flatIc end',14)+'</div>'+
@@ -179,7 +179,7 @@ function summaryPanel(){
  if(!all.length&&!cur().messages.length){
   const s=cur();
   return `<div class="pad">
-   ${pane('작업 환경',field('프로젝트',projects[s.p])+field('실행 호스트',hosts[s.h])+field('에이전트',btn('model',models[s.model]+ic('ChevronDown',13),'miniBtn'))+field('워크트리',`<span class="mono">${esc(s.branch)}</span>`))}
+   ${pane('작업 환경',field('프로젝트',projects[s.p])+field('실행 호스트',hosts[s.h])+field('에이전트',btn('model',agentMark(s)+esc(agentLabel(s))+ic('ChevronDown',13),'miniBtn'))+field('워크트리',`<span class="mono">${esc(s.branch)}</span>`))}
    ${pane('이전 대화',each(state.sessions,(t,i)=>t.p===s.p&&t.parent===null&&i!==state.current&&t.messages.length?btn('session:'+i,ic('MessageSquare',13,'dim')+'<span class="cut">'+esc(t.name)+'</span>'+ic('ArrowUpRight',13,'end dim'),'treeItem',t.name):''),ib('search','Search','이전 대화 검색','flatIc',13))}
    ${pane('워커',btn('worker',ic('Plus',13)+'워커 추가','softBtn'))}
   </div>`
@@ -214,7 +214,7 @@ function workerEvents(i){
 function workerDetail(i){
  const t=state.sessions[i];
  return `<div class="pad">
-  ${pane(esc(t.name),`<div class="row">${logo(i)} <span>${models[t.model]}</span><span class="end">${flag(flowState(i))}</span></div>
+  ${pane(esc(t.name),`<div class="row">${logo(i)} <span>${esc(agentLabel(t))}</span><span class="end">${flag(flowState(i))}</span></div>
   <p class="small mono" style="margin:6px 0 8px">${ic('GitBranch',12)} ${esc(t.branch)}</p>
   <div class="row wrap">${failureMessage(t)?btn(failureLink(i),'오류 원문','flatBtn gold'):''}${btn('direct:'+i,tag(i)+'에게 지시 ↗','bevelBtn')+btn('refWorker:'+i,ic('AtSign',13)+'결과 참조','flatBtn')}</div>`,ib('backDetail','X','상세 닫기','flatIc',13))}
   ${pane('최근 응답',`<p>${esc(t.messages.filter(m=>!m.me).at(-1)?.text||'아직 응답이 없습니다.')}</p>`)}
@@ -249,7 +249,7 @@ function workerTile(i){
   ${failed&&last?runLog([last.text,diagnosticText(last),last.diagnostic?.location].filter(Boolean)):runLog(events.length?events:['아직 실행 기록이 없어요.'])}
   ${failed&&last?btn(failureLink(i),'오류 원문 보기 ↗','link'):''}
   </div></details>
-  <div class="row tileActions"><small>${models[t.model]}</small>${ic('GitBranch',12,'dim')}<small class="cut grow mono">${esc(t.branch)}</small>
+  <div class="row tileActions">${agentMark(t)}<small>${esc(agentLabel(t))}</small>${ic('GitBranch',12,'dim')}<small class="cut grow mono">${esc(t.branch)}</small>
   ${btn('direct:'+i,tag(i)+'에게 지시 ↗','link',sessionTitle(i)+'에게 직접 지시')}</div></article>`
 }
 function tilesPanel(){

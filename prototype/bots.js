@@ -78,7 +78,7 @@ function showRoutines(){
 function botChatPanel(){
  const t=currentThread(),b=t.bot,p=profiles[b],name=botName(b),run=t.routine!=null;
  const msg=(m)=>m.me?`<article class="row mine"><div class="userBlock"><div class="utter">${esc(m.text)}</div><time class="row stamp">${m.time}</time></div></article>`:
- `<article class="reply"><i class="turnNode"></i><div><div class="row sender"><b>${esc(name)}</b><time>${m.time}</time></div><p>${esc(m.text)}</p></div></article>`;
+ `<article class="reply"><i class="turnNode"></i><div><div class="row sender"><b>${esc(name)}</b><time>${m.time}</time></div>${renderReply(m)}</div></article>`;
  return `<main class="chat col">
  <div id="history" class="scroll dialogue"><div class="historyInner">
  ${run?`<div class="runHead row wrap">${ic('CircleCheck',15,'good')}<b>모의 실행 완료</b><time>${t.date}　${t.time}</time>${btn('runs:'+t.routine,'이전 실행 보기','end link')}</div>`:''}

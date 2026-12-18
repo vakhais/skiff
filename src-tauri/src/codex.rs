@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     process::Command,
-    sync::{mpsc, Mutex},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -162,7 +162,7 @@ fn permission_lines(perms: &Value, root: &Path) -> (Vec<String>, bool, bool) {
 
 /// Extra App Server arguments that live tests use to add a temporary MCP server.
 #[cfg(test)]
-static TEST_ARGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static TEST_ARGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 #[cfg(test)]
 fn test_args() -> Vec<String> {
     TEST_ARGS.lock().unwrap().clone()
@@ -270,6 +270,7 @@ fn mcp_view(p: &Value) -> Option<Value> {
 }
 
 pub const DEFAULT_MODEL: &str = "gpt-5.6-sol";
+#[cfg(test)]
 pub(crate) fn exchange(
     prompt: String,
     mode: Mode,
@@ -283,6 +284,10 @@ pub(crate) fn exchange(
 /// Starts Codex App Server over stdio in `dir`, reading its lines on a thread.
 fn server(dir: &Path, extra: &[&str]) -> Result<(Process, std::process::ChildStdin, mpsc::Receiver<String>), String> {
     let mut cmd = Command::new(executable()?);
+    // The standalone CLI owns its own runtime. A parent Codex desktop
+    // registration can report updateRequired for an unrelated binary.
+    #[cfg(windows)]
+    cmd.env_remove("CODEX_WINDOWS_REGISTERED_CORE");
     cmd.args(["app-server", "--listen", "stdio://"]).args(extra).args(test_args());
     spawn_lines(cmd, dir).map_err(|_| "Codex App Server 시작 실패".into())
 }
@@ -345,6 +350,17 @@ pub(crate) fn exchange_with(
                 input,
                 json!({"id":9,"method":"turn/interrupt","params":{"threadId":thread,"turnId":turn}}),
             );
+        }
+        // Give App Server a bounded chance to persist the interrupted turn.
+        if !turn.is_empty() {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                let Ok(line) = rx.recv_timeout(left) else { break };
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                if msg["method"] == "turn/completed" && msg["params"]["turn"]["id"] == turn {
+                    break;
+                }
+            }
         }
         Err::<String, String>("stopped".into())
     };

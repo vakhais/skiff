@@ -1,10 +1,22 @@
 'use strict';
 // Only explicit, new conversations use the local subscription. Never forward
 // project history, attachments, or demo queue entries to a provider.
-let liveRun=null;
+const liveRuns=new Map();
+const running=s=>liveRuns.has(s.uid);
+const projectBusy=id=>id&&[...liveRuns.values()].some(r=>r.root===id);
 // Providers the native side knows; only ready ones start conversations.
 let agentProviders=[{id:'codex',name:'Codex',model:'gpt-5.6-sol',ready:true,note:null}];
-const providerOf=s=>agentProviders.find(p=>p.id===s?.provider)||{id:s?.provider,name:s?.provider||'',model:'',ready:false};
+// Stored sessions from the first multi-provider build all used model index 2.
+const providerNames={codex:'Codex',claude:'Claude Code',antigravity:'Antigravity'};
+const providerOrder=['antigravity','claude','codex'];
+const providerIndex=id=>Math.max(0,providerOrder.indexOf(id));
+// Lobe Icons 1.107.0, MIT. The adjacent text carries the accessible name.
+function providerMark(id){
+ return providerOrder.includes(id)?'<span class="providerMark mark-'+id+'" aria-hidden="true" title="'+providerNames[id]+'"></span>':''
+}
+const agentMark=(s,m)=>providerMark(s.provider||providerOrder[m?.model??s.model]);
+const agentLabel=(s,m)=>s.provider?providerOf(s).name:models[m?.model??s.model];
+const providerOf=s=>agentProviders.find(p=>p.id===s?.provider)||{id:s?.provider,name:providerNames[s?.provider]||s?.provider||'',model:'',ready:false};
 function loadProviders(){
  if(!desktop.enabled||desktop.child)return;
  window.__TAURI__.core.invoke('agent_providers').then(list=>{if(Array.isArray(list)&&list.length)agentProviders=list;
@@ -72,11 +84,11 @@ function usageRows(id){
 }
 function agentSettings(){
  if(!desktop.enabled||desktop.child)return '<p class="small">데스크톱 앱에서 사용할 수 있습니다.</p>';
- return each(agentProviders,p=>{
+ return '<div class="row setting"><span class="grow">기본 워커 모델<small>메인에서 자동 분배 · 요청한 모델 우선</small></span>'+btn('team:settings',esc(state.workerDefaults?state.workerDefaults.provider+' · '+state.workerDefaults.model:'메인과 동일'),'softBtn')+'</div>'+each(agentProviders,p=>{
   const a=agentAuth[p.id],absent=p.note==='설치 안 됨';
   if(a===undefined&&!absent)queueMicrotask(()=>checkAuth(p.id));
   const status=absent?p.note:!a||a==='loading'?'확인 중…':a.error?a.error:a.signedIn?'로그인됨'+(a.method?' · '+a.method:''):'로그인 필요';
-  return '<div class="row setting"><span class="grow">'+esc(p.name)+'<small>'+esc(status)+(p.note&&!absent?' · '+esc(p.note):'')+'</small>'+usageRows(p.id)+'</span>'+
+  return '<div class="row setting">'+providerMark(p.id)+'<span class="grow">'+esc(p.name)+'<small>'+esc(status)+(p.note&&!absent?' · '+esc(p.note):'')+'</small>'+usageRows(p.id)+'</span>'+
    (absent?'':(p.ready&&a?.signedIn?ib('agentUsage:'+p.id,'Gauge','사용량 확인'):'')+ib('agentAuth:'+p.id,'RefreshCw','상태 새로 고침')+btn('agentLogin:'+p.id,a?.signedIn?'다시 로그인':'로그인','softBtn'))+'</div>'
  })
 }
@@ -85,7 +97,7 @@ function agentSettings(){
 function handoffButtons(s,j){
  const others=agentProviders.filter(p=>p.ready&&p.id!==s.provider);
  if(!others.length||!desktop.enabled||desktop.child)return '';
- return '<div class="row wrap">'+each(others,p=>btn('agentHandoff:'+p.id+':'+j,ic('SquarePen',14)+esc(p.name)+'로 이어서','bevelBtn'))+'</div>'
+ return '<div class="row wrap">'+each(others,p=>btn('agentHandoff:'+p.id+':'+j,providerMark(p.id)+esc(p.name)+'로 이어서','bevelBtn'))+'</div>'
 }
 function handoff(s,id,j){
  const m=s.messages[+j],ask=s.messages.slice(0,+j).findLast(x=>x.me);
@@ -114,13 +126,16 @@ async function agentAuthAction(action,id){
 // One entry per provider for the new-conversation menu.
 function agentChoices(root){
  if(!desktop.enabled||desktop.child)return '';
- return each(agentProviders,p=>p.ready?menuItem('agentNew:'+p.id,'SquarePen','새 '+p.name+' 대화',root?root.name:''):
-  btn('agentNew:'+p.id,ic('SquarePen',18,'accent')+'<div class="grow">'+esc(p.name)+'<small>'+esc(p.note||'')+'</small></div>','menuItem','','disabled'))
+ return each(agentProviders,p=>{
+  const sub=p.ready?root?.name:p.note;
+  return btn('agentNew:'+p.id,providerMark(p.id)+'<div class="grow">'+esc(p.ready?'새 '+p.name+' 대화':p.name)+
+   (sub?'<small>'+esc(sub)+'</small>':'')+'</div>','menuItem','',p.ready?'':'disabled')
+ })
 }
 function newAgentChat(id='codex',root=null){
  const p=agentProviders.find(x=>x.id===id);
  if(!desktop.enabled||desktop.child||!p?.ready)return;
- const s={...newSession(p.name+' · 새 대화',2,null,cur().p,0,'로컬 대화'),
+ const s={...newSession(p.name+' · 새 대화',providerIndex(p.id),null,cur().p,0,'로컬 대화'),
   uid:crypto.randomUUID(),provider:p.id,awaitingTitle:true};
  if(root){s.localId=root.id;s.branch=root.name;s.name=root.name+' · 새 대화'}
  state.sessions.push(s);
@@ -128,21 +143,22 @@ function newAgentChat(id='codex',root=null){
 }
 // One input box: what is sent on top, controls below, as other ADEs do.
 function liveComposer(s){
- const busy=s.status==='실행 중';
- return `<div class="composer"><div class="entry compDock">
- <div class="compHead">${dot('accent')}<b>${esc(providerOf(s).name)} · ${s.localId?esc(s.branch):'구독'}</b>
- <span id="delivery">${busy?'응답 중':s.run?.providerSessionId?'이전 대화 이어서':'새 대화'}</span></div>
+ const busy=running(s)&&!teamBusy(s),asking=canAskMain(s);
+ return `<div class="composer">${teamBar(s)}<div class="entry compDock">
+ <div class="compHead">${agentMark(s)}<b>${esc(providerOf(s).name)} · ${s.localId?esc(s.branch):'구독'}</b>
+ <span id="delivery">${asking?(running(s)?'메인 답변 중':'메인에게 질문 · 작업 변경 없음'):busy?'응답 중':s.workerInbox?.length?'워커 결과 포함':s.run?.providerSessionId?'이전 대화 이어서':'새 대화'}</span></div>
  ${s.localId?sourceBar(s):''}
  <textarea id="draft" rows="2" aria-label="${esc(providerOf(s).name)} 메시지" placeholder="${esc(providerOf(s).name)}에 보낼 메시지…">${esc(s.draft)}</textarea>
  <div class="row inputBar compFoot">${s.localId?localTools(s):''}<span class="grow"></span>
+ ${s.parent===null?'':btn('parent','메인 대화 ↗','cPill')}
  ${contextGauge(s,null,'컨텍스트 사용량 미확인 · 첫 응답 뒤 표시됩니다')}
  ${btn('codexModel','<span>'+esc(modelName(s))+'</span>'+ic('ChevronDown',12),'cPill','모델 · '+modelName(s),'aria-haspopup="listbox" aria-expanded="'+(ui.popup==='model')+'"')}
- ${busy?ib('stop','Square','응답 중단','sendIcon'):btn('send',ic('ArrowUp',15),'sendIcon','보내기 · Enter')}</div></div></div>`
+ ${busy?ib('stop','Square','응답 중단','sendIcon'):(teamBusy(s)&&(!asking||running(s)))||s.workerWaiting?'':btn('send',ic('ArrowUp',15),'sendIcon','보내기 · Enter')}</div></div></div>`
 }
 // Models come from each provider once per app run. Older saves kept the
 // Codex choice in codexModel.
 const agentModels={};
-const modelOf=s=>s.agentModel||s.codexModel||state.agentModels?.[s.provider]||(s.provider==='codex'&&state.codexModel)||providerOf(s).model;
+const modelOf=s=>s.agentModel||(s.provider==='codex'&&s.codexModel)||state.agentModels?.[s.provider]||(s.provider==='codex'&&state.codexModel)||providerOf(s).model;
 const modelName=s=>(Array.isArray(agentModels[s.provider])&&agentModels[s.provider].find(m=>m.id===modelOf(s))?.name)||modelOf(s);
 function modelMenu(s,anchor){
  const pop=$('#pop'),now=modelOf(s),codexModels=agentModels[s.provider];
@@ -175,35 +191,48 @@ function codexModelAction(action,id){
   return a&&modelMenu(s,a)
  }
  if(action==='codexModelSet'&&id){
-  if(liveRun)return toast('응답이 끝난 뒤 모델을 바꾸세요.');
+  if(running(s)||s.workerWaiting||teamBusy(s))return toast('응답이 끝난 뒤 모델을 바꾸세요.');
   s.agentModel=id;delete s.codexModel;(state.agentModels||={})[s.provider]=id;save();update();return focusDraft()
  }
 }
-async function sendCodex(s){
+async function sendCodex(s,assignment=null,planned=false){
  if(!desktop.enabled||desktop.child)return toast('데스크톱 메인 창에서 실행해 주세요.');
- if(liveRun)return toast('진행 중인 응답을 먼저 완료하거나 중단해 주세요.');
+ if(assignment===null&&canAskMain(s))return askMain(s);
+ if(running(s)||s.workerWaiting||teamBusy(s))return toast('이 대화의 실행이 끝난 뒤 보내세요.');
+ if(liveRuns.size>=6)return toast('동시 실행은 최대 6개입니다.');
+ if(s.worktree&&assignment===null&&teamBusy(state.sessions[s.parent]))return toast('통합 작업이 끝나면 워커에 직접 지시할 수 있습니다.');
+ if(s.worktree&&modeOf(s)<4)return toast('워크트리 대화는 기존 프로젝트의 4단계 이상 실행 모드를 선택하세요.');
  if(s.refs.length)return toast('텍스트만 전송할 수 있어요. 첨부를 제거하세요.');
- const prompt=s.draft.trim();
+ const prompt=assignment??s.draft.trim();
  if(!prompt)return focusDraft();
  if(new TextEncoder().encode(prompt).length>64000)return toast('메시지는 64KB까지 보낼 수 있어요.');
  const files=pickedFiles.get(s.uid),agent=agentOn(s);
  if(s.localId&&(!localRoot(s)||(!files&&!agent)))return toast("이 요청에 포함할 파일을 선택하세요.");
- const workspace=!s.localId?null:agent?{session:s.uid,project:s.localId,agent:true,tier:modeOf(s),plan:planSessions.has(s.uid)}:
+ if(!planned&&assignment===null&&s.parent===null&&!planSessions.has(s.uid)&&(delegationIntent(prompt)||routingRoots(s).length>1))return dispatchMain(s,prompt);
+ if(agentOn(s)&&projectBusy(s.worktree?s.uid:s.localId))return toast('같은 폴더에서 다른 에이전트가 실행 중입니다.');
+ const workspace=!s.localId?null:agent?{session:s.uid,project:s.localId,agent:true,worktree:!!s.worktree,tier:modeOf(s),plan:planSessions.has(s.uid)}:
   {session:s.uid,project:s.localId,token:files.token,edit:modeOf(s)===1};
+ const inbox=workerContext(s);
+ const request=inbox+prompt;
+ if(new TextEncoder().encode(request).length>64000)return toast('워커 결과와 요청이 64KB를 넘습니다. 요청을 줄여 주세요.');
+ const delivered=s.workerInbox;
  const prior=s.run?.providerSessionId||null;
- const run=beginRun(s,'codex',prior,!!prior);
- liveRun=run;
+ const run=beginRun(s,s.provider,prior,!!prior);
+ liveRuns.set(s.uid,{id:run,root:agent?(s.worktree?s.uid:s.localId):null});
  nameOnFirstSend(s,prompt,[]);
- s.messages.push({text:prompt,sources:!workspace?undefined:agent?(workspace.plan?"에이전트 · 계획 먼저":"에이전트 · "+permissionLevels[workspace.tier].name):(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "),me:true,runId:run,time:now()});
+ s.messages.push({text:prompt,sources:s.worktree?s.branch:!workspace?undefined:agent?(workspace.plan?"에이전트 · 계획 먼저":"에이전트 · "+permissionLevels[workspace.tier].name):(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "),me:true,runId:run,time:now()});
  // The file selection and the mode stay for the next message.
- s.draft='';
- const pending={text:agent?(workspace.plan?providerOf(s).name+'가 계획을 세우고 있어요…':providerOf(s).name+'가 프로젝트 폴더에서 작업 중이에요…'):workspace?.edit?'변경 제안을 만들고 있어요…':providerOf(s).name+' 연결 중…',model:2,time:now(),runId:run,streaming:true};
- s.messages.push(pending);update(true);focusDraft();
- let partial='';
+ if(assignment===null)s.draft='';
+ const pending={text:agent?(workspace.plan?providerOf(s).name+'가 계획을 세우고 있어요…':providerOf(s).name+'가 프로젝트 폴더에서 작업 중이에요…'):workspace?.edit?'변경 제안을 만들고 있어요…':providerOf(s).name+' 연결 중…',model:providerIndex(s.provider),time:now(),runId:run,streaming:true};
+ s.messages.push(pending);
+ if(cur()===s&&assignment===null){update(true);focusDraft()}else{save();if(!dialog.open)render()}
+ let partial='',paintTimer;
  try{
   const events=new window.__TAURI__.core.Channel();
   events.onmessage=e=>{
-   if(liveRun!==run||s.run.id!==run)return;
+   if(liveRuns.get(s.uid)?.id!==run||s.run.id!==run)return;
+   if(e.workspaceChanges){pending.workspaceChanges=e.workspaceChanges;return}
+   if(e.fileChange)refreshFileTree(s.localId);
    if(e.thread){s.run.providerSessionId=e.thread;save()}
    if(e.limit){pending.limit=true;save();return}
    if(e.usage){
@@ -215,14 +244,20 @@ async function sendCodex(s){
    if(e.approval||e.question||e.resolved||e.command||e.fileChange||e.mcp||e.note||e.review)return agentEvent(s,pending,e);
    if(!e.delta)return;
    pending.text=partial+=e.delta;
-   const line=document.querySelector('#history [data-stream]');
-   if(cur()===s&&line){
+   if(paintTimer)return;
+   paintTimer=setTimeout(()=>{
+    paintTimer=null;
+    if(cur()!==s||liveRuns.get(s.uid)?.id!==run)return;
+    const line=document.querySelector('#history [data-stream]');
+    if(!line)return;
     const h=$('#history'),end=h.scrollHeight-h.scrollTop-h.clientHeight<8;
-    line.textContent=partial;
+    line.outerHTML=renderReply(pending);
     if(end)h.scrollTop=h.scrollHeight
-   }
+   },80)
   };
-  const result=await window.__TAURI__.core.invoke('agent_chat',{provider:s.provider,run,prompt,prior,events,workspace,model:modelOf(s)});
+  const result=await window.__TAURI__.core.invoke('agent_chat',{provider:s.provider,session:s.uid,run,prompt:request,prior,events,workspace,model:modelOf(s)});
+  if(request!==prompt&&s.workerInbox===delivered)delete s.workerInbox;
+  if(result.workspaceChanges)pending.workspaceChanges=result.workspaceChanges;
   pending.text=result.text;pending.changes=result.changes;
   for(const c of pending.changes)reviewIds.add(c.id);
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:'completed'})
@@ -231,16 +266,23 @@ async function sendCodex(s){
   pending.text=partial|| (stopped?'응답을 중단했어요.':'응답을 받지 못했어요.');
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:stopped?'stopped':'failed',text:stopped?undefined:String(err)})
  }finally{
-  delete pending.streaming;liveRun=null;endApprovals(pending);save();
+  clearTimeout(paintTimer);
+  if(agent)refreshFileTree(s.localId);
+  delete pending.streaming;liveRuns.delete(s.uid);endApprovals(pending);
+  if(s.parent!==null)reportWorker(s,pending,prompt);
+  save();
   checkUsage(s.provider);
-  if(!ui.botPage&&cur()===s)render()
+  if(!ui.botPage&&!dialog.open)render()
  }
 }
 function recoverCodex(){
  if(!desktop.enabled||desktop.child)return;
  for(const s of state.sessions){
+  delete s.batchRunning;
+  if(s.workerWaiting){delete s.workerWaiting;s.status='중단'}
+  if(teamBusy(s)){s.team.phase='interrupted';s.team.error='앱 종료로 분배가 중단됐습니다. 자동으로 다시 실행하지 않습니다.'}
   if(!s.provider||s.status!=='실행 중')continue;
-  const m=s.messages.at(-1);
+  const m=s.messages.findLast(m=>m.streaming&&m.runId===s.run?.id);
   // Approvals left open when the app quit were never answered and nothing ran.
   if(m?.streaming){delete m.streaming;m.text='이전 연결이 종료됐어요. 메시지를 보내 대화를 이어가세요.';endApprovals(m)}
   applyRunEvent(s,{sessionId:s.uid,runId:s.run.id,seq:s.run.seq+1,phase:'stopped'})
