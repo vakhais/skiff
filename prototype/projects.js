@@ -70,7 +70,7 @@ function sourceBar(s){
  const root=localRoot(s),selection=pickedFiles.get(s.uid);
  if(!root)return '<div class="small">등록되지 않은 폴더 · 전송 불가</div>';
  const agent=root.level>=2?btn('localAgent',agentOn(s)?'에이전트 실행 · 승인 필요':'파일 선택 ⇄',agentOn(s)?'bevelBtn gold':'bevelBtn','파일을 골라 보내기와 Codex가 프로젝트 폴더에서 작업하기를 전환'):'';
- if(agentOn(s))return '<div class="sourceBar"><div class="row">'+agent+'</div><small>Codex가 프로젝트 폴더의 파일을 직접 읽고, 읽은 내용은 OpenAI에 전달됩니다. 명령과 파일 변경은 실행 전에 하나씩 승인합니다. 네트워크와 폴더 밖 쓰기는 차단됩니다.</small></div>';
+ if(agentOn(s))return '<div class="sourceBar"><div class="row">'+agent+'</div><small>Codex가 프로젝트 폴더의 파일을 직접 읽고, 읽은 내용은 OpenAI에 전달됩니다. 명령과 파일 변경은 Codex가 요청할 때마다 승인합니다. 샌드박스는 폴더 밖 쓰기와 네트워크를 막고, 그 밖의 작업은 Codex가 따로 요청합니다. 이 PC의 Codex 설정(규칙·훅·MCP)이 그대로 적용됩니다.</small></div>';
  return '<div class="sourceBar"><div class="row">'+agent+
  btn('localPick',ic('Paperclip',14)+(selection?'파일 다시 선택':'파일 선택'),'flatBtn')+
  (selection?(root.level>=1?btn('localMode',selection.edit?'변경 제안 · 승인 필요':'읽기 전용 ⇄',selection.edit?'bevelBtn gold':'bevelBtn','이번 요청을 읽기 전용 또는 변경 제안으로 전환'):
@@ -102,13 +102,23 @@ function agentActivity(m){
  })
 }
 const commandStatus=a=>a.status==='completed'?'종료 코드 '+(a.exitCode??0):a.status==='declined'?'실행 안 함':'실패'+(a.exitCode!=null?' · 종료 코드 '+a.exitCode:'');
+// What a request reaches beyond the sandbox or the project folder.
+function approvalFlags(a){
+ const flags=[];
+ if(a.escalate)flags.push(a.grantRoot?'폴더 쓰기 권한 요청 · '+a.grantRoot+' · 이번 실행 동안 유지':'샌드박스 밖에서 실행 · 쓰기와 네트워크 제한 없음');
+ if(a.network)flags.push('네트워크 접근 요청');
+ if(a.outside)flags.push('프로젝트 폴더 밖');
+ if(a.protected)flags.push('보호 경로 포함');
+ if(a.unknown)flags.push('변경 내용을 받지 못했습니다');
+ return flags.length?'<p class="gold">'+each(flags,f=>esc(f)+'<br>')+'</p>':''
+}
 function approvalCard(a){
  const open=!a.status&&approvalIds.has(a.id);
  const body=a.kind==='command'?'<div class="logs"><div class="blue">$ '+esc(a.command)+'</div></div><small>실행 위치 · '+esc(a.cwd||'프로젝트 폴더')+'</small>':
   each(a.changes||[],c=>'<div class="patch"><div class="codeHeader row">'+ic('FileCode2',13,'accent')+'<span class="cut mono">'+esc(c.path)+'</span><span class="end mono">'+esc(fileKinds[c.kind]||c.kind)+'</span></div>'+
    '<pre class="sourceDiff">'+each(c.diff.replace(/\n$/,'').split('\n'),x=>'<span class="'+(x[0]==='+'?'good':x[0]==='-'?'red':'')+'">'+esc(x)+'</span>\n')+'</pre></div>');
- return '<div class="approval instruction"><b>'+(a.kind==='command'?'명령 실행 승인':'파일 변경 승인')+'</b>'+(a.reason?'<p class="gold">'+esc(a.reason)+'</p>':'')+body+
-  (open?'<div class="row reviewActions">'+btn('localDecline:'+a.id,'거절','softBtn')+btn('localAccept:'+a.id,a.kind==='command'?'이번 명령 실행':'이번 변경 반영','primary act end')+'</div>':
+ return '<div class="approval instruction"><b>'+(a.kind==='command'?'명령 실행 승인':'파일 변경 승인')+'</b>'+approvalFlags(a)+(a.reason?'<p>'+esc(a.reason)+'</p>':'')+body+
+  (open?'<div class="row reviewActions">'+btn('localDecline:'+a.id,'거절','softBtn')+btn('localAccept:'+a.id,a.escalate?'승인':a.kind==='command'?'이번 명령 실행':'이번 변경 반영','primary act end')+'</div>':
   '<p class="small">'+esc(a.note||a.status||'응답 없음 · 만료')+'</p>')+'</div>'
 }
 const fileKinds={add:'새 파일',delete:'삭제',update:'수정'};
@@ -118,7 +128,7 @@ function agentEvent(s,pending,e){
  const list=pending.activity||=[];
  if(e.approval){
   const a={...e.approval};
-  if(a.status==='auto'){a.status='자동 거절';a.note='자동 거절 · '+a.note}else approvalIds.add(a.id);
+  approvalIds.add(a.id);
   list.push(a);
   if(!a.status&&cur()!==s)toast(s.branch+' · 승인 요청')
  }else if(e.resolved){
@@ -137,7 +147,7 @@ function endApprovals(pending){
 const permissionLevels=[
  {name:'읽기 전용',note:'선택한 파일을 읽고 답합니다.'},
  {name:'변경 제안',note:'수정·새 파일·삭제를 제안하고 파일별로 승인합니다. 삭제는 휴지통으로 옮깁니다.'},
- {name:'실행 승인',note:'Codex가 프로젝트 폴더에서 작업합니다. 명령과 파일 변경은 실행 전에 하나씩 승인합니다. 네트워크와 폴더 밖 쓰기는 차단됩니다.'},
+ {name:'실행 승인',note:'Codex가 프로젝트 폴더에서 작업하고, 명령과 파일 변경은 요청할 때마다 승인합니다. 샌드박스 밖 작업도 요청으로 옵니다.'},
  {name:'작업 폴더 자동',note:'프로젝트 폴더 안의 변경과 명령을 자동으로 실행합니다.',later:true}
 ];
 const levelName=root=>permissionLevels[root?.level||0].name;
@@ -209,7 +219,7 @@ async function localAction(action,key){
    if(liveRun)return toast('응답이 끝난 뒤 권한 단계를 바꾸세요.');
    if(action==='localLevel'&&level>root.level)
     return modal('raiseLevel',root.name+' · 권한 단계 올리기','<p class="sourcePath">'+esc(root.path)+'</p><p><b>'+level+' · '+esc(permissionLevels[level].name)+'</b></p><p>'+esc(permissionLevels[level].note)+'</p>'+
-     (level>=2?'<p>Codex가 이 폴더의 파일을 직접 읽을 수 있고, 읽은 내용은 OpenAI에 전달됩니다. 읽기는 프로젝트 폴더로 제한되지 않습니다. 비밀 파일이 있는 폴더라면 올리지 마세요.</p><p class="gold">승인한 명령은 이 PC에서 실제로 실행되고, 승인한 파일 변경은 바로 디스크에 반영됩니다. 명령 실행으로 바뀐 파일은 휴지통으로 되돌릴 수 없습니다.</p>':
+     (level>=2?'<p>Codex가 이 폴더의 파일을 직접 읽을 수 있고, 읽은 내용은 OpenAI에 전달됩니다. 읽기는 프로젝트 폴더로 제한되지 않습니다. 비밀 파일이 있는 폴더라면 올리지 마세요.</p><p>이 PC의 Codex 설정(규칙·훅·플러그인·MCP 서버)이 그대로 적용됩니다. 설정의 허용 규칙에 맞는 명령은 승인 요청 없이 실행될 수 있습니다.</p><p class="gold">승인한 명령은 이 PC에서 실제로 실행되고, 승인한 파일 변경은 바로 디스크에 반영됩니다. 명령 실행으로 바뀐 파일은 휴지통으로 되돌릴 수 없습니다.</p>':
       '<p>이 폴더의 모든 대화에서 요청마다 변경 제안을 켤 수 있습니다. 변경은 승인하기 전까지 디스크에 반영되지 않습니다.</p>')+
      '<div class="row">'+btn('close','취소','softBtn')+btn('localRaise:'+level,'단계 올리기','primary act end')+'</div>');
    if(action==='localRaise'&&ui.modal!=='raiseLevel')return;

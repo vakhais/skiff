@@ -56,7 +56,7 @@ pub(crate) enum Mode {
     /// user. Reads are not limited by the sandbox.
     Agent(PathBuf),
 }
-const AGENT_RULES: &str = "You are working in the user's local project folder through Skiff. Every command and file change waits for the user's approval. Stay inside the project folder, do not use the network, and do not request escalated permissions; Skiff declines them.";
+const AGENT_RULES: &str = "You are working in the user's local project folder through Skiff. Skiff shows every approval request to the user, who answers each one.";
 /// Windows paths without the verbatim prefix, as Codex reports them.
 fn plain(p: &Path) -> String {
     p.to_string_lossy().trim_start_matches(r"\\?\").to_owned()
@@ -95,14 +95,10 @@ fn clip(text: &str, max: usize) -> String {
     }
     format!("{}…", &text[..end])
 }
-/// What the user sees for one Codex approval request, and the reason Skiff
-/// declines it without asking, if any.
-fn approval_view(
-    method: &str,
-    p: &Value,
-    changes: &HashMap<String, Value>,
-    root: &Path,
-) -> (Value, Option<&'static str>) {
+/// What the user sees for one Codex approval request. Skiff answers none of
+/// them itself, like other Codex clients; it only marks what the request
+/// reaches beyond the sandbox or the project folder.
+fn approval_view(method: &str, p: &Value, changes: &HashMap<String, Value>, root: &Path) -> Value {
     let reason = p["reason"].as_str().filter(|r| !r.trim().is_empty());
     if method == "item/commandExecution/requestApproval" {
         let actions: Vec<&str> = p["commandActions"]
@@ -116,49 +112,33 @@ fn approval_view(
         };
         let cwd = p["cwd"].as_str().unwrap_or_default();
         let place = inside(root, cwd);
-        let view = json!({"kind":"command","command":clip(&command, 4000),"cwd":place.clone().unwrap_or_else(|| cwd.to_owned()),"reason":reason,"network":p["networkApprovalContext"]});
-        let refuse = if reason.is_some() || !p["networkApprovalContext"].is_null() {
-            Some("샌드박스 밖 실행이나 네트워크를 요청해 단계 2에서 거절했습니다.")
-        } else if place.is_none() {
-            Some("프로젝트 폴더 밖에서 실행하려 해 거절했습니다.")
-        } else {
-            None
-        };
-        return (view, refuse);
+        let network = &p["networkApprovalContext"];
+        // A reason means Codex wants to run outside the sandbox.
+        return json!({"kind":"command","command":clip(&command, 4000),"cwd":place.clone().unwrap_or_else(|| cwd.to_owned()),
+            "reason":reason,"escalate":reason.is_some(),"network":if network.is_null() {Value::Null} else {json!(clip(&network.to_string(), 400))},
+            "outside":place.is_none()});
     }
     let item = p["itemId"].as_str().unwrap_or_default();
-    let Some(list) = changes.get(item).and_then(Value::as_array) else {
-        return (
-            json!({"kind":"fileChange","changes":[],"reason":reason}),
-            Some("변경 내용을 확인할 수 없어 거절했습니다."),
-        );
-    };
+    let list = changes.get(item).and_then(Value::as_array).cloned().unwrap_or_default();
     let mut rows = vec![];
-    let mut outside = false;
-    for c in list {
+    let (mut outside, mut guarded) = (false, false);
+    for c in &list {
         let path = c["path"].as_str().unwrap_or_default();
-        let rel = inside(root, path);
-        let moved = c["kind"]["move_path"].as_str().map(|m| inside(root, m));
-        outside |= match (&rel, &moved) {
-            (None, _) | (_, Some(None)) => true,
-            (Some(r), m) => {
-                r.split('/').any(crate::project::protected)
-                    || m.as_ref()
-                        .and_then(|m| m.as_ref())
-                        .is_some_and(|m| m.split('/').any(crate::project::protected))
+        let mut targets = vec![inside(root, path)];
+        if let Some(m) = c["kind"]["move_path"].as_str() {
+            targets.push(inside(root, m));
+        }
+        for t in &targets {
+            match t {
+                None => outside = true,
+                Some(r) => guarded |= r.split('/').any(crate::project::protected),
             }
-        };
-        rows.push(json!({"path":rel.unwrap_or_else(|| path.to_owned()),"kind":c["kind"]["type"],"diff":clip(c["diff"].as_str().unwrap_or_default(), 20000)}));
+        }
+        rows.push(json!({"path":targets[0].clone().unwrap_or_else(|| path.to_owned()),"kind":c["kind"]["type"],"diff":clip(c["diff"].as_str().unwrap_or_default(), 20000)}));
     }
-    let view = json!({"kind":"fileChange","changes":rows,"reason":reason});
-    let refuse = if reason.is_some() || !p["grantRoot"].is_null() {
-        Some("샌드박스 밖 쓰기 권한을 요청해 단계 2에서 거절했습니다.")
-    } else if outside || rows.is_empty() {
-        Some("프로젝트 밖이나 보호 경로를 바꾸려 해 거절했습니다.")
-    } else {
-        None
-    };
-    (view, refuse)
+    let grant = p["grantRoot"].as_str();
+    json!({"kind":"fileChange","changes":rows,"reason":reason,"escalate":reason.is_some() || grant.is_some(),
+        "grantRoot":grant,"outside":outside,"protected":guarded,"unknown":list.is_empty()})
 }
 
 pub(crate) fn exchange(
@@ -187,9 +167,11 @@ pub(crate) fn exchange(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let mut args = vec!["app-server", "--listen", "stdio://", "-c", "features.apps=false", "-c", "web_search=\"disabled\""];
+    // Agent runs use the user's Codex setup as it is (rules, hooks, plugins,
+    // MCP servers), as other Codex clients do. Text chat turns tools off.
+    let mut args = vec!["app-server", "--listen", "stdio://"];
     if agent.is_none() {
-        args.extend(["-c", "features.shell_tool=false"]);
+        args.extend(["-c", "features.apps=false", "-c", "web_search=\"disabled\"", "-c", "features.shell_tool=false"]);
     }
     let mut child = Process(
         cmd.args(args)
@@ -279,16 +261,10 @@ pub(crate) fn exchange(
                             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
                         ) =>
                 {
-                    let (mut view, refuse) = approval_view(method, p, &changes, root);
+                    let mut view = approval_view(method, p, &changes, root);
                     let id = uuid::Uuid::new_v4().to_string();
                     view["id"] = json!(id);
-                    if let Some(note) = refuse {
-                        send(&mut input, json!({"id":rpc,"result":{"decision":"decline"}}))?;
-                        view["status"] = json!("auto");
-                        view["note"] = json!(note);
-                    } else {
-                        pending.insert(id, rpc.clone());
-                    }
+                    pending.insert(id, rpc.clone());
                     if !event(json!({"approval":view})) {
                         return stopped(&mut input, &pending, &thread, &turn);
                     }
@@ -330,7 +306,8 @@ pub(crate) fn exchange(
             }
             Some(3) => {
                 let mut config = json!({});
-                if let Some(servers) = r["config"]["mcp_servers"].as_object() {
+                let servers = r["config"]["mcp_servers"].as_object().filter(|_| agent.is_none());
+                if let Some(servers) = servers {
                     for name in servers.keys() {
                         config["mcp_servers"][name]["enabled"] = json!(false)
                     }
@@ -621,24 +598,23 @@ mod tests {
         }
     }
     #[test]
-    fn command_requests_inside_the_sandbox_wait_for_the_user() {
+    fn command_requests_are_marked_not_answered() {
         let r = root();
-        let p = json!({"command":"pwsh -Command 'npm test'","cwd":r"C:\Work\프로젝트","commandActions":[{"command":"npm test"}]});
-        let (view, refuse) = approval_view("item/commandExecution/requestApproval", &p, &HashMap::new(), &r);
-        assert_eq!(refuse, None);
-        assert_eq!((view["kind"].as_str(), view["command"].as_str(), view["cwd"].as_str()), (Some("command"), Some("npm test"), Some("")));
-        let mut escalate = p.clone();
-        escalate["reason"] = json!("Allow writing outside?");
-        assert!(approval_view("item/commandExecution/requestApproval", &escalate, &HashMap::new(), &r).1.is_some());
-        let mut network = p.clone();
-        network["networkApprovalContext"] = json!({"host":"example.com","protocol":"https"});
-        assert!(approval_view("item/commandExecution/requestApproval", &network, &HashMap::new(), &r).1.is_some());
-        let mut elsewhere = p.clone();
-        elsewhere["cwd"] = json!(r"C:\Work");
-        assert!(approval_view("item/commandExecution/requestApproval", &elsewhere, &HashMap::new(), &r).1.is_some());
-        let mut blank = p.clone();
-        blank["reason"] = json!("  ");
-        assert_eq!(approval_view("item/commandExecution/requestApproval", &blank, &HashMap::new(), &r).1, None);
+        let ask = |extra: Value| {
+            let mut p = json!({"command":"pwsh -Command 'npm test'","cwd":r"C:\Work\프로젝트","commandActions":[{"command":"npm test"}]});
+            if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
+                p.extend(e.clone());
+            }
+            approval_view("item/commandExecution/requestApproval", &p, &HashMap::new(), &r)
+        };
+        let plain = ask(json!({}));
+        assert_eq!((plain["command"].as_str(), plain["cwd"].as_str()), (Some("npm test"), Some("")));
+        assert_eq!((plain["escalate"].as_bool(), plain["outside"].as_bool()), (Some(false), Some(false)));
+        assert_eq!(ask(json!({"reason":"Allow writing outside?"}))["escalate"], true);
+        assert_eq!(ask(json!({"reason":"  "}))["escalate"], false);
+        assert!(ask(json!({"networkApprovalContext":{"host":"example.com"}}))["network"].is_string());
+        let elsewhere = ask(json!({"cwd":r"C:\Work"}));
+        assert_eq!((elsewhere["outside"].as_bool(), elsewhere["cwd"].as_str()), (Some(true), Some(r"C:\Work")));
     }
     #[test]
     fn file_change_requests_show_the_tracked_diff() {
@@ -648,7 +624,7 @@ mod tests {
         items.insert("i1".to_owned(), change(r"C:\Work\프로젝트\src\a.rs"));
         items.insert("i2".to_owned(), change(r"C:\Work\outside.rs"));
         items.insert("i3".to_owned(), change(r"C:\Work\프로젝트\.env"));
-        items.insert("i4".to_owned(), json!([{"path":r"C:\Work\프로젝트\a","kind":{"type":"update","move_path":r"C:\Work\프로젝트\.git\x"},"diff":""}]));
+        items.insert("i4".to_owned(), json!([{"path":r"C:\Work\프로젝트\a","kind":{"type":"update","move_path":r"C:\Work\밖"},"diff":""}]));
         let ask = |item: &str, extra: Value| {
             let mut p = json!({"itemId":item,"reason":null,"grantRoot":null});
             if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
@@ -656,17 +632,22 @@ mod tests {
             }
             approval_view("item/fileChange/requestApproval", &p, &items, &r)
         };
-        let (view, refuse) = ask("i1", json!({}));
-        assert_eq!(refuse, None);
-        assert_eq!(view["changes"][0]["path"], "src/a.rs");
-        assert_eq!(view["changes"][0]["kind"], "update");
-        for item in ["i2", "i3", "i4", "unknown"] {
-            assert!(ask(item, json!({})).1.is_some(), "{item}");
+        let v = ask("i1", json!({}));
+        assert_eq!((v["changes"][0]["path"].as_str(), v["changes"][0]["kind"].as_str()), (Some("src/a.rs"), Some("update")));
+        for flag in ["escalate", "outside", "protected", "unknown"] {
+            assert_eq!(v[flag], false, "{flag}");
         }
-        assert!(ask("i1", json!({"grantRoot":r"C:\"})).1.is_some());
-        assert!(ask("i1", json!({"reason":"need more"})).1.is_some());
+        assert_eq!(ask("i2", json!({}))["outside"], true);
+        assert_eq!(ask("i2", json!({}))["changes"][0]["path"], r"C:\Work\outside.rs");
+        assert_eq!(ask("i3", json!({}))["protected"], true);
+        assert_eq!(ask("i4", json!({}))["outside"], true);
+        assert_eq!(ask("unknown", json!({}))["unknown"], true);
+        let grant = ask("i1", json!({"grantRoot":r"C:\"}));
+        assert_eq!((grant["escalate"].as_bool(), grant["grantRoot"].as_str()), (Some(true), Some(r"C:\")));
+        assert_eq!(ask("i1", json!({"reason":"need more"}))["escalate"], true);
     }
-    /// Runs one agent turn on `root`, answering every approval with `answer`.
+    /// Runs one agent turn on `root`. Requests that leave the sandbox are
+    /// declined; the rest get `answer`.
     fn agent_turn(root: &Path, prompt: &str, answer: &str) -> (String, Vec<Value>) {
         let seen = std::cell::RefCell::new(vec![]);
         let reply = exchange(
@@ -678,7 +659,12 @@ mod tests {
                 seen.borrow_mut().push(v);
                 true
             },
-            |_| Some(answer.to_owned()),
+            |id| {
+                let seen = seen.borrow();
+                let ask = seen.iter().find(|e| e["approval"]["id"] == id)?;
+                let wide = ask["approval"]["escalate"] == true || ask["approval"]["outside"] == true;
+                Some(if wide { "decline" } else { answer }.to_owned())
+            },
         )
         .unwrap();
         (reply, seen.into_inner())
@@ -705,6 +691,10 @@ mod tests {
         assert!(accepted.iter().any(|e| e["fileChange"]["paths"][0] == "hello.txt"), "{accepted:?}");
         assert_eq!(std::fs::read_to_string(root.join("hello.txt")).unwrap().trim(), "hi");
         assert!(!outer.path().join("outside.txt").exists(), "sandbox must block writes outside the root, TEMP included");
+        assert!(accepted.iter().all(|e| e["resolved"]["decision"] != "accept" || {
+            let id = &e["resolved"]["id"];
+            accepted.iter().any(|a| a["approval"]["id"] == *id && a["approval"]["escalate"] == false)
+        }));
     }
     #[test]
     fn long_text_is_clipped_on_char_boundaries() {
