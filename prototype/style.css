@@ -569,6 +569,7 @@ textarea{width:100%;resize:vertical;display:block}
  background:var(--bg-elev);border:1px solid var(--border);white-space:nowrap;flex:none;
 }
 .cPill:hover{border-color:var(--border-strong);color:var(--fg);background:var(--bg-hover)}
+.cPill.gold{color:var(--warn)}
 
 /* Context Window Circular Gauge */
 .ctxPill{

@@ -17,7 +17,7 @@ function liveComposer(s){
  <span id="delivery">${busy?'응답 중':s.run?.providerSessionId?'이전 대화 이어서':'새 대화'}</span></div>
  ${s.localId?sourceBar(s):''}
  <textarea id="draft" rows="2" aria-label="Codex 메시지" placeholder="Codex에 보낼 메시지…">${esc(s.draft)}</textarea>
- <div class="row inputBar compFoot">${btn('model','Codex · 연결 정보','cPill')}<span class="grow"></span>
+ <div class="row inputBar compFoot">${btn('model','Codex · 연결 정보','cPill')}${s.localId?modePill(s):''}<span class="grow"></span>
  ${busy?ib('stop','Square','Codex 응답 중단','sendIcon'):btn('send',ic('ArrowUp',15),'sendIcon','Codex로 보내기 · Enter')}</div></div></div>`
 }
 async function sendCodex(s){
@@ -30,14 +30,13 @@ async function sendCodex(s){
  const files=pickedFiles.get(s.uid),agent=agentOn(s);
  if(s.localId&&(!localRoot(s)||(!files&&!agent)))return toast("이 요청에 포함할 파일을 선택하세요.");
  const workspace=!s.localId?null:agent?{session:s.uid,project:s.localId,agent:true,plan:planSessions.has(s.uid)}:
-  {session:s.uid,project:s.localId,token:files.token,edit:files.edit&&localRoot(s).level>=1};
+  {session:s.uid,project:s.localId,token:files.token,edit:modeOf(s)===1};
  const prior=s.run?.providerSessionId||null;
  const run=beginRun(s,'codex',prior,!!prior);
  liveRun=run;
  nameOnFirstSend(s,prompt,[]);
  s.messages.push({text:prompt,sources:!workspace?undefined:agent?(workspace.plan?"에이전트 · 계획 먼저":"에이전트 실행 · 명령과 변경마다 승인"):(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "),me:true,runId:run,time:now()});
- // Keep the file selection for the next message; edits need a fresh opt-in.
- if(workspace&&!agent)pickedFiles.set(s.uid,{...files,edit:false});
+ // The file selection and the mode stay for the next message.
  s.draft='';
  const pending={text:agent?(workspace.plan?'Codex가 계획을 세우고 있어요…':'Codex가 프로젝트 폴더에서 작업 중이에요…'):workspace?.edit?'변경 제안을 만들고 있어요…':'Codex 연결 중…',model:2,time:now(),runId:run,streaming:true};
  s.messages.push(pending);update(true);focusDraft();
@@ -62,7 +61,6 @@ async function sendCodex(s){
   for(const c of pending.changes)reviewIds.add(c.id);
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:'completed'})
  }catch(err){
-  if(workspace&&!agent&&pickedFiles.get(s.uid)?.token===files.token)pickedFiles.set(s.uid,files);
   const stopped=String(err)==='stopped';
   pending.text=partial|| (stopped?'응답을 중단했어요.':'응답을 받지 못했어요.');
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:stopped?'stopped':'failed',text:stopped?undefined:String(err)})

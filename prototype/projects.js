@@ -1,9 +1,14 @@
 'use strict';
 // Native selection tokens and unapproved diffs live only for this app instance.
 let localRoots=[];
-const pickedFiles=new Map(),reviewIds=new Set(),agentSessions=new Set(),planSessions=new Set(),approvalIds=new Set(),questionDrafts=new Map();
-// Agent runs need step 2 and an opt-in per conversation.
-const agentOn=s=>!!s.localId&&localRoot(s)?.level>=2&&agentSessions.has(s.uid);
+const pickedFiles=new Map(),reviewIds=new Set(),planSessions=new Set(),approvalIds=new Set(),questionDrafts=new Map();
+// Each conversation picks a mode in the composer: 0 read, 1 propose, 2 agent.
+// It stays until changed, starts from the project's last choice and never
+// exceeds the project ceiling.
+const sessionModes=new Map(),projectModes=new Map();
+const modeOf=s=>Math.min(sessionModes.get(s.uid)??projectModes.get(s.localId)??0,localRoot(s)?.level||0);
+function setMode(s,n){sessionModes.set(s.uid,n);projectModes.set(s.localId,n)}
+const agentOn=s=>!!s.localId&&modeOf(s)===2;
 const sourceApi=(name,args)=>window.__TAURI__.core.invoke(name,args);
 const localRoot=s=>localRoots.find(r=>r.id===s.localId);
 async function refreshRoots(){
@@ -69,15 +74,27 @@ function fileTree(s){
 function sourceBar(s){
  const root=localRoot(s),selection=pickedFiles.get(s.uid);
  if(!root)return '<div class="small">등록되지 않은 폴더 · 전송 불가</div>';
- const agent=root.level>=2?btn('localAgent',agentOn(s)?'에이전트 실행 · 승인 필요':'파일 선택 ⇄',agentOn(s)?'bevelBtn gold':'bevelBtn','파일을 골라 보내기와 Codex가 프로젝트 폴더에서 작업하기를 전환'):'';
- if(agentOn(s))return questionPanel(s)+'<div class="sourceBar"><div class="row">'+agent+
+ if(agentOn(s))return questionPanel(s)+'<div class="sourceBar"><div class="row">'+
   btn('localPlan',planSessions.has(s.uid)?'계획 먼저 · 켜짐':'계획 먼저',planSessions.has(s.uid)?'bevelBtn gold':'bevelBtn','Codex가 질문하고 계획만 세웁니다. 파일을 바꾸지 않습니다.')+'</div><small>Codex가 프로젝트 폴더의 파일을 직접 읽고, 읽은 내용은 OpenAI에 전달됩니다. 명령과 파일 변경은 Codex가 요청할 때마다 승인합니다. 샌드박스는 폴더 밖 쓰기와 네트워크를 막고, 그 밖의 작업은 Codex가 따로 요청합니다. 이 PC의 Codex 설정(규칙·훅·MCP)이 그대로 적용됩니다.</small></div>';
- return '<div class="sourceBar"><div class="row">'+agent+
+ return '<div class="sourceBar"><div class="row">'+
  btn('localPick',ic('Paperclip',14)+(selection?'파일 다시 선택':'파일 선택'),'flatBtn')+
- (selection?(root.level>=1?btn('localMode',selection.edit?'변경 제안 · 승인 필요':'읽기 전용 ⇄',selection.edit?'bevelBtn gold':'bevelBtn','이번 요청을 읽기 전용 또는 변경 제안으로 전환'):
-  '<small title="프로젝트 검사기의 권한 단계에서 변경 제안을 허용할 수 있습니다.">읽기 전용 · 프로젝트 권한 0</small>')+
- ib('localClear','X','선택 해제','flatIc end',13):'<small>탐색기 파일 트리에서 선택 · 최대 8개</small>')+'</div>'+
- (selection?'<div class="sourceNames">'+each(selection.files,n=>'<code>'+esc(n)+'</code>')+'</div><small>보낼 때마다 선택한 파일의 현재 내용이 OpenAI에 전달됩니다.</small>':'')+'</div>'
+ (selection?ib('localClear','X','선택 해제','flatIc end',13):'<small>탐색기 파일 트리에서 선택 · 최대 8개</small>')+'</div>'+
+ (selection?'<div class="sourceNames">'+each(selection.files,n=>'<code>'+esc(n)+'</code>')+'</div><small>보낼 때마다 선택한 파일의 현재 내용이 OpenAI에 전달됩니다.'+
+  (modeOf(s)===1?' 변경은 파일별로 승인하기 전까지 디스크에 반영되지 않습니다.':'')+'</small>':'')+'</div>'
+}
+const modeIcons=['Eye','PenLine','Bot'];
+// The composer pill; the higher-risk modes keep the warning color.
+function modePill(s){
+ const root=localRoot(s);
+ if(!root)return '';
+ const n=modeOf(s),name=permissionLevels[n].name;
+ return btn('localModes',ic(modeIcons[n],12)+'<span>'+esc(name)+'</span>'+ic('ChevronDown',12),'cPill'+(n?' gold':''),'이 대화의 실행 모드 · '+name)
+}
+function modeMenu(s){
+ const root=localRoot(s),n=modeOf(s);
+ return modal('localModes','이 대화의 실행 모드',each([0,1,2],m=>menuItem('localModeSet:'+m,modeIcons[m],permissionLevels[m].name,
+  permissionLevels[m].note+(m>root.level?' · 선택하면 이 폴더의 권한을 '+m+'단계로 올립니다.':''),n===m))+
+  '<p class="small">이 폴더의 권한 상한 · '+root.level+' '+esc(levelName(root))+'. 상한은 이 폴더의 모든 대화에 적용되고, 프로젝트 검사기에서 낮출 수 있습니다.</p>')
 }
 // Each change says what approval will do to the disk.
 const changeKinds={
@@ -227,17 +244,19 @@ const permissionLevels=[
  {name:'작업 폴더 자동',note:'프로젝트 폴더 안의 변경과 명령을 자동으로 실행합니다.',later:true}
 ];
 const levelName=root=>permissionLevels[root?.level||0].name;
+// The ceiling is raised from the composer, where the mode is chosen; here it
+// can only be lowered.
 function levelPicker(root){
- return '<div class="levels" role="radiogroup" aria-label="프로젝트 권한 단계">'+each(permissionLevels,(l,n)=>{
-  const on=root.level===n;
+ return '<div class="levels" role="radiogroup" aria-label="프로젝트 권한 상한">'+each(permissionLevels,(l,n)=>{
+  const on=root.level===n,above=n>root.level;
   return btn('localLevel:'+n,'<span class="fileCheck">'+(on?ic('Check',12):'')+'</span><span class="grow"><b>'+n+' · '+esc(l.name)+'</b><small>'+
-   esc((l.later?'준비 중 · ':'')+l.note)+'</small></span>','treeItem levelRow'+(on?' selected':''),'','role="radio" aria-checked="'+on+'"'+(l.later?' disabled':''))
- })+'</div><p class="small">선택한 파일만 요청에 포함됩니다. 같은 대화에서는 이전에 보낸 내용도 참조될 수 있습니다. 단계는 이 PC에만 저장됩니다.</p>'
+   esc((l.later?'준비 중 · ':'')+l.note)+'</small></span>','treeItem levelRow'+(on?' selected':''),above?'입력창의 실행 모드에서 올립니다':'','role="radio" aria-checked="'+on+'"'+(above?' disabled':''))
+ })+'</div><p class="small">상한은 이 폴더의 모든 대화에 적용되며 입력창의 실행 모드에서 올리고 여기서 낮춥니다. 선택한 파일만 요청에 포함되고, 같은 대화에서는 이전에 보낸 내용도 참조될 수 있습니다. 단계는 이 PC에만 저장됩니다.</p>'
 }
 function projectInspector(){
  const s=cur(),root=localRoot(s);
  return '<div class="pad">'+pane('로컬 프로젝트','<p class="sourcePath">'+esc(root?.path||'등록 해제됨')+'</p><p>이 PC · Codex 구독</p>')+
- (root?pane('권한 단계',levelPicker(root)):'')+
+ (root?pane('권한 상한',levelPicker(root)):'')+
  pane('변경 내역',s.messages.map(sourceButtons).join('')||'<small>아직 변경 제안이 없습니다.</small>')+
  '<p class="small">Git · 브라우저 · 터미널 · DB · 파일 탭은 예시 환경입니다.</p></div>'
 }
@@ -276,7 +295,7 @@ async function localAction(action,key){
    await sourceApi('local_projects',{action:'remove',id:key});
    fileTrees.delete(key);
    for(const t of state.sessions.filter(t=>t.localId===key)){
-    pickedFiles.delete(t.uid);agentSessions.delete(t.uid);planSessions.delete(t.uid);
+    pickedFiles.delete(t.uid);sessionModes.delete(t.uid);planSessions.delete(t.uid);
     for(const m of t.messages)for(const c of m.changes||[])reviewIds.delete(c.id)
    }
    await refreshRoots();return update()
@@ -285,7 +304,7 @@ async function localAction(action,key){
   const scope={project:s.localId,session:s.uid};
   if(action==='localPick'){
    const pick=await sourceApi('pick_sources',scope);
-   if(pick){pickedFiles.set(s.uid,{...pick,edit:false});update()}
+   if(pick){pickedFiles.set(s.uid,pick);update()}
    return
   }
   if(action==='localClear'){pickedFiles.delete(s.uid);return update()}
@@ -296,16 +315,19 @@ async function localAction(action,key){
    if(action==='localLevel'&&level>root.level)
     return modal('raiseLevel',root.name+' · 권한 단계 올리기','<p class="sourcePath">'+esc(root.path)+'</p><p><b>'+level+' · '+esc(permissionLevels[level].name)+'</b></p><p>'+esc(permissionLevels[level].note)+'</p>'+
      (level>=2?'<p>Codex가 이 폴더의 파일을 직접 읽을 수 있고, 읽은 내용은 OpenAI에 전달됩니다. 읽기는 프로젝트 폴더로 제한되지 않습니다. 비밀 파일이 있는 폴더라면 올리지 마세요.</p><p>이 PC의 Codex 설정(규칙·훅·플러그인·MCP 서버)이 그대로 적용됩니다. 설정의 허용 규칙에 맞는 명령은 승인 요청 없이 실행될 수 있습니다.</p><p class="gold">승인한 명령은 이 PC에서 실제로 실행되고, 승인한 파일 변경은 바로 디스크에 반영됩니다. 명령 실행으로 바뀐 파일은 휴지통으로 되돌릴 수 없습니다.</p>':
-      '<p>이 폴더의 모든 대화에서 요청마다 변경 제안을 켤 수 있습니다. 변경은 승인하기 전까지 디스크에 반영되지 않습니다.</p>')+
+      '<p>이 폴더의 모든 대화에서 입력창의 실행 모드로 변경 제안을 고를 수 있습니다. 변경은 승인하기 전까지 디스크에 반영되지 않습니다.</p>')+
      '<div class="row">'+btn('close','취소','softBtn')+btn('localRaise:'+level,'단계 올리기','primary act end')+'</div>');
    if(action==='localRaise'&&ui.modal!=='raiseLevel')return;
    await sourceApi('local_projects',{action:'level',id:root.id,level});
    for(const t of state.sessions.filter(t=>t.localId===root.id)){
-    if(level<2){agentSessions.delete(t.uid);planSessions.delete(t.uid)}
+    if(level<2)planSessions.delete(t.uid);
+    if(sessionModes.get(t.uid)>level)sessionModes.set(t.uid,level);
     if(level>=1)continue;
-    const pick=pickedFiles.get(t.uid);if(pick)pick.edit=false;
     for(const m of t.messages)for(const c of m.changes||[])reviewIds.delete(c.id)
    }
+   if(projectModes.get(root.id)>level)projectModes.set(root.id,level);
+   // Raising happens from the composer, so it also picks that mode here.
+   if(action==='localRaise')setMode(s,level);
    await refreshRoots();update();return toast(root.name+' · 권한 '+level+' · '+permissionLevels[level].name)
   }
   if(action==='localDir'){
@@ -326,14 +348,17 @@ async function localAction(action,key){
    picking=true;
    try{
     const pick=await sourceApi('select_sources',{...scope,files});
-    pickedFiles.set(s.uid,{...pick,edit:prev?.edit||false})
+    pickedFiles.set(s.uid,pick)
    }finally{picking=false}
    return render()
   }
-  if(action==='localAgent'){
+  if(action==='localModes')return localRoot(s)&&modeMenu(s);
+  if(action==='localModeSet'){
+   const n=Number(key),root=localRoot(s);
+   if(!root||![0,1,2].includes(n))return;
    if(liveRun)return toast('응답이 끝난 뒤 전환하세요.');
-   agentSessions.has(s.uid)||localRoot(s)?.level<2?agentSessions.delete(s.uid):agentSessions.add(s.uid);
-   return update()
+   if(n>root.level)return localAction('localLevel',String(n));
+   setMode(s,n);update();return focusDraft()
   }
   if(action==='localPlan'){
    if(liveRun)return toast('응답이 끝난 뒤 전환하세요.');
@@ -371,11 +396,6 @@ async function localAction(action,key){
    approvalIds.delete(key);if(ask&&!ask.status)ask.status='응답 전달 중';
    return render()
   }
-  if(action==='localMode'){
-   const choice=pickedFiles.get(s.uid);
-   if(choice)choice.edit=!choice.edit&&localRoot(s)?.level>=1;
-   return update()
-  }
   const change=s.messages.flatMap(m=>m.changes||[]).find(c=>c.id===key);
   if(!change||!reviewIds.has(key))return;
   const request={...scope,id:key};
@@ -396,7 +416,7 @@ async function localAction(action,key){
    if(change.op==='delete'&&pick?.files.includes(change.name)){
     const files=pick.files.filter(f=>f!==change.name);
     if(!files.length)pickedFiles.delete(s.uid);
-    else try{pickedFiles.set(s.uid,{...await sourceApi('select_sources',{...scope,files}),edit:pick.edit})}
+    else try{pickedFiles.set(s.uid,await sourceApi('select_sources',{...scope,files}))}
     catch{pickedFiles.delete(s.uid)}
    }
   }
