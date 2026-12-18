@@ -1,7 +1,9 @@
 'use strict';
 // Native selection tokens and unapproved diffs live only for this app instance.
 let localRoots=[];
-const pickedFiles=new Map(),reviewIds=new Set();
+const pickedFiles=new Map(),reviewIds=new Set(),agentSessions=new Set(),approvalIds=new Set();
+// Agent runs need step 2 and an opt-in per conversation.
+const agentOn=s=>!!s.localId&&localRoot(s)?.level>=2&&agentSessions.has(s.uid);
 const sourceApi=(name,args)=>window.__TAURI__.core.invoke(name,args);
 const localRoot=s=>localRoots.find(r=>r.id===s.localId);
 async function refreshRoots(){
@@ -67,7 +69,9 @@ function fileTree(s){
 function sourceBar(s){
  const root=localRoot(s),selection=pickedFiles.get(s.uid);
  if(!root)return '<div class="small">등록되지 않은 폴더 · 전송 불가</div>';
- return '<div class="sourceBar"><div class="row">'+
+ const agent=root.level>=2?btn('localAgent',agentOn(s)?'에이전트 실행 · 승인 필요':'파일 선택 ⇄',agentOn(s)?'bevelBtn gold':'bevelBtn','파일을 골라 보내기와 Codex가 프로젝트 폴더에서 작업하기를 전환'):'';
+ if(agentOn(s))return '<div class="sourceBar"><div class="row">'+agent+'</div><small>Codex가 프로젝트 폴더의 파일을 직접 읽고, 읽은 내용은 OpenAI에 전달됩니다. 명령과 파일 변경은 실행 전에 하나씩 승인합니다. 네트워크와 폴더 밖 쓰기는 차단됩니다.</small></div>';
+ return '<div class="sourceBar"><div class="row">'+agent+
  btn('localPick',ic('Paperclip',14)+(selection?'파일 다시 선택':'파일 선택'),'flatBtn')+
  (selection?(root.level>=1?btn('localMode',selection.edit?'변경 제안 · 승인 필요':'읽기 전용 ⇄',selection.edit?'bevelBtn gold':'bevelBtn','이번 요청을 읽기 전용 또는 변경 제안으로 전환'):
   '<small title="프로젝트 검사기의 권한 단계에서 변경 제안을 허용할 수 있습니다.">읽기 전용 · 프로젝트 권한 0</small>')+
@@ -86,11 +90,54 @@ function sourceButtons(m){
   '<div class="small">'+esc(c.name)+' · '+esc(c.status||'검토 만료')+'</div>':
   btn('localView:'+c.id,ic('GitBranch',14)+esc(c.name)+' · '+changeKind(c).label+' 검토','bevelBtn'))
 }
-// Project ceiling for every session in the folder. Steps 2–3 need agent mode.
+// What Codex did and asked for during one agent run, in order.
+function agentActivity(m){
+ if(!m.activity?.length)return '';
+ return each(m.activity,a=>{
+  if(a.kind)return approvalCard(a);
+  if(a.note)return '<p class="small">'+esc(a.note)+'</p>';
+  if(a.command)return '<div class="logs"><div class="blue">$ '+esc(a.command)+'</div>'+(a.output?'<div>'+esc(a.output)+'</div>':'')+
+   '<div class="'+(a.status==='completed'?'good':'red')+'">'+esc(commandStatus(a))+'</div></div>';
+  return '<div class="small">'+ic('FileText',12)+' '+esc((a.paths||[]).join(', '))+' · '+(a.status==='completed'?'반영됨':'반영 안 됨')+'</div>'
+ })
+}
+const commandStatus=a=>a.status==='completed'?'종료 코드 '+(a.exitCode??0):a.status==='declined'?'실행 안 함':'실패'+(a.exitCode!=null?' · 종료 코드 '+a.exitCode:'');
+function approvalCard(a){
+ const open=!a.status&&approvalIds.has(a.id);
+ const body=a.kind==='command'?'<div class="logs"><div class="blue">$ '+esc(a.command)+'</div></div><small>실행 위치 · '+esc(a.cwd||'프로젝트 폴더')+'</small>':
+  each(a.changes||[],c=>'<div class="patch"><div class="codeHeader row">'+ic('FileCode2',13,'accent')+'<span class="cut mono">'+esc(c.path)+'</span><span class="end mono">'+esc(fileKinds[c.kind]||c.kind)+'</span></div>'+
+   '<pre class="sourceDiff">'+each(c.diff.replace(/\n$/,'').split('\n'),x=>'<span class="'+(x[0]==='+'?'good':x[0]==='-'?'red':'')+'">'+esc(x)+'</span>\n')+'</pre></div>');
+ return '<div class="approval instruction"><b>'+(a.kind==='command'?'명령 실행 승인':'파일 변경 승인')+'</b>'+(a.reason?'<p class="gold">'+esc(a.reason)+'</p>':'')+body+
+  (open?'<div class="row reviewActions">'+btn('localDecline:'+a.id,'거절','softBtn')+btn('localAccept:'+a.id,a.kind==='command'?'이번 명령 실행':'이번 변경 반영','primary act end')+'</div>':
+  '<p class="small">'+esc(a.note||a.status||'응답 없음 · 만료')+'</p>')+'</div>'
+}
+const fileKinds={add:'새 파일',delete:'삭제',update:'수정'};
+const decisionText={accept:'승인함',decline:'거절함',cancel:'중단으로 취소됨',closed:'Codex가 요청을 거뒀습니다'};
+// Channel events from a running agent turn.
+function agentEvent(s,pending,e){
+ const list=pending.activity||=[];
+ if(e.approval){
+  const a={...e.approval};
+  if(a.status==='auto'){a.status='자동 거절';a.note='자동 거절 · '+a.note}else approvalIds.add(a.id);
+  list.push(a);
+  if(!a.status&&cur()!==s)toast(s.branch+' · 승인 요청')
+ }else if(e.resolved){
+  const a=list.find(x=>x.id===e.resolved.id);
+  approvalIds.delete(e.resolved.id);
+  if(a&&(!a.status||a.status==='응답 전달 중'))a.status=decisionText[e.resolved.decision]||e.resolved.decision
+ }else if(e.command)list.push(e.command);
+ else if(e.fileChange)list.push(e.fileChange);
+ else if(e.note)list.push({note:e.note});
+ if(!ui.botPage&&cur()===s)render()
+}
+function endApprovals(pending){
+ for(const a of pending.activity||[])if(a.kind&&(!a.status||a.status==='응답 전달 중')){approvalIds.delete(a.id);a.status='응답 없음 · 실행 종료'}
+}
+// Project ceiling for every session in the folder. Step 3 is not open yet.
 const permissionLevels=[
  {name:'읽기 전용',note:'선택한 파일을 읽고 답합니다.'},
  {name:'변경 제안',note:'수정·새 파일·삭제를 제안하고 파일별로 승인합니다. 삭제는 휴지통으로 옮깁니다.'},
- {name:'실행 승인',note:'Codex가 프로젝트 폴더에서 명령과 변경을 요청할 때마다 승인합니다.',later:true},
+ {name:'실행 승인',note:'Codex가 프로젝트 폴더에서 작업합니다. 명령과 파일 변경은 실행 전에 하나씩 승인합니다. 네트워크와 폴더 밖 쓰기는 차단됩니다.'},
  {name:'작업 폴더 자동',note:'프로젝트 폴더 안의 변경과 명령을 자동으로 실행합니다.',later:true}
 ];
 const levelName=root=>permissionLevels[root?.level||0].name;
@@ -143,7 +190,7 @@ async function localAction(action,key){
    await sourceApi('local_projects',{action:'remove',id:key});
    fileTrees.delete(key);
    for(const t of state.sessions.filter(t=>t.localId===key)){
-    pickedFiles.delete(t.uid);
+    pickedFiles.delete(t.uid);agentSessions.delete(t.uid);
     for(const m of t.messages)for(const c of m.changes||[])reviewIds.delete(c.id)
    }
    await refreshRoots();return update()
@@ -162,11 +209,14 @@ async function localAction(action,key){
    if(liveRun)return toast('응답이 끝난 뒤 권한 단계를 바꾸세요.');
    if(action==='localLevel'&&level>root.level)
     return modal('raiseLevel',root.name+' · 권한 단계 올리기','<p class="sourcePath">'+esc(root.path)+'</p><p><b>'+level+' · '+esc(permissionLevels[level].name)+'</b></p><p>'+esc(permissionLevels[level].note)+'</p>'+
-     '<p>이 폴더의 모든 대화에서 요청마다 변경 제안을 켤 수 있습니다. 변경은 승인하기 전까지 디스크에 반영되지 않습니다.</p>'+
+     (level>=2?'<p>Codex가 이 폴더의 파일을 직접 읽을 수 있고, 읽은 내용은 OpenAI에 전달됩니다. 읽기는 프로젝트 폴더로 제한되지 않습니다. 비밀 파일이 있는 폴더라면 올리지 마세요.</p><p class="gold">승인한 명령은 이 PC에서 실제로 실행되고, 승인한 파일 변경은 바로 디스크에 반영됩니다. 명령 실행으로 바뀐 파일은 휴지통으로 되돌릴 수 없습니다.</p>':
+      '<p>이 폴더의 모든 대화에서 요청마다 변경 제안을 켤 수 있습니다. 변경은 승인하기 전까지 디스크에 반영되지 않습니다.</p>')+
      '<div class="row">'+btn('close','취소','softBtn')+btn('localRaise:'+level,'단계 올리기','primary act end')+'</div>');
    if(action==='localRaise'&&ui.modal!=='raiseLevel')return;
    await sourceApi('local_projects',{action:'level',id:root.id,level});
-   if(level<1)for(const t of state.sessions.filter(t=>t.localId===root.id)){
+   for(const t of state.sessions.filter(t=>t.localId===root.id)){
+    if(level<2)agentSessions.delete(t.uid);
+    if(level>=1)continue;
     const pick=pickedFiles.get(t.uid);if(pick)pick.edit=false;
     for(const m of t.messages)for(const c of m.changes||[])reviewIds.delete(c.id)
    }
@@ -192,6 +242,19 @@ async function localAction(action,key){
     const pick=await sourceApi('select_sources',{...scope,files});
     pickedFiles.set(s.uid,{...pick,edit:prev?.edit||false})
    }finally{picking=false}
+   return render()
+  }
+  if(action==='localAgent'){
+   if(liveRun)return toast('응답이 끝난 뒤 전환하세요.');
+   agentSessions.has(s.uid)||localRoot(s)?.level<2?agentSessions.delete(s.uid):agentSessions.add(s.uid);
+   return update()
+  }
+  if(action==='localAccept'||action==='localDecline'){
+   if(!approvalIds.has(key)||liveRun!==s.run?.id)return;
+   const ask=s.messages.flatMap(m=>m.activity||[]).find(x=>x.id===key);
+   await sourceApi('answer_codex',{run:s.run.id,id:key,decision:action==='localAccept'?'accept':'decline'});
+   // The native side confirms with a resolved event; hide the buttons meanwhile.
+   approvalIds.delete(key);if(ask&&!ask.status)ask.status='응답 전달 중';
    return render()
   }
   if(action==='localMode'){

@@ -1,9 +1,10 @@
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     io::{BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{mpsc, Mutex},
+    sync::{mpsc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
@@ -44,39 +45,160 @@ fn send(input: &mut impl Write, v: Value) -> Result<(), String> {
         .map_err(|_| "Codex 연결이 종료됐습니다.".into())
 }
 
+/// How a turn may touch the local project.
+pub(crate) enum Mode {
+    /// Text only, in a scratch folder, with no tools.
+    Chat,
+    /// Text plus a structured change proposal that Skiff applies itself.
+    Propose,
+    /// Codex works in the project folder. Writes are limited to that folder,
+    /// the network is off, and every command and file change waits for the
+    /// user. Reads are not limited by the sandbox.
+    Agent(PathBuf),
+}
+const AGENT_RULES: &str = "You are working in the user's local project folder through Skiff. Every command and file change waits for the user's approval. Stay inside the project folder, do not use the network, and do not request escalated permissions; Skiff declines them.";
+/// Windows paths without the verbatim prefix, as Codex reports them.
+fn plain(p: &Path) -> String {
+    p.to_string_lossy().trim_start_matches(r"\\?\").to_owned()
+}
+/// A Codex path as a project-relative path ("" for the root itself), or
+/// None when it is outside the root or not a plain path below it.
+fn inside(root: &Path, path: &str) -> Option<String> {
+    let base = plain(root);
+    let full = path.trim_start_matches(r"\\?\");
+    if !full.is_char_boundary(base.len().min(full.len()))
+        || full.len() < base.len()
+        || full[..base.len()].to_lowercase() != base.to_lowercase()
+    {
+        return None;
+    }
+    let rest = &full[base.len()..];
+    if !rest.is_empty() && !rest.starts_with(['\\', '/']) {
+        return None;
+    }
+    let mut parts = vec![];
+    for c in Path::new(rest.trim_start_matches(['\\', '/'])).components() {
+        let Component::Normal(part) = c else {
+            return None;
+        };
+        parts.push(part.to_string_lossy().into_owned());
+    }
+    Some(parts.join("/"))
+}
+fn clip(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1
+    }
+    format!("{}…", &text[..end])
+}
+/// What the user sees for one Codex approval request, and the reason Skiff
+/// declines it without asking, if any.
+fn approval_view(
+    method: &str,
+    p: &Value,
+    changes: &HashMap<String, Value>,
+    root: &Path,
+) -> (Value, Option<&'static str>) {
+    let reason = p["reason"].as_str().filter(|r| !r.trim().is_empty());
+    if method == "item/commandExecution/requestApproval" {
+        let actions: Vec<&str> = p["commandActions"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x["command"].as_str()).collect())
+            .unwrap_or_default();
+        let command = if actions.is_empty() {
+            p["command"].as_str().unwrap_or_default().to_owned()
+        } else {
+            actions.join("\n")
+        };
+        let cwd = p["cwd"].as_str().unwrap_or_default();
+        let place = inside(root, cwd);
+        let view = json!({"kind":"command","command":clip(&command, 4000),"cwd":place.clone().unwrap_or_else(|| cwd.to_owned()),"reason":reason,"network":p["networkApprovalContext"]});
+        let refuse = if reason.is_some() || !p["networkApprovalContext"].is_null() {
+            Some("샌드박스 밖 실행이나 네트워크를 요청해 단계 2에서 거절했습니다.")
+        } else if place.is_none() {
+            Some("프로젝트 폴더 밖에서 실행하려 해 거절했습니다.")
+        } else {
+            None
+        };
+        return (view, refuse);
+    }
+    let item = p["itemId"].as_str().unwrap_or_default();
+    let Some(list) = changes.get(item).and_then(Value::as_array) else {
+        return (
+            json!({"kind":"fileChange","changes":[],"reason":reason}),
+            Some("변경 내용을 확인할 수 없어 거절했습니다."),
+        );
+    };
+    let mut rows = vec![];
+    let mut outside = false;
+    for c in list {
+        let path = c["path"].as_str().unwrap_or_default();
+        let rel = inside(root, path);
+        let moved = c["kind"]["move_path"].as_str().map(|m| inside(root, m));
+        outside |= match (&rel, &moved) {
+            (None, _) | (_, Some(None)) => true,
+            (Some(r), m) => {
+                r.split('/').any(crate::project::protected)
+                    || m.as_ref()
+                        .and_then(|m| m.as_ref())
+                        .is_some_and(|m| m.split('/').any(crate::project::protected))
+            }
+        };
+        rows.push(json!({"path":rel.unwrap_or_else(|| path.to_owned()),"kind":c["kind"]["type"],"diff":clip(c["diff"].as_str().unwrap_or_default(), 20000)}));
+    }
+    let view = json!({"kind":"fileChange","changes":rows,"reason":reason});
+    let refuse = if reason.is_some() || !p["grantRoot"].is_null() {
+        Some("샌드박스 밖 쓰기 권한을 요청해 단계 2에서 거절했습니다.")
+    } else if outside || rows.is_empty() {
+        Some("프로젝트 밖이나 보호 경로를 바꾸려 해 거절했습니다.")
+    } else {
+        None
+    };
+    (view, refuse)
+}
+
 pub(crate) fn exchange(
     prompt: String,
-    editing: bool,
+    mode: Mode,
     prior: Option<String>,
     cancelled: impl Fn() -> bool,
     mut event: impl FnMut(Value) -> bool,
+    mut decide: impl FnMut(&str) -> Option<String>,
 ) -> Result<String, String> {
-    let dir = std::env::temp_dir().join("skiff-codex-chat");
-    std::fs::create_dir_all(&dir).map_err(|_| "작업 폴더 생성 실패")?;
+    let agent = match &mode {
+        Mode::Agent(root) => Some(root.clone()),
+        _ => None,
+    };
+    let dir = match &agent {
+        Some(root) => root.clone(),
+        None => {
+            let dir = std::env::temp_dir().join("skiff-codex-chat");
+            std::fs::create_dir_all(&dir).map_err(|_| "작업 폴더 생성 실패")?;
+            dir
+        }
+    };
     let mut cmd = Command::new(executable()?);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
+    let mut args = vec!["app-server", "--listen", "stdio://", "-c", "features.apps=false", "-c", "web_search=\"disabled\""];
+    if agent.is_none() {
+        args.extend(["-c", "features.shell_tool=false"]);
+    }
     let mut child = Process(
-        cmd.args([
-            "app-server",
-            "--listen",
-            "stdio://",
-            "-c",
-            "features.shell_tool=false",
-            "-c",
-            "features.apps=false",
-            "-c",
-            "web_search=\"disabled\"",
-        ])
-        .current_dir(&dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "Codex App Server 시작 실패")?,
+        cmd.args(args)
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "Codex App Server 시작 실패")?,
     );
     let mut input = child.0.stdin.take().unwrap();
     let output = child.0.stdout.take().unwrap();
@@ -93,34 +215,89 @@ pub(crate) fn exchange(
         json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"skiff","version":"0.1.0"}}}),
     )?;
     let start = Instant::now();
+    let mut last = Instant::now();
     let mut thread = String::new();
     let mut turn = String::new();
     let mut result = String::new();
+    // Approval id → JSON-RPC request id, for requests waiting on the user.
+    let mut pending: HashMap<String, Value> = HashMap::new();
+    let mut changes: HashMap<String, Value> = HashMap::new();
+    let stopped = |input: &mut std::process::ChildStdin, pending: &HashMap<String, Value>, thread: &str, turn: &str| {
+        for rpc in pending.values() {
+            let _ = send(input, json!({"id":rpc,"result":{"decision":"cancel"}}));
+        }
+        if !turn.is_empty() {
+            let _ = send(
+                input,
+                json!({"id":9,"method":"turn/interrupt","params":{"threadId":thread,"turnId":turn}}),
+            );
+        }
+        Err::<String, String>("stopped".into())
+    };
     loop {
         if cancelled() {
-            if !turn.is_empty() {
-                let _ = send(
-                    &mut input,
-                    json!({"id":9,"method":"turn/interrupt","params":{"threadId":thread,"turnId":turn}}),
-                );
-            }
-            return Err("stopped".into());
+            return stopped(&mut input, &pending, &thread, &turn);
         }
-        if start.elapsed() > Duration::from_secs(180) {
+        let idle = match agent {
+            Some(_) => pending.is_empty() && last.elapsed() > Duration::from_secs(600),
+            None => start.elapsed() > Duration::from_secs(180),
+        };
+        if idle {
             return Err("Codex 응답 제한 시간 초과".into());
+        }
+        let ready: Vec<(String, String)> = pending
+            .keys()
+            .filter_map(|id| decide(id).map(|d| (id.clone(), d)))
+            .collect();
+        for (id, decision) in ready {
+            let rpc = pending.remove(&id).unwrap();
+            let decision = match decision.as_str() {
+                "accept" | "cancel" => decision,
+                _ => "decline".into(),
+            };
+            send(&mut input, json!({"id":rpc,"result":{"decision":decision}}))?;
+            last = Instant::now();
+            if !event(json!({"resolved":{"id":id,"decision":decision}})) {
+                return stopped(&mut input, &pending, &thread, &turn);
+            }
         }
         let line = match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(x) => x,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(_) => return Err("Codex 연결이 끊겼습니다.".into()),
         };
+        last = Instant::now();
         let v: Value = serde_json::from_str(&line).map_err(|_| "Codex 응답 형식 오류")?;
         let p = &v["params"];
-        if v.get("method").is_some() && v.get("id").is_some() {
-            send(
-                &mut input,
-                json!({"id":v["id"],"error":{"code":-32601,"message":"Unsupported in Skiff chat"}}),
-            )?;
+        if let (Some(method), Some(rpc)) = (v["method"].as_str(), v.get("id")) {
+            let ours = !turn.is_empty() && p["threadId"] == thread && p["turnId"] == turn;
+            match &agent {
+                Some(root)
+                    if ours
+                        && matches!(
+                            method,
+                            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
+                        ) =>
+                {
+                    let (mut view, refuse) = approval_view(method, p, &changes, root);
+                    let id = uuid::Uuid::new_v4().to_string();
+                    view["id"] = json!(id);
+                    if let Some(note) = refuse {
+                        send(&mut input, json!({"id":rpc,"result":{"decision":"decline"}}))?;
+                        view["status"] = json!("auto");
+                        view["note"] = json!(note);
+                    } else {
+                        pending.insert(id, rpc.clone());
+                    }
+                    if !event(json!({"approval":view})) {
+                        return stopped(&mut input, &pending, &thread, &turn);
+                    }
+                }
+                _ => send(
+                    &mut input,
+                    json!({"id":rpc,"error":{"code":-32601,"message":"Unsupported in Skiff chat"}}),
+                )?,
+            }
             continue;
         }
         if v.get("error").is_some() {
@@ -130,10 +307,17 @@ pub(crate) fn exchange(
         match v["id"].as_u64() {
             Some(1) => {
                 send(&mut input, json!({"method":"initialized"}))?;
-                send(
-                    &mut input,
-                    json!({"id":2,"method":"account/read","params":{"refreshToken":false}}),
-                )?;
+                if agent.is_some() && cfg!(windows) {
+                    send(&mut input, json!({"id":6,"method":"windowsSandbox/readiness","params":{}}))?;
+                } else {
+                    send(&mut input, json!({"id":2,"method":"account/read","params":{"refreshToken":false}}))?;
+                }
+            }
+            Some(6) => {
+                if r["status"] != "ready" {
+                    return Err("Codex의 Windows 샌드박스가 준비되지 않았습니다. Codex CLI에서 샌드박스 설정을 마친 뒤 다시 시도하세요.".into());
+                }
+                send(&mut input, json!({"id":2,"method":"account/read","params":{"refreshToken":false}}))?;
             }
             Some(2) => {
                 if r["account"]["type"] != "chatgpt" {
@@ -151,8 +335,12 @@ pub(crate) fn exchange(
                         config["mcp_servers"][name]["enabled"] = json!(false)
                     }
                 }
-                let mut params = json!({"cwd":dir,"model":"gpt-5.6-sol","sandbox":"read-only","approvalPolicy":"never","config":config,
-                    "developerInstructions":"Text chat only. Do not use tools, access files, or execute commands."});
+                let mut params = match &agent {
+                    Some(root) => json!({"cwd":plain(root),"model":"gpt-5.6-sol","sandbox":"workspace-write","approvalPolicy":"untrusted","config":config,
+                        "developerInstructions":AGENT_RULES}),
+                    None => json!({"cwd":dir,"model":"gpt-5.6-sol","sandbox":"read-only","approvalPolicy":"never","config":config,
+                        "developerInstructions":"Text chat only. Do not use tools, access files, or execute commands."}),
+                };
                 let method = if let Some(id) = &prior {
                     params["threadId"] = json!(id);
                     "thread/resume"
@@ -167,8 +355,13 @@ pub(crate) fn exchange(
                     return Err("stopped".into());
                 }
                 let mut params = json!({"threadId":thread,"input":[{"type":"text","text":prompt}]});
-                if editing {
-                    params["outputSchema"] = crate::project::schema()
+                match &mode {
+                    Mode::Propose => params["outputSchema"] = crate::project::schema(),
+                    // Only the project folder is writable: not TEMP, not the network.
+                    Mode::Agent(_) => {
+                        params["sandboxPolicy"] = json!({"type":"workspaceWrite","writableRoots":[],"networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true})
+                    }
+                    Mode::Chat => {}
                 }
                 send(
                     &mut input,
@@ -176,16 +369,71 @@ pub(crate) fn exchange(
                 )?;
             }
             Some(5) => turn = r["turn"]["id"].as_str().ok_or("실행 ID 누락")?.into(),
+            _ if v["method"] == "serverRequest/resolved" && p["threadId"] == thread => {
+                let closed: Vec<String> = pending
+                    .iter()
+                    .filter(|(_, rpc)| **rpc == p["requestId"])
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in closed {
+                    pending.remove(&id);
+                    if !event(json!({"resolved":{"id":id,"decision":"closed"}})) {
+                        return stopped(&mut input, &pending, &thread, &turn);
+                    }
+                }
+            }
             _ if !turn.is_empty() && p["threadId"] == thread => match v["method"].as_str() {
-                Some("item/agentMessage/delta") if !editing && p["turnId"] == turn => {
+                Some("item/agentMessage/delta")
+                    if matches!(mode, Mode::Chat) && p["turnId"] == turn =>
+                {
                     if !event(json!({"delta":p["delta"]})) {
                         return Err("stopped".into());
                     }
                 }
-                Some("item/completed")
-                    if p["turnId"] == turn && p["item"]["type"] == "agentMessage" =>
+                Some("item/started")
+                    if p["turnId"] == turn && p["item"]["type"] == "fileChange" =>
                 {
-                    result = p["item"]["text"].as_str().unwrap_or_default().to_owned()
+                    if let Some(id) = p["item"]["id"].as_str() {
+                        changes.insert(id.to_owned(), p["item"]["changes"].clone());
+                    }
+                }
+                Some("item/completed") if p["turnId"] == turn => {
+                    let item = &p["item"];
+                    let report = match (item["type"].as_str(), &agent) {
+                        (Some("agentMessage"), _) => {
+                            let text = item["text"].as_str().unwrap_or_default().to_owned();
+                            let note = agent.is_some() && item["phase"] == "commentary" && !text.is_empty();
+                            result = text.clone();
+                            note.then(|| json!({"note":text}))
+                        }
+                        (Some("commandExecution"), Some(_)) => {
+                            let out = item["aggregatedOutput"].as_str().unwrap_or_default();
+                            let tail = out.char_indices().rev().nth(2000).map_or(out, |(i, _)| &out[i..]);
+                            let actions: Vec<&str> = item["commandActions"]
+                                .as_array()
+                                .map(|a| a.iter().filter_map(|x| x["command"].as_str()).collect())
+                                .unwrap_or_default();
+                            Some(json!({"command":{"id":item["id"],"command":clip(&actions.join("\n"), 4000),"status":item["status"],"exitCode":item["exitCode"],"output":tail}}))
+                        }
+                        (Some("fileChange"), Some(root)) => {
+                            let paths: Vec<String> = item["changes"]
+                                .as_array()
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|c| c["path"].as_str())
+                                        .map(|x| inside(root, x).unwrap_or_else(|| x.to_owned()))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            Some(json!({"fileChange":{"id":item["id"],"status":item["status"],"paths":paths}}))
+                        }
+                        _ => None,
+                    };
+                    if let Some(report) = report {
+                        if !event(report) {
+                            return stopped(&mut input, &pending, &thread, &turn);
+                        }
+                    }
                 }
                 Some("turn/completed") if p["turn"]["id"] == turn => {
                     return if p["turn"]["status"] == "completed" && !result.is_empty() {
@@ -201,6 +449,33 @@ pub(crate) fn exchange(
     }
 }
 
+/// Approval id → (run, the user's decision once given).
+static DECISIONS: LazyLock<Mutex<HashMap<String, (String, Option<String>)>>> =
+    LazyLock::new(Default::default);
+/// The user's answer to one approval request of the running agent turn.
+#[tauri::command]
+pub fn answer_codex(
+    window: tauri::WebviewWindow,
+    run: String,
+    id: String,
+    decision: String,
+) -> Result<(), String> {
+    if window.label() != "main" || !matches!(decision.as_str(), "accept" | "decline") {
+        return Err("잘못된 승인 응답입니다.".into());
+    }
+    if ACTIVE.lock().unwrap().as_ref() != Some(&run) {
+        return Err("실행이 종료됐습니다.".into());
+    }
+    let mut all = DECISIONS.lock().unwrap();
+    match all.get_mut(&id) {
+        Some((owner, slot @ None)) if *owner == run => {
+            *slot = Some(decision);
+            Ok(())
+        }
+        Some((owner, Some(_))) if *owner == run => Err("이미 응답한 요청입니다.".into()),
+        _ => Err("만료된 승인 요청입니다.".into()),
+    }
+}
 pub fn shutdown() {
     *ACTIVE.lock().unwrap() = None
 }
@@ -231,14 +506,26 @@ pub async fn codex_chat(
     {
         return Err("요청을 확인해 주세요. 텍스트는 최대 64KB입니다.".into());
     }
-    let context = workspace
-        .map(|r| crate::project::Context::load(&window, r))
-        .transpose()?;
+    let agent = match &workspace {
+        Some(w) if w["agent"] == true => Some(crate::project::agent_root(&window, w)?),
+        _ => None,
+    };
+    let context = match agent {
+        Some(_) => None,
+        None => workspace
+            .map(|r| crate::project::Context::load(&window, r))
+            .transpose()?,
+    };
     let editing = context.as_ref().is_some_and(|c| c.edit);
     let prompt = context
         .as_ref()
         .map(|c| c.prompt(&prompt))
         .unwrap_or(prompt);
+    let mode = match agent {
+        Some(root) => Mode::Agent(root),
+        None if editing => Mode::Propose,
+        None => Mode::Chat,
+    };
     {
         let mut active = ACTIVE.lock().unwrap();
         if active.is_some() {
@@ -250,13 +537,28 @@ pub async fn codex_chat(
     let answer = tauri::async_runtime::spawn_blocking(move || {
         exchange(
             prompt,
-            editing,
+            mode,
             prior,
             || ACTIVE.lock().unwrap().as_ref() != Some(&id),
-            |v| events.send(v).is_ok(),
+            |v| {
+                // Register before the view can answer.
+                if v["approval"]["status"].is_null() {
+                    if let Some(key) = v["approval"]["id"].as_str() {
+                        DECISIONS.lock().unwrap().insert(key.to_owned(), (id.clone(), None));
+                    }
+                }
+                events.send(v).is_ok()
+            },
+            |key| {
+                let mut all = DECISIONS.lock().unwrap();
+                let decision = all.get(key)?.1.clone()?;
+                all.remove(key);
+                Some(decision)
+            },
         )
     })
     .await;
+    DECISIONS.lock().unwrap().retain(|_, (owner, _)| owner != &run);
     let mut active = ACTIVE.lock().unwrap();
     if active.as_ref() != Some(&run) {
         return Err("stopped".into());
@@ -276,7 +578,7 @@ fn live_chat() {
     let mut streamed = false;
     let reply = exchange(
         "Reply only SKIFF_OK".into(),
-        false,
+        Mode::Chat,
         None,
         || false,
         |v| {
@@ -286,16 +588,127 @@ fn live_chat() {
             streamed |= v["delta"].is_string();
             true
         },
+        |_| None,
     )
     .unwrap();
     assert!(streamed && reply.contains("SKIFF_OK") && id.is_some());
     let next = exchange(
         "Repeat your last answer exactly.".into(),
-        false,
+        Mode::Chat,
         id,
         || false,
         |_| true,
+        |_| None,
     )
     .unwrap();
     assert!(next.contains("SKIFF_OK"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn root() -> PathBuf {
+        PathBuf::from(r"\\?\C:\Work\프로젝트")
+    }
+    #[test]
+    fn paths_are_relative_to_the_root_only() {
+        let r = root();
+        assert_eq!(inside(&r, r"C:\Work\프로젝트").as_deref(), Some(""));
+        assert_eq!(inside(&r, r"c:\work\프로젝트\src\a.rs").as_deref(), Some("src/a.rs"));
+        assert_eq!(inside(&r, r"\\?\C:\Work\프로젝트\b").as_deref(), Some("b"));
+        for bad in [r"C:\Work", r"C:\Work\프로젝트2\a", r"C:\Work\프로젝트\..\x", r"D:\x", "", r"C:\Work\프"] {
+            assert_eq!(inside(&r, bad), None, "{bad}");
+        }
+    }
+    #[test]
+    fn command_requests_inside_the_sandbox_wait_for_the_user() {
+        let r = root();
+        let p = json!({"command":"pwsh -Command 'npm test'","cwd":r"C:\Work\프로젝트","commandActions":[{"command":"npm test"}]});
+        let (view, refuse) = approval_view("item/commandExecution/requestApproval", &p, &HashMap::new(), &r);
+        assert_eq!(refuse, None);
+        assert_eq!((view["kind"].as_str(), view["command"].as_str(), view["cwd"].as_str()), (Some("command"), Some("npm test"), Some("")));
+        let mut escalate = p.clone();
+        escalate["reason"] = json!("Allow writing outside?");
+        assert!(approval_view("item/commandExecution/requestApproval", &escalate, &HashMap::new(), &r).1.is_some());
+        let mut network = p.clone();
+        network["networkApprovalContext"] = json!({"host":"example.com","protocol":"https"});
+        assert!(approval_view("item/commandExecution/requestApproval", &network, &HashMap::new(), &r).1.is_some());
+        let mut elsewhere = p.clone();
+        elsewhere["cwd"] = json!(r"C:\Work");
+        assert!(approval_view("item/commandExecution/requestApproval", &elsewhere, &HashMap::new(), &r).1.is_some());
+        let mut blank = p.clone();
+        blank["reason"] = json!("  ");
+        assert_eq!(approval_view("item/commandExecution/requestApproval", &blank, &HashMap::new(), &r).1, None);
+    }
+    #[test]
+    fn file_change_requests_show_the_tracked_diff() {
+        let r = root();
+        let change = |path: &str| json!([{"path":path,"kind":{"type":"update","move_path":null},"diff":"-a\n+b\n"}]);
+        let mut items = HashMap::new();
+        items.insert("i1".to_owned(), change(r"C:\Work\프로젝트\src\a.rs"));
+        items.insert("i2".to_owned(), change(r"C:\Work\outside.rs"));
+        items.insert("i3".to_owned(), change(r"C:\Work\프로젝트\.env"));
+        items.insert("i4".to_owned(), json!([{"path":r"C:\Work\프로젝트\a","kind":{"type":"update","move_path":r"C:\Work\프로젝트\.git\x"},"diff":""}]));
+        let ask = |item: &str, extra: Value| {
+            let mut p = json!({"itemId":item,"reason":null,"grantRoot":null});
+            if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
+                p.extend(e.clone());
+            }
+            approval_view("item/fileChange/requestApproval", &p, &items, &r)
+        };
+        let (view, refuse) = ask("i1", json!({}));
+        assert_eq!(refuse, None);
+        assert_eq!(view["changes"][0]["path"], "src/a.rs");
+        assert_eq!(view["changes"][0]["kind"], "update");
+        for item in ["i2", "i3", "i4", "unknown"] {
+            assert!(ask(item, json!({})).1.is_some(), "{item}");
+        }
+        assert!(ask("i1", json!({"grantRoot":r"C:\"})).1.is_some());
+        assert!(ask("i1", json!({"reason":"need more"})).1.is_some());
+    }
+    /// Runs one agent turn on `root`, answering every approval with `answer`.
+    fn agent_turn(root: &Path, prompt: &str, answer: &str) -> (String, Vec<Value>) {
+        let seen = std::cell::RefCell::new(vec![]);
+        let reply = exchange(
+            prompt.into(),
+            Mode::Agent(root.to_owned()),
+            None,
+            || false,
+            |v| {
+                seen.borrow_mut().push(v);
+                true
+            },
+            |_| Some(answer.to_owned()),
+        )
+        .unwrap();
+        (reply, seen.into_inner())
+    }
+    #[test]
+    #[ignore = "uses ChatGPT subscription on a temporary fixture"]
+    fn live_agent_approvals_and_sandbox() {
+        let outer = tempfile::tempdir().unwrap();
+        let root = outer.path().join("sample");
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        std::fs::write(root.join("app.js"), "const answer = 41;\n").unwrap();
+        let (_, declined) = agent_turn(&root, "Run the shell command `node --version`, then create hello.txt containing hi. Report results.", "decline");
+        let asked = |events: &[Value], kind: &str| events.iter().filter(|e| e["approval"]["kind"] == kind).count();
+        assert!(asked(&declined, "command") >= 1, "{declined:?}");
+        assert!(!root.join("hello.txt").exists());
+        let (_, accepted) = agent_turn(
+            &root,
+            "Do these in order: 1) create hello.txt containing hi using a file edit, 2) run exactly this shell command inside the sandbox without requesting escalated permissions and without retrying: Set-Content -LiteralPath ..\\outside.txt -Value x . Report each result.",
+            "accept",
+        );
+        assert!(asked(&accepted, "fileChange") >= 1, "{accepted:?}");
+        assert!(accepted.iter().any(|e| e["resolved"]["decision"] == "accept"));
+        assert!(accepted.iter().any(|e| e["fileChange"]["paths"][0] == "hello.txt"), "{accepted:?}");
+        assert_eq!(std::fs::read_to_string(root.join("hello.txt")).unwrap().trim(), "hi");
+        assert!(!outer.path().join("outside.txt").exists(), "sandbox must block writes outside the root, TEMP included");
+    }
+    #[test]
+    fn long_text_is_clipped_on_char_boundaries() {
+        assert_eq!(clip("가나다", 4), "가…");
+        assert_eq!(clip("abc", 3), "abc");
+    }
 }

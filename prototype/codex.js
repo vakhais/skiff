@@ -27,18 +27,19 @@ async function sendCodex(s){
  const prompt=s.draft.trim();
  if(!prompt)return focusDraft();
  if(new TextEncoder().encode(prompt).length>64000)return toast('메시지는 64KB까지 보낼 수 있어요.');
- const files=pickedFiles.get(s.uid);
- if(s.localId&&(!localRoot(s)||!files))return toast("이 요청에 포함할 파일을 선택하세요.");
- const workspace=s.localId?{session:s.uid,project:s.localId,token:files.token,edit:files.edit&&localRoot(s).level>=1}:null;
+ const files=pickedFiles.get(s.uid),agent=agentOn(s);
+ if(s.localId&&(!localRoot(s)||(!files&&!agent)))return toast("이 요청에 포함할 파일을 선택하세요.");
+ const workspace=!s.localId?null:agent?{session:s.uid,project:s.localId,agent:true}:
+  {session:s.uid,project:s.localId,token:files.token,edit:files.edit&&localRoot(s).level>=1};
  const prior=s.run?.providerSessionId||null;
  const run=beginRun(s,'codex',prior,!!prior);
  liveRun=run;
  nameOnFirstSend(s,prompt,[]);
- s.messages.push({text:prompt,sources:workspace?(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "):undefined,me:true,runId:run,time:now()});
+ s.messages.push({text:prompt,sources:!workspace?undefined:agent?"에이전트 실행 · 명령과 변경마다 승인":(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "),me:true,runId:run,time:now()});
  // Keep the file selection for the next message; edits need a fresh opt-in.
- if(workspace)pickedFiles.set(s.uid,{...files,edit:false});
+ if(workspace&&!agent)pickedFiles.set(s.uid,{...files,edit:false});
  s.draft='';
- const pending={text:workspace?.edit?'변경 제안을 만들고 있어요…':'Codex 연결 중…',model:2,time:now(),runId:run,streaming:true};
+ const pending={text:agent?'Codex가 프로젝트 폴더에서 작업 중이에요…':workspace?.edit?'변경 제안을 만들고 있어요…':'Codex 연결 중…',model:2,time:now(),runId:run,streaming:true};
  s.messages.push(pending);update(true);focusDraft();
  let partial='';
  try{
@@ -46,6 +47,7 @@ async function sendCodex(s){
   events.onmessage=e=>{
    if(liveRun!==run||s.run.id!==run)return;
    if(e.thread){s.run.providerSessionId=e.thread;save()}
+   if(e.approval||e.resolved||e.command||e.fileChange||e.note)return agentEvent(s,pending,e);
    if(!e.delta)return;
    pending.text=partial+=e.delta;
    const line=document.querySelector('#history [data-stream]');
@@ -60,12 +62,12 @@ async function sendCodex(s){
   for(const c of pending.changes)reviewIds.add(c.id);
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:'completed'})
  }catch(err){
-  if(workspace&&pickedFiles.get(s.uid)?.token===files.token)pickedFiles.set(s.uid,files);
+  if(workspace&&!agent&&pickedFiles.get(s.uid)?.token===files.token)pickedFiles.set(s.uid,files);
   const stopped=String(err)==='stopped';
   pending.text=partial|| (stopped?'응답을 중단했어요.':'응답을 받지 못했어요.');
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:stopped?'stopped':'failed',text:stopped?undefined:String(err)})
  }finally{
-  delete pending.streaming;liveRun=null;save();
+  delete pending.streaming;liveRun=null;endApprovals(pending);save();
   if(!ui.botPage&&cur()===s)render()
  }
 }

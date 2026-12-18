@@ -30,8 +30,8 @@ fn registry(w: &WebviewWindow) -> Result<PathBuf> {
     }))
 }
 /// One registered folder on this PC. `level` is the highest permission step
-/// its sessions may use: 0 read only, 1 change proposals. Steps 2 and 3 need
-/// agent mode and are refused until it exists.
+/// its sessions may use: 0 read only, 1 change proposals, 2 agent runs where
+/// every command and file change waits for approval. Step 3 is refused.
 #[derive(Clone, Debug, PartialEq)]
 struct Entry {
     path: PathBuf,
@@ -39,7 +39,7 @@ struct Entry {
 }
 type Roots = std::collections::BTreeMap<String, Entry>;
 const VERSION: u64 = 2;
-const MAX_LEVEL: u8 = 1;
+const MAX_LEVEL: u8 = 2;
 /// Reads projects.json. Version 1 was a bare id→path map; its folders start
 /// read only and are rewritten as version 2 on the next save.
 fn roots(db: &Path) -> Result<Roots> {
@@ -187,6 +187,21 @@ fn entry(db: &Path, project: &str) -> Result<Entry> {
 fn root(db: &Path, project: &str) -> Result<PathBuf> {
     Ok(entry(db, project)?.path)
 }
+/// The project folder for an agent run, if the stored step allows one.
+pub fn agent_root(w: &WebviewWindow, request: &Value) -> Result<PathBuf> {
+    agent_root_from(&registry(w)?, request)
+}
+fn agent_root_from(db: &Path, request: &Value) -> Result<PathBuf> {
+    let project = request["project"].as_str().ok_or("프로젝트 ID 누락")?;
+    if request["session"].as_str().is_none_or(str::is_empty) {
+        return Err("세션 ID 누락".into());
+    }
+    let e = entry(db, project)?;
+    if e.level < 2 {
+        return Err("이 프로젝트는 에이전트 실행이 허용되지 않았습니다. 권한 단계를 2로 올리세요.".into());
+    }
+    Ok(e.path)
+}
 const READ_ONLY: &str = "이 프로젝트는 읽기 전용입니다. 프로젝트 권한을 변경 제안으로 올리세요.";
 #[derive(Clone)]
 struct Selection {
@@ -194,7 +209,7 @@ struct Selection {
     session: String,
     files: Vec<String>,
 }
-fn protected(name: &str) -> bool {
+pub(crate) fn protected(name: &str) -> bool {
     let lower = name.to_lowercase();
     lower.contains(':')
         || lower.starts_with(".env")
@@ -914,8 +929,8 @@ mod tests {
     #[test]
     fn level_gates_change_proposals() {
         let f = Fixture::new();
-        assert!(set_level(&f, 2).unwrap_err().contains("지원하지"));
-        assert!(set_level(&f, 3).is_err());
+        assert!(set_level(&f, 3).unwrap_err().contains("지원하지"));
+        assert!(set_level(&f, 4).is_err());
         let mut missing = roots(&f.db).unwrap();
         assert!(change_level(&mut missing, &uid(), 1).is_err());
         let token = uid();
@@ -939,6 +954,19 @@ mod tests {
         assert_eq!(f.text(), ORIGINAL);
         assert_eq!(set_level(&f, 1).unwrap()["level"], 1);
         assert!(Context::load_from(&f.db, request(true)).is_ok());
+    }
+    #[test]
+    fn agent_runs_need_level_two() {
+        let f = Fixture::new();
+        let request = json!({"session":f.ctx.session,"project":f.ctx.project,"agent":true});
+        assert!(agent_root_from(&f.db, &request).unwrap_err().contains("단계를 2"));
+        set_level(&f, 2).unwrap();
+        assert_eq!(agent_root_from(&f.db, &request).unwrap(), f.ctx.root);
+        assert!(f.pending(), "raising keeps pending proposals");
+        assert!(agent_root_from(&f.db, &json!({"project":f.ctx.project,"session":""})).is_err());
+        assert!(agent_root_from(&f.db, &json!({"project":uid(),"session":"s"})).is_err());
+        set_level(&f, 1).unwrap();
+        assert!(agent_root_from(&f.db, &request).is_err());
     }
     #[test]
     fn apply_rechecks_level_on_disk() {
@@ -1176,10 +1204,11 @@ mod tests {
         let (_d, ctx) = editing();
         let reply = crate::codex::exchange(
             ctx.prompt("Create notes/요약.txt whose content is exactly `ok` followed by a newline, and delete 숫자.js. Make no other changes."),
-            true,
+            crate::codex::Mode::Propose,
             None,
             || false,
             |_| true,
+            |_| None,
         )
         .unwrap();
         let mut found = propose_reply(&ctx, &reply);
@@ -1218,20 +1247,22 @@ mod tests {
         let (_d, mut ctx) = sample();
         let read = crate::codex::exchange(
             ctx.prompt("Reply only with the current numeric value of answer."),
-            false,
+            crate::codex::Mode::Chat,
             None,
             || false,
             |_| true,
+            |_| None,
         )
         .unwrap();
         assert!(read.contains("41"));
         ctx.edit = true;
         let reply = crate::codex::exchange(
             ctx.prompt("Change only 41 to 42 in 숫자.js. Use 41 as before and 42 as after."),
-            true,
+            crate::codex::Mode::Propose,
             None,
             || false,
             |_| true,
+            |_| None,
         )
         .unwrap();
         let rows = ctx.proposals(&reply).unwrap();

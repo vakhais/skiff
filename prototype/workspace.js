@@ -204,7 +204,7 @@ function message(m,j){
  return `<article class="reply${warnReply?' isWarn':''}"><i class="turnNode"></i><div class="col">
   <div class="row sender"><b>${models[m.model??s.model]}</b>${s.parent!==null?`<span class="mono gold" style="font-size:10.5px">${tag(id)}</span>`:''}<time>${m.time}</time>${ib('copyMsg:'+j,'Copy','답변 복사','flatIc end copy',12)}</div>
   <p${m.streaming?' data-stream':''}>${esc(m.text)}</p>
-  ${sourceButtons(m)}
+  ${sourceButtons(m)}${agentActivity(m)}
   ${stepList.length?`<div class="steps">${stepList.join('')}</div>`:''}
  </div></article>`
 }
