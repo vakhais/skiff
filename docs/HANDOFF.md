@@ -1,10 +1,43 @@
 # Skiff 인수인계
 
-2026-12-17 · V3 작업 화면 및 실행 상태 모델 반영 · 기본 브랜치 `main`
+기본 브랜치 `main` · C1 데스크톱 UI · Codex 구독 연결 · 로컬 파일별 승인
+
+## 다른 에이전트에서 이어가기
+
+[Claude Code](../CLAUDE.md)와 [Antigravity / Gemini](../GEMINI.md)에서 같은 저장소를 연다. 시작 지침이 자동으로 로드되지 않으면 다음 요청을 전달한다.
+
+> AGENTS.md와 docs/HANDOFF.md를 읽고 Git 상태를 확인해 줘. 로컬 프로젝트 등록부터 파일별 승인까지 현재 흐름을 먼저 확인하고, 다음 작업을 시작하기 전에 실제 연결과 예시 동작의 경계를 알려 줘.
+
+개발 도구를 바꾸어도 Skiff 안에서 실연결된 공급자는 현재 Codex 하나다. Claude Code와 Antigravity를 앱의 실행 공급자로 추가하는 일은 별도 구현이 필요하다. 다른 PC에서 [CLI 설치와 로그인](17-agent-connections.md)을 확인한다. Git으로 프로젝트 등록 정보, CLI 로그인, 대화 세션, 대기 중인 제안을 옮기지 않는다.
+
+### 다음 작업 순서
+
+1. Windows 메인 창에서 임시 프로젝트를 등록한다. 한글 파일을 선택하고, 취소·다른 루트 파일 선택·재시작 후 등록 복원·등록 해제를 확인한다.
+2. 로컬 프로젝트 트리 탐색을 구현한다. 목록 조회와 파일 내용 전송을 분리하고 프로젝트·세션별 선택을 유지한다. 폴더 전체를 자동으로 전송하지 않는다.
+3. 수정 요청에서 승인 전 원본 유지, 거절, 검토 중 외부 변경, 다른 세션에서 승인 시도, 재시작 후 만료를 회귀 테스트로 고정한다. 명령 실행과 파일 생성·삭제는 별도 권한 설계가 필요하다.
+
+### 변경 경로와 검증
+
+- [프로젝트 UI](../prototype/projects.js) → [네이티브 선택과 저장](../src-tauri/src/project.rs)에서 local_projects, pick_sources, review_source를 처리한다.
+- [대화와 전송](../prototype/codex.js) → [Codex 어댑터](../src-tauri/src/codex.rs)에서 codex_chat과 스트리밍, 중단을 처리한다. [IPC 등록](../src-tauri/src/main.rs)과 [스크립트 순서](../prototype/index.html)도 함께 확인한다.
+- 기본 검증은 아래 순서로 실행한다. Cargo는 Rust 도구가 PATH에 있는 셸에서 실행한다. Windows 빌드 준비는 [데스크톱 가이드](../desktop-guide.md)를 참고한다.
+
+~~~powershell
+node prototype/bundle.cjs
+node prototype/runs.test.cjs
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+./desktop.ps1 -Test
+~~~
+
+실제 구독 검증은 별도다. 임시 파일의 읽기와 저장은 `cargo test --locked --manifest-path src-tauri/Cargo.toml project::tests::live_project -- --ignored`로 확인한다. 네이티브 대화 검증은 [연결 문서](17-agent-connections.md)를 따른다.
 
 ## 현재 상태
 
-Tauri 2 Windows 앱과 오프라인 브라우저 프로토타입이 프런트엔드를 공유한다. 대화·봇·승인·Git·SSH는 모의 동작이다. SQL은 브라우저 워커에서 실행하는 SQLite 예제다. 실제 CLI 에이전트 연동, 상주 데몬, 원격 호스트 동기화는 설계 단계다.
+main에서 prototype/projects.js, codex.js와 src-tauri/src/project.rs, codex.rs에 [선택 파일 권한](13-permissions.md)을 연결했다. Windows 메인 창 탐색기에서 로컬 폴더 등록 → 파일 선택 → 읽기 전용 또는 수정 제안 → 변경 검토 → 파일별 승인 순으로 진행한다. 일반 승인함과 프로젝트 도구 탭은 여전히 예시다.
+
+번들, runs.test.cjs, Windows desktop.ps1 -Test 기본 및 SKIFF_LIVE_TEST=1, -SideBySide 빌드와 별도 WebView 프로필 실행 통과. Rust에서 실제 구독으로 임시 한글 파일 읽기, 제안 후 원본 유지, 적용 후 41→42를 확인했다. 보호 경로와 원본 불일치 차단을 검사했다. Chrome 모의 IPC로 등록부터 승인, 980×720, 1366×820, 1440×900, 1920×1080, 2560×1440에서 권한 버튼 위치와 문서 폭 확인. Windows 선택창 직접 조작, 실제 사용자 저장소, 동시 쓰기 경쟁, 혼합 DPI는 미검증이다. 다음은 선택창 포함 통합 테스트 및 프로젝트 트리에서 파일 탐색 지원이다.
+
+Tauri 2 Windows 메인 창에서 [Codex 구독 대화](17-agent-connections.md)를 별도 세션으로 지원한다. 브라우저, 일반 세션, 봇, 승인, Git과 SSH는 예시이며 SQL은 로컬 SQLite다. 프로젝트 파일 실행과 상주 데몬은 후속 작업이다.
 
 | 작업 영역 | 시작할 파일 |
 | --- | --- |
@@ -17,9 +50,19 @@ Tauri 2 Windows 앱과 오프라인 브라우저 프로토타입이 프런트엔
 
 ## V3 작업 상태
 
-- [V3 기준](design/DESIGN_SYSTEM.md)과 [컴포넌트 지침](design/COMPONENT_GUIDELINES.md)을 먼저 확인한다. [실행 캡처](v3/README.md)와 [단계별 평가 이력](v3-history.md)은 별도로 관리한다.
-- prototype/style.css에 토큰, 셸, 대화, 도구, 반응형 규칙, 네이티브 예외를 구분했다. data.js는 기존 테마 번호를 유지하고 새 팔레트를 뒤에 등록한다. app.js의 paint가 팔레트, 외관, 패널 크기를 반영한다. 기본 도구 폭은 최대 368px이며 사용자가 직접 조정한 비율을 우선한다.
-- workspace.js와 bots.js는 대화 렌더링, panels.js와 dialogs.js는 승인과 원래 지시 표시를 담당한다. desktop.js에서 창 간 외관을 동기화한다. 기존 권한 판정과 창 IPC를 유지했다.
+- [디자인 시스템](design/DESIGN_SYSTEM.md)과 [컴포넌트 지침](design/COMPONENT_GUIDELINES.md)을 먼저 확인한다. [실행 캡처](v3/README.md)와 [단계별 평가 이력](v3-history.md)은 별도로 관리한다.
+- `prototype/style.css`에 풀-서피스 토큰, 전체 높이 38px 레일·238px 탐색기, 35px 단일 통합 헤더, 이벤트 타임라인·구문 강조 diff, C1 Command Dock 입력창, 1줄 하단 터미널 드로어, 반응형·네이티브 규칙을 반영했다. `data.js`는 기존 테마 인덱스(`0..10`)를 보존한 채 Slate/Titanium/Dusk/Copper/페이퍼의 풀-서피스 팔레트를 정의하고, `app.js`의 `paint()`가 모든 다크/라이트 및 커스텀 테마의 파생 표면 토큰을 계산한다. 기본 우측 도구 폭은 `clamp(326px, 22.64vw, 460px)`이며 사용자 조정 비율을 우선한다.
+- `workspace.js`와 `bots.js`는 통합 헤더·대화 타임라인·Command Dock(상단 수신자·호스트·브랜치·전달 시점 바, 하단 원형 SVG 컨텍스트 게이지, 아이콘 전용 `↑` 전송 버튼)을 렌더링한다. 컨텍스트 게이지는 실제 `session.context` / `session.run.context` 데이터가 없으면 `미확인`으로 표시한다. `panels.js`와 `dialogs.js`는 승인 대기(범위 불일치 직접 승인 차단 포함), 확인할 작업, 5칸 diff 바, 하단 1줄 터미널 드로어를 담당한다. `desktop.js`·`docking.js`·`inner.js`의 네이티브 창·드래그·도킹·IPC 계약을 유지했다.
+
+### 2026-12-18 · C1-Final 데스크톱 ADE 반영 및 검증
+
+- 변경 파일: `prototype/data.js`, `prototype/app.js`, `prototype/style.css`, `prototype/workspace.js`, `prototype/panels.js`, `prototype/bots.js`, 재생성 산출물(`Skiff.html`, `desktop-dist/index.html`), 문서(`docs/design/DESIGN_SYSTEM.md`, `docs/09-ui-ux.md`, `docs/HANDOFF.md`).
+- 통과한 자동 검증:
+  - `node prototype/bundle.cjs` (성공)
+  - `node prototype/runs.test.cjs` (`Run checks passed`)
+  - `./desktop.ps1 -Test` (`Native checks passed` — 최대화/복원, 4개 목적 모드, 워커 비교, SQL·IME 조합 방어, 배치·외관 전환, DB/터미널/Git 탭 분리·재도킹·합치기, 내부 쿼리/셸 분리 창 복귀 검증)
+  - 헤드리스 Chrome 새 프로필 검증: `Skiff.html` 단독(`1440×900`, `1280×720`, 실제 `390×844` 모바일), 좁은 우측 패널(`240px`), 워커 직접 지시(`W2`), 대기열·첨부·실측 컨텍스트 경고(`78%`), 테마(`Slate`/`Copper`/`페이퍼`), `Tiled` 외관, `검토`·`워커`·`봇` 화면 시각 확인 및 DOM 검증(`미확인` 기본 처리, 아이콘 전용 전송 버튼, 수신자 표시, 가로 오버플로 없음, 테마 `0..10` 전체 호환).
+- 미검증 범위: 실제 CLI 에이전트 연결 및 실시간 컨텍스트 데이터 수신, 원격 호스트 동기화, 물리 다중 모니터 창 분리/도킹, Windows 실기기 한글 IME 입력, 혼합 DPI(125%/150%), macOS.
 
 ### 2026-12-17 · 오류 진단과 실행 상태 정비
 
@@ -27,9 +70,33 @@ main 작업 트리의 prototype/runs.js, runs.test.cjs, index.html, data.js, app
 
 node prototype/bundle.cjs, node prototype/runs.test.cjs, ./desktop.ps1 -Test, Cargo release 통과. 별도 Chrome에서 기존 데이터 재변환, 중단·재개·재로딩, 오류 뒤 승인 메시지와 원문 이동, 이전 기록 12건 단위 확장, 실행 취소, 두 창 대기열과 승인, 390~2560px 주요 폭을 확인했다. 1280×720 비교에서 아래 전송 버튼 하단은 y=679였다. 실제 CLI·원격 호스트·다중 모니터·IME 실기기·DPI 미검증. 실제 실행 어댑터와 이벤트 재생, 취소 응답, 권한 경계 검증이 다음 작업이다.
 
+## C1 후속 검토
+
+main의 prototype/workspace.js, panels.js, app.js, style.css에서 실행별 컨텍스트 우선 처리, 빈 측정값과 압축 오표시 방지, 일반 오류 원문 표시, 비교 워커 환경 표시, 병합과 대기열 동시 표시를 반영했다.
+
+Impeccable 정적 검사 경고 둘은 선택 배경과 트리 선택선으로 유지했다. 후속 수정 전 독립 코드 Critique는 28/40이며 이전 화면 평가와 조건이 다르다. 전체 Audit 재채점과 수정 후 Critique는 미수행이다.
+
+번들, runs.test.cjs, desktop.ps1 -Test 및 Windows 릴리스 빌드 통과. 별도 프로필로 릴리스 창 응답 확인. Chrome에서 일반 오류, W2 수신자, null 및 78% 입력값, 두 워커 환경 표시를 확인했다. 1280×720, 1440×900, 390×844에서 문서 가로 넘침 없이 두 전송 버튼이 보였다. 기존 미검증 범위는 유지한다.
+
+후속 수정 후 [C1 재평가](c1/review.md)를 완료했다. Audit 16/20, Critique 종합 29/40. 다음 UI 작업은 미확인 텍스트 대비와 비교 화면 기록 높이, 재시도 중단 경로다.
+
+## C1 워커 비교 구현
+
+main의 prototype/app.js, panels.js, style.css, native-smoke.js에 반영했다. [좌우 비교](c1/compare-1280.png) · [상하 비교](c1/compare-1100.png). 1280×720에서 워커 6명 중 2명 비교 시 기록 높이가 각각 396px였다. Chrome 390·1100·1280·1440px, 패널 비율 직접 변경, 접힌 입력창 초점, 교체와 초안 복원, 단일 보기 전환을 확인했다. 번들, runs.test.cjs, desktop.ps1 -Test와 -SideBySide 릴리스 통과. 실제 다중 모니터와 터치 기기 검증은 남았다.
+
+## C1 후속 정비 및 Codex 첫 연결
+
+main 작업 트리의 prototype/app.js, panels.js, style.css에서 워커 기록 하단 추적, 칩 설명과 자동 배치 안내, 유휴 탭 기본 커서를 적용했다. prototype/codex.js와 src-tauri/src/codex.rs에 별도 Codex 텍스트 세션을 추가했다. 기존 예시 세션을 실연결로 변환하지 않는다.
+
+실제 구독으로 Rust 스트리밍·재개와 네이티브 새 대화·후속 응답·중단을 검증했다. 실사용 저장소 접근, 여러 앱 인스턴스의 동시 실행 제어, 실제 다중 모니터·IME·혼합 DPI는 미검증이다.
+
 ## 다음 작업 후보
 
+[적응형 비교 재평가](c1/adaptive/review.md)에서 Audit 17/20, Critique 30/40. 다음 UI 작업은 좌우에서 상하로 축소할 때 최신 오류 원문 위치 유지 및 좁은 워커 칩의 작업명 안내다.
+
+C1 후속 작업에서 prototype/app.js, panels.js, style.css에 재시도 워커 한정 중단 확인, 컨텍스트 미확인 대비, 전송 버튼 확대를 반영했다. 번들, 실행 상태 테스트와 Windows 네이티브 테스트 통과. Chrome에서 W2만 중단되고 현재 메인과 W3는 계속 실행되는 것을 확인했다. 실제 공급자 중단 및 실기기 터치 미검증. 비교 시안 중 B와 A를 채택했다.
+
 1. Windows 한글 IME 입력과 두 모니터에서 분리·도킹과 창 닫기를 검증하고 실패한 경우 재현 조건을 기록한다.
-2. 실제 에이전트 연결을 시작할 때 [연결 설계](17-agent-connections.md)와 [권한 정책](13-permissions.md)을 먼저 대조한다. 단일 세션의 생성, 스트리밍, 중단, 재개부터 검증한다.
+2. 선택 파일 외의 탐색과 명령 실행 권한 경계를 설계하고 공급자 중단 확인 및 재연결을 보강한다.
 
 새 세션에서는 “AGENTS.md와 docs/HANDOFF.md를 읽고 현재 Git 상태를 확인한 뒤 이어서 작업해 줘”로 시작할 수 있다.

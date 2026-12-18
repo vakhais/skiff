@@ -1,4 +1,6 @@
 #![cfg_attr(not(feature = "smoke"), windows_subsystem = "windows")]
+mod codex;
+mod project;
 use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 #[tauri::command]
 fn instance_id() -> u32 { std::process::id() }
@@ -67,10 +69,12 @@ fn main() {
             Ok(())
         });
     builder
-        .invoke_handler(tauri::generate_handler![open_tools, focus_workspace, dock_point, instance_id])
+        .invoke_handler(tauri::generate_handler![open_tools, focus_workspace, dock_point, instance_id, codex::codex_chat, codex::cancel_codex,
+            project::local_projects, project::pick_sources, project::review_source])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 if window.label() == "main" {
+                    codex::shutdown();
                     window.app_handle().exit(0);
                 } else if window.label().starts_with("tools-") {
                     use tauri::Emitter;

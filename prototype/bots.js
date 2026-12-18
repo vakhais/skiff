@@ -48,15 +48,15 @@ function botList(){
  })||'<p class="small">일치하는 봇이 없어요.</p>'
 }
 function botSide(){
- const b=ui.bot;
- const item=i=>btn('thread:'+i,ic(threads[i].home?'Pin':'MessageSquare',15)+`<span class="cut">${esc(threads[i].name)}</span>`+(threads[i].draft?ic('Pencil',13,'end dim'):''),'treeItem'+selected(i===ui.thread));
- const chats=b<0?'':pane('대화',item(homeId(b))+each(threadIds(t=>t.bot===b&&!t.home&&t.routine==null),item),ib('botChat','SquarePen','새 대화'));
+ const b=ui.bot,drag=desktop.enabled?'data-tauri-drag-region':'';
+ const item=i=>btn('thread:'+i,ic(threads[i].home?'Pin':'MessageSquare',13)+`<span class="cut">${esc(threads[i].name)}</span>`+(threads[i].draft?ic('Pencil',12,'end dim'):''),'treeItem'+selected(i===ui.thread));
+ const chats=b<0?'':pane('대화',item(homeId(b))+each(threadIds(t=>t.bot===b&&!t.home&&t.routine==null),item),ib('botChat','SquarePen','새 대화','flatIc',13));
  return `<aside class="tree col ${ui.botDrawer?'shown':''}" aria-label="봇 탐색기">
- ${panelTitle('봇',ib('botAdd','Plus','봇 추가')+ib('botList','X','목록 닫기','treeOpen'))}
+ <div class="panelTitle sideHead row" ${drag}><span class="wordmark">봇</span>${ib('botAdd','Plus','봇 추가','flatIc end',13)+ib('botList','X','목록 닫기','flatIc treeOpen',13)}</div>
  <div class="scroll sideBody">
- <label class="row botFind">${ic('Search',15)}<input id="botFind" aria-label="봇 검색" placeholder="봇 검색" value="${esc(ui.botFilter)}"></label>
+ <label class="row botFind">${ic('Search',13)}<input id="botFind" aria-label="봇 검색" placeholder="봇 검색" value="${esc(ui.botFilter)}"></label>
  <div id="botList">${botList()}</div>${chats}
- ${pane('루틴 실행 기록',runList(t=>t.bot===b),ib('allRuns','History','전체 실행 기록'))}
+ ${pane('루틴 실행 기록',runList(t=>t.bot===b),ib('allRuns','History','전체 실행 기록','flatIc',13))}
  </div></aside>`
 }
 function runList(test){
@@ -77,42 +77,38 @@ function showRoutines(){
 }
 function botChatPanel(){
  const t=currentThread(),b=t.bot,p=profiles[b],name=botName(b),run=t.routine!=null;
- const msg=(m,j)=>m.me?`<article class="row mine"><div class="userBlock"><div class="utter">${esc(m.text)}</div><time class="row stamp">${m.time}</time></div></article>`:
+ const msg=(m)=>m.me?`<article class="row mine"><div class="userBlock"><div class="utter">${esc(m.text)}</div><time class="row stamp">${m.time}</time></div></article>`:
  `<article class="reply"><i class="turnNode"></i><div><div class="row sender"><b>${esc(name)}</b><time>${m.time}</time></div><p>${esc(m.text)}</p></div></article>`;
  return `<main class="chat col">
- <div class="row panelTitle">${ib('botList','PanelLeft','봇 목록','treeOpen')}${botIcon(b)}
- <div class="grow"><h2 class="cut">${esc(name)}</h2><small class="cut">${run||t.home?esc(t.name):editTitle(t.name)}${run?' · 실행 #'+(ui.thread+1):''}</small></div>
- ${b>=0?ib('botChat','SquarePen','별도 대화 만들기'):''}${ib('botDetails','PanelRight','봇 상세 정보','infoOpen')}</div>
  <div id="history" class="scroll dialogue"><div class="historyInner">
- ${run?`<div class="runHead row wrap">${ic('CircleCheck',17,'good')}<b>모의 실행 완료</b><time>${t.date}　${t.time}</time>${btn('runs:'+t.routine,'이전 실행 보기','end link')}</div>`:''}
- ${each(t.messages,msg)||(t.home?`<div class="empty">${ic('MessagesSquare',30)}<h2>${esc(t.name)}</h2>${esc(name)}에게 첫 메시지를 보내세요.</div>`:emptyConversation(t,name))}
+ ${run?`<div class="runHead row wrap">${ic('CircleCheck',15,'good')}<b>모의 실행 완료</b><time>${t.date}　${t.time}</time>${btn('runs:'+t.routine,'이전 실행 보기','end link')}</div>`:''}
+ ${each(t.messages,msg)||(t.home?`<div class="empty">${ic('MessagesSquare',28)}<h2>${esc(t.name)}</h2>${esc(name)}에게 첫 메시지를 보내세요.</div>`:emptyConversation(t,name))}
  </div></div>
- <div class="composer"><div class="entry">
- <div class="recipient row">${ic(run?'Workflow':'Bot',14)}<strong class="cut">${esc(name)} · ${run?'루틴 실행 결과':'봇 대화'}</strong></div>
+ <div class="composer"><div class="entry compDock">
+ <div class="compHead">${dot('accent')}<span class="recvLabel cut">${esc(name)} · ${run?'루틴 실행 결과':'봇 대화'}</span>${p?`<span class="fg4 envSep">·</span><span class="envLabel cut">${esc(hosts[p.host])}</span>`:''}<span class="end fg3">모의 응답</span></div>
  <textarea id="botDraft" rows="2" aria-label="${esc(name)}에게 메시지 입력" placeholder="${run?'이 실행 결과에 대해 질문하기':esc(name)+'에게 메시지 입력…'}">${esc(t.draft)}</textarea>
- <div class="row inputBar">${ic(run?'Workflow':'MessageSquare',15,'dim')}<span class="small cut grow">${run?'실행 #'+(ui.thread+1):esc(t.name)}</span>
- ${p?btn('botEdit',models[p.model]+ic('ChevronDown',13),'inputChoice','봇 프로필 설정'):''}${ib('botSend','ArrowUp','전송 · Enter','primary send',19)}</div></div>
- <div class="row inputHint small">Enter 전송 · Shift + Enter 줄바꿈<span class="end">모의 응답</span></div></div></main>`
+ <div class="row inputBar compFoot">${ic(run?'Workflow':'MessageSquare',14,'dim')}<span class="small cut grow">${run?'실행 #'+(ui.thread+1):esc(t.name)}</span>
+ ${p?btn('botEdit',dot('accent')+`<span>${models[p.model]}</span>`+ic('ChevronDown',12),'cPill','봇 프로필 설정'):''}${btn('botSend',ic('ArrowUp',15),'sendIcon',name+'에게 보내기 · Enter')}</div></div></div></main>`
 }
 function botInspector(){
  const b=ui.bot,p=profiles[b],t=currentThread();
- const routines=pane('등록된 루틴',routineRows(r=>r.bot===b),ib('routineForm','Plus','루틴 추가'));
+ const routines=pane('등록된 루틴',routineRows(r=>r.bot===b),ib('routineForm','Plus','루틴 추가','flatIc',13));
  const recent=pane('최근 실행',runList(r=>r.bot===b));
- const settings=p?pane('봇 프로필',field('에이전트',models[p.model])+field('실행 호스트',hosts[p.host])+field('MCP',esc(p.mcp||'미지정'))+field('스킬',esc(p.skills||'미지정'))+btn('botEdit',ic('Settings',15)+'프로필 편집','softBtn wide'))+pane('기본 지침',esc(p.prompt||'없음'))+pane('전용 메모리',esc(p.memory||'없음')):'';
- const tasks=p?pane('최근 작업',each(threadIds(r=>r.bot===b&&r.routine!=null).slice(0,3),i=>btn('thread:'+i,`<span class="grow"><span class="row">${ic('CircleCheck',15,'good')}<b class="cut">${esc(threads[i].name)}</b><time class="end">${threads[i].time}</time></span><small>${esc(threads[i].messages[0].text)}</small></span>`,'botTask wide'))||'<p class="small">아직 완료된 작업이 없어요.</p>')+
- pane('연결된 프로젝트',each(p.projects,i=>btn('botProject:'+i,ic('Folder',16,'accent')+projects[i]+ic('ArrowUpRight',14,'end dim'),'treeItem'))||'<p class="small">연결된 프로젝트가 없어요.</p>')+
+ const settings=p?pane('봇 프로필',field('에이전트',models[p.model])+field('실행 호스트',hosts[p.host])+field('MCP',esc(p.mcp||'미지정'))+field('스킬',esc(p.skills||'미지정'))+btn('botEdit',ic('Settings',14)+'프로필 편집','softBtn wide'))+pane('기본 지침',esc(p.prompt||'없음'))+pane('전용 메모리',esc(p.memory||'없음')):'';
+ const tasks=p?pane('최근 작업',each(threadIds(r=>r.bot===b&&r.routine!=null).slice(0,3),i=>btn('thread:'+i,`<span class="grow"><span class="row">${ic('CircleCheck',14,'good')}<b class="cut">${esc(threads[i].name)}</b><time class="end">${threads[i].time}</time></span><small>${esc(threads[i].messages[0].text)}</small></span>`,'botTask wide'))||'<p class="small">아직 완료된 작업이 없어요.</p>')+
+ pane('연결된 프로젝트',each(p.projects,i=>btn('botProject:'+i,ic('Folder',14,'accent')+projects[i]+ic('ArrowUpRight',13,'end dim'),'treeItem'))||'<p class="small">연결된 프로젝트가 없어요.</p>')+
  pane('실행 환경',field('호스트',hosts[p.host])+field('에이전트',models[p.model])):'';
  const body=ui.botPanel===0?tasks:ui.botPanel===1?routines+(t.routine!=null?pane('같은 루틴의 실행 기록',runList(r=>r.routine===t.routine)):recent):settings;
  return `<aside class="col botInfo ${ui.botDetails?'shown':''}">
- <div class="row panelTitle">${p?each(['작업','루틴','설정'],(n,i)=>btn('botPanel:'+i,n,'act'+selected(ui.botPanel===i))):'<h2>독립 루틴</h2>'}${ib('botDetails','X','상세 닫기','infoOpen end')}</div>
+ <div class="row panelTitle">${p?each(['작업','루틴','설정'],(n,i)=>btn('botPanel:'+i,n,'botTab'+selected(ui.botPanel===i))):'<h2>독립 루틴</h2>'}${ib('botDetails','X','상세 닫기','flatIc infoOpen end',13)}</div>
  <div class="scroll pad">${body}</div></aside>`
 }
 function botWorkspace(){
  const p=profiles[ui.bot];
- return topbar()+`<div class="desk botDesk">${rail()+botSide()+botChatPanel()+botInspector()}</div>
- <footer class="row">${btn('projects',ic('ArrowLeft',14)+projects[cur().p]+' 작업 공간','cut')}<i class="sep"></i>
- <span class="row cut">${p?ic('Monitor',14)+hosts[p.host]:'독립 루틴'}</span>
- ${btn('settings:3',ic('CircleDot',12)+'로컬 데모','end row footDemo')}</footer>`
+ return `<div class="desk botDesk">${rail()+botSide()}<div class="stage col">${topbar()}<div class="pair botPair">${botChatPanel()+botInspector()}</div></div></div>
+ <footer class="row">${btn('projects',ic('ArrowLeft',13)+projects[cur().p]+' 작업 공간','cut')}
+ <span class="row cut" style="gap:4px">${p?dot('good')+hosts[p.host]:'독립 루틴'}</span>
+ ${btn('settings:3','로컬 데모','end footDemo')}</footer>`
 }
 const avatarChoices=['Bot','Infinity','GitPullRequest','ScanEye','ShieldCheck','Inbox','Terminal','BookOpen'];
 function botForm(create){

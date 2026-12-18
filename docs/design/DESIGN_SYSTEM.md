@@ -1,7 +1,7 @@
 # Skiff Design System
 
-- 기준: Skiff V3 (2026-12-17 디자인 검토)
-- 상태: 리팩토링 기준안. 기본값 Slate + Seamless + Session Tree.
+- 기준: Skiff V3 + C1-Final 데스크톱 ADE 정교화 (2026-12-18 반영)
+- 상태: 실구현 기준안. 기본값 Slate + Seamless + Session Tree.
 - 시각 레퍼런스: [V3 HTML](references/skiff-ade-design-v3.html), [기본 화면](references/screenshots/default.png)
 - 기존 제품 요구사항과 네이티브 동작은 저장소의 설계 문서와 실제 구현을 우선한다. V3는 시각적 참고물이지 애플리케이션 구현의 원본이 아니다.
 
@@ -30,36 +30,42 @@ Theme은 색상 토큰만 바꾼다. Appearance는 패널 간격·곡률·경계
 
 신규 프로필 기본값은 Slate + Seamless + Session Tree, 하단 도구 독 닫힘을 기준으로 한다. 기존 사용자 설정, 저장한 레이아웃 및 테마 JSON의 호환성을 유지한다. 기존 Aurora 등 선택형 테마와 일러스트 기능을 삭제하거나 임의로 덮어쓰지 않는다. 이전 설정의 마이그레이션은 필요시 버전 관리하며 기본값 미설정/명시적 사용자 선택을 구별한다.
 
-## 3. 공통 색상 토큰 (다크 기본)
+## 3. 공통 색상 토큰 (Slate 다크 기본 · 풀-서피스 테마)
 
-| 토큰 | 값 | 역할 |
+각 테마(Slate, Titanium, Dusk, Copper, 페이퍼 및 기존 호환 테마)는 강조색만이 아니라 레일·사이드바·캔버스·코드·사용자 말풍선·입력 도크·경계선까지 전체 표면 톤을 함께 전환한다.
+
+| 토큰 | Slate 기본값 | 역할 |
 |---|---|---|
-| `--bg-shell` | `#101114` | 앱 외곽 |
-| `--bg-activity` | `#111216` | Activity/Title/Status Bar |
-| `--bg-sidebar` | `#15171B` | 탐색기·도구 패널 |
-| `--bg-canvas` | `#191B20` | 대화 표면 |
-| `--bg-elevated` | `#20232A` | Composer, 팝오버 등 |
-| `--bg-user-msg` | `#232730` | 사용자 메시지, 브랜드색 금지 |
-| `--bg-code` | `#131519` | 코드, 로그 |
-| `--bg-hover` | `rgba(225,228,235,.045)` | 일반 hover |
-| `--bg-active` | `rgba(225,228,235,.075)` | 중립 활성 배경 |
-| `--border` | `#292D35` | 패널·주요 구분선 |
-| `--border-subtle` | `#21252C` | 보조 구분선 |
-| `--border-strong` | `#373D48` | 강조 경계 |
-| `--fg-primary` | `#E1E4EB` | 본문 |
-| `--fg-secondary` | `#A0A7B3` | 설명·보조 정보 |
-| `--fg-muted` | `#858D9B` | 시간·경로·워커 ID |
-| `--fg-disabled` | `#555D69` | 비활성·순수 장식 전용 |
-| `--fg-on-accent` | `#101114` | 브랜드 CTA 전경 |
+| `--rail-bg` | `#080A0F` | 38px 전역 레일·하단 22px 상태바 |
+| `--surface` | `#0C0E15` | 좌측 탐색기 표면 |
+| `--bar` | `#0D1017` | 35px 통합 상단 바 |
+| `--insp-bg` | `#0D1017` | 우측 작업·도구 인스펙터 |
+| `--base` | `#11151E` | 중앙 대화 캔버스 |
+| `--code` | `#0A0D13` | 코드, diff, 터미널 드로어, 검색 입력 |
+| `--user-bg` | `#1C2230` | 사용자 메시지 말풍선 (브랜드색 금지) |
+| `--comp-bg` | `#151A25` | C1 Command Dock 입력창 본체 |
+| `--comp-head` | `#10141D` | 입력창 상단 수신자·실행 환경 바, 대기열 스트립 |
+| `--bg-hover` | `rgba(180,198,238,.055)` | 일반 hover |
+| `--bg-elev` | `rgba(180,198,238,.048)` | 약한 입체 컨트롤 표면 |
+| `--border` | `#1D2330` | 패널·주요 구분선 |
+| `--border-sub` | `#161B26` | 보조 구분선 |
+| `--border-strong` | `#2C3447` | 강조 경계·입력 도크 테두리 |
+| `--fg` | `#EDF0F7` | 본문 |
+| `--fg2` | `#A7B1C3` | 보조 정보·라벨 |
+| `--fg3` / `--dim` | `#788296` / `#8C96AA` | 시간·경로·워커 ID·비활성 탭 |
+| `--fg4` | `#4E576A` | 줄 번호·구분자·순수 장식 |
+| `--send-bg` / `--send-fg` | `#E4E9F4` / `#0D1017` | 메인 아이콘 전용 전송 버튼 (`↑`) |
+| `--on` | `#0B0E14` | 브랜드 CTA·워커 강조 전경 |
 
-### 브랜드 테마 (V3 기준)
+### 브랜드 테마 (풀-서피스 팔레트)
 
-| Theme | Accent | Accent Strong | Selection |
-|---|---|---|---|
-| Slate | `#8294C4` | `#9BAAD4` | `#262E40` |
-| Titanium | `#C4C9D2` | `#E0E3E9` | `#292C33` |
-| Dusk | `#A397C5` | `#B9AED8` | `#302C3D` |
-| Copper | `#C49A7C` | `#D6B399` | `#352D28` |
+| Theme | Base (Canvas) | Surface (Side) | Accent | Accent Strong | Selection |
+|---|---|---|---|---|---|
+| Slate | `#11151E` | `#0C0E15` | `#8294C4` | `#A3B4DF` | `#202739` |
+| Titanium | `#151618` | `#0E0F10` | `#C7CCD6` | `#E4E7EE` | `#262930` |
+| Dusk | `#181423` | `#110E18` | `#A99AD1` | `#C6BAE8` | `#2B243D` |
+| Copper | `#1A1612` | `#13100D` | `#CC9E7D` | `#E1BAA0` | `#322921` |
+| 페이퍼 (라이트) | `#FFFFFF` | `#F3F4F7` | `#4B66A8` | `#375190` | `color-mix` |
 
 Accent는 로고, 선택 표시, 활성 탭, 포커스 및 주요 CTA, 제한적인 타임라인 노드에 사용한다. 일반 텍스트·아바타 배경·대화 말풍선·패널 전체·성공/경고/오류에 브랜드색을 적용하지 않는다.
 
@@ -90,21 +96,22 @@ Accent는 로고, 선택 표시, 활성 탭, 포커스 및 주요 CTA, 제한적
 | 코드/터미널 | 13px / 1.6 |
 | 메타데이터 | 11~12px (대비 검증) |
 | 아이콘 | 14~16px, 기존 Lucide |
-| Title Bar | 38px |
-| Status Bar | 23px |
-| 패널 툴바 | 35px 기준 |
-| Activity Bar | 44px (32px 아이콘 버튼) |
-| Explorer | 기본 248px, 조절 가능 |
-| Right panel | 기본 368px, 조절 가능 |
+| 통합 Stage Topbar | 35px (전역 레일·탐색기는 전체 높이로 상단까지 확장) |
+| Status Bar | 22px |
+| 우측 도구 탭 헤더 | 33px |
+| Activity Rail | 38px (28px 아이콘 버튼, 전체 높이) |
+| Explorer | 기본 238px, 조절 가능 (195~355px) |
+| Right panel | 기본 `clamp(326px, 22.64vw, 460px)`, 조절 가능 |
 | Bottom dock | 기본 높이 210px, 조절 가능, 신규 기본 닫힘 |
-| 프로젝트/워커 트리 행 | 28~30px |
-| 워커 표 행 | 30~36px, 밀도 설정 반영 |
-| 대화/Composer 최대 폭 | 768px 기본, 패널 너비·설정에 대응 |
-| 메시지 최대 폭 | 대화 읽기 영역의 82% |
-| 메시지 radius | 7px |
-| 컨트롤 radius | 5px |
+| 프로젝트/워커 트리 행 | 22~24px (밀도 설정 반영, 수직 들여쓰기 가이드) |
+| 워커 표 행 | 26~32px, 밀도 설정 반영 |
+| 대화/Composer 최대 폭 | 780px 기본, 패널 너비·설정에 대응 |
+| 메시지 최대 폭 | 대화 읽기 영역의 80% |
+| 메시지 radius | 7px (`--radius + 2px`) |
+| 컨트롤 radius | 4~6px |
 | 코드/상세 컨테이너 radius | 6px |
-| Composer radius | 8px |
+| Composer (Command Dock) radius | 10px (`--radius + 5px`), 상단 수신자 바·하단 컨텍스트 링 게이지·아이콘 전용 전송 버튼(`↑`) 포함 |
+| 데스크톱 포인터/선택 | 크롬·버튼·탭 `cursor: default` 및 `user-select: none`, 대화·코드·로그·입력창만 `user-select: text` |
 | 간격 체계 | 4px 기반, 필요한 1px 구분선과 정렬 예외 허용 |
 | Seamless | gap 0px / radius 0px |
 | Tiled | gap 4px / radius 6px |

@@ -50,6 +50,13 @@
    if(document.querySelectorAll('.peerPane').length!==1||!$('#draft'))throw Error('default worker conversation');
    click('peerCount');
    if(document.querySelectorAll('.peerPane').length!==2)throw Error('compare workers');
+   const views=[...document.querySelectorAll('.peerPane')].map(el=>el.getBoundingClientRect());
+   const wide=$('.comparing').clientWidth>=720;
+   if(wide!==(views[1].left>views[0].left))throw Error('adaptive comparison');
+   if(!wide){
+    $('.peerPane:not(.writing) .foldedPeer').click();
+    if(!document.activeElement.matches('[data-peer]'))throw Error('worker composer focus')
+   }
    click('peerCount');
    if(document.querySelectorAll('.peerPane').length!==1)throw Error('single worker');
    click('mode:5');
@@ -105,6 +112,18 @@
    lifecycle.postMessage('back4');
    await until('SQL return',()=>$('#sqlText')?.value==='SELECT 913;'&&$('.resultGrid')?.textContent.includes('913'));
    click('dbTab:0');if(!$('.resultGrid')?.textContent.includes('731'))throw Error('sibling result lost');
+   const liveTest=false;
+   if(liveTest){
+    click('model');click('codexNew');
+    if(cur().provider!=='codex'||cur().messages.length)throw Error('live session isolation');
+    for(const text of ['Reply only SKIFF_OK','Repeat your last answer exactly.']){
+     fill($('#draft'),text);click('send');
+     for(let n=0;liveRun&&n<300;n++)await pause(75);
+     if(cur().status!=='완료'||!cur().run.providerSessionId||!cur().messages.at(-1).text.includes('SKIFF_OK')||!$('#history').textContent.includes('SKIFF_OK'))throw Error('live Codex response '+cur().status)
+    }
+    fill($('#draft'),'Reply only OK');click('send');click('stop');
+    await until('cancel',()=>cur().status==='중단')
+   }
    await result('passed')
   }
  }catch(e){await result(String(e)+' '+e.stack)}

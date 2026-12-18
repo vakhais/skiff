@@ -1,0 +1,108 @@
+'use strict';
+// Native selection tokens and unapproved diffs live only for this app instance.
+let localRoots=[];
+const pickedFiles=new Map(),reviewIds=new Set();
+const sourceApi=(name,args)=>window.__TAURI__.core.invoke(name,args);
+const localRoot=s=>localRoots.find(r=>r.id===s.localId);
+async function refreshRoots(){
+ if(!desktop.enabled||desktop.child)return;
+ localRoots=await sourceApi('local_projects',{action:'list',id:null})
+}
+function localTree(){
+ if(!desktop.enabled||desktop.child)return '';
+ const rows=each(localRoots,r=>{
+  const chats=state.sessions.map((s,i)=>s.localId===r.id?i:-1).filter(i=>i>=0);
+  return '<section class="projectNode"><div class="row projectRow">'+
+    btn('localOpen:'+r.id,ic('Folder',13)+'<span class="cut">'+esc(r.name)+'</span>','projectLink grow',r.path)+
+    ib('localNew:'+r.id,'Plus','새 Codex 대화','flatIc',13)+
+    ib('localRemove:'+r.id,'X','폴더 등록 해제','flatIc',13)+'</div>'+
+    (cur().localId===r.id?'<div class="sessionList">'+each(chats,i=>btn('session:'+i,dot(statusColor(state.sessions[i].status))+'<span class="cut">'+esc(state.sessions[i].name)+'</span>','treeItem'+selected(i===state.current)))+'</div>':'')+'</section>'
+ });
+ return '<div class="projectList">'+btn('localAdd',ic('Folder',14)+'로컬 폴더 등록','treeItem','이 PC의 프로젝트 폴더 등록')+rows+each(state.sessions,(t,i)=>t.localId&&!localRoot(t)?btn('session:'+i,'등록 해제 · '+esc(t.name),'treeItem cut'):'')+'</div>'
+}
+function sourceBar(s){
+ const root=localRoot(s),selection=pickedFiles.get(s.uid);
+ if(!root)return '<div class="small">등록되지 않은 폴더 · 전송 불가</div>';
+ return '<div class="sourceBar"><div class="row">'+
+ btn('localPick',ic('Paperclip',14)+(selection?'파일 다시 선택':'파일 선택'),'flatBtn')+
+ (selection?btn('localMode',selection.edit?'수정 제안 · 승인 필요':'읽기 전용 ⇄',selection.edit?'bevelBtn gold':'bevelBtn','읽기 전용과 수정 제안 전환')+
+ ib('localClear','X','선택 해제','flatIc end',13):'<small>읽기 전용 · 최대 8개</small>')+'</div>'+
+ (selection?'<div class="sourceNames">'+each(selection.files,n=>'<code>'+esc(n)+'</code>')+'</div><small>전송하면 선택한 파일 내용이 OpenAI에 전달됩니다.</small>':'')+'</div>'
+}
+function sourceButtons(m){
+ return each(m.changes||[],c=>c.status||!reviewIds.has(c.id)?
+  '<div class="small">'+esc(c.name)+' · '+esc(c.status||'검토 만료')+'</div>':
+  btn('localView:'+c.id,ic('GitBranch',14)+esc(c.name)+' · 변경 검토','bevelBtn'))
+}
+function projectInspector(){
+ const s=cur(),root=localRoot(s);
+ return '<div class="pad">'+pane('로컬 프로젝트','<p class="sourcePath">'+esc(root?.path||'등록 해제됨')+'</p><p>이 PC · Codex 구독</p>')+
+ pane('파일 권한','<p>선택한 파일만 이번 요청에 포함됩니다. 수정 제안은 원본과 비교해 파일별로 승인합니다.</p><p>같은 대화에서는 이전에 보낸 내용도 참조될 수 있습니다.</p>')+
+ pane('변경 내역',s.messages.map(sourceButtons).join('')||'<small>아직 변경 제안이 없습니다.</small>')+
+ '<p class="small">Git · 브라우저 · 터미널 · DB · 파일 탭은 예시 환경입니다.</p></div>'
+}
+function changePreview(data){
+ const a=data.before.split('\n'),b=data.after.split('\n');
+ let i=0,j=0;
+ while(i<a.length&&i<b.length&&a[i]===b[i])i++;
+ while(j<a.length-i&&j<b.length-i&&a[a.length-1-j]===b[b.length-1-j])j++;
+ const lines=(arr,sign)=>arr.map(x=>sign+' '+esc(x)).join('\n');
+ return '<p class="sourcePath">'+esc(data.name)+' · '+(i+1)+'행부터</p><pre class="sourceDiff">'+
+ '<span class="red">'+lines(a.slice(i,a.length-j),'−')+'</span>\n<span class="good">'+lines(b.slice(i,b.length-j),'+')+'</span></pre>'+
+ '<details><summary>적용 후 전체 파일</summary><pre class="sourceDiff">'+esc(data.after)+'</pre></details>'
+}
+async function localAction(action,key){
+ const s=cur(),r=localRoots.find(x=>x.id===key);
+ try{
+  if(action==='localAdd'){
+   const info=await sourceApi('local_projects',{action:'add',id:null});
+   if(!info)return;
+   await refreshRoots();return localAction('localOpen',info.id)
+  }
+  if(action==='localOpen'||action==='localNew'){
+   if(!r)return;
+   const i=state.sessions.findLastIndex(t=>t.localId===key);
+   if(i>=0&&action==='localOpen')return openSession(i);
+   return newCodexChat(r)
+  }
+  if(action==='localRemove'&&r)return modal('removeProject','폴더 등록 해제','<p class="sourcePath">'+esc(r.path)+'</p><p>원본 파일과 대화 기록은 남고 미승인 제안은 만료됩니다.</p>'+btn('localForget:'+key,'등록 해제','primary act'));
+  if(action==='localForget'&&r){
+   if(liveRun)return toast('응답이 끝난 뒤 등록을 해제하세요.');
+   await sourceApi('local_projects',{action:'remove',id:key});
+   for(const t of state.sessions.filter(t=>t.localId===key)){
+    pickedFiles.delete(t.uid);
+    for(const m of t.messages)for(const c of m.changes||[])reviewIds.delete(c.id)
+   }
+   await refreshRoots();return update()
+  }
+  if(!s.localId)return;
+  const scope={project:s.localId,session:s.uid};
+  if(action==='localPick'){
+   const pick=await sourceApi('pick_sources',scope);
+   if(pick){pickedFiles.set(s.uid,{...pick,edit:false});update()}
+   return
+  }
+  if(action==='localClear'){pickedFiles.delete(s.uid);return update()}
+  if(action==='localMode'){
+   const choice=pickedFiles.get(s.uid);
+   if(choice)choice.edit=!choice.edit;
+   return update()
+  }
+  const change=s.messages.flatMap(m=>m.changes||[]).find(c=>c.id===key);
+  if(!change||!reviewIds.has(key))return;
+  const request={...scope,id:key};
+  if(action==='localView'){
+   const view=await sourceApi('review_source',{...request,action:'view'});
+   if(cur()!==s)return;
+   return modal('sourceReview','변경 검토','<p class="sourcePath">'+esc(localRoot(s)?.path||'')+'</p>'+changePreview(view)+
+    '<div class="row">'+btn('localReject:'+key,'거절','softBtn')+btn('localApply:'+key,'승인하고 파일에 저장','primary act end')+'</div>',true)
+  }
+  if(!['localApply','localReject'].includes(action)||ui.modal!=='sourceReview')return;
+  const apply=action==='localApply';
+  await sourceApi('review_source',{...request,action:apply?'apply':'reject'});
+  reviewIds.delete(key);change.status=apply?'저장 완료':'거절됨';update();toast(change.name+' · '+change.status)
+ }catch(err){
+  if(dialog.open)dialog.querySelector('.dialogContent').insertAdjacentHTML('afterbegin','<p class="red">'+esc(String(err))+'</p>');
+  else toast(String(err))
+ }
+}

@@ -11,7 +11,20 @@ const html = read('index.html')
   .replace('<link rel="stylesheet" href="style.css">', () => '<style>\n' + read('style.css')
     .replace('url("aurora.svg")', () => 'url("data:image/svg+xml;base64,' + Buffer.from(read('aurora.svg')).toString('base64') + '")') + '</style>')
   .replace(/<script src="([^"]+)"><\/script>/g, (_,file) => {
-    const code = process.argv.includes('--smoke')?read(file).replace('skiff-demo-v1','skiff-smoke-v2'):read(file);
+    let code = read(file);
+    if(process.argv.includes('--smoke')){
+      code=code.replace('skiff-demo-v1','skiff-smoke-v2');
+      // Reset only the smoke fixture, once in the parent before data.js loads.
+      if(file==='data.js')code=`'use strict';
+      if(window.__TAURI__.window.getCurrentWindow().label==='main'){
+        for(const k of Object.keys(localStorage)){
+          if(k==='skiff-smoke-v2'||k.startsWith('skiff-smoke-v2.'))localStorage.removeItem(k)
+        }
+      }\n`+code;
+      if(file==='native-smoke.js'&&process.env.SKIFF_LIVE_TEST==='1'){
+        code=code.replace('const liveTest=false','const liveTest=true');
+      }
+    }
     scripts.push("'sha256-" + createHash('sha256').update(code).digest('base64') + "'");
     return '<script>' + code + '</script>';
   })

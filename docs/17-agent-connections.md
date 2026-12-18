@@ -1,5 +1,25 @@
 # 17. 구독형 에이전트 연결과 사용량
 
+## 로컬 파일 대화
+
+탐색기에서 등록한 프로젝트는 별도 세션으로 연다. [파일 권한](13-permissions.md)은 projects.js와 src-tauri/src/project.rs에서 처리한다. Codex에는 선택한 파일을 요청 문맥으로 전달한다. 수정 모드는 turn/start의 outputSchema로 교체 제안을 받아 검증 후 표시한다. 실제 경로에 대한 쓰기는 Skiff가 담당한다.
+
+## Windows에서 Codex 연결 준비
+
+이 PC에서 검증한 조합은 Windows x64, Codex CLI 0.179.0, ChatGPT 로그인과 gpt-5.6-sol이다. 전역 CLI 0.130.0은 모델 버전 요구 사항을 충족하지 못했다. 다른 PC에서 재현하려면 PowerShell에서 아래 명령으로 Skiff 전용 도구를 설치한다.
+
+~~~powershell
+npm install --prefix "$env:LOCALAPPDATA/Skiff/tools" --no-audit --no-fund --ignore-scripts @openai/codex@0.179.0
+& "$env:LOCALAPPDATA/Skiff/tools/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe" login
+~~~
+
+기존 ChatGPT 로그인이 유효하면 다시 로그인할 필요가 없다. 에이전트 메뉴의 **새 Codex 대화 · 실제 연결**에서 시작한다. 모델과 CLI 경로 선택은 [Rust 어댑터](../src-tauri/src/codex.rs), 대화 UI는 [codex.js](../prototype/codex.js)를 참조한다.
+
+- 메인 창이 요청별로 App Server 프로세스를 시작한다. stdio에서 account/read로 ChatGPT 계정 유형을 확인하고 thread/start 또는 thread/resume 후 turn/start를 보낸다. 응답 조각은 Tauri 채널로 보내고 완료 후 프로세스를 정리한다.
+- 대화 메시지와 공급자 스레드 ID는 로컬에 남는다. Skiff가 파일이나 프로젝트 대화를 자동 첨부하지 않는다. 임시 작업 폴더와 읽기 전용 정책을 사용하며 도구 호출 요청은 허용하지 않는다. 이 설정이 완전한 OS 격리를 보장하지는 않는다.
+- 64KB 입력, 180초 제한, 프로세스별 1개 실행을 적용한다. 중단 시 가능한 경우 turn/interrupt를 보내고 프로세스를 종료한다. 원격 중단 확인 응답을 기다리지는 않는다.
+- 기본 테스트는 오프라인이다. 실제 구독으로 테스트하려면 별도 PowerShell에서 환경 변수 SKIFF_LIVE_TEST를 1로 설정한 뒤 ./desktop.ps1 -Test를 실행한다. 새 대화, 이어 보내기, 중단을 시험한다.
+
 ## 프런트엔드 실행 상태 계약
 
 현재 [runs.js](../prototype/runs.js)는 세션마다 최신 실행 한 건을 보관한다. 기존 status는 목록과 대기열의 호환 표시값이다. 저장된 세션에는 initRun이 최초 한 번만 실행 상태를 보충한다. 미연결 공급자의 세션에 로컬 모의 응답을 작성하지 않는다.
