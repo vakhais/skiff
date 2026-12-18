@@ -185,6 +185,8 @@ kbd{font:10px/15px var(--mono);white-space:nowrap;background:var(--bg-elev);bord
 @container (max-width:245px){.liveProjects .sessionList{margin-left:8px;padding-left:6px}.liveProjects .treeItem.selected:before{left:-7px}.projectCaret{display:none}}
 .sideBody .projectList>details{margin-top:12px}
 .sideBody .projectList>details>summary{font-size:12px;padding:6px;color:var(--fg2)}
+.foldCurrent{flex:1;min-width:0;color:var(--fg3)}
+details[open]>summary .foldCurrent{display:none}
 .sideBody .projectList .childWorker{padding-left:24px;font-size:12.5px}
 @media(min-width:1650px){.sideBody .treeItem{font-size:14px;min-height:calc(35px + var(--density))}}
 @container (max-width:240px){.sideBody{padding-inline:9px}.sideBody .treeItem{gap:5px;font-size:12.5px}.sideSearch{padding-inline:10px}.tree .sideHead{padding-inline:10px}}

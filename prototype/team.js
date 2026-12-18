@@ -8,7 +8,8 @@ function liveTreeRow(i){
  const t=state.sessions[i],child=t.parent!==null;
  return btn('session:'+i,dot(statusColor(t.status))+agentMark(t)+(child?'<span class="workerTag">'+tag(i)+'</span>':children(i).length?'<small class="accent">메인</small>':'')+
   '<span class="cut">'+esc(t.name)+'</span>'+(child?'<small class="end">'+esc(workerState(t))+'</small>':''),
-  'treeItem'+selected(i===state.current)+(child?' childWorker':''),agentLabel(t)+' · '+(localRoot(t)?.name||'대화')+' · '+t.name)
+  'treeItem'+selected(i===state.current)+(child?' childWorker':''),agentLabel(t)+' · '+(localRoot(t)?.name||'대화')+' · '+t.name,
+  i===state.current?'aria-current="true"':'')
 }
 function teamBar(s){
  if(s.parent!==null)return s.workerWaiting?'<div class="teamStrip row"><span class="cut">순서 대기 · '+esc(s.assignment)+'</span>'+btn('team:stop:'+state.current,'대기 취소','link end')+'</div>':'';

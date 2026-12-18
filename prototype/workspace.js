@@ -96,7 +96,7 @@ function projectNode(p){
   ${expanded?`<div class="sessionList">${each(roots,i=>{
     const workers=children(i);
     return sessionItem(i)+(workers.length?`<div class="branch">${each(workers,id=>sessionItem(id,true))}</div>`:'')
-  })}</div>`:''}
+  })}</div>`:active?`<div class="sessionList">${sessionItem(state.current,cur().parent!==null)}</div>`:''}
  </section>`
 }
 
