@@ -61,9 +61,13 @@ pub(crate) enum Mode {
 /// What a request waiting on the user is, which decides the answer's shape.
 #[derive(Clone)]
 enum Ask {
+    /// Codex 0.179.0 lists no `decline` in `availableDecisions`, yet takes it
+    /// as a refusal and goes on; `cancel` would stop the run.
     Approval,
     Mcp,
     Question(Vec<String>),
+    /// The permissions Codex asked for; granting gives exactly these.
+    Permissions(Value),
 }
 const AGENT_RULES: &str = "You are working in the user's local project folder through Skiff. Skiff shows every approval request to the user, who answers each one.";
 /// Windows paths without the verbatim prefix, as Codex reports them.
@@ -122,10 +126,16 @@ fn approval_view(method: &str, p: &Value, changes: &HashMap<String, Value>, root
         let cwd = p["cwd"].as_str().unwrap_or_default();
         let place = inside(root, cwd);
         let network = &p["networkApprovalContext"];
+        // Permissions the user granted earlier in this turn come with the command.
+        let (extra, _, _) = permission_lines(&p["additionalPermissions"], root);
         // A reason means Codex wants to run outside the sandbox.
         return json!({"kind":"command","command":clip(&command, 4000),"cwd":place.clone().unwrap_or_else(|| cwd.to_owned()),
             "reason":reason,"escalate":reason.is_some(),"network":if network.is_null() {Value::Null} else {json!(clip(&network.to_string(), 400))},
-            "outside":place.is_none()});
+            "outside":place.is_none(),"extra":extra});
+    }
+    if method == "item/permissions/requestApproval" {
+        let (lines, outside, guarded) = permission_lines(&p["permissions"], root);
+        return json!({"kind":"permissions","reason":reason,"lines":lines,"escalate":true,"outside":outside,"protected":guarded,"unknown":lines.is_empty()});
     }
     let item = p["itemId"].as_str().unwrap_or_default();
     let list = changes.get(item).and_then(Value::as_array).cloned().unwrap_or_default();
@@ -150,6 +160,57 @@ fn approval_view(method: &str, p: &Value, changes: &HashMap<String, Value>, root
         "grantRoot":grant,"outside":outside,"protected":guarded,"unknown":list.is_empty()})
 }
 
+/// Permissions Codex asks for, one line each ("네트워크", "쓰기 · src"), with
+/// whether any path is outside the project or protected.
+fn permission_lines(perms: &Value, root: &Path) -> (Vec<String>, bool, bool) {
+    let (mut lines, mut outside, mut guarded) = (vec![], false, false);
+    // A path as the user reads it: (shown, outside, protected).
+    let place = |raw: &str| match inside(root, raw) {
+        Some(r) => {
+            let guarded = r.split('/').any(crate::project::protected);
+            (if r.is_empty() { ".".to_owned() } else { r }, false, guarded)
+        }
+        None => (raw.to_owned(), true, false),
+    };
+    let mut path = |raw: &str, lines: &mut Vec<String>, access: &str, outside: &mut bool| {
+        let (shown, out, g) = place(raw);
+        *outside |= out;
+        guarded |= g;
+        lines.push(format!("{access} · {}", clip(&shown, 300)));
+    };
+    if perms["network"]["enabled"] == true {
+        lines.push("네트워크".into());
+    }
+    let fs = &perms["fileSystem"];
+    for (key, access) in [("read", "읽기"), ("write", "쓰기")] {
+        for raw in fs[key].as_array().into_iter().flatten().filter_map(Value::as_str).take(20) {
+            path(raw, &mut lines, access, &mut outside);
+        }
+    }
+    for e in fs["entries"].as_array().into_iter().flatten().take(20) {
+        let access = match e["access"].as_str() {
+            Some("write") => "쓰기",
+            Some("deny") => "차단",
+            _ => "읽기",
+        };
+        let target = &e["path"];
+        match target["type"].as_str() {
+            Some("path") => path(target["path"].as_str().unwrap_or_default(), &mut lines, access, &mut outside),
+            Some("glob_pattern") => {
+                outside = true;
+                lines.push(format!("{access} · 패턴 {}", clip(target["pattern"].as_str().unwrap_or_default(), 300)));
+            }
+            _ => {
+                // Special paths: the whole disk, temp folders, project roots.
+                let kind = target["value"]["kind"].as_str().unwrap_or("unknown");
+                outside |= kind != "project_roots";
+                lines.push(format!("{access} · {kind}"));
+            }
+        }
+    }
+    (lines, outside, guarded)
+}
+
 /// Extra App Server arguments that live tests use to add a temporary MCP server.
 #[cfg(test)]
 static TEST_ARGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -170,6 +231,18 @@ fn answer(ask: &Ask, decision: &Value) -> (Value, Value) {
     };
     match ask {
         Ask::Approval => (json!({"decision":word}), json!(word)),
+        Ask::Permissions(asked) => {
+            let mut granted = serde_json::Map::new();
+            if word == "accept" {
+                for key in ["network", "fileSystem"] {
+                    if !asked[key].is_null() {
+                        granted.insert(key.into(), asked[key].clone());
+                    }
+                }
+            }
+            // The grant lasts for this turn only.
+            (json!({"permissions":granted,"scope":"turn"}), json!(word))
+        }
         Ask::Mcp => (
             json!({"action":word,"content":if word == "accept" {json!({})} else {Value::Null}}),
             json!(word),
@@ -400,14 +473,21 @@ pub(crate) fn exchange(
                     if ours
                         && matches!(
                             method,
-                            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
+                            "item/commandExecution/requestApproval"
+                                | "item/fileChange/requestApproval"
+                                | "item/permissions/requestApproval"
                         ) =>
                 {
                     let mut view = approval_view(method, p, &changes, root);
                     let id = uuid::Uuid::new_v4().to_string();
                     view["id"] = json!(id);
                     view["item"] = p["itemId"].clone();
-                    pending.insert(id, (rpc.clone(), Ask::Approval));
+                    let ask = if method == "item/permissions/requestApproval" {
+                        Ask::Permissions(p["permissions"].clone())
+                    } else {
+                        Ask::Approval
+                    };
+                    pending.insert(id, (rpc.clone(), ask));
                     if !event(json!({"approval":view})) {
                         return stopped(&mut input, &pending, &thread, &turn);
                     }
@@ -577,10 +657,11 @@ pub(crate) fn exchange(
                     if let Some(text) = plan.take().filter(|t| !t.trim().is_empty()) {
                         result = text;
                     }
-                    return if p["turn"]["status"] == "completed" && !result.is_empty() {
-                        Ok(result)
-                    } else {
-                        Err("Codex 응답 실패 · 로그인과 사용 한도를 확인하세요.".into())
+                    return match p["turn"]["status"].as_str() {
+                        Some("completed") if !result.is_empty() => Ok(result),
+                        Some("interrupted") => Err("Codex가 실행을 멈췄습니다.".into()),
+                        Some("completed") => Err("Codex가 답변 없이 실행을 마쳤습니다.".into()),
+                        _ => Err("Codex 응답 실패 · 로그인과 사용 한도를 확인하세요.".into()),
                     }
                 }
                 _ => {}
@@ -886,6 +967,8 @@ mod tests {
         assert_eq!(answer(&Ask::Mcp, &json!("decline")).0, json!({"action":"decline","content":null}));
         assert_eq!(answer(&Ask::Approval, &json!("cancel")).0, json!({"decision":"cancel"}));
         assert_eq!(answer(&Ask::Approval, &json!({"answers":{}})).0, json!({"decision":"decline"}));
+        // A refusal stays `decline` even when Codex does not list it.
+        assert_eq!(answer(&Ask::Approval, &json!("decline")), (json!({"decision":"decline"}), json!("decline")));
     }
     #[test]
     #[ignore = "uses ChatGPT subscription on a temporary fixture"]
@@ -918,6 +1001,71 @@ rl.on('line',l=>{let m;try{m=JSON.parse(l)}catch{return}
         let ran = |events: &[Value]| events.iter().any(|e| e["mcp"]["tool"] == "delete_record" && e["mcp"]["status"] == "completed");
         assert!(asked(&declined) && !ran(&declined), "{declined:?}");
         assert!(asked(&accepted) && ran(&accepted), "{accepted:?}");
+    }
+    #[test]
+    #[ignore = "uses ChatGPT subscription on a temporary fixture"]
+    fn live_agent_permission_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // The tool that sends permission requests is off by default in 0.179.0.
+        *TEST_ARGS.lock().unwrap() = ["features.request_permissions_tool=true", "features.exec_permission_approvals=true"]
+            .iter()
+            .flat_map(|f| ["-c".to_owned(), f.to_string()])
+            .collect();
+        let prompt = "Use your request_permissions tool to ask for network access. If it is granted, run exactly: curl.exe -s -o NUL https://example.com . If not, do not run anything. Report briefly.";
+        let run = |grant: &str| {
+            let seen = std::cell::RefCell::new(vec![]);
+            let reply = exchange(prompt.into(), Mode::Agent { root: root.clone(), plan: false }, None, || false,
+                |v| {
+                    seen.borrow_mut().push(v);
+                    true
+                },
+                |id| {
+                    let seen = seen.borrow();
+                    let ask = seen.iter().find(|e| e["approval"]["id"] == id)?;
+                    // Commands are always refused, so nothing reaches the network.
+                    Some(json!(if ask["approval"]["kind"] == "permissions" { grant } else { "decline" }))
+                },
+            );
+            (reply, seen.into_inner())
+        };
+        let (declined, refused) = run("decline");
+        let (_, granted) = run("accept");
+        TEST_ARGS.lock().unwrap().clear();
+        let asked = |events: &[Value]| events.iter().find(|e| e["approval"]["kind"] == "permissions").cloned();
+        let first = asked(&refused).unwrap_or_else(|| panic!("{refused:?}"));
+        assert!(first["approval"]["lines"].as_array().unwrap().iter().any(|l| l == "네트워크"), "{first}");
+        assert!(refused.iter().any(|e| e["resolved"]["id"] == first["approval"]["id"] && e["resolved"]["decision"] == "decline"));
+        assert!(!refused.iter().any(|e| e["command"]["status"] == "completed"), "{refused:?}");
+        assert!(declined.is_ok(), "{declined:?}");
+        assert!(asked(&granted).is_some(), "{granted:?}");
+        // After a grant, the command asks again and carries the grant.
+        if let Some(cmd) = granted.iter().find(|e| e["approval"]["kind"] == "command") {
+            assert_eq!(cmd["approval"]["extra"], json!(["네트워크"]), "{cmd}");
+            assert!(granted.iter().any(|e| e["resolved"]["id"] == cmd["approval"]["id"] && e["resolved"]["decision"].as_str().is_some_and(|d| d.starts_with("decline"))));
+        }
+        assert!(!granted.iter().any(|e| e["command"]["status"] == "completed"), "{granted:?}");
+    }
+    #[test]
+    fn permission_requests_grant_only_what_was_asked() {
+        let root = Path::new(r"C:\work\demo");
+        // As Codex 0.179.0 sent it with request_permissions_tool on.
+        let p = json!({"threadId":"t","turnId":"u","itemId":"exec-1","cwd":r"C:\work\demo","reason":"curl needs network",
+            "permissions":{"network":{"enabled":true},"fileSystem":{"write":[r"C:\work\demo\out", r"C:\Users\x"],
+            "entries":[{"access":"read","path":{"type":"special","value":{"kind":"root"}}}]}}});
+        let view = approval_view("item/permissions/requestApproval", &p, &HashMap::new(), root);
+        assert_eq!(view["kind"], "permissions");
+        assert_eq!(view["lines"], json!(["네트워크", "쓰기 · out", r"쓰기 · C:\Users\x", "읽기 · root"]));
+        assert_eq!((view["outside"].as_bool(), view["escalate"].as_bool()), (Some(true), Some(true)));
+        let ask = Ask::Permissions(p["permissions"].clone());
+        let (sent, _) = answer(&ask, &json!("accept"));
+        assert_eq!(sent["permissions"], p["permissions"]);
+        assert_eq!(sent["scope"], "turn");
+        assert_eq!(answer(&ask, &json!("decline")).0, json!({"permissions":{},"scope":"turn"}));
+        assert_eq!(answer(&ask, &json!("cancel")).0, json!({"permissions":{},"scope":"turn"}));
+        // A command that runs with granted permissions says so.
+        let c = json!({"command":"curl","cwd":r"C:\work\demo","additionalPermissions":{"network":{"enabled":true},"fileSystem":null},"availableDecisions":["accept","cancel"]});
+        assert_eq!(approval_view("item/commandExecution/requestApproval", &c, &HashMap::new(), root)["extra"], json!(["네트워크"]));
     }
     #[test]
     fn questions_keep_known_answers_only() {

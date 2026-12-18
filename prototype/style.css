@@ -463,7 +463,11 @@ summary{display:flex;align-items:center;gap:6px;padding:2px 4px 2px 0;border-rad
 summary:hover{background:var(--bg-hover);color:var(--fg2)}
 summary::-webkit-details-marker{display:none}
 details[open]>summary .caret{transform:rotate(90deg)}
-.traceVerb{color:var(--fg2);font-weight:500}
+.traceVerb{color:var(--fg2);font-weight:500;white-space:nowrap;flex-shrink:0}
+/* Work-log rows: the path gives way, the verb and status stay on one line. */
+summary .tracePath,.traceRow .tracePath{min-width:0;flex:1}
+summary>.end,.traceRow>.end{white-space:nowrap;flex-shrink:0}
+.logRow{flex-wrap:nowrap}
 .tracePath{font-family:var(--mono);color:var(--fg);font-size:11.5px}
 .extra{padding:7px 11px;color:var(--fg3);max-height:145px;overflow:auto;border-left:1px solid var(--border);margin:5px 0 2px 4px;line-height:1.7;font-family:var(--mono);font-size:11.5px}
 .change summary{font-weight:500;font-size:11.5px;color:var(--fg2)}
