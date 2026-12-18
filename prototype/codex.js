@@ -76,7 +76,8 @@ function recoverCodex(){
  for(const s of state.sessions){
   if(s.provider!=='codex'||s.status!=='실행 중')continue;
   const m=s.messages.at(-1);
-  if(m?.streaming){delete m.streaming;m.text='이전 연결이 종료됐어요. 메시지를 보내 대화를 이어가세요.'}
+  // Approvals left open when the app quit were never answered and nothing ran.
+  if(m?.streaming){delete m.streaming;m.text='이전 연결이 종료됐어요. 메시지를 보내 대화를 이어가세요.';endApprovals(m)}
   applyRunEvent(s,{sessionId:s.uid,runId:s.run.id,seq:s.run.seq+1,phase:'stopped'})
  }
 }

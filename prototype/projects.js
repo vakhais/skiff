@@ -388,7 +388,19 @@ async function localAction(action,key){
   if(!['localApply','localReject'].includes(action)||ui.modal!=='sourceReview')return;
   const apply=action==='localApply';
   await sourceApi('review_source',{...request,action:apply?'apply':'reject'});
-  reviewIds.delete(key);change.status=apply?changeKind(change).done:'거절됨';update();toast(change.name+' · '+change.status)
+  reviewIds.delete(key);change.status=apply?changeKind(change).done:'거절됨';
+  if(apply){
+   // The disk changed: reload the tree, and stop sending a deleted file.
+   treeOf(s.localId).dirs.clear();
+   const pick=pickedFiles.get(s.uid);
+   if(change.op==='delete'&&pick?.files.includes(change.name)){
+    const files=pick.files.filter(f=>f!==change.name);
+    if(!files.length)pickedFiles.delete(s.uid);
+    else try{pickedFiles.set(s.uid,{...await sourceApi('select_sources',{...scope,files}),edit:pick.edit})}
+    catch{pickedFiles.delete(s.uid)}
+   }
+  }
+  update();toast(change.name+' · '+change.status)
  }catch(err){
   if(dialog.open)dialog.querySelector('.dialogContent').insertAdjacentHTML('afterbegin','<p class="red">'+esc(String(err))+'</p>');
   else toast(String(err))

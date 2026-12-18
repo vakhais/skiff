@@ -252,7 +252,10 @@ fn resolve(root: &Path, name: &str) -> Result<PathBuf> {
             return Err("인증 정보 또는 보호 경로입니다.".into());
         }
         path.push(part);
-        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        let meta = fs::symlink_metadata(&path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => "파일이 없습니다. 목록을 새로 고친 뒤 다시 선택하세요.".to_string(),
+            _ => e.to_string(),
+        })?;
         if is_link(&meta) {
             return Err("연결 경로와 심볼릭 링크는 허용하지 않습니다.".into());
         }
@@ -434,7 +437,7 @@ impl Context {
         let mut files = std::collections::BTreeMap::new();
         let mut total = 0;
         for name in selection.files {
-            let text = read_source(&dir, &name)?;
+            let text = read_source(&dir, &name).map_err(|e| format!("{name} · {e}"))?;
             total += text.len();
             if total > LIMIT as usize {
                 return Err("선택한 파일 합계는 192KB 이하여야 합니다.".into());
@@ -892,6 +895,12 @@ mod tests {
         assert!(moved.err().unwrap().contains("다른 세션"));
         let ctx = Context::load_from(&f.db, request(&f.ctx.session, &f.ctx.project)).unwrap();
         assert!(ctx.edit && ctx.files[FILE] == ORIGINAL);
+        // A selected file removed on disk is named, not an OS error code.
+        fs::rename(f.ctx.root.join(FILE), f.ctx.root.join("moved")).unwrap();
+        let missing = Context::load_from(&f.db, request(&f.ctx.session, &f.ctx.project));
+        let err = missing.err().unwrap();
+        assert!(err.starts_with(FILE) && err.contains("파일이 없습니다") && !err.contains("os error"), "{err}");
+        fs::rename(f.ctx.root.join("moved"), f.ctx.root.join(FILE)).unwrap();
         f.unregister();
         let gone = Context::load_from(&f.db, request(&f.ctx.session, &f.ctx.project));
         assert!(gone.err().unwrap().contains("다시 선택"));
