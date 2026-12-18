@@ -29,17 +29,17 @@ async function sendCodex(s){
  if(new TextEncoder().encode(prompt).length>64000)return toast('메시지는 64KB까지 보낼 수 있어요.');
  const files=pickedFiles.get(s.uid),agent=agentOn(s);
  if(s.localId&&(!localRoot(s)||(!files&&!agent)))return toast("이 요청에 포함할 파일을 선택하세요.");
- const workspace=!s.localId?null:agent?{session:s.uid,project:s.localId,agent:true}:
+ const workspace=!s.localId?null:agent?{session:s.uid,project:s.localId,agent:true,plan:planSessions.has(s.uid)}:
   {session:s.uid,project:s.localId,token:files.token,edit:files.edit&&localRoot(s).level>=1};
  const prior=s.run?.providerSessionId||null;
  const run=beginRun(s,'codex',prior,!!prior);
  liveRun=run;
  nameOnFirstSend(s,prompt,[]);
- s.messages.push({text:prompt,sources:!workspace?undefined:agent?"에이전트 실행 · 명령과 변경마다 승인":(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "),me:true,runId:run,time:now()});
+ s.messages.push({text:prompt,sources:!workspace?undefined:agent?(workspace.plan?"에이전트 · 계획 먼저":"에이전트 실행 · 명령과 변경마다 승인"):(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "),me:true,runId:run,time:now()});
  // Keep the file selection for the next message; edits need a fresh opt-in.
  if(workspace&&!agent)pickedFiles.set(s.uid,{...files,edit:false});
  s.draft='';
- const pending={text:agent?'Codex가 프로젝트 폴더에서 작업 중이에요…':workspace?.edit?'변경 제안을 만들고 있어요…':'Codex 연결 중…',model:2,time:now(),runId:run,streaming:true};
+ const pending={text:agent?(workspace.plan?'Codex가 계획을 세우고 있어요…':'Codex가 프로젝트 폴더에서 작업 중이에요…'):workspace?.edit?'변경 제안을 만들고 있어요…':'Codex 연결 중…',model:2,time:now(),runId:run,streaming:true};
  s.messages.push(pending);update(true);focusDraft();
  let partial='';
  try{
@@ -47,7 +47,7 @@ async function sendCodex(s){
   events.onmessage=e=>{
    if(liveRun!==run||s.run.id!==run)return;
    if(e.thread){s.run.providerSessionId=e.thread;save()}
-   if(e.approval||e.resolved||e.command||e.fileChange||e.mcp||e.note)return agentEvent(s,pending,e);
+   if(e.approval||e.question||e.resolved||e.command||e.fileChange||e.mcp||e.note)return agentEvent(s,pending,e);
    if(!e.delta)return;
    pending.text=partial+=e.delta;
    const line=document.querySelector('#history [data-stream]');

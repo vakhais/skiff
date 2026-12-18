@@ -1,7 +1,7 @@
 'use strict';
 // Native selection tokens and unapproved diffs live only for this app instance.
 let localRoots=[];
-const pickedFiles=new Map(),reviewIds=new Set(),agentSessions=new Set(),approvalIds=new Set();
+const pickedFiles=new Map(),reviewIds=new Set(),agentSessions=new Set(),planSessions=new Set(),approvalIds=new Set(),questionDrafts=new Map();
 // Agent runs need step 2 and an opt-in per conversation.
 const agentOn=s=>!!s.localId&&localRoot(s)?.level>=2&&agentSessions.has(s.uid);
 const sourceApi=(name,args)=>window.__TAURI__.core.invoke(name,args);
@@ -70,7 +70,8 @@ function sourceBar(s){
  const root=localRoot(s),selection=pickedFiles.get(s.uid);
  if(!root)return '<div class="small">등록되지 않은 폴더 · 전송 불가</div>';
  const agent=root.level>=2?btn('localAgent',agentOn(s)?'에이전트 실행 · 승인 필요':'파일 선택 ⇄',agentOn(s)?'bevelBtn gold':'bevelBtn','파일을 골라 보내기와 Codex가 프로젝트 폴더에서 작업하기를 전환'):'';
- if(agentOn(s))return '<div class="sourceBar"><div class="row">'+agent+'</div><small>Codex가 프로젝트 폴더의 파일을 직접 읽고, 읽은 내용은 OpenAI에 전달됩니다. 명령과 파일 변경은 Codex가 요청할 때마다 승인합니다. 샌드박스는 폴더 밖 쓰기와 네트워크를 막고, 그 밖의 작업은 Codex가 따로 요청합니다. 이 PC의 Codex 설정(규칙·훅·MCP)이 그대로 적용됩니다.</small></div>';
+ if(agentOn(s))return questionPanel(s)+'<div class="sourceBar"><div class="row">'+agent+
+  btn('localPlan',planSessions.has(s.uid)?'계획 먼저 · 켜짐':'계획 먼저',planSessions.has(s.uid)?'bevelBtn gold':'bevelBtn','Codex가 질문하고 계획만 세웁니다. 파일을 바꾸지 않습니다.')+'</div><small>Codex가 프로젝트 폴더의 파일을 직접 읽고, 읽은 내용은 OpenAI에 전달됩니다. 명령과 파일 변경은 Codex가 요청할 때마다 승인합니다. 샌드박스는 폴더 밖 쓰기와 네트워크를 막고, 그 밖의 작업은 Codex가 따로 요청합니다. 이 PC의 Codex 설정(규칙·훅·MCP)이 그대로 적용됩니다.</small></div>';
  return '<div class="sourceBar"><div class="row">'+agent+
  btn('localPick',ic('Paperclip',14)+(selection?'파일 다시 선택':'파일 선택'),'flatBtn')+
  (selection?(root.level>=1?btn('localMode',selection.edit?'변경 제안 · 승인 필요':'읽기 전용 ⇄',selection.edit?'bevelBtn gold':'bevelBtn','이번 요청을 읽기 전용 또는 변경 제안으로 전환'):
@@ -91,16 +92,75 @@ function sourceButtons(m){
   btn('localView:'+c.id,ic('GitBranch',14)+esc(c.name)+' · '+changeKind(c).label+' 검토','bevelBtn'))
 }
 // What Codex did and asked for during one agent run, in order.
+// One run's work as a folded step list, like a work log: one line per
+// command, file change, MCP call or question. Only requests still waiting
+// on the user are full cards.
 function agentActivity(m){
- if(!m.activity?.length)return '';
- return each(m.activity,a=>{
-  if(a.kind)return approvalCard(a);
-  if(a.note)return '<p class="small">'+esc(a.note)+'</p>';
-  if(a.tool)return '<div class="small">'+ic('Plug',12)+' MCP · '+esc(a.server+' · '+a.tool)+' · '+(a.status==='completed'?'완료':'실패'+(a.error?' · '+esc(a.error):''))+'</div>';
-  if(a.command)return '<div class="logs"><div class="blue">$ '+esc(a.command)+'</div>'+(a.output?'<div>'+esc(a.output)+'</div>':'')+
-   '<div class="'+(a.status==='completed'?'good':'red')+'">'+esc(commandStatus(a))+'</div></div>';
-  return '<div class="small">'+ic('FileText',12)+' '+esc((a.paths||[]).join(', '))+' · '+(a.status==='completed'?'반영됨':'반영 안 됨')+'</div>'
- })
+ const list=m.activity||[];
+ if(!list.length)return '';
+ const asks=new Map(list.filter(a=>a.kind&&a.item).map(a=>[a.item,a]));
+ const shown=new Set(),rows=[],count={명령:0,파일:0,MCP:0,질문:0},refused=[];
+ const row=(dot,key,verb,path,end,extra)=>'<div class="stepItem"><span class="stepDot '+dot+'"></span>'+
+  (extra?group('act-'+key,'<span class="traceVerb">'+verb+'</span><span class="tracePath cut">'+esc(path)+'</span><span class="end mono fg4">'+esc(end)+'</span>','<div class="extra">'+extra+'</div>'):
+  '<div class="traceRow row"><span class="traceVerb">'+verb+'</span><span class="tracePath cut">'+esc(path)+'</span><span class="end mono fg4">'+esc(end)+'</span></div>')+'</div>';
+ const decided=a=>a?'<div class="'+(a.status==='승인함'?'good':'gold')+'">'+esc(a.status||'')+(a.reason?' · '+esc(a.reason):'')+'</div>':'';
+ for(const a of list){
+  if(a.kind&&!a.status&&approvalIds.has(a.id))continue;
+  if(a.kind&&a.item&&list.some(x=>!x.kind&&x.id===a.item))continue;
+  if(a.note){rows.push('<div class="stepItem"><span class="stepDot"></span><div class="traceRow small">'+esc(a.note)+'</div></div>');continue}
+  if(a.questions){
+   count.질문++;
+   const text=a.questions.map(q=>q.header+' → '+(a.answers?.[q.id]?.join(', ')||'—')).join(' · ');
+   rows.push(row(a.status==='answered'?'ok':'warn',a.id,'질문',text,questionText[a.status]||'답변 대기'));continue
+  }
+  const ask=asks.get(a.id);
+  if(a.kind){
+   if(a.status!=='승인함')refused.push(a);
+   const path=a.kind==='mcp'?a.server+' · '+a.tool:a.kind==='command'?a.command:(a.changes||[]).map(c=>c.path).join(', ');
+   rows.push(row('warn',a.id,a.kind==='mcp'?'MCP':a.kind==='command'?'명령':'파일 변경',path,a.status||'',approvalFlags(a)+decided(a)));continue
+  }
+  if(a.tool){
+   count.MCP++;
+   rows.push(row(a.status==='completed'?'ok':'err',a.id,'MCP',a.server+' · '+a.tool,a.status==='completed'?'완료':'실패',
+    decided(ask)+(ask?.params?.length?each(ask.params,x=>'<div>'+esc(x.name)+' '+esc(x.value)+'</div>'):'')+(a.error?'<div class="red">'+esc(a.error)+'</div>':'')));continue
+  }
+  if(a.command!=null){
+   count.명령++;
+   const ok=a.status==='completed'&&!a.exitCode;
+   rows.push(row(ok?'ok':a.status==='declined'?'warn':'err',a.id,'명령',a.command.split('\n')[0],commandStatus(a),
+    decided(ask)+(a.output?esc(a.output):'')));continue
+  }
+  count.파일++;
+  rows.push(row(a.status==='completed'?'ok':'warn',a.id,'파일 변경',(a.paths||[]).join(', '),a.status==='completed'?'반영됨':'반영 안 됨',
+   decided(ask)+each(ask?.changes||[],c=>'<div class="blue">'+esc(c.path)+'</div>'+each(c.diff.replace(/\n$/,'').split('\n'),x=>'<div class="'+(x[0]==='+'?'good':x[0]==='-'?'red':'')+'">'+esc(x)+'</div>'))));
+ }
+ const open=list.filter(a=>a.kind&&!a.status&&approvalIds.has(a.id));
+ const summary=Object.entries(count).filter(([,n])=>n).map(([k,n])=>k+' '+n).join(' · ')||'진행 기록';
+ const log=rows.length?'<div class="steps"><div class="stepItem"><span class="stepDot'+(m.streaming?'':' ok')+'"></span>'+
+  group('act-'+m.runId,'<span class="traceVerb">작업</span><span>'+esc(summary)+'</span>'+(refused.length?'<span class="end gold">거절 '+refused.length+'</span>':''),
+   '<div class="steps">'+rows.join('')+'</div>')+
+  // While the run goes on, its latest step shows under the folded log.
+  (m.streaming?'<div class="steps">'+rows.at(-1)+'</div>':'')+'</div></div>':'';
+ return log+each(open,approvalCard)
+}
+const questionText={answered:'답함',skipped:'건너뜀',cancel:'취소됨',expired:'응답 없음'};
+// Questions Codex asks in plan mode wait above the composer, one panel per run.
+function pendingQuestion(s){
+ for(const m of s.messages)for(const a of m.activity||[])if(a.questions&&!a.status&&approvalIds.has(a.id))return a;
+ return null
+}
+function questionPanel(s){
+ const q=pendingQuestion(s);
+ if(!q)return '';
+ const draft=questionDrafts.get(q.id)||{};
+ return '<div class="sourceBar"><b>Codex의 질문</b>'+each(q.questions,(x,i)=>'<div><small>'+esc(x.header)+'</small><p>'+esc(x.question)+'</p>'+
+  (x.options.length?'<div class="levels" role="radiogroup" aria-label="'+esc(x.header)+'">'+each(x.options,(o,j)=>{
+   const on=draft[x.id]===o.label;
+   return btn('localAnswer:'+i+'.'+j,'<span class="fileCheck">'+(on?ic('Check',12):'')+'</span><span class="grow"><b>'+esc(o.label)+'</b><small>'+esc(o.description)+'</small></span>',
+    'treeItem levelRow'+(on?' selected':''),'','role="radio" aria-checked="'+on+'"')
+  })+'</div>':'')+
+  (x.isOther||!x.options.length?'<input data-question="'+esc(x.id)+'" type="'+(x.isSecret?'password':'text')+'" maxlength="4000" aria-label="'+esc(x.header)+' 직접 입력" placeholder="'+(x.options.length?'직접 입력 (선택 대신)':'답변 입력')+'">':'')+'</div>')+
+  '<div class="row reviewActions">'+btn('localSkip:'+q.id,'건너뛰기','softBtn')+btn('localReply:'+q.id,'답하기','primary act end')+'</div></div>'
 }
 const commandStatus=a=>a.status==='completed'?'종료 코드 '+(a.exitCode??0):a.status==='declined'?'실행 안 함':'실패'+(a.exitCode!=null?' · 종료 코드 '+a.exitCode:'');
 // What a request reaches beyond the sandbox or the project folder.
@@ -136,10 +196,14 @@ function agentEvent(s,pending,e){
   approvalIds.add(a.id);
   list.push(a);
   if(!a.status&&cur()!==s)toast(s.branch+' · 승인 요청')
+ }else if(e.question){
+  list.push({...e.question});approvalIds.add(e.question.id);
+  if(cur()!==s)toast(s.branch+' · Codex의 질문')
  }else if(e.resolved){
   const a=list.find(x=>x.id===e.resolved.id);
   approvalIds.delete(e.resolved.id);
-  if(a&&(!a.status||a.status==='응답 전달 중'))a.status=decisionText[e.resolved.decision]||e.resolved.decision
+  if(a?.questions){questionDrafts.delete(a.id);if(!a.status||a.status==='응답 전달 중')a.status=e.resolved.decision}
+  else if(a&&(!a.status||a.status==='응답 전달 중'))a.status=decisionText[e.resolved.decision]||e.resolved.decision
  }else if(e.command)list.push(e.command);
  else if(e.mcp)list.push(e.mcp);
  else if(e.fileChange)list.push(e.fileChange);
@@ -147,7 +211,9 @@ function agentEvent(s,pending,e){
  if(!ui.botPage&&cur()===s)render()
 }
 function endApprovals(pending){
- for(const a of pending.activity||[])if(a.kind&&(!a.status||a.status==='응답 전달 중')){approvalIds.delete(a.id);a.status='응답 없음 · 실행 종료'}
+ for(const a of pending.activity||[])if((a.kind||a.questions)&&(!a.status||a.status==='응답 전달 중')){
+  approvalIds.delete(a.id);questionDrafts.delete(a.id);a.status=a.questions?'expired':'응답 없음 · 실행 종료'
+ }
 }
 // Project ceiling for every session in the folder. Step 3 is not open yet.
 const permissionLevels=[
@@ -206,7 +272,7 @@ async function localAction(action,key){
    await sourceApi('local_projects',{action:'remove',id:key});
    fileTrees.delete(key);
    for(const t of state.sessions.filter(t=>t.localId===key)){
-    pickedFiles.delete(t.uid);agentSessions.delete(t.uid);
+    pickedFiles.delete(t.uid);agentSessions.delete(t.uid);planSessions.delete(t.uid);
     for(const m of t.messages)for(const c of m.changes||[])reviewIds.delete(c.id)
    }
    await refreshRoots();return update()
@@ -231,7 +297,7 @@ async function localAction(action,key){
    if(action==='localRaise'&&ui.modal!=='raiseLevel')return;
    await sourceApi('local_projects',{action:'level',id:root.id,level});
    for(const t of state.sessions.filter(t=>t.localId===root.id)){
-    if(level<2)agentSessions.delete(t.uid);
+    if(level<2){agentSessions.delete(t.uid);planSessions.delete(t.uid)}
     if(level>=1)continue;
     const pick=pickedFiles.get(t.uid);if(pick)pick.edit=false;
     for(const m of t.messages)for(const c of m.changes||[])reviewIds.delete(c.id)
@@ -263,6 +329,34 @@ async function localAction(action,key){
   if(action==='localAgent'){
    if(liveRun)return toast('응답이 끝난 뒤 전환하세요.');
    agentSessions.has(s.uid)||localRoot(s)?.level<2?agentSessions.delete(s.uid):agentSessions.add(s.uid);
+   return update()
+  }
+  if(action==='localPlan'){
+   if(liveRun)return toast('응답이 끝난 뒤 전환하세요.');
+   planSessions.has(s.uid)?planSessions.delete(s.uid):planSessions.add(s.uid);
+   return update()
+  }
+  if(action==='localAnswer'){
+   const q=pendingQuestion(s),[i,j]=key.split('.').map(Number),x=q?.questions[i],o=x?.options[j];
+   if(!o)return;
+   const draft=questionDrafts.get(q.id)||{};
+   draft[x.id]=draft[x.id]===o.label?undefined:o.label;
+   questionDrafts.set(q.id,draft);return render()
+  }
+  if(action==='localReply'||action==='localSkip'){
+   const q=pendingQuestion(s);
+   if(!q||q.id!==key||liveRun!==s.run?.id)return;
+   const draft=questionDrafts.get(q.id)||{},answers={};
+   if(action==='localReply')for(const x of q.questions){
+    const typed=document.querySelector('[data-question="'+CSS.escape(x.id)+'"]')?.value.trim();
+    const value=typed||draft[x.id];
+    if(value)answers[x.id]=[value]
+   }
+   if(action==='localReply'&&!Object.keys(answers).length)return toast('답을 고르거나 입력하세요.');
+   await sourceApi('answer_codex',{run:s.run.id,id:q.id,decision:action==='localReply'?{answers}:'decline'});
+   // Secret answers are not kept in the conversation.
+   q.answers=Object.fromEntries(Object.entries(answers).map(([k,v])=>[k,q.questions.find(x=>x.id===k)?.isSecret?['••••']:v]));
+   approvalIds.delete(q.id);q.status='응답 전달 중';
    return update()
   }
   if(action==='localAccept'||action==='localDecline'){

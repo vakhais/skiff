@@ -54,7 +54,16 @@ pub(crate) enum Mode {
     /// Codex works in the project folder. Writes are limited to that folder,
     /// the network is off, and every command and file change waits for the
     /// user. Reads are not limited by the sandbox.
-    Agent(PathBuf),
+    /// `plan` runs the turn in Codex's plan mode, where Codex may ask the
+    /// user questions and ends with a plan instead of changes.
+    Agent { root: PathBuf, plan: bool },
+}
+/// What a request waiting on the user is, which decides the answer's shape.
+#[derive(Clone)]
+enum Ask {
+    Approval,
+    Mcp,
+    Question(Vec<String>),
 }
 const AGENT_RULES: &str = "You are working in the user's local project folder through Skiff. Skiff shows every approval request to the user, who answers each one.";
 /// Windows paths without the verbatim prefix, as Codex reports them.
@@ -152,13 +161,59 @@ fn test_args() -> Vec<String> {
 fn test_args() -> Vec<String> {
     vec![]
 }
-/// The result Codex expects for a decision: approvals take `decision`, MCP
-/// elicitations take an `action` and, when accepted, empty form content.
-fn answer(decision: &str, mcp: bool) -> Value {
-    if !mcp {
-        return json!({"decision":decision});
+/// The result Codex expects for the user's decision, and the decision as
+/// Skiff records it. Anything but a known answer counts as a refusal.
+fn answer(ask: &Ask, decision: &Value) -> (Value, Value) {
+    let word = match decision.as_str() {
+        Some(w @ ("accept" | "cancel")) => w,
+        _ => "decline",
+    };
+    match ask {
+        Ask::Approval => (json!({"decision":word}), json!(word)),
+        Ask::Mcp => (
+            json!({"action":word,"content":if word == "accept" {json!({})} else {Value::Null}}),
+            json!(word),
+        ),
+        Ask::Question(ids) => {
+            let mut answers = serde_json::Map::new();
+            if let Some(given) = decision["answers"].as_object() {
+                for (qid, values) in given.iter().filter(|(q, _)| ids.contains(q)) {
+                    let list: Vec<String> = values
+                        .as_array()
+                        .map(|a| a.iter().filter_map(Value::as_str).take(8).map(|v| clip(v, 4000)).collect())
+                        .unwrap_or_default();
+                    if !list.is_empty() {
+                        answers.insert(qid.clone(), json!({"answers":list}));
+                    }
+                }
+            }
+            // An empty answer tells Codex the user skipped the question.
+            let record = if answers.is_empty() { "skipped" } else if word == "cancel" { "cancel" } else { "answered" };
+            (json!({"answers":answers}), json!(record))
+        }
     }
-    json!({"action":decision,"content":if decision == "accept" {json!({})} else {Value::Null}})
+}
+/// Questions Codex asks in plan mode, as the user sees them.
+fn question_view(p: &Value) -> Value {
+    let list = p["questions"].as_array().cloned().unwrap_or_default();
+    Value::Array(
+        list.iter()
+            .take(8)
+            .map(|q| {
+                let options: Vec<Value> = q["options"]
+                    .as_array()
+                    .map(|o| {
+                        o.iter()
+                            .take(12)
+                            .map(|x| json!({"label":clip(x["label"].as_str().unwrap_or_default(), 200),"description":clip(x["description"].as_str().unwrap_or_default(), 600)}))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                json!({"id":q["id"],"header":clip(q["header"].as_str().unwrap_or_default(), 80),"question":clip(q["question"].as_str().unwrap_or_default(), 2000),
+                    "isOther":q["isOther"] == true,"isSecret":q["isSecret"] == true,"options":options})
+            })
+            .collect(),
+    )
 }
 /// An MCP elicitation the user can answer with yes or no, or None for forms
 /// that need typed input and for URL requests.
@@ -198,10 +253,10 @@ pub(crate) fn exchange(
     prior: Option<String>,
     cancelled: impl Fn() -> bool,
     mut event: impl FnMut(Value) -> bool,
-    mut decide: impl FnMut(&str) -> Option<String>,
+    mut decide: impl FnMut(&str) -> Option<Value>,
 ) -> Result<String, String> {
     let agent = match &mode {
-        Mode::Agent(root) => Some(root.clone()),
+        Mode::Agent { root, .. } => Some(root.clone()),
         _ => None,
     };
     let dir = match &agent {
@@ -246,20 +301,24 @@ pub(crate) fn exchange(
     });
     send(
         &mut input,
-        json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"skiff","version":"0.1.0"}}}),
+        // Plan mode is part of Codex's experimental API.
+        json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"skiff","version":"0.1.0"},"capabilities":{"experimentalApi":agent.is_some()}}}),
     )?;
     let start = Instant::now();
     let mut last = Instant::now();
     let mut thread = String::new();
     let mut turn = String::new();
     let mut result = String::new();
-    // Approval id → (JSON-RPC request id, MCP elicitation), for requests
-    // waiting on the user.
-    let mut pending: HashMap<String, (Value, bool)> = HashMap::new();
+    let mut plan: Option<String> = None;
+    // Request id shown to the user → (JSON-RPC request id, kind), for
+    // requests waiting on the user.
+    let mut pending: HashMap<String, (Value, Ask)> = HashMap::new();
     let mut changes: HashMap<String, Value> = HashMap::new();
-    let stopped = |input: &mut std::process::ChildStdin, pending: &HashMap<String, (Value, bool)>, thread: &str, turn: &str| {
-        for (rpc, mcp) in pending.values() {
-            let _ = send(input, json!({"id":rpc,"result":answer("cancel", *mcp)}));
+    // "server/tool" → the MCP call item that is running, for its approval.
+    let mut mcp_items: HashMap<String, Value> = HashMap::new();
+    let stopped = |input: &mut std::process::ChildStdin, pending: &HashMap<String, (Value, Ask)>, thread: &str, turn: &str| {
+        for (rpc, ask) in pending.values() {
+            let _ = send(input, json!({"id":rpc,"result":answer(ask, &json!("cancel")).0}));
         }
         if !turn.is_empty() {
             let _ = send(
@@ -280,17 +339,14 @@ pub(crate) fn exchange(
         if idle {
             return Err("Codex 응답 제한 시간 초과".into());
         }
-        let ready: Vec<(String, String)> = pending
+        let ready: Vec<(String, Value)> = pending
             .keys()
             .filter_map(|id| decide(id).map(|d| (id.clone(), d)))
             .collect();
         for (id, decision) in ready {
-            let (rpc, mcp) = pending.remove(&id).unwrap();
-            let decision = match decision.as_str() {
-                "accept" | "cancel" => decision,
-                _ => "decline".into(),
-            };
-            send(&mut input, json!({"id":rpc,"result":answer(&decision, mcp)}))?;
+            let (rpc, ask) = pending.remove(&id).unwrap();
+            let (result, decision) = answer(&ask, &decision);
+            send(&mut input, json!({"id":rpc,"result":result}))?;
             last = Instant::now();
             if !event(json!({"resolved":{"id":id,"decision":decision}})) {
                 return stopped(&mut input, &pending, &thread, &turn);
@@ -314,18 +370,29 @@ pub(crate) fn exchange(
                     let report = match mcp_view(p) {
                         Some(mut view) => {
                             view["id"] = json!(id);
-                            pending.insert(id, (rpc.clone(), true));
+                            let key = format!("{}/{}", p["serverName"].as_str().unwrap_or_default(), view["tool"].as_str().unwrap_or_default());
+                            view["item"] = mcp_items.get(&key).cloned().unwrap_or(Value::Null);
+                            pending.insert(id, (rpc.clone(), Ask::Mcp));
                             json!({"approval":view})
                         }
                         // Forms that need typed input and links to open are not
                         // supported; cancelling lets the tool fail.
                         None => {
-                            send(&mut input, json!({"id":rpc,"result":answer("cancel", true)}))?;
+                            send(&mut input, json!({"id":rpc,"result":answer(&Ask::Mcp, &json!("cancel")).0}))?;
                             let server = p["serverName"].as_str().unwrap_or_default();
                             json!({"note":format!("MCP 서버 {server}의 입력 요청은 Skiff에서 지원하지 않아 취소했습니다.")})
                         }
                     };
                     if !event(report) {
+                        return stopped(&mut input, &pending, &thread, &turn);
+                    }
+                }
+                Some(_) if ours && method == "item/tool/requestUserInput" => {
+                    let view = question_view(p);
+                    let id = uuid::Uuid::new_v4().to_string();
+                    let ids = view.as_array().map(|q| q.iter().filter_map(|x| x["id"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
+                    pending.insert(id.clone(), (rpc.clone(), Ask::Question(ids)));
+                    if !event(json!({"question":{"id":id,"item":p["itemId"],"questions":view}})) {
                         return stopped(&mut input, &pending, &thread, &turn);
                     }
                 }
@@ -339,7 +406,8 @@ pub(crate) fn exchange(
                     let mut view = approval_view(method, p, &changes, root);
                     let id = uuid::Uuid::new_v4().to_string();
                     view["id"] = json!(id);
-                    pending.insert(id, (rpc.clone(), false));
+                    view["item"] = p["itemId"].clone();
+                    pending.insert(id, (rpc.clone(), Ask::Approval));
                     if !event(json!({"approval":view})) {
                         return stopped(&mut input, &pending, &thread, &turn);
                     }
@@ -410,8 +478,10 @@ pub(crate) fn exchange(
                 match &mode {
                     Mode::Propose => params["outputSchema"] = crate::project::schema(),
                     // Only the project folder is writable: not TEMP, not the network.
-                    Mode::Agent(_) => {
-                        params["sandboxPolicy"] = json!({"type":"workspaceWrite","writableRoots":[],"networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true})
+                    Mode::Agent { plan, .. } => {
+                        params["sandboxPolicy"] = json!({"type":"workspaceWrite","writableRoots":[],"networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true});
+                        // Every turn names its mode, so a plan turn does not carry over.
+                        params["collaborationMode"] = json!({"mode":if *plan {"plan"} else {"default"},"settings":{"model":"gpt-5.6-sol"}});
                     }
                     Mode::Chat => {}
                 }
@@ -449,9 +519,20 @@ pub(crate) fn exchange(
                         changes.insert(id.to_owned(), p["item"]["changes"].clone());
                     }
                 }
+                Some("item/started")
+                    if p["turnId"] == turn && p["item"]["type"] == "mcpToolCall" =>
+                {
+                    let item = &p["item"];
+                    let key = format!("{}/{}", item["server"].as_str().unwrap_or_default(), item["tool"].as_str().unwrap_or_default());
+                    mcp_items.insert(key, item["id"].clone());
+                }
                 Some("item/completed") if p["turnId"] == turn => {
                     let item = &p["item"];
                     let report = match (item["type"].as_str(), &agent) {
+                        (Some("plan"), Some(_)) => {
+                            plan = item["text"].as_str().map(str::to_owned);
+                            None
+                        }
                         (Some("agentMessage"), _) => {
                             let text = item["text"].as_str().unwrap_or_default().to_owned();
                             let note = agent.is_some() && item["phase"] == "commentary" && !text.is_empty();
@@ -492,6 +573,10 @@ pub(crate) fn exchange(
                     }
                 }
                 Some("turn/completed") if p["turn"]["id"] == turn => {
+                    // A plan turn's answer is the plan.
+                    if let Some(text) = plan.take().filter(|t| !t.trim().is_empty()) {
+                        result = text;
+                    }
                     return if p["turn"]["status"] == "completed" && !result.is_empty() {
                         Ok(result)
                     } else {
@@ -506,18 +591,24 @@ pub(crate) fn exchange(
 }
 
 /// Approval id → (run, the user's decision once given).
-static DECISIONS: LazyLock<Mutex<HashMap<String, (String, Option<String>)>>> =
+static DECISIONS: LazyLock<Mutex<HashMap<String, (String, Option<Value>)>>> =
     LazyLock::new(Default::default);
-/// The user's answer to one approval request of the running agent turn.
+/// The user's answer to one request of the running agent turn: `accept` or
+/// `decline` for approvals, `{"answers":{question id:[text]}}` for questions.
 #[tauri::command]
 pub fn answer_codex(
     window: tauri::WebviewWindow,
     run: String,
     id: String,
-    decision: String,
+    decision: Value,
 ) -> Result<(), String> {
-    if window.label() != "main" || !matches!(decision.as_str(), "accept" | "decline") {
-        return Err("잘못된 승인 응답입니다.".into());
+    let valid = match &decision {
+        Value::String(w) => matches!(w.as_str(), "accept" | "decline"),
+        Value::Object(o) => o.len() == 1 && o.get("answers").and_then(Value::as_object).is_some_and(|a| a.len() <= 8),
+        _ => false,
+    };
+    if window.label() != "main" || !valid || decision.to_string().len() > 64000 {
+        return Err("잘못된 응답입니다.".into());
     }
     if ACTIVE.lock().unwrap().as_ref() != Some(&run) {
         return Err("실행이 종료됐습니다.".into());
@@ -566,6 +657,7 @@ pub async fn codex_chat(
         Some(w) if w["agent"] == true => Some(crate::project::agent_root(&window, w)?),
         _ => None,
     };
+    let workspace_plan = workspace.as_ref().is_some_and(|w| w["plan"] == true);
     let context = match agent {
         Some(_) => None,
         None => workspace
@@ -578,7 +670,7 @@ pub async fn codex_chat(
         .map(|c| c.prompt(&prompt))
         .unwrap_or(prompt);
     let mode = match agent {
-        Some(root) => Mode::Agent(root),
+        Some(root) => Mode::Agent { root, plan: workspace_plan },
         None if editing => Mode::Propose,
         None => Mode::Chat,
     };
@@ -598,10 +690,8 @@ pub async fn codex_chat(
             || ACTIVE.lock().unwrap().as_ref() != Some(&id),
             |v| {
                 // Register before the view can answer.
-                if v["approval"]["status"].is_null() {
-                    if let Some(key) = v["approval"]["id"].as_str() {
-                        DECISIONS.lock().unwrap().insert(key.to_owned(), (id.clone(), None));
-                    }
+                if let Some(key) = v["approval"]["id"].as_str().or(v["question"]["id"].as_str()) {
+                    DECISIONS.lock().unwrap().insert(key.to_owned(), (id.clone(), None));
                 }
                 events.send(v).is_ok()
             },
@@ -731,7 +821,7 @@ mod tests {
         let seen = std::cell::RefCell::new(vec![]);
         let reply = exchange(
             prompt.into(),
-            Mode::Agent(root.to_owned()),
+            Mode::Agent { root: root.to_owned(), plan: false },
             None,
             || false,
             |v| {
@@ -742,7 +832,7 @@ mod tests {
                 let seen = seen.borrow();
                 let ask = seen.iter().find(|e| e["approval"]["id"] == id)?;
                 let wide = ask["approval"]["escalate"] == true || ask["approval"]["outside"] == true;
-                Some(if wide { "decline" } else { answer }.to_owned())
+                Some(json!(if wide { "decline" } else { answer }))
             },
         )
         .unwrap();
@@ -792,9 +882,10 @@ mod tests {
         assert!(mcp_view(&form).is_none());
         let link = json!({"serverName":"probe","mode":"url","url":"https://example.com","elicitationId":"e","message":"m"});
         assert!(mcp_view(&link).is_none());
-        assert_eq!(answer("accept", true), json!({"action":"accept","content":{}}));
-        assert_eq!(answer("decline", true), json!({"action":"decline","content":null}));
-        assert_eq!(answer("cancel", false), json!({"decision":"cancel"}));
+        assert_eq!(answer(&Ask::Mcp, &json!("accept")).0, json!({"action":"accept","content":{}}));
+        assert_eq!(answer(&Ask::Mcp, &json!("decline")).0, json!({"action":"decline","content":null}));
+        assert_eq!(answer(&Ask::Approval, &json!("cancel")).0, json!({"decision":"cancel"}));
+        assert_eq!(answer(&Ask::Approval, &json!({"answers":{}})).0, json!({"decision":"decline"}));
     }
     #[test]
     #[ignore = "uses ChatGPT subscription on a temporary fixture"]
@@ -827,6 +918,53 @@ rl.on('line',l=>{let m;try{m=JSON.parse(l)}catch{return}
         let ran = |events: &[Value]| events.iter().any(|e| e["mcp"]["tool"] == "delete_record" && e["mcp"]["status"] == "completed");
         assert!(asked(&declined) && !ran(&declined), "{declined:?}");
         assert!(asked(&accepted) && ran(&accepted), "{accepted:?}");
+    }
+    #[test]
+    fn questions_keep_known_answers_only() {
+        // As Codex 0.179.0 asked in plan mode.
+        let p = json!({"threadId":"t","turnId":"u","itemId":"i","isBlocking":true,"questions":[{"id":"language","header":"Language",
+            "question":"Which language?","isOther":true,"isSecret":false,"options":[{"label":"Python (Recommended)","description":"d"},{"label":"JavaScript","description":"e"}]}]});
+        let view = question_view(&p);
+        assert_eq!(view[0]["options"][1]["label"], "JavaScript");
+        assert_eq!((view[0]["isOther"].as_bool(), view[0]["isSecret"].as_bool()), (Some(true), Some(false)));
+        let ask = Ask::Question(vec!["language".into()]);
+        let (sent, record) = answer(&ask, &json!({"answers":{"language":["Python (Recommended)"],"other":["x"]}}));
+        assert_eq!(sent, json!({"answers":{"language":{"answers":["Python (Recommended)"]}}}));
+        assert_eq!(record, "answered");
+        assert_eq!(answer(&ask, &json!("decline")), (json!({"answers":{}}), json!("skipped")));
+        assert_eq!(answer(&ask, &json!({"answers":{"language":[]}})).1, "skipped");
+    }
+    #[test]
+    #[ignore = "uses ChatGPT subscription on a temporary fixture"]
+    fn live_plan_mode_questions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let seen = std::cell::RefCell::new(vec![]);
+        let reply = exchange(
+            "I want a hello world file. Ask me which language to use (Python or JavaScript) with your question tool before planning. After my answer, give a two-line plan only.".into(),
+            Mode::Agent { root: root.clone(), plan: true },
+            None,
+            || false,
+            |v| {
+                seen.borrow_mut().push(v);
+                true
+            },
+            |id| {
+                let seen = seen.borrow();
+                let q = seen.iter().find(|e| e["question"]["id"] == id)?;
+                let mut answers = serde_json::Map::new();
+                for x in q["question"]["questions"].as_array()? {
+                    answers.insert(x["id"].as_str()?.to_owned(), json!(["JavaScript"]));
+                }
+                Some(json!({"answers":answers}))
+            },
+        )
+        .unwrap();
+        let seen = seen.into_inner();
+        assert!(seen.iter().any(|e| e["question"]["questions"][0]["options"].as_array().is_some_and(|o| !o.is_empty())), "{seen:?}");
+        assert!(seen.iter().any(|e| e["resolved"]["decision"] == "answered"));
+        assert!(reply.to_lowercase().contains("javascript") || reply.contains(".js"), "{reply}");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "plan mode must not write");
     }
     #[test]
     fn long_text_is_clipped_on_char_boundaries() {

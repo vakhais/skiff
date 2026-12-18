@@ -858,7 +858,9 @@ mod tests {
     fn pending_changes_are_never_persisted() {
         let f = Fixture::new();
         let registry = fs::read_to_string(&f.db).unwrap();
-        assert!(!registry.contains(&f.id) && !registry.contains("42"));
+        // The registry holds random ids and paths, so look for the proposal's
+        // text rather than a bare number.
+        assert!(!registry.contains(&f.id) && !registry.contains("answer") && !registry.contains("edits"));
         let names: Vec<_> = fs::read_dir(&f.ctx.root)
             .unwrap()
             .map(|e| e.unwrap().file_name())

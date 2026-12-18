@@ -143,7 +143,16 @@
 - 결정, 명령, 종료 코드, 변경 파일 목록을 세션 기록에 남긴다. 이 승인은 Codex의 요청에 대한 응답이며, Skiff 자체 정책 판단과 구분해 표시한다.
 - `mcpServer/elicitation/request`: 이번 스레드(턴 ID가 없거나 이번 턴)의 요청 중 입력 항목이 없는 폼은 승인 카드로 묻고 `action`(`accept`이면 빈 `content`)으로 답한다. 입력 항목이 있는 폼과 URL 요청은 `cancel`. 중단 시 대기 중인 요청은 `cancel`.
 - 실측(Codex CLI 0.179.0, 임시 MCP 서버, `untrusted`): `readOnlyHint` 도구는 승인 없이 실행됐다. `destructiveHint`·`openWorldHint` 도구는 `_meta.codex_approval_kind = "mcp_tool_call"`과 `tool_name`·`tool_params_display`·`tool_annotations`·`persist`(`session`·`always`)를 담은 폼 요청을 보냈다. 거절하면 도구가 실행되지 않았고 승인하면 실행됐다. `persist`(세션·항상 허용)는 제공하지 않는다.
-- `item/permissions/requestApproval`(추가 권한 요청)과 `item/tool/requestUserInput`(질문 도구)은 계속 거절한다.
+- `item/tool/requestUserInput`(질문 도구): Codex 0.179.0에서는 plan 협업 모드에서만 이 도구를 쓴다(기본 모드에서는 도구가 없음을 실측, `default_mode_request_user_input`은 개발 중 기능). 입력창의 '계획 먼저'를 켜면 그 실행의 `turn/start`에 `collaborationMode: {mode: "plan"}`을 보내고, 끄면 `default`를 보낸다(T3 Code처럼 매 턴 모드를 지정해 계획 모드가 다음 턴으로 이어지지 않게 한다). plan 모드는 실험 API라 에이전트 실행의 `initialize`에 `capabilities.experimentalApi`를 켠다. 이번 스레드·턴의 질문은 입력창 위 질문 패널(선택지, '직접 입력', 비밀 입력은 가림)로 묻고 `{"answers": {질문 ID: {"answers": [...]}}}`로 답한다. 질문에 없는 ID, 빈 답, 8개를 넘는 답은 버린다. 건너뛰기·중단·종료는 빈 `answers`로 답한다. 비밀 답은 대화 기록에 남기지 않는다. 턴은 `plan` 항목으로 끝나며 그 내용을 답변으로 쓴다.
+- `item/permissions/requestApproval`(추가 권한 요청)은 계속 거절한다.
+
+### 대화 안의 작업 표시 (다른 ADE 방식)
+
+T3 Code는 도구 호출을 한 줄짜리 작업 기록으로 묶어 접고, 대기 중인 승인만 카드로, 질문은 입력창 위 패널로 보여 준다. Skiff도 같은 방식으로 표시한다.
+
+- 실행 하나의 활동을 '작업 · 명령 n · 파일 n · MCP n · 질문 n'과 거절 수로 요약한 접힌 단계 목록 하나로 묶는다. 실행 중에는 가장 최근 단계를 아래에 보이고, 끝나면 요약 한 줄만 남는다.
+- 명령, 파일 변경, MCP 호출, 질문은 각각 한 줄(종류 · 대상 · 상태)이다. 펼치면 출력, diff, 인자, 승인 결과를 본다. 승인 요청은 `itemId`로 결과 줄에 합친다. 거절되어 결과가 없는 요청은 그 자체가 한 줄이 된다.
+- 응답을 기다리는 승인만 전체 카드로 작업 기록 아래에 보인다.
 
 ### 단계 2 실측 (2026-12-18, Codex CLI 0.179.0, 임시 샘플)
 
