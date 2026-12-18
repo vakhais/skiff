@@ -205,6 +205,14 @@ kbd{font:10px/15px var(--mono);white-space:nowrap;background:var(--bg-elev);bord
 .fileNode.picked .fileCheck{color:var(--accent-strong)}
 .fileNode.isBlocked,.fileNode.isBlocked:hover{color:var(--fg3);background:none}
 .fileNode .treeMeta{display:flex;align-items:center;gap:3px;color:var(--fg3)}
+.levels{display:flex;flex-direction:column;gap:2px;margin-bottom:6px}
+.levelRow{align-items:flex-start;padding:5px 7px}
+.levelRow b{display:block;font-weight:500;color:var(--fg)}
+.levelRow small{display:block;color:var(--fg3);font-size:11px;line-height:1.4;font-weight:400}
+.levelRow .fileCheck{margin-top:2px}
+.levelRow.selected .fileCheck{color:var(--accent-strong)}
+.levelRow:disabled,.levelRow:disabled:hover{background:none}
+.levelRow:disabled b{color:var(--fg3)}
 .treeNote{display:block;padding:2px 6px;font-size:11px;color:var(--fg3)}
 .sideBody .repoItem{min-height:calc(22px + var(--density));font-family:var(--mono);font-size:11px}
 .sideBody .wtItem{min-height:calc(22px + var(--density));font-family:var(--mono);font-size:11px}

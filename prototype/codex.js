@@ -13,7 +13,7 @@ function newCodexChat(root=null){
 function liveComposer(s){
  const busy=s.status==='실행 중';
  return `<div class="composer"><div class="entry compDock">
- <div class="compHead">${dot('accent')}<b>Codex · ${s.localId?esc(s.branch):'ChatGPT 구독'}</b><span class="envLabel cut">이 PC · gpt-5.6-sol</span>
+ <div class="compHead">${dot('accent')}<b>Codex · ${s.localId?esc(s.branch):'ChatGPT 구독'}</b><span class="envLabel cut">이 PC · gpt-5.6-sol${s.localId?' · 권한 '+(localRoot(s)?.level||0)+' '+levelName(localRoot(s)):''}</span>
  <span id="delivery">${busy?'응답 중':s.run?.providerSessionId?'이전 대화 이어서':'새 대화'}</span></div>
  ${s.localId?sourceBar(s):''}
  <textarea id="draft" rows="2" aria-label="Codex 메시지" placeholder="Codex에 보낼 메시지…">${esc(s.draft)}</textarea>
@@ -29,12 +29,12 @@ async function sendCodex(s){
  if(new TextEncoder().encode(prompt).length>64000)return toast('메시지는 64KB까지 보낼 수 있어요.');
  const files=pickedFiles.get(s.uid);
  if(s.localId&&(!localRoot(s)||!files))return toast("이 요청에 포함할 파일을 선택하세요.");
- const workspace=s.localId?{session:s.uid,project:s.localId,token:files.token,edit:files.edit}:null;
+ const workspace=s.localId?{session:s.uid,project:s.localId,token:files.token,edit:files.edit&&localRoot(s).level>=1}:null;
  const prior=s.run?.providerSessionId||null;
  const run=beginRun(s,'codex',prior,!!prior);
  liveRun=run;
  nameOnFirstSend(s,prompt,[]);
- s.messages.push({text:prompt,sources:workspace?(files.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "):undefined,me:true,runId:run,time:now()});
+ s.messages.push({text:prompt,sources:workspace?(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "):undefined,me:true,runId:run,time:now()});
  // Keep the file selection for the next message; edits need a fresh opt-in.
  if(workspace)pickedFiles.set(s.uid,{...files,edit:false});
  s.draft='';

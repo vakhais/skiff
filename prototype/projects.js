@@ -69,7 +69,8 @@ function sourceBar(s){
  if(!root)return '<div class="small">등록되지 않은 폴더 · 전송 불가</div>';
  return '<div class="sourceBar"><div class="row">'+
  btn('localPick',ic('Paperclip',14)+(selection?'파일 다시 선택':'파일 선택'),'flatBtn')+
- (selection?btn('localMode',selection.edit?'변경 제안 · 승인 필요':'읽기 전용 ⇄',selection.edit?'bevelBtn gold':'bevelBtn','읽기 전용과 변경 제안 전환')+
+ (selection?(root.level>=1?btn('localMode',selection.edit?'변경 제안 · 승인 필요':'읽기 전용 ⇄',selection.edit?'bevelBtn gold':'bevelBtn','이번 요청을 읽기 전용 또는 변경 제안으로 전환'):
+  '<small title="프로젝트 검사기의 권한 단계에서 변경 제안을 허용할 수 있습니다.">읽기 전용 · 프로젝트 권한 0</small>')+
  ib('localClear','X','선택 해제','flatIc end',13):'<small>탐색기 파일 트리에서 선택 · 최대 8개</small>')+'</div>'+
  (selection?'<div class="sourceNames">'+each(selection.files,n=>'<code>'+esc(n)+'</code>')+'</div><small>보낼 때마다 선택한 파일의 현재 내용이 OpenAI에 전달됩니다.</small>':'')+'</div>'
 }
@@ -85,10 +86,25 @@ function sourceButtons(m){
   '<div class="small">'+esc(c.name)+' · '+esc(c.status||'검토 만료')+'</div>':
   btn('localView:'+c.id,ic('GitBranch',14)+esc(c.name)+' · '+changeKind(c).label+' 검토','bevelBtn'))
 }
+// Project ceiling for every session in the folder. Steps 2–3 need agent mode.
+const permissionLevels=[
+ {name:'읽기 전용',note:'선택한 파일을 읽고 답합니다.'},
+ {name:'변경 제안',note:'수정·새 파일·삭제를 제안하고 파일별로 승인합니다. 삭제는 휴지통으로 옮깁니다.'},
+ {name:'실행 승인',note:'Codex가 프로젝트 폴더에서 명령과 변경을 요청할 때마다 승인합니다.',later:true},
+ {name:'작업 폴더 자동',note:'프로젝트 폴더 안의 변경과 명령을 자동으로 실행합니다.',later:true}
+];
+const levelName=root=>permissionLevels[root?.level||0].name;
+function levelPicker(root){
+ return '<div class="levels" role="radiogroup" aria-label="프로젝트 권한 단계">'+each(permissionLevels,(l,n)=>{
+  const on=root.level===n;
+  return btn('localLevel:'+n,'<span class="fileCheck">'+(on?ic('Check',12):'')+'</span><span class="grow"><b>'+n+' · '+esc(l.name)+'</b><small>'+
+   esc((l.later?'준비 중 · ':'')+l.note)+'</small></span>','treeItem levelRow'+(on?' selected':''),'','role="radio" aria-checked="'+on+'"'+(l.later?' disabled':''))
+ })+'</div><p class="small">선택한 파일만 요청에 포함됩니다. 같은 대화에서는 이전에 보낸 내용도 참조될 수 있습니다. 단계는 이 PC에만 저장됩니다.</p>'
+}
 function projectInspector(){
  const s=cur(),root=localRoot(s);
  return '<div class="pad">'+pane('로컬 프로젝트','<p class="sourcePath">'+esc(root?.path||'등록 해제됨')+'</p><p>이 PC · Codex 구독</p>')+
- pane('파일 권한','<p>선택한 파일만 이번 요청에 포함됩니다. 변경 제안(수정·새 파일·삭제)은 원본과 비교해 파일별로 승인합니다. 삭제는 휴지통으로 옮깁니다.</p><p>같은 대화에서는 이전에 보낸 내용도 참조될 수 있습니다.</p>')+
+ (root?pane('권한 단계',levelPicker(root)):'')+
  pane('변경 내역',s.messages.map(sourceButtons).join('')||'<small>아직 변경 제안이 없습니다.</small>')+
  '<p class="small">Git · 브라우저 · 터미널 · DB · 파일 탭은 예시 환경입니다.</p></div>'
 }
@@ -140,6 +156,22 @@ async function localAction(action,key){
    return
   }
   if(action==='localClear'){pickedFiles.delete(s.uid);return update()}
+  if(action==='localLevel'||action==='localRaise'){
+   const level=Number(key),root=localRoot(s);
+   if(!root||!(level in permissionLevels)||permissionLevels[level].later||level===root.level)return;
+   if(liveRun)return toast('응답이 끝난 뒤 권한 단계를 바꾸세요.');
+   if(action==='localLevel'&&level>root.level)
+    return modal('raiseLevel',root.name+' · 권한 단계 올리기','<p class="sourcePath">'+esc(root.path)+'</p><p><b>'+level+' · '+esc(permissionLevels[level].name)+'</b></p><p>'+esc(permissionLevels[level].note)+'</p>'+
+     '<p>이 폴더의 모든 대화에서 요청마다 변경 제안을 켤 수 있습니다. 변경은 승인하기 전까지 디스크에 반영되지 않습니다.</p>'+
+     '<div class="row">'+btn('close','취소','softBtn')+btn('localRaise:'+level,'단계 올리기','primary act end')+'</div>');
+   if(action==='localRaise'&&ui.modal!=='raiseLevel')return;
+   await sourceApi('local_projects',{action:'level',id:root.id,level});
+   if(level<1)for(const t of state.sessions.filter(t=>t.localId===root.id)){
+    const pick=pickedFiles.get(t.uid);if(pick)pick.edit=false;
+    for(const m of t.messages)for(const c of m.changes||[])reviewIds.delete(c.id)
+   }
+   await refreshRoots();update();return toast(root.name+' · 권한 '+level+' · '+permissionLevels[level].name)
+  }
   if(action==='localDir'){
    const t=treeOf(s.localId);
    t.open.has(key)?t.open.delete(key):t.open.add(key);
@@ -164,7 +196,7 @@ async function localAction(action,key){
   }
   if(action==='localMode'){
    const choice=pickedFiles.get(s.uid);
-   if(choice)choice.edit=!choice.edit;
+   if(choice)choice.edit=!choice.edit&&localRoot(s)?.level>=1;
    return update()
   }
   const change=s.messages.flatMap(m=>m.changes||[]).find(c=>c.id===key);

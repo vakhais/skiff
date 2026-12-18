@@ -29,15 +29,57 @@ fn registry(w: &WebviewWindow) -> Result<PathBuf> {
         "projects.json"
     }))
 }
-type Roots = std::collections::BTreeMap<String, PathBuf>;
+/// One registered folder on this PC. `level` is the highest permission step
+/// its sessions may use: 0 read only, 1 change proposals. Steps 2 and 3 need
+/// agent mode and are refused until it exists.
+#[derive(Clone, Debug, PartialEq)]
+struct Entry {
+    path: PathBuf,
+    level: u8,
+}
+type Roots = std::collections::BTreeMap<String, Entry>;
+const VERSION: u64 = 2;
+const MAX_LEVEL: u8 = 1;
+/// Reads projects.json. Version 1 was a bare id→path map; its folders start
+/// read only and are rewritten as version 2 on the next save.
 fn roots(db: &Path) -> Result<Roots> {
-    match fs::read(db) {
-        Ok(bytes) => {
-            serde_json::from_slice(&bytes).map_err(|_| "프로젝트 목록을 읽을 수 없습니다.".into())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Roots::new()),
-        Err(e) => Err(e.to_string()),
+    let bytes = match fs::read(db) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Roots::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let bad = || "프로젝트 목록을 읽을 수 없습니다.".to_string();
+    let data: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    let object = data.as_object().ok_or_else(bad)?;
+    let Some(version) = object.get("version") else {
+        return object
+            .iter()
+            .map(|(k, v)| {
+                let path = v.as_str().ok_or_else(bad)?;
+                Ok((k.clone(), Entry { path: path.into(), level: 0 }))
+            })
+            .collect();
+    };
+    if version != VERSION {
+        return Err("다른 버전의 Skiff가 저장한 프로젝트 목록입니다.".into());
     }
+    let projects = data["projects"].as_object().ok_or_else(bad)?;
+    projects
+        .iter()
+        .map(|(k, v)| {
+            let path = v["path"].as_str().ok_or_else(bad)?;
+            let level = v["level"].as_u64().filter(|l| *l <= 3).ok_or_else(bad)? as u8;
+            Ok((k.clone(), Entry { path: path.into(), level }))
+        })
+        .collect()
+}
+fn save(db: &Path, list: &Roots) -> Result<()> {
+    let projects: serde_json::Map<String, Value> = list
+        .iter()
+        .map(|(k, e)| (k.clone(), json!({"path":e.path,"level":e.level})))
+        .collect();
+    let data = json!({"version":VERSION,"projects":projects});
+    replace(db, &serde_json::to_vec(&data).map_err(|e| e.to_string())?)
 }
 fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().ok_or("상위 경로 없음")?;
@@ -53,14 +95,16 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     temp.persist(path).map_err(|e| e.to_string())?;
     Ok(())
 }
-fn describe(id: &str, path: &Path) -> Value {
-    json!({"id":id,"name":path.file_name().unwrap_or_default().to_string_lossy(),"path":path.display().to_string().trim_start_matches(r"\\?\")})
+fn describe(id: &str, entry: &Entry) -> Value {
+    let path = &entry.path;
+    json!({"id":id,"name":path.file_name().unwrap_or_default().to_string_lossy(),"path":path.display().to_string().trim_start_matches(r"\\?\"),"level":entry.level})
 }
 #[tauri::command]
 pub async fn local_projects(
     window: WebviewWindow,
     action: String,
     id: Option<String>,
+    level: Option<u8>,
 ) -> Result<Value> {
     let db = registry(&window)?;
     let pick = if action == "add" {
@@ -85,23 +129,39 @@ pub async fn local_projects(
         ));
     }
     let value = if let Some(p) = pick {
-        if let Some((k, _)) = list.iter().find(|(_, v)| **v == p) {
-            return Ok(describe(k, &p));
+        if let Some((k, v)) = list.iter().find(|(_, v)| v.path == p) {
+            return Ok(describe(k, v));
         }
         let key = uid();
-        let info = describe(&key, &p);
-        list.insert(key, p);
+        let entry = Entry { path: p, level: 0 };
+        let info = describe(&key, &entry);
+        list.insert(key, entry);
         info
     } else if action == "remove" {
         let key = id.ok_or("프로젝트 ID 누락")?;
         list.remove(&key);
         expire(&key);
         Value::Null
+    } else if action == "level" {
+        let key = id.ok_or("프로젝트 ID 누락")?;
+        change_level(&mut list, &key, level.ok_or("단계 누락")?)?
     } else {
         return Err("잘못된 작업".into());
     };
-    replace(&db, &serde_json::to_vec(&list).map_err(|e| e.to_string())?)?;
+    save(&db, &list)?;
     Ok(value)
+}
+/// Lowering below change proposals expires the project's unapproved changes.
+fn change_level(list: &mut Roots, key: &str, level: u8) -> Result<Value> {
+    if level > MAX_LEVEL {
+        return Err("이 단계는 아직 지원하지 않습니다.".into());
+    }
+    let entry = list.get_mut(key).ok_or("등록이 해제된 프로젝트입니다.")?;
+    entry.level = level;
+    if level < 1 {
+        CHANGES.lock().unwrap().retain(|_, v| v.project != key);
+    }
+    Ok(describe(key, entry))
 }
 /// Selections and unapproved changes never outlive the registration.
 fn expire(project: &str) {
@@ -114,16 +174,20 @@ fn check_root(p: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn root(db: &Path, project: &str) -> Result<PathBuf> {
-    let p = roots(db)?
+fn entry(db: &Path, project: &str) -> Result<Entry> {
+    let e = roots(db)?
         .remove(project)
         .ok_or("등록이 해제된 프로젝트입니다.")?;
-    check_root(&p)?;
-    if p.canonicalize().map_err(|e| e.to_string())? != p {
+    check_root(&e.path)?;
+    if e.path.canonicalize().map_err(|e| e.to_string())? != e.path {
         return Err("프로젝트 경로가 바뀌었습니다.".into());
     }
-    Ok(p)
+    Ok(e)
 }
+fn root(db: &Path, project: &str) -> Result<PathBuf> {
+    Ok(entry(db, project)?.path)
+}
+const READ_ONLY: &str = "이 프로젝트는 읽기 전용입니다. 프로젝트 권한을 변경 제안으로 올리세요.";
 #[derive(Clone)]
 struct Selection {
     project: String,
@@ -346,7 +410,12 @@ impl Context {
         if request["session"] != selection.session || request["project"] != selection.project {
             return Err("다른 세션의 파일입니다.".into());
         }
-        let dir = root(db, &selection.project)?;
+        let project = entry(db, &selection.project)?;
+        let edit = request["edit"] == true;
+        if edit && project.level < 1 {
+            return Err(READ_ONLY.into());
+        }
+        let dir = project.path;
         let mut files = std::collections::BTreeMap::new();
         let mut total = 0;
         for name in selection.files {
@@ -362,7 +431,7 @@ impl Context {
             session: selection.session,
             root: dir,
             files,
-            edit: request["edit"] == true,
+            edit,
         })
     }
     pub fn prompt(&self, text: &str) -> String {
@@ -595,7 +664,8 @@ pub fn review_source(
 }
 fn review(db: &Path, session: &str, project: &str, id: &str, action: &str) -> Result<Value> {
     let _guard = STORE.lock().unwrap();
-    let dir = root(db, project)?;
+    let project_entry = entry(db, project)?;
+    let dir = project_entry.path;
     let mut pending = CHANGES.lock().unwrap();
     let change = pending
         .get(id)
@@ -607,6 +677,7 @@ fn review(db: &Path, session: &str, project: &str, id: &str, action: &str) -> Re
         "view" => {
             return Ok(json!({"name":change.name,"op":change.op.name(),"before":change.original,"after":change.after}))
         }
+        "apply" if project_entry.level < 1 => return Err(READ_ONLY.into()),
         "apply" => change.apply(&dir)?,
         "reject" => {}
         _ => return Err("알 수 없는 검토 작업".into()),
@@ -678,8 +749,8 @@ mod tests {
             ctx.edit = true;
             let store = tempfile::tempdir().unwrap();
             let db = store.path().join("projects.json");
-            let list: Roots = [(ctx.project.clone(), ctx.root.clone())].into();
-            fs::write(&db, serde_json::to_vec(&list).unwrap()).unwrap();
+            let entry = Entry { path: ctx.root.clone(), level: 1 };
+            save(&db, &[(ctx.project.clone(), entry)].into()).unwrap();
             let edit = json!({"answer":"ok","edits":[{"path":FILE,"before":"41","after":"42"}]});
             let rows = ctx.proposals(&edit.to_string()).unwrap();
             let id = rows["changes"][0]["id"].as_str().unwrap().to_owned();
@@ -698,7 +769,7 @@ mod tests {
             CHANGES.lock().unwrap().contains_key(&self.id)
         }
         fn unregister(&self) {
-            fs::write(&self.db, serde_json::to_vec(&Roots::new()).unwrap()).unwrap();
+            save(&self.db, &Roots::new()).unwrap();
             expire(&self.ctx.project);
         }
     }
@@ -807,6 +878,79 @@ mod tests {
         f.unregister();
         let gone = Context::load_from(&f.db, request(&f.ctx.session, &f.ctx.project));
         assert!(gone.err().unwrap().contains("다시 선택"));
+    }
+    fn set_level(f: &Fixture, level: u8) -> Result<Value> {
+        let mut list = roots(&f.db)?;
+        let info = change_level(&mut list, &f.ctx.project, level)?;
+        save(&f.db, &list)?;
+        Ok(info)
+    }
+    #[test]
+    fn legacy_registry_starts_read_only_and_upgrades() {
+        let store = tempfile::tempdir().unwrap();
+        let db = store.path().join("projects.json");
+        let root = store.path().canonicalize().unwrap();
+        fs::write(&db, json!({"a": root, "b": "D:\\other"}).to_string()).unwrap();
+        let list = roots(&db).unwrap();
+        assert_eq!(list["a"], Entry { path: root.clone(), level: 0 });
+        assert_eq!(list["b"].level, 0);
+        save(&db, &list).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&db).unwrap()).unwrap();
+        assert_eq!(saved["version"], 2);
+        assert_eq!(saved["projects"]["a"]["level"], 0);
+        assert_eq!(roots(&db).unwrap(), list);
+        assert_eq!(describe("a", &list["a"])["level"], 0);
+        for bad in [
+            json!({"version":3,"projects":{}}),
+            json!({"version":2,"projects":{"a":{"path":"x","level":4}}}),
+            json!({"version":2,"projects":{"a":{"path":"x"}}}),
+            json!({"a": 1}),
+            json!([]),
+        ] {
+            fs::write(&db, bad.to_string()).unwrap();
+            assert!(roots(&db).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn level_gates_change_proposals() {
+        let f = Fixture::new();
+        assert!(set_level(&f, 2).unwrap_err().contains("지원하지"));
+        assert!(set_level(&f, 3).is_err());
+        let mut missing = roots(&f.db).unwrap();
+        assert!(change_level(&mut missing, &uid(), 1).is_err());
+        let token = uid();
+        PICKS.lock().unwrap().insert(
+            token.clone(),
+            Selection {
+                project: f.ctx.project.clone(),
+                session: f.ctx.session.clone(),
+                files: vec![FILE.into()],
+            },
+        );
+        let request = |edit: bool| {
+            json!({"token":token,"session":f.ctx.session,"project":f.ctx.project,"edit":edit})
+        };
+        assert!(Context::load_from(&f.db, request(true)).is_ok());
+        assert_eq!(set_level(&f, 0).unwrap()["level"], 0);
+        assert!(!f.pending(), "lowering expires unapproved changes");
+        assert!(PICKS.lock().unwrap().contains_key(&token), "file selection stays");
+        assert!(Context::load_from(&f.db, request(true)).err().unwrap().contains("읽기 전용"));
+        assert!(Context::load_from(&f.db, request(false)).is_ok());
+        assert_eq!(f.text(), ORIGINAL);
+        assert_eq!(set_level(&f, 1).unwrap()["level"], 1);
+        assert!(Context::load_from(&f.db, request(true)).is_ok());
+    }
+    #[test]
+    fn apply_rechecks_level_on_disk() {
+        let f = Fixture::new();
+        let mut list = roots(&f.db).unwrap();
+        list.get_mut(&f.ctx.project).unwrap().level = 0;
+        save(&f.db, &list).unwrap();
+        assert!(f.own("apply").unwrap_err().contains("읽기 전용"));
+        assert_eq!(f.text(), ORIGINAL);
+        assert!(f.pending());
+        f.own("view").unwrap();
+        f.own("reject").unwrap();
     }
     fn names(listing: &Value) -> Vec<(String, bool, String)> {
         listing["entries"]
