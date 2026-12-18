@@ -209,6 +209,7 @@ function render(end=false){
  const restore=zone&&active.dataset.go;
  rememberHistory();
  const toolY=new Map($$('.work').map(el=>[el.dataset.active,$('.workBody',el).scrollTop]));
+ const side=$('.sideBody'),sideY=side&&{bot:!!ui.botPage,y:side.scrollTop};
  const edit=active.matches('#sqlText,.terminalInput input,#draft,[data-peer]')?{
   selector:active.dataset.peer?'[data-peer="'+active.dataset.peer+'"]':active.id?'#'+active.id:'[data-tid="'+active.closest('.termLeaf').dataset.tid+'"] input',
   sid:$('#history')?.dataset.sid,range:[active.selectionStart,active.selectionEnd]
@@ -224,6 +225,7 @@ function render(end=false){
  restoreHistory(end);
  if(lay().mode===3)revealFile(reviewId());
  for(const el of $$('.work'))$('.workBody',el).scrollTop=toolY.get(el.dataset.active)||0;
+ if(sideY&&sideY.bot===!!ui.botPage&&$('.sideBody'))$('.sideBody').scrollTop=sideY.y;
  if(edit&&edit.sid===$('#history').dataset.sid&&!dialog.open){
   const field=$(edit.selector);
   if(field?.offsetWidth){field.focus({preventScroll:true});field.setSelectionRange(...edit.range)}

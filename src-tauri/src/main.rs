@@ -70,7 +70,7 @@ fn main() {
         });
     builder
         .invoke_handler(tauri::generate_handler![open_tools, focus_workspace, dock_point, instance_id, codex::codex_chat, codex::cancel_codex,
-            project::local_projects, project::pick_sources, project::review_source])
+            project::local_projects, project::pick_sources, project::list_tree, project::select_sources, project::review_source])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 if window.label() == "main" {

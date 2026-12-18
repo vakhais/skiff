@@ -13,12 +13,12 @@
 ### 다음 작업 순서
 
 1. Windows 메인 창에서 임시 프로젝트를 등록한다. 한글 파일을 선택하고, 취소·다른 루트 파일 선택·재시작 후 등록 복원·등록 해제를 확인한다.
-2. 로컬 프로젝트 트리 탐색을 구현한다. 목록 조회와 파일 내용 전송을 분리하고 프로젝트·세션별 선택을 유지한다. 폴더 전체를 자동으로 전송하지 않는다.
-3. 수정 요청에서 승인 전 원본 유지, 거절, 검토 중 외부 변경, 다른 세션에서 승인 시도, 재시작 후 만료를 회귀 테스트로 고정한다. 명령 실행과 파일 생성·삭제는 별도 권한 설계가 필요하다.
+2. ~~로컬 프로젝트 트리 탐색~~ 2026-12-18 완료(아래 기록). Windows 실기기에서 실제 폴더로 트리 펼치기·선택·전송을 확인한다.
+3. ~~수정 요청 승인 흐름 회귀 테스트~~ 2026-12-18 완료. 다음은 명령 실행과 파일 생성·삭제 권한 설계를 [권한 문서](13-permissions.md)에 먼저 정리한다.
 
 ### 변경 경로와 검증
 
-- [프로젝트 UI](../prototype/projects.js) → [네이티브 선택과 저장](../src-tauri/src/project.rs)에서 local_projects, pick_sources, review_source를 처리한다.
+- [프로젝트 UI](../prototype/projects.js) → [네이티브 선택과 저장](../src-tauri/src/project.rs)에서 local_projects, list_tree, select_sources, pick_sources, review_source를 처리한다.
 - [대화와 전송](../prototype/codex.js) → [Codex 어댑터](../src-tauri/src/codex.rs)에서 codex_chat과 스트리밍, 중단을 처리한다. [IPC 등록](../src-tauri/src/main.rs)과 [스크립트 순서](../prototype/index.html)도 함께 확인한다.
 - 기본 검증은 아래 순서로 실행한다. Cargo는 Rust 도구가 PATH에 있는 셸에서 실행한다. Windows 빌드 준비는 [데스크톱 가이드](../desktop-guide.md)를 참고한다.
 
@@ -53,6 +53,22 @@ Tauri 2 Windows 메인 창에서 [Codex 구독 대화](17-agent-connections.md)�
 - [디자인 시스템](design/DESIGN_SYSTEM.md)과 [컴포넌트 지침](design/COMPONENT_GUIDELINES.md)을 먼저 확인한다. [실행 캡처](v3/README.md)와 [단계별 평가 이력](v3-history.md)은 별도로 관리한다.
 - `prototype/style.css`에 풀-서피스 토큰, 전체 높이 38px 레일·238px 탐색기, 35px 단일 통합 헤더, 이벤트 타임라인·구문 강조 diff, C1 Command Dock 입력창, 1줄 하단 터미널 드로어, 반응형·네이티브 규칙을 반영했다. `data.js`는 기존 테마 인덱스(`0..10`)를 보존한 채 Slate/Titanium/Dusk/Copper/페이퍼의 풀-서피스 팔레트를 정의하고, `app.js`의 `paint()`가 모든 다크/라이트 및 커스텀 테마의 파생 표면 토큰을 계산한다. 기본 우측 도구 폭은 `clamp(326px, 22.64vw, 460px)`이며 사용자 조정 비율을 우선한다.
 - `workspace.js`와 `bots.js`는 통합 헤더·대화 타임라인·Command Dock(상단 수신자·호스트·브랜치·전달 시점 바, 하단 원형 SVG 컨텍스트 게이지, 아이콘 전용 `↑` 전송 버튼)을 렌더링한다. 컨텍스트 게이지는 실제 `session.context` / `session.run.context` 데이터가 없으면 `미확인`으로 표시한다. `panels.js`와 `dialogs.js`는 승인 대기(범위 불일치 직접 승인 차단 포함), 확인할 작업, 5칸 diff 바, 하단 1줄 터미널 드로어를 담당한다. `desktop.js`·`docking.js`·`inner.js`의 네이티브 창·드래그·도킹·IPC 계약을 유지했다.
+
+### 2026-12-18 · 로컬 프로젝트 파일 트리
+
+- 네이티브(`src-tauri/src/project.rs`, `main.rs`): `list_tree(project, dir)`가 폴더 한 단계의 이름·종류·크기·잠금 사유만 반환한다(파일 내용 미열람, 400개 초과 시 `truncated`). `select_sources(project, session, files)`가 상대 경로를 다시 검사(보호 경로, 링크, `..`, UTF-8, 1~8개, 합계 192KB)하고 세션 토큰을 교체 발급한다. `pick_sources`도 같은 `select`를 쓰므로 합계 검사가 선택 시점으로 당겨졌다. 경로 검사는 `resolve`/`protected`/`is_link`로 묶었다.
+- 프런트엔드: `projects.js`의 `fileTree`가 로컬 세션일 때 탐색기에 `파일` 섹션을 그린다(기존 `저장소`·`워크트리` 섹션 자리). 폴더를 펼칠 때만 지연 조회하고, 체크 표시는 현재 세션 선택이다. 선택 요청은 한 번에 하나만 보낸다. `codex.js`는 전송 후 선택을 유지하고 수정 제안 모드만 끈다. `app.js` `render()`가 탐색기 스크롤 위치를 유지한다(워크스페이스↔봇 화면 전환 시 제외). 스타일은 `style.css`의 `.fileTree`·`.fileNode`로 기존 토큰만 사용했다.
+- 통과: `cargo test --locked`(11 통과, 실연결 2건 무시; 트리 목록·보호 경로·잘림·선택 검증 3건 추가), `node prototype/bundle.cjs`, `node prototype/runs.test.cjs`, `./desktop.ps1 -Test`.
+- 화면 확인: 임시 IPC 모의(커밋하지 않음)로 `Skiff.html`을 내장 브라우저에서 열어 1440×900과 980×720 서랍에서 확인했다. 폴더 펼치기, 한글 폴더·파일, 잠금 표시, 선택·해제, 8개 제한 안내, 수정 제안 전송 후 선택 유지와 읽기 전용 복귀, 목록 조회에 내용 미포함, 클릭 후 탐색기 스크롤 유지, 긴 이름 말줄임과 가로 넘침 없음을 봤다.
+- 미검증: 실제 Windows 창에서 실제 폴더로 트리 조회, 대형 저장소 성능, 키보드만으로 트리 탐색, 195px 최소 탐색기 폭, 혼합 DPI, 실연결 전송.
+
+### 2026-12-18 · 파일별 승인 흐름 회귀 테스트
+
+- 변경 파일: `src-tauri/src/project.rs`만. 동작은 바꾸지 않고 테스트할 수 있게 나눴다. `review_source` → `review(db, …)`, `Context::load` → `load_from(db, …)`, 등록 해제 시 선택·제안 만료 → `expire(project)`.
+- 추가 테스트 7건: 승인 전 원본 유지와 알 수 없는 작업 거부(`view_keeps_original_until_approved`), 거절 후 미기록(`reject_discards_without_writing`), 다른 세션·프로젝트의 보기·승인·거절 차단(`other_session_cannot_review`), 검토 중 외부 변경 시 승인 차단과 거절 허용(`external_change_blocks_apply_but_allows_reject`), 등록 해제 시 제안·선택 만료(`unregister_expires_changes_and_selections`), 제안이 디스크에 남지 않고 메모리 저장소가 비면 만료(`pending_changes_are_never_persisted`), 선택 토큰의 세션·프로젝트 결합(`selection_is_bound_to_session_and_project`).
+- 통과: `cargo test --locked`(8 통과, 실연결 2건 무시), `node prototype/bundle.cjs`(생성물 변경 없음), `node prototype/runs.test.cjs`, `./desktop.ps1 -Test`(`Native checks passed`). Cargo는 `desktop.ps1`과 같이 `%LOCALAPPDATA%\SkiffBuild`의 `CARGO_HOME`·`RUSTUP_HOME`·`CARGO_TARGET_DIR`·PATH를 지정한 셸에서 실행했다.
+- 미검증: 실제 앱 프로세스 재시작은 정적 메모리 저장소 특성과 저장소 비우기로 대신 확인했다. 동시 승인 경쟁, 실연결 재검증은 이번 범위에서 제외했다.
+- 다음: 2단계 프로젝트 트리 탐색(`list_tree` 목록 전용 + `select_sources` 검증 후 토큰 발급, 세션별 선택 유지).
 
 ### 2026-12-18 · C1-Final 데스크톱 ADE 반영 및 검증
 

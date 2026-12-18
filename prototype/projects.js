@@ -20,14 +20,58 @@ function localTree(){
  });
  return '<div class="projectList">'+btn('localAdd',ic('Folder',14)+'로컬 폴더 등록','treeItem','이 PC의 프로젝트 폴더 등록')+rows+each(state.sessions,(t,i)=>t.localId&&!localRoot(t)?btn('session:'+i,'등록 해제 · '+esc(t.name),'treeItem cut'):'')+'</div>'
 }
+// Folder listings carry names only. File contents leave the PC only when a
+// message is sent with the session's selection.
+const fileTrees=new Map();
+let picking=false;
+function treeOf(id){
+ let t=fileTrees.get(id);
+ if(!t)fileTrees.set(id,t={open:new Set(),dirs:new Map()});
+ return t
+}
+async function loadDir(id,dir){
+ const t=treeOf(id);
+ if(t.dirs.has(dir))return;
+ t.dirs.set(dir,{loading:true});
+ try{t.dirs.set(dir,await sourceApi('list_tree',{project:id,dir}))}
+ catch(err){t.dirs.set(dir,{error:String(err)})}
+ if(fileTrees.get(id)===t&&cur().localId===id&&!dialog.open)render()
+}
+function fileTree(s){
+ const r=localRoot(s);
+ if(!r)return '';
+ const t=treeOf(r.id),chosen=new Set(pickedFiles.get(s.uid)?.files||[]);
+ const note=(text,cls='')=>'<small class="treeNote '+cls+'">'+esc(text)+'</small>';
+ const level=dir=>{
+  const d=t.dirs.get(dir);
+  if(!d){queueMicrotask(()=>loadDir(r.id,dir));return note('불러오는 중…')}
+  if(d.loading)return note('불러오는 중…');
+  if(d.error)return note(d.error,'red');
+  if(!d.entries.length)return note('빈 폴더');
+  return each(d.entries,e=>{
+   if(e.blocked)return '<div class="treeItem fileNode isBlocked" title="'+esc(e.path+' · '+e.blocked+' · 선택 불가')+'">'+
+    '<span class="fileCheck"></span>'+ic(e.dir?'Folder':'File',13)+'<span class="cut">'+esc(e.name)+'</span><span class="end treeMeta">'+ic('Lock',11)+esc(e.blocked)+'</span></div>';
+   if(e.dir){
+    const open=t.open.has(e.path);
+    return btn('localDir:'+e.path,'<span class="fileCheck">'+ic(open?'ChevronDown':'ChevronRight',12)+'</span>'+ic(open?'FolderOpen':'Folder',13)+'<span class="cut">'+esc(e.name)+'</span>',
+     'treeItem fileNode',e.path,'aria-expanded="'+open+'"')+(open?'<div class="branch">'+level(e.path)+'</div>':'')
+   }
+   const on=chosen.has(e.path);
+   return btn('localFile:'+e.path,'<span class="fileCheck">'+(on?ic('Check',12):'')+'</span>'+ic('FileText',13)+'<span class="cut">'+esc(e.name)+'</span>',
+    'treeItem fileNode'+(on?' picked':''),(on?'선택 해제 · ':'이번 요청에 포함 · ')+e.path,'aria-pressed="'+on+'"')
+  })+(d.truncated?note('처음 400개만 표시'):'')
+ };
+ return pane('파일','<div class="fileTree" role="group" aria-label="'+esc(r.name)+' 파일">'+level('')+'</div>',
+  '<span class="projectCount" title="선택한 파일 / 최대">'+chosen.size+'/8</span>'+ib('localRefresh','RefreshCw','파일 목록 새로고침','flatIc',12))
+}
 function sourceBar(s){
  const root=localRoot(s),selection=pickedFiles.get(s.uid);
  if(!root)return '<div class="small">등록되지 않은 폴더 · 전송 불가</div>';
  return '<div class="sourceBar"><div class="row">'+
  btn('localPick',ic('Paperclip',14)+(selection?'파일 다시 선택':'파일 선택'),'flatBtn')+
  (selection?btn('localMode',selection.edit?'수정 제안 · 승인 필요':'읽기 전용 ⇄',selection.edit?'bevelBtn gold':'bevelBtn','읽기 전용과 수정 제안 전환')+
- ib('localClear','X','선택 해제','flatIc end',13):'<small>읽기 전용 · 최대 8개</small>')+'</div>'+
- (selection?'<div class="sourceNames">'+each(selection.files,n=>'<code>'+esc(n)+'</code>')+'</div><small>전송하면 선택한 파일 내용이 OpenAI에 전달됩니다.</small>':'')+'</div>'
+ ib('localClear','X','선택 해제','flatIc end',13):'<small>탐색기 파일 트리에서 선택 · 최대 8개</small>')+'</div>'+
+ (selection?'<div class="sourceNames">'+each(selection.files,n=>'<code>'+esc(n)+'</code>')+'</div><small>보낼 때마다 선택한 파일의 현재 내용이 OpenAI에 전달됩니다.</small>':'')+'</div>'
 }
 function sourceButtons(m){
  return each(m.changes||[],c=>c.status||!reviewIds.has(c.id)?
@@ -69,6 +113,7 @@ async function localAction(action,key){
   if(action==='localForget'&&r){
    if(liveRun)return toast('응답이 끝난 뒤 등록을 해제하세요.');
    await sourceApi('local_projects',{action:'remove',id:key});
+   fileTrees.delete(key);
    for(const t of state.sessions.filter(t=>t.localId===key)){
     pickedFiles.delete(t.uid);
     for(const m of t.messages)for(const c of m.changes||[])reviewIds.delete(c.id)
@@ -83,6 +128,28 @@ async function localAction(action,key){
    return
   }
   if(action==='localClear'){pickedFiles.delete(s.uid);return update()}
+  if(action==='localDir'){
+   const t=treeOf(s.localId);
+   t.open.has(key)?t.open.delete(key):t.open.add(key);
+   return render()
+  }
+  if(action==='localRefresh'){treeOf(s.localId).dirs.clear();return render()}
+  if(action==='localFile'){
+   // One request at a time keeps the native token in step with the view.
+   if(picking)return;
+   const prev=pickedFiles.get(s.uid),files=(prev?.files||[]).filter(f=>f!==key);
+   if(files.length===(prev?.files.length||0)){
+    if(files.length>=8)return toast('한 번에 최대 8개 파일까지 선택할 수 있어요.');
+    files.push(key)
+   }
+   if(!files.length){pickedFiles.delete(s.uid);return render()}
+   picking=true;
+   try{
+    const pick=await sourceApi('select_sources',{...scope,files});
+    pickedFiles.set(s.uid,{...pick,edit:prev?.edit||false})
+   }finally{picking=false}
+   return render()
+  }
   if(action==='localMode'){
    const choice=pickedFiles.get(s.uid);
    if(choice)choice.edit=!choice.edit;

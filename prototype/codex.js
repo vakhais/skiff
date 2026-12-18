@@ -35,7 +35,8 @@ async function sendCodex(s){
  liveRun=run;
  nameOnFirstSend(s,prompt,[]);
  s.messages.push({text:prompt,sources:workspace?(files.edit?"수정 제안":"읽기 전용")+" · "+files.files.join(", "):undefined,me:true,runId:run,time:now()});
- if(workspace)pickedFiles.delete(s.uid);
+ // Keep the file selection for the next message; edits need a fresh opt-in.
+ if(workspace)pickedFiles.set(s.uid,{...files,edit:false});
  s.draft='';
  const pending={text:workspace?.edit?'변경 제안을 만들고 있어요…':'Codex 연결 중…',model:2,time:now(),runId:run,streaming:true};
  s.messages.push(pending);update(true);focusDraft();
@@ -59,7 +60,7 @@ async function sendCodex(s){
   for(const c of pending.changes)reviewIds.add(c.id);
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:'completed'})
  }catch(err){
-  if(workspace&&!pickedFiles.has(s.uid))pickedFiles.set(s.uid,files);
+  if(workspace&&pickedFiles.get(s.uid)?.token===files.token)pickedFiles.set(s.uid,files);
   const stopped=String(err)==='stopped';
   pending.text=partial|| (stopped?'응답을 중단했어요.':'응답을 받지 못했어요.');
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:stopped?'stopped':'failed',text:stopped?undefined:String(err)})

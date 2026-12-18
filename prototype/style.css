@@ -196,6 +196,16 @@ kbd{font:10px/15px var(--mono);white-space:nowrap;background:var(--bg-elev);bord
 .branch .workerTag{font-family:var(--mono);font-size:10.5px;color:var(--fg3);flex:none}
 .branch .treeItem.isWarn .workerTag{color:var(--warn)}
 .branch .treeItem.isWarn .cut{color:var(--fg)}
+/* Local project files: names only; checks mark this session's selection */
+.fileTree{display:flex;flex-direction:column;gap:1px}
+.fileNode{display:flex;align-items:center;min-height:calc(22px + var(--density));padding:2px 6px;gap:5px;font-size:11.5px}
+.fileNode>svg{flex:none;color:var(--fg3)}
+.fileCheck{width:12px;height:12px;flex:none;display:inline-flex;align-items:center;justify-content:center;color:var(--fg3)}
+.fileNode.picked{color:var(--fg)}
+.fileNode.picked .fileCheck{color:var(--accent-strong)}
+.fileNode.isBlocked,.fileNode.isBlocked:hover{color:var(--fg3);background:none}
+.fileNode .treeMeta{display:flex;align-items:center;gap:3px;color:var(--fg3)}
+.treeNote{display:block;padding:2px 6px;font-size:11px;color:var(--fg3)}
 .sideBody .repoItem{min-height:calc(22px + var(--density));font-family:var(--mono);font-size:11px}
 .sideBody .wtItem{min-height:calc(22px + var(--density));font-family:var(--mono);font-size:11px}
 

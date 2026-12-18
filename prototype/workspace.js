@@ -117,6 +117,7 @@ function sideTree(){
   <div class="scroll sideBody">
    ${localTree()}
    <div class="projectList">${each(projects,(_,p)=>projectNode(p))}</div>
+   ${s.localId?fileTree(s):''}
    ${s.localId?'':pane('저장소',each(repos[s.p],(name,i)=>btn('pickRepo:'+i,`<span class="cut${i===ui.repo?' fg':''}">${name}</span>`+(i===ui.repo?'<span class="end good" style="font-size:10.5px">✓</span>':''),'treeItem repoItem',name+' Git 이력')),`<span class="projectCount">${repos[s.p].length}</span>`)}
    ${s.localId?'':pane('워크트리',each(wtNames,name=>{
     const id=treeIds().find(i=>state.sessions[i].branch===name);
