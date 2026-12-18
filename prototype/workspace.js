@@ -287,7 +287,7 @@ function composer(){
 const editTitle=name=>btn('rename','<span class="cut">'+esc(name)+'</span>'+ic('Pencil',12),'editTitle',name+' · 제목 수정 (F2)');
 
 function emptyConversation(t,project){
- if(t.localId)return '<div class="welcome"><h2>'+esc(t.branch)+'</h2><p>파일을 선택하고 질문하세요. 기본 권한은 읽기 전용입니다.<br>수정 제안은 변경 내용을 승인한 뒤에만 저장됩니다.</p></div>';
+ if(t.localId)return '<div class="welcome"><h2>'+esc(t.branch)+'</h2><p>파일을 선택하고 질문하세요. 기본 권한은 읽기 전용입니다.<br>변경 제안은 승인한 뒤에만 파일에 반영됩니다.</p></div>';
  if(t.provider)return '<div class="welcome"><h2>Codex · 텍스트 대화</h2><p>이 PC의 ChatGPT 구독을 사용합니다.<br>입력한 메시지는 OpenAI로 전송되며 대화 기록은 로컬에 저장됩니다.<br>예시 프로젝트와 파일은 자동으로 첨부되지 않습니다.</p></div>';
  return `<div class="welcome">
   <svg viewBox="0 0 220 80" width="204" height="74" fill="none" aria-hidden="true">

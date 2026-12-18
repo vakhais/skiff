@@ -69,23 +69,35 @@ function sourceBar(s){
  if(!root)return '<div class="small">등록되지 않은 폴더 · 전송 불가</div>';
  return '<div class="sourceBar"><div class="row">'+
  btn('localPick',ic('Paperclip',14)+(selection?'파일 다시 선택':'파일 선택'),'flatBtn')+
- (selection?btn('localMode',selection.edit?'수정 제안 · 승인 필요':'읽기 전용 ⇄',selection.edit?'bevelBtn gold':'bevelBtn','읽기 전용과 수정 제안 전환')+
+ (selection?btn('localMode',selection.edit?'변경 제안 · 승인 필요':'읽기 전용 ⇄',selection.edit?'bevelBtn gold':'bevelBtn','읽기 전용과 변경 제안 전환')+
  ib('localClear','X','선택 해제','flatIc end',13):'<small>탐색기 파일 트리에서 선택 · 최대 8개</small>')+'</div>'+
  (selection?'<div class="sourceNames">'+each(selection.files,n=>'<code>'+esc(n)+'</code>')+'</div><small>보낼 때마다 선택한 파일의 현재 내용이 OpenAI에 전달됩니다.</small>':'')+'</div>'
 }
+// Each change says what approval will do to the disk.
+const changeKinds={
+ update:{label:'수정',apply:'승인하고 파일에 저장',done:'저장 완료'},
+ create:{label:'새 파일',apply:'승인하고 파일 생성',done:'생성 완료'},
+ delete:{label:'삭제',apply:'승인하고 휴지통으로 이동',done:'휴지통으로 이동'}
+};
+const changeKind=c=>changeKinds[c.op]||changeKinds.update;
 function sourceButtons(m){
  return each(m.changes||[],c=>c.status||!reviewIds.has(c.id)?
   '<div class="small">'+esc(c.name)+' · '+esc(c.status||'검토 만료')+'</div>':
-  btn('localView:'+c.id,ic('GitBranch',14)+esc(c.name)+' · 변경 검토','bevelBtn'))
+  btn('localView:'+c.id,ic('GitBranch',14)+esc(c.name)+' · '+changeKind(c).label+' 검토','bevelBtn'))
 }
 function projectInspector(){
  const s=cur(),root=localRoot(s);
  return '<div class="pad">'+pane('로컬 프로젝트','<p class="sourcePath">'+esc(root?.path||'등록 해제됨')+'</p><p>이 PC · Codex 구독</p>')+
- pane('파일 권한','<p>선택한 파일만 이번 요청에 포함됩니다. 수정 제안은 원본과 비교해 파일별로 승인합니다.</p><p>같은 대화에서는 이전에 보낸 내용도 참조될 수 있습니다.</p>')+
+ pane('파일 권한','<p>선택한 파일만 이번 요청에 포함됩니다. 변경 제안(수정·새 파일·삭제)은 원본과 비교해 파일별로 승인합니다. 삭제는 휴지통으로 옮깁니다.</p><p>같은 대화에서는 이전에 보낸 내용도 참조될 수 있습니다.</p>')+
  pane('변경 내역',s.messages.map(sourceButtons).join('')||'<small>아직 변경 제안이 없습니다.</small>')+
  '<p class="small">Git · 브라우저 · 터미널 · DB · 파일 탭은 예시 환경입니다.</p></div>'
 }
 function changePreview(data){
+ const rows=text=>text.replace(/\r?\n$/,'').split(/\r?\n/);
+ const whole=(text,sign,cls,note)=>'<p class="sourcePath">'+esc(data.name)+' · '+note+'</p><pre class="sourceDiff"><span class="'+cls+'">'+
+  rows(text).map(x=>sign+' '+esc(x)).join('\n')+'</span></pre>';
+ if(data.op==='create')return whole(data.after,'+','good','새 파일 · '+rows(data.after).length+'행');
+ if(data.op==='delete')return whole(data.before,'−','red','삭제 · 승인하면 휴지통으로 이동합니다');
  const a=data.before.split('\n'),b=data.after.split('\n');
  let i=0,j=0;
  while(i<a.length&&i<b.length&&a[i]===b[i])i++;
@@ -162,12 +174,12 @@ async function localAction(action,key){
    const view=await sourceApi('review_source',{...request,action:'view'});
    if(cur()!==s)return;
    return modal('sourceReview','변경 검토','<p class="sourcePath">'+esc(localRoot(s)?.path||'')+'</p>'+changePreview(view)+
-    '<div class="row">'+btn('localReject:'+key,'거절','softBtn')+btn('localApply:'+key,'승인하고 파일에 저장','primary act end')+'</div>',true)
+    '<div class="row">'+btn('localReject:'+key,'거절','softBtn')+btn('localApply:'+key,changeKind(view).apply,'primary act end')+'</div>',true)
   }
   if(!['localApply','localReject'].includes(action)||ui.modal!=='sourceReview')return;
   const apply=action==='localApply';
   await sourceApi('review_source',{...request,action:apply?'apply':'reject'});
-  reviewIds.delete(key);change.status=apply?'저장 완료':'거절됨';update();toast(change.name+' · '+change.status)
+  reviewIds.delete(key);change.status=apply?changeKind(change).done:'거절됨';update();toast(change.name+' · '+change.status)
  }catch(err){
   if(dialog.open)dialog.querySelector('.dialogContent').insertAdjacentHTML('afterbegin','<p class="red">'+esc(String(err))+'</p>');
   else toast(String(err))

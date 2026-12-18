@@ -34,7 +34,7 @@ async function sendCodex(s){
  const run=beginRun(s,'codex',prior,!!prior);
  liveRun=run;
  nameOnFirstSend(s,prompt,[]);
- s.messages.push({text:prompt,sources:workspace?(files.edit?"수정 제안":"읽기 전용")+" · "+files.files.join(", "):undefined,me:true,runId:run,time:now()});
+ s.messages.push({text:prompt,sources:workspace?(files.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "):undefined,me:true,runId:run,time:now()});
  // Keep the file selection for the next message; edits need a fresh opt-in.
  if(workspace)pickedFiles.set(s.uid,{...files,edit:false});
  s.draft='';

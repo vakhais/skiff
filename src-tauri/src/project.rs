@@ -367,7 +367,7 @@ impl Context {
     }
     pub fn prompt(&self, text: &str) -> String {
         let mode = if self.edit {
-            "Propose edits using exact unique nonempty before substrings and replacement after strings. Preserve indentation. Only edit provided files. Explain in answer. No edits if unnecessary."
+            "Propose changes as edits, at most 8. op=update: in a provided file, an exact unique nonempty before substring and its replacement after string; preserve indentation. op=create: a new file at a project-relative path that is not provided and does not exist, with the full content in after and an empty before. op=delete: remove a provided file, with empty before and after. Never touch other files. Explain in answer. No edits if unnecessary."
         } else {
             "Read only. Answer using the provided files. Do not propose applied changes."
         };
@@ -381,70 +381,206 @@ impl Context {
             return Err("읽기 전용입니다.".into());
         }
         let data: Value = serde_json::from_str(reply).map_err(|_| "변경 응답 형식 오류")?;
+        let edits = data["edits"].as_array().ok_or("변경 목록 누락")?;
+        if edits.len() > 8 {
+            return Err("한 번에 최대 8개 변경만 제안할 수 있습니다.".into());
+        }
         let mut next = self.files.clone();
-        for edit in data["edits"].as_array().ok_or("변경 목록 누락")? {
-            let name = edit["path"].as_str().ok_or("파일명 누락")?;
-            let src = next
-                .get_mut(name)
-                .ok_or("선택하지 않은 파일의 변경을 거부했습니다.")?;
-            let eol = if src.contains("\r\n") { "\r\n" } else { "\n" };
-            let part = |key: &str| {
-                edit[key]
-                    .as_str()
-                    .map(|s| s.replace("\r\n", "\n").replace('\n', eol))
-                    .ok_or("변경 내용 누락")
-            };
-            let before = part("before")?;
-            let after = part("after")?;
-            if before.is_empty() || src.match_indices(&before).count() != 1 || after.contains('\0')
-            {
-                return Err(
-                    "수정 위치를 하나로 특정할 수 없습니다. 범위를 좁혀 다시 요청하세요.".into(),
-                );
+        let mut created = std::collections::BTreeMap::new();
+        let mut deleted: Vec<String> = vec![];
+        for edit in edits {
+            let name = edit["path"].as_str().ok_or("파일명 누락")?.replace('\\', "/");
+            match edit["op"].as_str().unwrap_or("update") {
+                "update" => {
+                    let src = next
+                        .get_mut(&name)
+                        .ok_or("선택하지 않은 파일의 변경을 거부했습니다.")?;
+                    let eol = if src.contains("\r\n") { "\r\n" } else { "\n" };
+                    let part = |key: &str| {
+                        edit[key]
+                            .as_str()
+                            .map(|s| s.replace("\r\n", "\n").replace('\n', eol))
+                            .ok_or("변경 내용 누락")
+                    };
+                    let before = part("before")?;
+                    let after = part("after")?;
+                    if before.is_empty()
+                        || src.match_indices(&before).count() != 1
+                        || after.contains('\0')
+                    {
+                        return Err(
+                            "수정 위치를 하나로 특정할 수 없습니다. 범위를 좁혀 다시 요청하세요."
+                                .into(),
+                        );
+                    }
+                    *src = src.replacen(&before, &after, 1);
+                    if src.len() > LIMIT as usize {
+                        return Err("수정 결과가 크기 제한을 넘습니다.".into());
+                    }
+                }
+                "create" => {
+                    let content = edit["after"].as_str().ok_or("새 파일 내용 누락")?;
+                    if self.files.contains_key(&name) || created.contains_key(&name) {
+                        return Err(format!("{name} · 이미 있는 파일은 새로 만들 수 없습니다."));
+                    }
+                    if content.contains('\0') || content.len() > LIMIT as usize {
+                        return Err(format!("{name} · 새 파일은 192KB 이하 텍스트여야 합니다."));
+                    }
+                    check_new(&self.root, &name).map_err(|e| format!("{name} · {e}"))?;
+                    created.insert(name, content.to_owned());
+                }
+                "delete" => {
+                    if !self.files.contains_key(&name) {
+                        return Err(format!("{name} · 이번 요청에서 보낸 파일만 삭제할 수 있습니다."));
+                    }
+                    if !deleted.contains(&name) {
+                        deleted.push(name)
+                    }
+                }
+                _ => return Err("알 수 없는 변경 종류입니다.".into()),
             }
-            *src = src.replacen(&before, &after, 1);
-            if src.len() > LIMIT as usize {
-                return Err("수정 결과가 크기 제한을 넘습니다.".into());
+        }
+        let change = |name: String, op, original: &str, after: String| Change {
+            project: self.project.clone(),
+            session: self.session.clone(),
+            root: self.root.clone(),
+            name,
+            op,
+            original: original.to_owned(),
+            after,
+        };
+        let mut found = vec![];
+        for (name, after) in next {
+            let original = &self.files[&name];
+            if deleted.contains(&name) {
+                if original != &after {
+                    return Err(format!("{name} · 같은 파일을 수정하면서 삭제할 수 없습니다."));
+                }
+                found.push(change(name, Op::Delete, original, String::new()));
+            } else if original != &after {
+                found.push(change(name, Op::Update, original, after));
             }
+        }
+        for (name, content) in created {
+            found.push(change(name, Op::Create, "", content));
         }
         let mut changes = CHANGES.lock().unwrap();
         let mut rows = vec![];
-        for (name, after) in next {
-            let original = &self.files[&name];
-            if original == &after {
-                continue;
-            }
+        for c in found {
             let id = uid();
-            rows.push(json!({"id":id,"name":name}));
-            changes.insert(
-                id,
-                Change {
-                    project: self.project.clone(),
-                    session: self.session.clone(),
-                    root: self.root.clone(),
-                    name,
-                    original: original.clone(),
-                    after,
-                },
-            );
+            rows.push(json!({"id":id,"name":c.name,"op":c.op.name()}));
+            changes.insert(id, c);
         }
         Ok(json!({"text":data["answer"],"changes":rows}))
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Op {
+    Update,
+    Create,
+    Delete,
+}
+impl Op {
+    fn name(self) -> &'static str {
+        match self {
+            Op::Update => "update",
+            Op::Create => "create",
+            Op::Delete => "delete",
+        }
+    }
+}
+/// Where a proposed new file would go: inside the root, through real folders
+/// only, with an allowed name, and not present yet.
+fn check_new(root: &Path, name: &str) -> Result<PathBuf> {
+    let mut path = root.to_owned();
+    let mut missing = false;
+    let parts: Vec<_> = Path::new(name).components().collect();
+    if parts.is_empty() {
+        return Err("파일명 누락".into());
+    }
+    for c in parts {
+        let Component::Normal(part) = c else {
+            return Err("상대 경로만 허용합니다.".into());
+        };
+        let lower = part.to_string_lossy().to_lowercase();
+        let stem = lower.split('.').next().unwrap_or_default();
+        if protected(&lower)
+            || lower.ends_with(['.', ' '])
+            || matches!(stem, "con" | "prn" | "aux" | "nul")
+            || ((stem.starts_with("com") || stem.starts_with("lpt"))
+                && stem.len() == 4
+                && stem.as_bytes()[3].is_ascii_digit())
+        {
+            return Err("만들 수 없는 이름 또는 보호 경로입니다.".into());
+        }
+        if missing {
+            path.push(part);
+            continue;
+        }
+        if path != root && !fs::symlink_metadata(&path).map_err(|e| e.to_string())?.is_dir() {
+            return Err("상위 경로가 폴더가 아닙니다.".into());
+        }
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if is_link(&meta) => {
+                return Err("연결 경로와 심볼릭 링크는 허용하지 않습니다.".into())
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing = true,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if !missing {
+        return Err("이미 있는 파일은 새로 만들 수 없습니다.".into());
+    }
+    Ok(path)
+}
+/// Removed files go to the recycle bin. Tests never touch the real one.
+#[cfg(not(test))]
+fn discard(path: &Path) -> Result<()> {
+    trash::delete(path).map_err(|e| format!("휴지통으로 옮기지 못했습니다 · {e}"))
+}
+#[cfg(test)]
+fn discard(path: &Path) -> Result<()> {
+    fs::remove_file(path).map_err(|e| e.to_string())
+}
+#[derive(Debug)]
 struct Change {
     project: String,
     session: String,
     root: PathBuf,
     name: String,
+    op: Op,
     original: String,
     after: String,
 }
 impl Change {
     fn apply(&self, dir: &Path) -> Result<()> {
-        if dir != self.root || read_source(dir, &self.name)? != self.original {
-            return Err("원본이 변경됐습니다. 최신 파일로 다시 요청하세요.".into());
+        let stale = || "원본이 변경됐습니다. 최신 파일로 다시 요청하세요.".to_string();
+        if dir != self.root {
+            return Err(stale());
         }
-        replace(&dir.join(&self.name), self.after.as_bytes())
+        if self.op == Op::Create {
+            let path = check_new(dir, &self.name)?;
+            let parent = path.parent().ok_or("상위 경로 없음")?;
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            check_new(dir, &self.name)?;
+            let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+            temp.write_all(self.after.as_bytes())
+                .and_then(|_| temp.as_file().sync_all())
+                .map_err(|e| e.to_string())?;
+            temp.persist_noclobber(&path)
+                .map_err(|_| "같은 이름의 파일이 생겼습니다. 다시 요청하세요.")?;
+            return Ok(());
+        }
+        if read_source(dir, &self.name).ok().as_deref() != Some(self.original.as_str()) {
+            return Err(stale());
+        }
+        let path = dir.join(&self.name);
+        match self.op {
+            Op::Delete => discard(&path),
+            _ => replace(&path, self.after.as_bytes()),
+        }
     }
 }
 #[tauri::command]
@@ -469,7 +605,7 @@ fn review(db: &Path, session: &str, project: &str, id: &str, action: &str) -> Re
     }
     match action {
         "view" => {
-            return Ok(json!({"name":change.name,"before":change.original,"after":change.after}))
+            return Ok(json!({"name":change.name,"op":change.op.name(),"before":change.original,"after":change.after}))
         }
         "apply" => change.apply(&dir)?,
         "reject" => {}
@@ -479,7 +615,7 @@ fn review(db: &Path, session: &str, project: &str, id: &str, action: &str) -> Re
     Ok(Value::Null)
 }
 pub fn schema() -> Value {
-    json!({"type":"object","properties":{"answer":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"before":{"type":"string"},"after":{"type":"string"}},"required":["path","before","after"],"additionalProperties":false}}},"required":["answer","edits"],"additionalProperties":false})
+    json!({"type":"object","properties":{"answer":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["update","create","delete"]},"path":{"type":"string"},"before":{"type":"string"},"after":{"type":"string"}},"required":["op","path","before","after"],"additionalProperties":false}}},"required":["answer","edits"],"additionalProperties":false})
 }
 #[cfg(test)]
 mod tests {
@@ -776,6 +912,161 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].files, ["h1.txt"]);
         assert!(held.contains_key(last["token"].as_str().unwrap()));
+    }
+    /// Proposes edits and takes the pending changes out of the shared store.
+    fn propose(ctx: &Context, edits: Value) -> Result<Vec<Change>> {
+        let rows = ctx.proposals(&json!({"answer":"ok","edits":edits}).to_string())?;
+        let mut store = CHANGES.lock().unwrap();
+        Ok(rows["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| store.remove(r["id"].as_str().unwrap()).unwrap())
+            .collect())
+    }
+    fn editing() -> (tempfile::TempDir, Context) {
+        let (d, mut ctx) = sample();
+        ctx.edit = true;
+        (d, ctx)
+    }
+    #[test]
+    fn create_writes_new_file_only_on_approval() {
+        let (_d, ctx) = editing();
+        let made = propose(
+            &ctx,
+            json!([{"op":"create","path":"src/새 폴더/메모.md","before":"","after":"# 메모\n"}]),
+        )
+        .unwrap();
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].op, Op::Create);
+        assert!(!ctx.root.join("src").exists(), "nothing written before approval");
+        made[0].apply(&ctx.root).unwrap();
+        assert_eq!(read_source(&ctx.root, "src/새 폴더/메모.md").unwrap(), "# 메모\n");
+        assert!(made[0].apply(&ctx.root).unwrap_err().contains("이미"));
+    }
+    #[test]
+    fn create_rejects_existing_protected_and_odd_paths() {
+        let (_d, ctx) = editing();
+        fs::write(ctx.root.join("other.txt"), "keep").unwrap();
+        fs::create_dir(ctx.root.join("dir")).unwrap();
+        let bad = [
+            FILE, "other.txt", "dir", "other.txt/x", ".env", "src/.git/config", "a/id_rsa",
+            "../x", "/x", "C:/x", "nul", "con.txt", "com1", "a./b", "b ", "",
+        ];
+        for path in bad {
+            let edits = json!([{"op":"create","path":path,"before":"","after":"x"}]);
+            assert!(propose(&ctx, edits).is_err(), "{path:?}");
+        }
+        #[cfg(windows)]
+        assert!(propose(&ctx, json!([{"op":"create","path":"OTHER.TXT","before":"","after":"x"}])).is_err());
+        let twice = json!([{"op":"create","path":"n.txt","before":"","after":"a"},{"op":"create","path":"n.txt","before":"","after":"b"}]);
+        assert!(propose(&ctx, twice).is_err());
+        let binary = json!([{"op":"create","path":"n.txt","before":"","after":"a\u{0}"}]);
+        assert!(propose(&ctx, binary).is_err());
+        let huge = "x".repeat(LIMIT as usize + 1);
+        assert!(propose(&ctx, json!([{"op":"create","path":"n.txt","before":"","after":huge}])).is_err());
+        let nine: Vec<_> = (0..9)
+            .map(|i| json!({"op":"create","path":format!("{i}.txt"),"before":"","after":""}))
+            .collect();
+        assert!(propose(&ctx, json!(nine)).unwrap_err().contains("8개"));
+        assert!(propose(&ctx, json!([{"op":"move","path":FILE,"before":"","after":""}])).is_err());
+        assert_eq!(fs::read_to_string(ctx.root.join("other.txt")).unwrap(), "keep");
+        assert!(!ctx.root.join("n.txt").exists());
+    }
+    #[test]
+    fn create_fails_if_file_appears_during_review() {
+        let (_d, ctx) = editing();
+        let made =
+            propose(&ctx, json!([{"op":"create","path":"n.txt","before":"","after":"ours"}])).unwrap();
+        fs::write(ctx.root.join("n.txt"), "theirs").unwrap();
+        assert!(made[0].apply(&ctx.root).is_err());
+        assert_eq!(fs::read_to_string(ctx.root.join("n.txt")).unwrap(), "theirs");
+    }
+    #[test]
+    fn delete_only_sent_unchanged_files() {
+        let (_d, ctx) = editing();
+        fs::write(ctx.root.join("other.txt"), "keep").unwrap();
+        let other = json!([{"op":"delete","path":"other.txt","before":"","after":""}]);
+        assert!(propose(&ctx, other).unwrap_err().contains("보낸 파일"));
+        let both = json!([{"op":"update","path":FILE,"before":"41","after":"42"},{"op":"delete","path":FILE,"before":"","after":""}]);
+        assert!(propose(&ctx, both).is_err());
+        let delete = json!([{"op":"delete","path":FILE,"before":"","after":""}]);
+        let gone = propose(&ctx, delete.clone()).unwrap();
+        assert_eq!((gone.len(), gone[0].op), (1, Op::Delete));
+        fs::write(ctx.root.join(FILE), "changed").unwrap();
+        assert!(gone[0].apply(&ctx.root).unwrap_err().contains("원본"));
+        assert_eq!(fs::read_to_string(ctx.root.join(FILE)).unwrap(), "changed");
+        fs::write(ctx.root.join(FILE), ORIGINAL).unwrap();
+        gone[0].apply(&ctx.root).unwrap();
+        assert!(!ctx.root.join(FILE).exists());
+        assert!(ctx.root.join("other.txt").exists());
+        assert!(gone[0].apply(&ctx.root).is_err());
+    }
+    #[test]
+    fn mixed_changes_are_reviewed_separately() {
+        let f = Fixture::new();
+        CHANGES.lock().unwrap().remove(&f.id);
+        let edits = json!([
+            {"op":"update","path":FILE,"before":"41","after":"43"},
+            {"op":"create","path":"new.txt","before":"","after":"n"}
+        ]);
+        let rows = f.ctx.proposals(&json!({"answer":"ok","edits":edits}).to_string()).unwrap();
+        let ids: Vec<(String, String)> = rows["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["op"].as_str().unwrap().into(), r["id"].as_str().unwrap().into()))
+            .collect();
+        assert_eq!(ids.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["update", "create"]);
+        let session = f.ctx.session.clone();
+        let act = |id: &str, action| review(&f.db, &session, &f.ctx.project, id, action);
+        assert_eq!(act(&ids[1].1, "view").unwrap()["op"], "create");
+        act(&ids[1].1, "reject").unwrap();
+        assert!(!f.ctx.root.join("new.txt").exists());
+        act(&ids[0].1, "apply").unwrap();
+        assert_eq!(f.text(), "const answer = 43;\r\n");
+    }
+    #[test]
+    #[ignore = "uses ChatGPT subscription on a temporary fixture"]
+    fn live_create_delete() {
+        let (_d, ctx) = editing();
+        let reply = crate::codex::exchange(
+            ctx.prompt("Create notes/요약.txt whose content is exactly `ok` followed by a newline, and delete 숫자.js. Make no other changes."),
+            true,
+            None,
+            || false,
+            |_| true,
+        )
+        .unwrap();
+        let mut found = propose_reply(&ctx, &reply);
+        found.sort_by_key(|c| c.op.name());
+        let ops: Vec<_> = found.iter().map(|c| (c.op, c.name.as_str())).collect();
+        assert_eq!(ops, [(Op::Create, "notes/요약.txt"), (Op::Delete, FILE)], "{reply}");
+        assert!(ctx.root.join(FILE).exists() && !ctx.root.join("notes").exists());
+        for c in &found {
+            c.apply(&ctx.root).unwrap();
+        }
+        assert_eq!(read_source(&ctx.root, "notes/요약.txt").unwrap().trim_end(), "ok");
+        assert!(!ctx.root.join(FILE).exists());
+    }
+    fn propose_reply(ctx: &Context, reply: &str) -> Vec<Change> {
+        let rows = ctx.proposals(reply).unwrap();
+        let mut store = CHANGES.lock().unwrap();
+        rows["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| store.remove(r["id"].as_str().unwrap()).unwrap())
+            .collect()
+    }
+    #[test]
+    #[ignore = "moves a temporary file to this PC's recycle bin"]
+    fn recycle_bin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("skiff-recycle-test.txt");
+        fs::write(&path, "x").unwrap();
+        trash::delete(&path).unwrap();
+        assert!(!path.exists());
     }
     #[test]
     #[ignore = "uses ChatGPT subscription on a temporary fixture"]

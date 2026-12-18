@@ -2,7 +2,7 @@
 
 ## 로컬 파일 대화
 
-탐색기에서 등록한 프로젝트는 별도 세션으로 연다. [파일 권한](13-permissions.md)은 projects.js와 src-tauri/src/project.rs에서 처리한다. Codex에는 선택한 파일을 요청 문맥으로 전달한다. 수정 모드는 turn/start의 outputSchema로 교체 제안을 받아 검증 후 표시한다. 실제 경로에 대한 쓰기는 Skiff가 담당한다.
+탐색기에서 등록한 프로젝트는 별도 세션으로 연다. [파일 권한](13-permissions.md)은 projects.js와 src-tauri/src/project.rs에서 처리한다. Codex에는 선택한 파일을 요청 문맥으로 전달한다. 변경 제안 모드는 turn/start의 outputSchema로 수정·생성·삭제 제안(`op`)을 받아 검증 후 표시한다. 실제 경로에 대한 쓰기는 Skiff가 담당한다.
 
 ## Windows에서 Codex 연결 준비
 
