@@ -1,14 +1,18 @@
 param([switch]$Test, [switch]$SideBySide, [switch]$ExitTest)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
-$cache = Join-Path $env:LOCALAPPDATA 'SkiffBuild'
-if (Test-Path -LiteralPath "$cache\cargo\bin\cargo.exe") {
+$win = $IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop'
+$exe = if ($win) { 'skiff.exe' } else { 'skiff' }
+# Windows-only flag: macOS and Linux have no hidden window style.
+$hide = if ($win) { @{ WindowStyle = 'Hidden' } } else { @{} }
+$cache = if ($win) { Join-Path $env:LOCALAPPDATA 'SkiffBuild' } else { '' }
+if ($win -and (Test-Path -LiteralPath "$cache\cargo\bin\cargo.exe")) {
     $env:CARGO_HOME = "$cache\cargo"
     $env:RUSTUP_HOME = "$cache\rustup"
     $env:CARGO_TARGET_DIR = "$cache\target"
     $env:Path = "$cache\cargo\bin;$cache\mingw64\bin;$env:Path"
 }
-$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "$PSScriptRoot\src-tauri\target" }
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $PSScriptRoot 'src-tauri/target' }
 if ($ExitTest) {
     if ($env:SKIFF_RESTART_TEST -or $env:SKIFF_TREE_TEST -or $env:SKIFF_AGENT_TEST -or $env:SKIFF_TEAM_TEST -or $env:SKIFF_LIVE_TEST) { throw "Run ExitTest without live test flags" }
     $previousProfile = $env:WEBVIEW2_USER_DATA_FOLDER
@@ -25,7 +29,7 @@ if ($Test -or $ExitTest) {
         cargo build --locked --manifest-path src-tauri/Cargo.toml --features smoke
         if ($LASTEXITCODE) { throw 'Smoke build failed' }
         foreach ($pass in 1..(1 + [int]$ExitTest.IsPresent)) {
-            $proc = Start-Process -FilePath "$target\debug\skiff.exe" -PassThru -WindowStyle Hidden -RedirectStandardOutput $smokeLog
+            $proc = Start-Process -FilePath (Join-Path $target "debug/$exe") -PassThru @hide -RedirectStandardOutput $smokeLog
             $timeout = if ($env:SKIFF_AGENT_TEST -eq '1' -or $env:SKIFF_TEAM_TEST -eq '1' -or $env:SKIFF_TREE_TEST -or $env:SKIFF_RESTART_TEST) { 600000 } else { 60000 }
             if (!$proc.WaitForExit($timeout)) { $proc.Kill(); throw 'Smoke timeout' }
             if ($env:SKIFF_RESTART_TEST) {
@@ -65,6 +69,46 @@ node prototype/bundle.cjs
 if ($LASTEXITCODE) { throw 'Frontend build failed' }
 cargo build --locked --manifest-path src-tauri/Cargo.toml --release
 if ($LASTEXITCODE) { throw 'Native build failed' }
+if (!$win) {
+    # A minimal app bundle; the frontend is embedded in the binary.
+    $app = Join-Path $PSScriptRoot 'out/Skiff.app'
+    if (Test-Path -LiteralPath $app) { Remove-Item -LiteralPath $app -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path "$app/Contents/MacOS", "$app/Contents/Resources" | Out-Null
+    Copy-Item -LiteralPath (Join-Path $target 'release/skiff') -Destination "$app/Contents/MacOS/Skiff"
+    $version = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
+    $set = Join-Path ([IO.Path]::GetTempPath()) "skiff-$([guid]::NewGuid()).iconset"
+    New-Item -ItemType Directory -Path $set | Out-Null
+    foreach ($size in 16, 32, 128, 256) {
+        sips -z $size $size src-tauri/icons/icon.png --out "$set/icon_${size}x${size}.png" | Out-Null
+        if ($size -le 128) { sips -z ($size * 2) ($size * 2) src-tauri/icons/icon.png --out "$set/icon_${size}x${size}@2x.png" | Out-Null }
+    }
+    iconutil -c icns $set -o "$app/Contents/Resources/Skiff.icns"
+    Remove-Item -LiteralPath $set -Recurse -Force
+    if ($LASTEXITCODE) { throw 'Icon build failed' }
+    @"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Skiff</string>
+<key>CFBundleDisplayName</key><string>Skiff</string>
+<key>CFBundleExecutable</key><string>Skiff</string>
+<key>CFBundleIdentifier</key><string>local.skiff.workspace</string>
+<key>CFBundleIconFile</key><string>Skiff</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
+<key>LSMinimumSystemVersion</key><string>11.0</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+"@ | Set-Content -LiteralPath "$app/Contents/Info.plist" -Encoding utf8NoBOM
+    codesign --force --sign - $app
+    if ($LASTEXITCODE) { throw 'Ad-hoc signing failed' }
+    Copy-Item -LiteralPath 'desktop-guide.md' -Destination (Join-Path $PSScriptRoot 'out')
+    $zip = Join-Path $PSScriptRoot "out/Skiff-macOS-$(uname -m).zip"
+    ditto -c -k --keepParent $app $zip
+    Write-Output $app
+    return
+}
 $dest = Join-Path $PSScriptRoot $(if ($SideBySide) { 'out\Skiff-Tabs' } else { 'out\Skiff' })
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
 Copy-Item -LiteralPath "$target\release\skiff.exe" -Destination "$dest\Skiff.exe"

@@ -222,6 +222,7 @@ const desktop=(()=>{
  }
  async function start(){
   document.body.classList.add('native');
+  if(mac)document.body.classList.add('mac');
   document.body.insertAdjacentHTML('afterbegin','<header id="nativeStrip" class="row" data-tauri-drag-region hidden></header>');
   if(child)document.body.classList.add('childWindow');
   bus=new BroadcastChannel('skiff-native-v3-'+await invoke('instance_id'));
@@ -235,8 +236,9 @@ const desktop=(()=>{
    }
   },true);
   document.addEventListener('keydown',e=>{
-   if((open.size||child||opening.size||innerPorts.size)&&(e.key==='F5'||(e.ctrlKey&&e.code==='KeyR')))e.preventDefault();
-   if(e.ctrlKey&&e.shiftKey&&e.code==='KeyD'&&!dialog.open){
+   const cmd=mac?e.metaKey:e.ctrlKey;
+   if((open.size||child||opening.size||innerPorts.size)&&(e.key==='F5'||(cmd&&e.code==='KeyR')))e.preventDefault();
+   if(cmd&&e.shiftKey&&e.code==='KeyD'&&!dialog.open){
     e.preventDefault();
     if(!e.repeat){
      if(child)dock();

@@ -51,7 +51,7 @@ ssh skiff-mac 'cd ~/project/skiff/src-tauri && export PATH=/opt/homebrew/bin:$PA
 ssh skiff-mac 'cd ~/project/skiff && git fetch -q origin && git status --porcelain | grep -q . || git reset -q --hard origin/main'
 ```
 
-긴 빌드는 백그라운드로 실행하고 출력을 파일로 받는다. 화면 확인이 필요하면 `screencapture -x <파일>`로 찍어 `scp`로 가져온다. 이때 맥의 개인정보 보호 및 보안 → 화면 기록에서 SSH(`sshd-keygen-wrapper`)를 허용해야 한다. macOS WebView에는 Windows의 CDP 포트가 없으므로 smoke 빌드의 출력과 스크린샷으로 확인한다.
+긴 빌드는 백그라운드로 실행하고 출력을 파일로 받는다. 화면 확인은 Skiff 창만 찍는다. 전체 화면(`screencapture -x`)은 사용자의 다른 창까지 담기므로 쓰지 않는다. CoreGraphics로 Skiff 창 번호를 찾아 `screencapture -x -o -l <창 번호>`로 찍고 `scp`로 가져온 뒤 바로 지운다. 다른 창 뒤에서 연(`open -g`) 창은 그려지지 않아 빈 화면이 나오므로, 사용자에게 묻고 앞으로 가져와 찍는다. 이때 맥의 개인정보 보호 및 보안 → 화면 기록에서 SSH(`sshd-keygen-wrapper`)를 허용해야 한다. macOS WebView에는 Windows의 CDP 포트가 없으므로 smoke 빌드의 출력과 스크린샷으로 확인한다.
 
 ### 에이전트별 주의
 
@@ -85,6 +85,7 @@ ssh skiff-mac 'cd ~/project/skiff && git fetch -q origin && git status --porcela
 | 빌드 도구 | Xcode, Homebrew Rust 1.95, Node 25, git 2.53, PowerShell 7.7 |
 | 에이전트 CLI | Codex(`/opt/homebrew/bin`), Claude Code(`~/.local/bin`) 로그인됨, Agent SDK는 도구 폴더에 설치. **agy CLI 미설치**, Antigravity 앱만 설치됨 |
 | 첫 검사 | bundle·runs·scheduler 통과. Rust 컴파일 성공, 46 통과·5 실패·15 제외 |
+| 빌드와 창 후 | 맥 `desktop.ps1 -Test` 통과, `out/Skiff.app` 생성·실행. Windows `-Test`·`-ExitTest` 통과 |
 | 경로 정리 후 | Windows Rust 55 통과, 맥 55 통과·18 제외. 맥 Agent SDK 설치, Claude Code 준비 완료 |
 | 프로세스 정리 후 | Windows Rust 53 통과, 맥 53 통과·17 제외. 맥 미사용 `mut` 경고 해소 |
 | CLI 탐색 후 | Windows Rust 53 통과, 맥 52 통과·16 제외(로그인 셸 실연결 1건 추가) |
@@ -98,5 +99,10 @@ ssh skiff-mac 'cd ~/project/skiff && git fetch -q origin && git status --porcela
 2. ~~**CLI 탐색.**~~ 2026-12-19 완료. [env_path.rs](../src-tauri/src/env_path.rs)가 시작 시 사용자 로그인 셸(`$SHELL -ilc`, fish 대응, 5초 제한)에서 PATH를 읽고 Homebrew·`~/.local/bin` 등 있는 설치 폴더를 더해 프로세스 PATH로 설정한다. 자식 프로세스도 같은 PATH를 받는다. Windows는 그대로다. Claude 탐색은 공통 `find_on_path`로 합쳤고 Codex의 win32 후보와 agy의 `AppData` 폴더는 Windows에서만 본다. 맥에서 최소 PATH로 실행하면 이전에는 하나도 찾지 못하던 git·node·codex·claude를 모두 찾았다(agy는 미설치). 셸 읽기에 약 0.6초가 걸려 맥 시작이 그만큼 늦어진다. 실제 Finder 실행은 5단계 번들 후 확인한다.
 3. ~~**프로세스 정리.**~~ 2026-12-19 완료. Windows의 kill-on-close Job Object에 맞춰 macOS에서는 [agent.rs](../src-tauri/src/agent.rs) `Process`가 공급자·테스트 명령을 자체 프로세스 그룹으로 시작하고, 그룹 밖에 `/bin/sh` 감시 프로세스(`skiff-reaper`)를 둔다. 정상 종료 시 감시를 먼저 끝내고 그룹 전체를 종료한다. Skiff가 강제 종료되면 시스템이 감시의 stdin 파이프를 닫고 감시가 그룹을 종료한다. 감시도 자체 그룹이라 터미널의 Ctrl+C나 행업에 같이 끝나지 않는다. 맥에서 `group_is_killed_on_drop_and_when_skiff_dies`가 통과했고, 그룹을 가진 테스트 프로세스를 `kill -9`하자 손자 프로세스와 감시가 모두 종료됐다(`holds_group_until_killed`, 기본 제외). 한계: 하위 프로세스가 `setsid` 등으로 새 그룹을 만들면 따라가지 못한다. 맥 실연결에서 Codex 샌드박스 명령이 남는지 확인한다.
 4. ~~**Windows 전용 경로.**~~ 2026-12-19 완료. 도구 폴더를 [agent.rs](../src-tauri/src/agent.rs) `tools_dir`로 합쳐 Windows `%LOCALAPPDATA%\Skiff\tools`, macOS `~/Library/Application Support/Skiff/tools`, 그 밖의 Unix `$XDG_DATA_HOME`(또는 `~/.local/share`)`/Skiff/tools`로 나눴다. Codex는 Windows에서 win32 실행 파일, 그 밖에서는 도구 폴더의 `node_modules/.bin/codex` 후보를 본다(agy 폴더는 2단계에서 정리). 맥 도구 폴더에 Agent SDK 0.3.352를 설치하고 `claude::ready_on_this_machine`(기본 제외)으로 Claude Code 준비 완료를 확인했다. 프론트엔드 단축키는 이미 Cmd를 Ctrl과 같이 받는다. 표시 문구와 `desktop.js`의 Ctrl 전용 처리는 5단계에서 본다. 등록 경로는 정규화(canonicalize)하므로 `/var`처럼 링크된 경로는 1단계 메모대로 실연결 때 확인한다.
-5. **빌드와 창.** `desktop.ps1`의 Windows 전용 부분(SkiffBuild 캐시, MinGW)을 나누고 `.icns`와 번들 설정을 추가한다. 테두리 없는 창의 창 버튼 위치와 Cmd 단축키를 맞춘다.
+5. ~~**빌드와 창.**~~ 2026-12-19 완료.
+   - [desktop.ps1](../desktop.ps1)이 맥에서도 동작한다. Windows 전용 부분(SkiffBuild 캐시, 숨김 창, `.exe`)을 나눴다. `-Test`는 같은 smoke 검사를 실행한다. 일반 실행은 릴리스 빌드 후 `out/Skiff.app`(Info.plist, 빌드 때 `sips`·`iconutil`로 만든 `.icns`, ad-hoc 서명)과 `out/Skiff-macOS-<arch>.zip`을 만든다. 배포용 Developer ID 서명과 공증은 하지 않는다.
+   - 창: [tauri.macos.conf.json](../src-tauri/tauri.macos.conf.json)에서 메인 창을 `titleBarStyle: Overlay`·`hiddenTitle`로 바꿔 macOS 창 버튼을 Skiff 상단 위에 둔다. 분리 창은 [main.rs](../src-tauri/src/main.rs)에서 같은 설정을 쓴다. 프론트엔드는 `body.mac`에서 직접 그린 창 버튼을 숨기고 레일 로고를 가리며 사이드바 제목(사이드바를 접으면 상단 바)과 분리 창 상단을 창 버튼 오른쪽부터 시작한다([style.css](../prototype/style.css)).
+   - 단축키: 표시는 이미 ⌘·⌥였다. 새로고침 막기와 도구 창 분리(`desktop.js`)를 맥에서 Cmd로 받는다.
+   - 검증: 맥 `desktop.ps1 -Test` 통과, `Skiff.app`을 `open`으로 실행해 Skiff 창만 캡처했다. 창 버튼과 사이드바 제목이 겹치지 않고, 상태 표시줄에 Codex·Claude Code 사용량이 나와 Finder식 실행에서도 CLI를 찾는 것을 확인했다. Windows `-Test`·`-ExitTest` 통과.
+   - 미검증: 분리 창과 도구 전체 화면 상단(`#nativeStrip`), 사이드바를 접은 상태, 전체 화면 모드, 라이트 테마. 창 버튼은 상단 바 중앙(y 18)에 있어 창 높이에 따라 사이드바 제목 줄보다 약간 위에 보인다.
 6. **실기기 검증.** 세 공급자 대화·승인·재개, 워크트리, 앱 종료와 복원, 워커 5개(`five-test.ps1`)를 맥에서 실행한다. agy CLI 설치와 로그인은 사용자가 직접 한다.

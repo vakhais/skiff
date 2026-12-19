@@ -33,8 +33,15 @@ async fn open_tools(window: WebviewWindow, id: usize, at_cursor: bool) -> Result
     let offset = app.webview_windows().len() as i32 * 28;
     let child = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title(format!("Skiff · {title}")).inner_size(900., 640.).min_inner_size(510., 360.)
-        .visible(false).center().decorations(false).disable_drag_drop_handler()
-        .build().map_err(|e| e.to_string())?;
+        .visible(false).center().disable_drag_drop_handler();
+    // macOS keeps its own window buttons over Skiff's title bar, as in
+    // tauri.macos.conf.json; elsewhere Skiff draws them.
+    #[cfg(target_os = "macos")]
+    let child = child.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true)
+        .traffic_light_position(tauri::LogicalPosition::new(14., 18.));
+    #[cfg(not(target_os = "macos"))]
+    let child = child.decorations(false);
+    let child = child.build().map_err(|e| e.to_string())?;
     if let (Ok(origin), Ok(size)) = (window.inner_position(), child.outer_size()) {
         let (x,y) = position.map(|p| (p.x as i32 - 90, p.y as i32 - 20))
             .unwrap_or((origin.x + offset, origin.y + offset));
