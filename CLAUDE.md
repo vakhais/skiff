@@ -2,7 +2,7 @@
 
 먼저 [AGENTS.md](AGENTS.md)와 [인수인계](docs/HANDOFF.md)를 읽고 Git 상태와 최근 커밋을 확인한다. 작업별 세부 지침과 검증 방법은 두 문서를 기준으로 한다.
 
-UI 작업을 이어갈 때는 [C1 Explorer 다음 작업](docs/HANDOFF.md#explorer-next)에서 미완료 항목과 검증 조건을 확인한다.
+이어서 할 작업은 [다음 작업](docs/HANDOFF.md#next)에서 확인한다. 현재 정책과 검증 결과는 인수인계 상단의 '현재 상태'를 우선한다.
 
 - 다른 PC에서는 git fetch origin 후 로컬과 원격의 차이를 확인한다. 기존 변경은 보존한다.
 - 원본은 prototype/과 src-tauri/에 있다. 생성 HTML이나 실행 파일을 직접 편집하지 않는다.
