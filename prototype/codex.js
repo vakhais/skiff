@@ -226,7 +226,7 @@ async function sendCodex(s,assignment=null,planned=false){
  const pending={text:agent?(workspace.plan?providerOf(s).name+'가 계획을 세우고 있어요…':providerOf(s).name+'가 프로젝트 폴더에서 작업 중이에요…'):workspace?.edit?'변경 제안을 만들고 있어요…':providerOf(s).name+' 연결 중…',model:providerIndex(s.provider),time:now(),runId:run,streaming:true};
  s.messages.push(pending);
  if(cur()===s&&assignment===null){update(true);focusDraft()}else{save();if(!dialog.open)render()}
- let partial='',paintTimer;
+ let partial='',paintTimer,keepTimer;
  try{
   const events=new window.__TAURI__.core.Channel();
   events.onmessage=e=>{
@@ -243,7 +243,9 @@ async function sendCodex(s,assignment=null,planned=false){
    }
    if(e.approval||e.question||e.resolved||e.command||e.fileChange||e.mcp||e.note||e.review)return agentEvent(s,pending,e);
    if(!e.delta)return;
-   pending.text=partial+=e.delta;
+   pending.text=partial+=e.delta;pending.streamed=true;
+   // Keep the partial answer about once a second so a quit mid-turn still has it.
+   keepTimer??=setTimeout(()=>{keepTimer=null;if(pending.streaming)save()},1000);
    if(paintTimer)return;
    paintTimer=setTimeout(()=>{
     paintTimer=null;
@@ -268,7 +270,7 @@ async function sendCodex(s,assignment=null,planned=false){
  }finally{
   clearTimeout(paintTimer);
   if(agent)refreshFileTree(s.localId);
-  delete pending.streaming;liveRuns.delete(s.uid);endApprovals(pending);
+  delete pending.streaming;delete pending.streamed;liveRuns.delete(s.uid);endApprovals(pending);
   if(s.parent!==null)reportWorker(s,pending,prompt);
   save();
   checkUsage(s.provider);
@@ -284,7 +286,11 @@ function recoverCodex(){
   if(!s.provider||s.status!=='실행 중')continue;
   const m=s.messages.findLast(m=>m.streaming&&m.runId===s.run?.id);
   // Approvals left open when the app quit were never answered and nothing ran.
-  if(m?.streaming){delete m.streaming;m.text='이전 연결이 종료됐어요. 메시지를 보내 대화를 이어가세요.';endApprovals(m)}
+  if(m?.streaming){
+   delete m.streaming;
+   m.text=m.streamed&&m.text?m.text+'\n\n*앱이 종료돼 응답이 여기서 끊겼어요.*':'이전 연결이 종료됐어요. 메시지를 보내 대화를 이어가세요.';
+   delete m.streamed;endApprovals(m)
+  }
   applyRunEvent(s,{sessionId:s.uid,runId:s.run.id,seq:s.run.seq+1,phase:'stopped'})
  }
 }
