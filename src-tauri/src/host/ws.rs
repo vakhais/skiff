@@ -52,7 +52,7 @@ fn connection(host: Arc<Host>, stream: TcpStream) -> Result<(), String> {
             Err(refused)
         }
     };
-    let config = WebSocketConfig::default().max_message_size(Some(1 << 20)).max_frame_size(Some(1 << 20));
+    let config = WebSocketConfig::default().max_message_size(Some(16 << 20)).max_frame_size(Some(16 << 20));
     let mut ws = tungstenite::accept_hdr_with_config(stream, check, Some(config)).map_err(|e| e.to_string())?;
     // Short reads let one thread both receive commands and send events.
     ws.get_ref().set_read_timeout(Some(Duration::from_millis(25))).map_err(|e| e.to_string())?;

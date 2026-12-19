@@ -174,6 +174,26 @@ function patch(idx,withHeader=true){
  })}</div></div>`
 }
 
+function turnTime(ms){
+ const sec=Math.floor(Math.max(0,ms)/1000);
+ return sec<60?sec+'초':Math.floor(sec/60)+'분 '+sec%60+'초'
+}
+function turnSender(s,m){
+ const name=esc(agentLabel(s,m));
+ if(!Number.isFinite(m.startedAt))return '<b>'+name+'</b>';
+ const active=m.streaming&&s.run?.id===m.runId;
+ const phase=active?s.run.phase:m.outcome;
+ const label=phase==='running'?'작업 중':phase==='completed'?'작업 완료':runLabels[phase]||'';
+ if(!label)return '<small>'+name+'</small>';
+ const time=active?'<span data-turn-start="'+m.startedAt+'">'+turnTime(Date.now()-m.startedAt)+'</span> ':
+  Number.isFinite(m.elapsedMs)?turnTime(m.elapsedMs)+' ':'';
+ return '<small title="'+name+'">'+name+' · '+time+label+'</small>'
+}
+window.setInterval(()=>{
+ if(!liveRuns.size)return;
+ for(const el of document.querySelectorAll('#history [data-turn-start]'))
+  el.textContent=turnTime(Date.now()-Number(el.dataset.turnStart))
+},1000);
 function group(key,heading,content,open=false,cls=''){
  return `<details class="group ${cls}" data-fold="${key}" ${(state.folds[key]??open)?'open':''}><summary>${ic('ChevronRight',13,'caret')}${heading}</summary>${content}</details>`
 }
@@ -209,7 +229,7 @@ function message(m,j){
  }
  const warnReply=!!m.error||(s.parent!==null&&lastFailure(s));
  return `<article class="reply${warnReply?' isWarn':''}"><i class="turnNode"></i><div class="col">
-  <div class="row sender">${agentMark(s,m)}<b>${esc(agentLabel(s,m))}</b>${s.parent!==null?`<span class="mono gold" style="font-size:11px">${tag(id)}</span>`:''}<time>${m.time}</time>${ib('copyMsg:'+j,'Copy','답변 복사','flatIc end copy',12)}</div>
+  <div class="row sender">${agentMark(s,m)}${turnSender(s,m)}${s.parent!==null?`<span class="mono gold" style="font-size:11px">${tag(id)}</span>`:''}<time>${m.time}</time>${ib('copyMsg:'+j,'Copy','답변 복사','flatIc end copy',12)}</div>
   ${renderReply(m,liveRuns.get(s.uid)?.progress)}
   ${sourceButtons(m)}${agentActivity(m)}${changeSummary(m)}${m.limit?handoffButtons(s,j):''}
   ${stepList.length?`<div class="steps">${stepList.join('')}</div>`:''}

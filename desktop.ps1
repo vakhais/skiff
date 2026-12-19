@@ -75,6 +75,7 @@ if (!$win) {
     if (Test-Path -LiteralPath $app) { Remove-Item -LiteralPath $app -Recurse -Force }
     New-Item -ItemType Directory -Force -Path "$app/Contents/MacOS", "$app/Contents/Resources" | Out-Null
     Copy-Item -LiteralPath (Join-Path $target 'release/skiff') -Destination "$app/Contents/MacOS/Skiff"
+    Copy-Item -LiteralPath (Join-Path $target 'release/skiffd') -Destination "$app/Contents/MacOS/skiffd"
     $version = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
     $set = Join-Path ([IO.Path]::GetTempPath()) "skiff-$([guid]::NewGuid()).iconset"
     New-Item -ItemType Directory -Path $set | Out-Null
@@ -112,6 +113,7 @@ if (!$win) {
 $dest = Join-Path $PSScriptRoot $(if ($SideBySide) { 'out\Skiff-Tabs' } else { 'out\Skiff' })
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
 Copy-Item -LiteralPath "$target\release\skiff.exe" -Destination "$dest\Skiff.exe"
+Copy-Item -LiteralPath (Join-Path $target "release/skiffd.exe") -Destination "$dest/skiffd.exe"
 $loader = "$target\release\WebView2Loader.dll"
 if (Test-Path -LiteralPath $loader) { Copy-Item -LiteralPath $loader -Destination $dest }
 Copy-Item -LiteralPath 'desktop-guide.md' -Destination $dest

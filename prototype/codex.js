@@ -237,9 +237,15 @@ async function sendCodex(s,assignment=null,planned=false){
  s.messages.push({text:prompt,sources:s.worktree?s.branch:!workspace?undefined:agent?(workspace.plan?"에이전트 · 계획 먼저":"에이전트 · "+permissionLevels[workspace.tier].name):(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "),me:true,runId:run,time:now()});
  // The file selection and the mode stay for the next message.
  if(assignment===null)s.draft='';
- const pending={text:agent?(workspace.plan?providerOf(s).name+'가 계획을 세우고 있어요…':providerOf(s).name+'가 프로젝트 폴더에서 작업 중이에요…'):workspace?.edit?'변경 제안을 만들고 있어요…':providerOf(s).name+' 연결 중…',model:providerIndex(s.provider),time:now(),runId:run,streaming:true};
+ const pending={text:'',startedAt:Date.now(),model:providerIndex(s.provider),time:now(),runId:run,streaming:true};
+ s.run.hostTurn=true;
  s.messages.push(pending);
  if(cur()===s&&assignment===null){update(true);focusDraft()}else{save();if(!dialog.open)render()}
+ save();
+ return trackHostTurn(s,pending,{provider:s.provider,session:s.uid,run,prompt:request,prior,workspace,model:modelOf(s)},prompt,delivered,agent)
+}
+async function trackHostTurn(s,pending,args,prompt,delivered,agent){
+ const run=s.run.id;
  let partial='',paintTimer,keepTimer;
  try{
   const onEvent=e=>{
@@ -278,8 +284,8 @@ async function sendCodex(s,assignment=null,planned=false){
     if(end)h.scrollTop=h.scrollHeight
    },80)
   };
-  const result=await localHost().turn({provider:s.provider,session:s.uid,run,prompt:request,prior,workspace,model:modelOf(s)},onEvent);
-  if(request!==prompt&&s.workerInbox===delivered)delete s.workerInbox;
+  const result=await (args?localHost().turn(args,onEvent):localHost().resume(s.uid,run,onEvent));
+  if(args&&args.prompt!==prompt&&s.workerInbox===delivered)delete s.workerInbox;
   if(result.workspaceChanges)pending.workspaceChanges=result.workspaceChanges;
   pending.text=result.text;pending.changes=result.changes;
   for(const c of pending.changes)reviewIds.add(c.id);
@@ -291,6 +297,9 @@ async function sendCodex(s,assignment=null,planned=false){
  }finally{
   clearTimeout(paintTimer);
   if(agent)refreshFileTree(s.localId);
+  pending.outcome=s.run.phase;
+  // A replay may finish long after the real turn. Don't count offline time as work.
+  if(args)pending.elapsedMs=Math.max(0,Date.now()-pending.startedAt);
   delete pending.streaming;delete pending.streamed;liveRuns.delete(s.uid);endApprovals(pending);
   if(s.parent!==null)reportWorker(s,pending,prompt);
   save();
@@ -306,6 +315,13 @@ function recoverCodex(){
   if(teamBusy(s)){s.team.phase='interrupted';s.team.error=canResumeTeam(s)?'워커 작업이 중단됐습니다. 메인에서 4단계 이상을 선택하고 “이어서 진행해줘”라고 보내세요.':'앱 종료로 분배가 중단됐습니다. 자동으로 다시 실행하지 않습니다.'}
   if(!s.provider||!s.run||!['running','retrying','waiting'].includes(s.run.phase))continue;
   const m=s.messages.findLast(m=>m.streaming&&m.runId===s.run?.id);
+  if(m&&s.run.hostTurn){
+   const prompt=s.messages.findLast(x=>x.me&&x.runId===s.run.id)?.text||'';
+   liveRuns.set(s.uid,{id:s.run.id,root:s.worktree?s.uid:s.localId});
+   m.activity=[];m.text='';delete m.streamed;
+   trackHostTurn(s,m,null,prompt,null,!!s.localId);
+   continue
+  }
   // Approvals left open when the app quit were never answered and nothing ran.
   if(m?.streaming){
    delete m.streaming;

@@ -290,11 +290,12 @@ function agentActivity(m){
  }
  const open=list.filter(a=>a.kind&&!a.status&&approvalIds.has(a.id));
  const summary=Object.entries(count).filter(([,n])=>n).map(([k,n])=>k+' '+n).join(' · ')||'진행 기록';
- const log=rows.length?'<div class="steps"><div class="stepItem"><span class="stepDot'+(m.streaming?'':' ok')+'"></span>'+
+ const failed=list.some(a=>!a.kind&&(a.status==='failed'||Number(a.exitCode)>0));
+ const log=rows.length?'<div class="steps"><div class="stepItem"><span class="stepDot'+(failed?' err':m.streaming?'':' ok')+'"></span>'+
   group('act-'+m.runId,'<span class="traceVerb">작업</span><span>'+esc(summary)+'</span>'+(refused.length?'<span class="end gold">거절 '+refused.length+'</span>':''),
-   '<div class="steps">'+rows.join('')+'</div>')+
+   '<div class="steps">'+rows.join('')+'</div>',failed)+
   // While the run goes on, its latest step shows under the folded log.
-  (m.streaming?'<div class="steps">'+rows.at(-1)+'</div>':'')+'</div></div>':'';
+  (m.streaming&&!(state.folds['act-'+m.runId]??failed)?'<div class="steps">'+rows.at(-1)+'</div>':'')+'</div></div>':'';
  return log+each(open,approvalCard)
 }
 const questionText={answered:'답함',skipped:'건너뜀',cancel:'취소됨',expired:'응답 없음'};

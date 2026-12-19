@@ -17,6 +17,7 @@ use std::{
 
 #[cfg_attr(not(test), allow(dead_code))]
 mod ws;
+pub mod daemon;
 
 /// Events kept for clients that reconnect; older ones are dropped at start.
 const KEEP_EVENTS: i64 = 50_000;
@@ -191,6 +192,7 @@ fn frame(seq: i64, session: &str, run: &str, body: Value) -> String {
 }
 
 pub struct Host {
+    running: Mutex<std::collections::HashSet<String>>,
     store: Mutex<Store>,
     subscribers: Mutex<Vec<mpsc::Sender<String>>>,
     registry: PathBuf,
@@ -205,6 +207,7 @@ static HOST: OnceLock<Arc<Host>> = OnceLock::new();
 /// starts. The WebSocket endpoint opens with remote access (roadmap 2-3).
 pub fn start(app: &tauri::AppHandle) -> Result<(), String> {
     let registry = crate::project::registry_path(app)?;
+    if !cfg!(feature="smoke") || std::env::var_os("SKIFF_DAEMON_TEST").is_some(){return daemon::start(registry)}
     let db = registry.with_file_name(if cfg!(feature = "smoke") { "host-test.db" } else { "host.db" });
     let host = Arc::new(Host::new(Store::open(&db)?, registry)?);
     HOST.set(host).map_err(|_| "host started twice".to_string())
@@ -224,6 +227,8 @@ static LOCAL: AtomicU64 = AtomicU64::new(0);
 /// new ones, arrive on `events` as the frames a socket client would get.
 #[tauri::command]
 pub fn host_connect(window: tauri::WebviewWindow, from: Option<i64>, events: tauri::ipc::Channel<String>) -> Result<Value, String> {
+    if window.label()!="main"{return Err("workspace required".into())}
+    if HOST.get().is_none(){return daemon::subscribe(from,events)}
     let host = local(&window)?;
     let (tx, rx) = mpsc::channel::<String>();
     let head = host.subscribe(from, tx)?;
@@ -241,6 +246,8 @@ pub fn host_connect(window: tauri::WebviewWindow, from: Option<i64>, events: tau
 /// One command from the local window.
 #[tauri::command]
 pub fn host_command(window: tauri::WebviewWindow, id: String, kind: String, args: Value) -> Result<Value, String> {
+    if window.label()!="main"{return Err("workspace required".into())}
+    if HOST.get().is_none(){return daemon::send(id,kind,args)}
     Ok(local(&window)?.command(&id, &kind, args, "local"))
 }
 
@@ -248,6 +255,7 @@ impl Host {
     pub fn new(store: Store, registry: PathBuf) -> Result<Self, String> {
         let id = store.host_id()?;
         Ok(Host {
+            running: Default::default(),
             store: Mutex::new(store),
             subscribers: Default::default(),
             registry,
@@ -289,6 +297,19 @@ impl Host {
     pub fn command(self: &Arc<Self>, id: &str, kind: &str, args: Value, device: &str) -> Value {
         if uuid::Uuid::parse_str(id).is_err() {
             return json!({"error":"명령 ID가 올바르지 않습니다."});
+        }
+        if kind=="resume" {
+            let Some(run)=args["run"].as_str() else{return json!({"error":"missing run"})};
+            let store=self.store.lock().unwrap();
+            let mut stmt=store.db.prepare("SELECT seq,body FROM events WHERE run=?1 AND session=?2 ORDER BY seq").unwrap();
+            let rows=stmt.query_map(params![run,args["session"].as_str().unwrap_or("")],|r| {
+                let body: String=r.get(1)?;
+                Ok(json!({"seq":r.get::<_,i64>(0)?,"body":serde_json::from_str::<Value>(&body).unwrap_or(Value::Null)}))
+            }).unwrap().collect::<Result<Vec<_>,_>>();
+            return match rows {
+                Ok(events)=>json!({"events":events,"running":self.running.lock().unwrap().contains(run)}),
+                Err(e)=>json!({"error":e.to_string()})
+            }
         }
         let seen = self.store.lock().unwrap().begin(id, kind, device);
         match seen {
@@ -370,6 +391,7 @@ impl Host {
             .clone()
             .or_else(|| request.workspace.as_ref().and_then(|w| w["session"].as_str().map(str::to_owned)))
             .unwrap_or_else(|| run.clone());
+        self.running.lock().unwrap().insert(run.clone());
         let (host, command, reply) = (self.clone(), id.to_owned(), json!({"accepted":true,"run":run}));
         std::thread::spawn(move || {
             let result = agent::chat(&host.registry, request, &|v| {
@@ -381,6 +403,7 @@ impl Host {
                 Err(e) => json!({"done":{"error":e}}),
             };
             host.publish(&session, &run, done.clone());
+            host.running.lock().unwrap().remove(&run);
             let _ = host.store.lock().unwrap().finish(&command, &json!({"accepted":true,"run":run,"done":done["done"]}));
         });
         reply
@@ -494,6 +517,23 @@ mod tests {
         }
         assert!(again["done"]["error"].is_string());
         assert!(rx.recv_timeout(std::time::Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn resume_is_scoped_and_never_starts_another_turn() {
+        let (_dir, host) = host();
+        let resume = |session: &str| host.command(&uuid::Uuid::new_v4().to_string(), "resume",
+            json!({"session":session,"run":"r"}), "local");
+        host.running.lock().unwrap().insert("r".into());
+        host.publish("s","r",json!({"approval":{"id":"pending"}}));
+        assert_eq!(resume("other")["events"],json!([]));
+        assert_eq!(resume("s")["events"][0]["body"]["approval"]["id"], "pending");
+        host.publish("s","r",json!({"done":{"result":{"text":"ok"}}}));
+        host.running.lock().unwrap().remove("r");
+        let reply = resume("s");
+        assert_eq!(reply["running"],false);
+        assert_eq!(reply["events"][1]["body"]["done"]["result"]["text"],"ok");
+        assert_eq!(resume("s"),reply);
     }
 
     #[test]

@@ -340,6 +340,7 @@ pub(crate) fn exchange_with(
     let mut last = Instant::now();
     let mut thread = String::new();
     let mut turn = String::new();
+    let mut commentary = std::collections::HashSet::<String>::new();
     let mut result = String::new();
     let mut plan: Option<String> = None;
     // Request id shown to the user → (JSON-RPC request id, kind), for
@@ -583,8 +584,17 @@ pub(crate) fn exchange_with(
                 }
             }
             _ if !turn.is_empty() && p["threadId"] == thread => match v["method"].as_str() {
+                // Commentary is emitted once as an activity note. Never stream proposal JSON.
+                Some("item/started") if agent.is_some() && p["turnId"] == turn
+                    && p["item"]["type"] == "agentMessage" && p["item"]["phase"] == "commentary" =>
+                {
+                    if let Some(id) = p["item"]["id"].as_str() {
+                        commentary.insert(id.to_owned());
+                    }
+                }
                 Some("item/agentMessage/delta")
-                    if matches!(mode, Mode::Chat) && p["turnId"] == turn =>
+                    if !matches!(mode, Mode::Propose) && p["turnId"] == turn
+                        && !p["itemId"].as_str().is_some_and(|id| commentary.contains(id)) =>
                 {
                     if !event(json!({"delta":p["delta"]})) {
                         return Err("stopped".into());

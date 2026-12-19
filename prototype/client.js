@@ -34,6 +34,7 @@ function hostConnection(transport){
    last=e.seq;
    const r=runs.get(e.run);
    if(!r)return;
+   if(r.buffer){r.buffer.push(e);return}
    if(e.body.done)return finish(e.run,e.body.done);
    r.onEvent(e.body)
   }
@@ -66,14 +67,31 @@ function hostConnection(transport){
    command('turn',args).then(r=>{if(r.done)finish(args.run,r.done)},e=>{runs.delete(args.run);reject(e)})
   })
  }
- return {command,turn,open}
+ function resume(session,run,onEvent){
+  return new Promise((resolve,reject)=>{
+   const r={resolve,reject,onEvent,buffer:[]};
+   runs.set(run,r);
+   command('resume',{session,run}).then(({events,running})=>{
+    let seq=0;
+    for(const e of [...events,...r.buffer]){
+     if(e.seq<=seq)continue;
+     seq=e.seq;
+     if(e.body.done)return finish(run,e.body.done);
+     onEvent(e.body)
+    }
+    delete r.buffer;
+    if(!running)finish(run,{error:'stopped'})
+   }).catch(e=>finish(run,{error:String(e)}))
+  })
+ }
+ return {command,turn,open,resume}
 }
 // The host in this app, over Tauri IPC. Only the main window may use it.
 function tauriTransport(){
  const invoke=(name,args)=>window.__TAURI__.core.invoke(name,args);
- return {async connect(from,receive){
+ return {async connect(from,receive,closed){
   const events=new window.__TAURI__.core.Channel();
-  events.onmessage=text=>receive(JSON.parse(text));
+  events.onmessage=text=>{const d=JSON.parse(text);if(d.closed)closed();else receive(d)};
   receive({welcome:await invoke('host_connect',{from,events})});
   return {send(frame){
    const {id,kind,args}=frame.cmd;

@@ -1,4 +1,5 @@
 [package]
+default-run = "skiff"
 name = "skiff"
 version = "0.1.0"
 edition = "2021"
@@ -18,8 +19,11 @@ trash = "5.4.2"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [features]
 default = ["custom-protocol"]
@@ -29,3 +33,8 @@ smoke = []
 [profile.dev]
 debug = 0
 incremental = false
+
+[[bin]]
+name = "skiffd"
+path = "src/skiffd.rs"
+test = false
