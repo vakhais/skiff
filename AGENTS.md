@@ -10,6 +10,7 @@
 
 - 프런트엔드 원본은 `prototype/`, 네이티브 호스트는 `src-tauri/`에 있다. 생성된 HTML과 실행 파일은 직접 편집하지 않는다.
 - 프런트엔드를 바꾸면 `node prototype/bundle.cjs`로 재생성한다. 새 스크립트는 `prototype/index.html`에 로드 순서를 지정한다.
+- macOS 빌드·테스트는 Windows PC에서 SSH로 맥북에 실행한다. 방법과 남은 작업은 [macOS 문서](docs/18-macos.md)를 따른다.
 - Windows 창이나 IPC를 바꾸면 `./desktop.ps1 -Test`를 실행한다. 릴리스 빌드와 테스트는 같은 출력 경로를 쓰므로 동시에 실행하지 않는다.
 - 공개 저장소다. 실제 프로젝트명, 사내 주소, 인증 정보, 로컬 대화 기록, 개인 경로를 커밋하지 않는다. 스크린샷은 새 프로필의 예시 데이터로만 만든다.
 
