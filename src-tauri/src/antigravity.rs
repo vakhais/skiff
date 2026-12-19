@@ -19,7 +19,7 @@ const AGENT_RULES: &str = "You are working in the user's local project folder th
 const CHAT_RULES: &str = "Text chat only. Do not use tools, access files, or execute commands.";
 
 pub(crate) fn executable() -> Option<PathBuf> {
-    crate::agent::find_on_path("agy", &["AppData/Local/agy/bin"])
+    crate::agent::find_on_path("agy", if cfg!(windows) { &["AppData/Local/agy/bin"] } else { &[".local/bin"] })
 }
 fn scratch() -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join("skiff-antigravity-chat");

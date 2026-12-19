@@ -3,6 +3,7 @@ mod agent;
 mod antigravity;
 mod claude;
 mod codex;
+mod env_path;
 mod project;
 use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 #[tauri::command]
@@ -78,6 +79,7 @@ fn focus_workspace(window: WebviewWindow) -> Result<(), String> {
 }
 
 fn main() {
+    env_path::restore();
     let builder = tauri::Builder::default();
     #[cfg(feature = "smoke")]
     let builder = builder.setup(|app| {

@@ -24,14 +24,23 @@ git push mac HEAD:main
 
 커밋하지 않은 변경은 임시 커밋으로 만들어 보낸다. 로컬 브랜치와 작업 폴더는 바뀌지 않는다. 파일을 압축해 복사하면 Windows에서 실행 권한 비트가 바뀌어 맥에 가짜 변경이 생기므로 이 방법을 쓴다.
 
-```powershell
-git push -f mac "$(git stash create):refs/heads/main"
+```bash
+t=$(mktemp); GIT_INDEX_FILE=$t git read-tree HEAD; GIT_INDEX_FILE=$t git add -A; tree=$(GIT_INDEX_FILE=$t git write-tree); rm -f $t
+git push -f mac "$(git commit-tree $tree -p HEAD -m 'wip for mac'):refs/heads/main"
 ```
+
+`git stash create`는 새 파일을 빼므로 쓰지 않는다. 위 방법은 별도 인덱스로 새 파일까지 담고 실제 인덱스는 건드리지 않는다(Git Bash).
 
 오프라인 검사:
 
 ```powershell
 ssh skiff-mac 'export PATH=/opt/homebrew/bin:$HOME/.local/bin:$PATH; cd ~/project/skiff && node prototype/bundle.cjs && node prototype/runs.test.cjs && node prototype/scheduler.test.cjs && cargo test --locked --manifest-path src-tauri/Cargo.toml'
+```
+
+Finder 실행처럼 최소 PATH에서 CLI 탐색을 확인한다. cargo는 PATH가 필요하므로 테스트 실행 파일을 직접 실행한다.
+
+```powershell
+ssh skiff-mac 'cd ~/project/skiff/src-tauri && export PATH=/opt/homebrew/bin:$PATH && bin=$(cargo test --locked --no-run 2>&1 | grep -oE "target/debug/deps/skiff-[0-9a-f]+" | head -1) && env -i HOME="$HOME" SHELL="$SHELL" USER="$USER" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$bin" --ignored login_shell --nocapture'
 ```
 
 원격 `main`으로 되돌린다(맥 작업 폴더 수정이 없을 때만).
@@ -74,6 +83,7 @@ ssh skiff-mac 'cd ~/project/skiff && git fetch -q origin && git status --porcela
 | 빌드 도구 | Xcode, Homebrew Rust 1.95, Node 25, git 2.53, PowerShell 7.7 |
 | 에이전트 CLI | Codex(`/opt/homebrew/bin`), Claude Code(`~/.local/bin`) 로그인됨. **agy CLI 미설치**, Antigravity 앱만 설치됨 |
 | 첫 검사 | bundle·runs·scheduler 통과. Rust 컴파일 성공, 46 통과·5 실패·15 제외 |
+| CLI 탐색 후 | Windows Rust 53 통과, 맥 52 통과·16 제외(로그인 셸 실연결 1건 추가) |
 | 경로 테스트 정리 후 | Rust 51 통과·0 실패·15 제외. Windows 전용 프로세스 정리 테스트 1건은 3단계에서 맥 판을 만든다. `agent.rs` `Process::spawn`의 `mut`가 맥에서 미사용 경고를 낸다(3단계에서 함께 정리) |
 
 ## macOS 남은 작업
@@ -81,7 +91,7 @@ ssh skiff-mac 'cd ~/project/skiff && git fetch -q origin && git status --porcela
 순서대로 진행한다. 각 단계 후 맥에서 오프라인 검사를 다시 실행한다.
 
 1. ~~**Windows 경로 테스트 5건.**~~ 2026-12-19 완료. 테스트 픽스처는 Windows 경로로 적고, `agent::os_path`가 다른 OS에서 같은 경로를 그 OS 방식(`C:\work` → `/Users/dev/work`, AGY `/C:/work`도 동일)으로 바꾼다. 같은 단언이 두 OS에서 모두 실행된다. 맥 실연결 때 임시 폴더의 `/var`와 `/private/var`처럼 심볼릭 링크로 경로가 달라지는 경우 승인 화면의 프로젝트 내부 판정을 확인한다.
-2. **CLI 탐색.** Finder·Dock으로 실행한 앱은 셸 PATH를 받지 못한다. `codex`, `claude`, `agy`, `node`, `git`을 Homebrew(`/opt/homebrew/bin`, `/usr/local/bin`), `~/.local/bin` 등에서 찾거나 로그인 셸에서 PATH를 읽는다. 자식 프로세스에도 같은 PATH를 넘긴다.
+2. ~~**CLI 탐색.**~~ 2026-12-19 완료. [env_path.rs](../src-tauri/src/env_path.rs)가 시작 시 사용자 로그인 셸(`$SHELL -ilc`, fish 대응, 5초 제한)에서 PATH를 읽고 Homebrew·`~/.local/bin` 등 있는 설치 폴더를 더해 프로세스 PATH로 설정한다. 자식 프로세스도 같은 PATH를 받는다. Windows는 그대로다. Claude 탐색은 공통 `find_on_path`로 합쳤고 Codex의 win32 후보와 agy의 `AppData` 폴더는 Windows에서만 본다. 맥에서 최소 PATH로 실행하면 이전에는 하나도 찾지 못하던 git·node·codex·claude를 모두 찾았다(agy는 미설치). 셸 읽기에 약 0.6초가 걸려 맥 시작이 그만큼 늦어진다. 실제 Finder 실행은 5단계 번들 후 확인한다.
 3. **프로세스 정리.** Windows는 Job Object로 앱이 강제 종료돼도 자식이 남지 않는다. macOS는 프로세스 그룹을 만들고 종료 시 그룹 전체에 신호를 보낸다. `dropping_bridge_terminates_its_worker` 같은 Windows 전용 테스트의 macOS 판을 만든다.
 4. **Windows 전용 경로.** `claude.rs`의 도구 폴더(`%LOCALAPPDATA%\Skiff\tools`), `codex.rs`의 win32 후보 경로, `antigravity.rs`의 `AppData/Local/agy/bin`을 macOS 위치로 나눈다.
 5. **빌드와 창.** `desktop.ps1`의 Windows 전용 부분(SkiffBuild 캐시, MinGW)을 나누고 `.icns`와 번들 설정을 추가한다. 테두리 없는 창의 창 버튼 위치와 Cmd 단축키를 맞춘다.

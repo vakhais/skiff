@@ -24,14 +24,7 @@ const PLAN_STOP: &str = "The user reviews this plan in Skiff. Stop here and make
 fn tools_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|r| PathBuf::from(r).join("Skiff/tools"))
 }
-fn find(name: &str, home: &[&str]) -> Option<PathBuf> {
-    let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).filter(|d| d.is_absolute()).collect()).unwrap_or_default();
-    if let Some(h) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        dirs.extend(home.iter().map(|d| PathBuf::from(&h).join(d)));
-    }
-    dirs.into_iter().map(|d| d.join(&file)).find(|p| p.is_file())
-}
+use crate::agent::find_on_path as find;
 pub(crate) fn executable() -> Option<PathBuf> {
     find("claude", &[".local/bin"])
 }
