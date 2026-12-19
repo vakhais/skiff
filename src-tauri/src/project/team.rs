@@ -17,6 +17,9 @@ struct Batch {
     tested: bool,
     #[serde(default)]
     merging: bool,
+    /// The source branch holds the result; only worktree cleanup remains.
+    #[serde(default)]
+    finished: bool,
     next: usize,
     conflict: Option<Conflict>,
 }
@@ -100,6 +103,20 @@ fn tree(store: &Path, root: &Path, id: &str) -> Result<PathBuf> {
     }
     Ok(p)
 }
+/// A killed Git process can leave its index lock behind. Never remove it here:
+/// another Git process may still be finishing.
+fn unlocked(p: &Path) -> Result<()> {
+    if p.join(git(p, &["rev-parse", "--git-path", "index.lock"])?).exists() {
+        return Err("이전 Git 작업의 잠금 파일(index.lock)이 남아 재개를 보류했습니다.".into());
+    }
+    Ok(())
+}
+fn unmerged(p: &Path) -> Result<Vec<String>> {
+    Ok(git(p, &["diff", "--name-only", "--diff-filter=U", "-z"])?
+        .split_terminator('\0')
+        .map(str::to_string)
+        .collect())
+}
 fn storage(db: &Path) -> Result<PathBuf> {
     let dir = db.with_file_name("worktrees");
     fs::create_dir_all(&dir)
@@ -169,6 +186,40 @@ impl Batch {
         }
         Ok(current)
     }
+    fn summary(&self) -> String {
+        let tip = self.tip.as_deref().unwrap_or(&self.base);
+        format!("{} · {} → {}", self.branch, &self.base[..8], &tip[..8])
+    }
+    /// Git may finish a merge after the app died and before the next
+    /// checkpoint. Accept only the exact merge Skiff would have made: the
+    /// recorded tip and the next worker's head as its two parents, or that
+    /// merge stopped on conflicts.
+    fn catch_up(&mut self, store: &Path, target: &Path) -> Result<()> {
+        while self.conflict.is_none() && self.next < self.workers.len() {
+            let expected = self.tip.clone().unwrap_or_else(|| self.base.clone());
+            let incoming = head(&tree(store, &self.root, &self.workers[self.next])?)?;
+            if let Ok(pending) = git(target, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]) {
+                let files = unmerged(target)?;
+                if pending != incoming || head(target)? != expected || files.is_empty() {
+                    return Ok(());
+                }
+                let index = unaffected(target, &files)?;
+                self.conflict = Some(Conflict { previous: expected, incoming, files, index });
+                return self.checkpoint(store);
+            }
+            let current = head(target)?;
+            let parents = git(target, &["rev-list", "--parents", "-n", "1", "HEAD"])?;
+            if current == expected
+                || parents.split_whitespace().skip(1).ne([expected.as_str(), incoming.as_str()])
+            {
+                return Ok(());
+            }
+            self.next += 1;
+            self.tip = Some(current);
+            self.checkpoint(store)?;
+        }
+        Ok(())
+    }
     fn checkpoint(&self, store: &Path) -> Result<()> {
         let file = path(store, &self.integration)?.with_extension("json");
         replace(&file, &serde_json::to_vec(self).map_err(|e| e.to_string())?)
@@ -177,14 +228,27 @@ impl Batch {
     fn restore(store: &Path, id: &str, root: &Path, owner: &str, workers: &[String], multi: bool) -> Result<Self> {
         let file = path(store, id)?.with_extension("json");
         let data = fs::read(file).map_err(|_| "저장된 통합 기준이 없어 병합을 보류했습니다.")?;
-        let b: Self = serde_json::from_slice(&data).map_err(|_| "통합 기록을 읽을 수 없습니다.")?;
+        let mut b: Self = serde_json::from_slice(&data).map_err(|_| "통합 기록을 읽을 수 없습니다.")?;
         if b.integration != id || b.owner != owner || b.root != root || b.workers != workers
             || b.requires_test != multi || b.next > workers.len()
             || b.current_base().is_err() {
             return Err("시작 브랜치, 커밋 또는 작업 구성이 달라 재개를 보류했습니다.".into());
         }
+        if b.finished {
+            return if b.merging && b.tip.as_deref() == Some(head(root)?.as_str()) {
+                Ok(b)
+            } else {
+                Err("시작 브랜치 또는 커밋이 변경됐습니다.".into())
+            };
+        }
+        unlocked(root)?;
         clean(root)?;
         let target = tree(store, root, id)?;
+        unlocked(&target)?;
+        for worker in workers {
+            unlocked(&tree(store, root, worker)?)?;
+        }
+        b.catch_up(store, &target)?;
         if let Some(c) = &b.conflict {
             if head(&target)? != c.previous || git(&target, &["rev-parse", "--verify", "MERGE_HEAD"])? != c.incoming
                 || unaffected(&target, &c.files)? != c.index {
@@ -207,6 +271,10 @@ impl Batch {
         Ok(b)
     }
     fn retire(&self, store: &Path, id: &str) -> Result<()> {
+        // Removed before the app died in an earlier cleanup.
+        if self.finished && !path(store, id)?.try_exists().map_err(|e| e.to_string())? {
+            return Ok(());
+        }
         let p = tree(store, &self.root, id)?;
         clean(&p)?;
         if !git(&p, &["status", "--porcelain", "--ignored", "-uall"])?.is_empty() {
@@ -254,6 +322,7 @@ impl Batch {
             requires_test: false,
             tested: false,
             merging: false,
+            finished: false,
             next: 0,
             conflict: None,
         };
@@ -308,11 +377,7 @@ impl Batch {
                         &tip,
                     ],
                 ) {
-                    let files: Vec<_> =
-                        git(&target, &["diff", "--name-only", "--diff-filter=U", "-z"])?
-                            .split_terminator('\0')
-                            .map(str::to_string)
-                            .collect();
+                    let files = unmerged(&target)?;
                     if files.is_empty()
                         || git(&target, &["rev-parse", "--verify", "MERGE_HEAD"])? != tip
                     {
@@ -354,18 +419,22 @@ impl Batch {
             return Err("시작 브랜치 또는 커밋이 변경되어 병합을 보류했습니다.".into());
         }
         if current != *tip {
-            if self.requires_test {
-                self.merging = true;
-                self.checkpoint(store)?;
-            }
+            // Saved first so a restart after the fast-forward recognizes it.
+            self.merging = true;
+            self.checkpoint(store)?;
             git(&self.root, &["merge", "--ff-only", "--no-overwrite-ignore", tip])?;
         }
-        Ok(format!(
-            "{} · {} → {}",
-            self.branch,
-            &self.base[..8],
-            &tip[..8]
-        ))
+        Ok(self.summary())
+    }
+    /// Keeps the record until every worktree is handled, so a restart during
+    /// cleanup reports the merge instead of a missing record.
+    fn close(&mut self, store: &Path) -> Result<Value> {
+        self.merging = true;
+        self.finished = true;
+        self.checkpoint(store)?;
+        let cleanup = self.cleanup(store);
+        let _ = fs::remove_file(path(store, &self.integration)?.with_extension("json"));
+        Ok(json!({"result":self.summary(),"cleanup":cleanup}))
     }
 }
 
@@ -406,7 +475,10 @@ pub async fn team_git(window: WebviewWindow, request: Value) -> Result<Value> {
         if action == "resume" {
             let workers: Vec<String> = serde_json::from_value(request["workers"].clone()).map_err(|_| "워커 목록 오류")?;
             if batches.contains_key(id) { return Err("이미 진행 중인 통합입니다.".into()); }
-            let b = Batch::restore(&store, id, &root, &owner, &workers, request["requiresTest"] == true)?;
+            let mut b = Batch::restore(&store, id, &root, &owner, &workers, request["requiresTest"] == true)?;
+            if b.finished {
+                return Ok(json!({"done":b.close(&store)?}));
+            }
             let conflict = b.conflict.as_ref().map(|c| json!({"conflicts":c.files,"worker":b.workers.get(b.next)}));
             batches.insert(id.to_owned(), b);
             return Ok(json!({"conflict":conflict}));
@@ -426,9 +498,8 @@ pub async fn team_git(window: WebviewWindow, request: Value) -> Result<Value> {
         }
         let mut b = batches.remove(id).unwrap();
         if action == "finish" {
-            let result = b.finish(&store)?;
-            let _ = fs::remove_file(path(&store, id)?.with_extension("json"));
-            Ok(json!({"result":result,"cleanup":b.cleanup(&store)}))
+            b.finish(&store)?;
+            b.close(&store)
         } else {
             Ok(Value::Null)
         }
@@ -564,6 +635,124 @@ mod tests {
                     assert_eq!(fs::read_to_string(p.join("base")).unwrap(), "local")
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod restart_after_git {
+    use super::*;
+    fn repo(store: &Path) -> PathBuf {
+        let p = store.join("source");
+        fs::create_dir(&p).unwrap();
+        git(&p, &["init", "-b", "main"]).unwrap();
+        for (k, v) in [("user.name", "Skiff Test"), ("user.email", "test@example.invalid"), ("commit.gpgsign", "false")] {
+            git(&p, &["config", k, v]).unwrap();
+        }
+        fs::write(p.join("base"), "base").unwrap();
+        git(&p, &["add", "base"]).unwrap();
+        git(&p, &["commit", "-m", "initial"]).unwrap();
+        p
+    }
+    fn commit(w: &Path) -> String {
+        git(w, &["add", "-A"]).unwrap();
+        git(w, &["commit", "-m", "Skiff worker"]).unwrap();
+        head(w).unwrap()
+    }
+    /// The app dies after a Git command finished and before Skiff saved it.
+    #[test]
+    fn resumes_steps_git_finished() {
+        for case in ["merged", "conflict", "lock", "extra", "fast-forward", "cleanup"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = tmp.path().canonicalize().unwrap();
+            let p = repo(&store);
+            let multi = case != "fast-forward";
+            let mut b = Batch::start(&store, p.clone(), uid(), vec![uid(), uid()]).unwrap();
+            b.requires_test = multi;
+            for (i, id) in b.workers.iter().enumerate() {
+                let w = tree(&store, &p, id).unwrap();
+                let f = if case == "conflict" { "base".to_string() } else { i.to_string() };
+                fs::write(w.join(f), format!("{i}\n")).unwrap();
+            }
+            b.checkpoint(&store).unwrap();
+            let target = tree(&store, &p, &b.integration).unwrap();
+            let (owner, workers, id, base) = (b.owner.clone(), b.workers.clone(), b.integration.clone(), b.base.clone());
+            let w0 = tree(&store, &p, &workers[0]).unwrap();
+            let w1 = tree(&store, &p, &workers[1]).unwrap();
+            match case {
+                "fast-forward" | "cleanup" => {
+                    b.integrate(&store).unwrap();
+                    b.merging = true;
+                    b.checkpoint(&store).unwrap();
+                    git(&p, &["merge", "--ff-only", b.tip.as_ref().unwrap()]).unwrap();
+                    if case == "cleanup" {
+                        b.finished = true;
+                        b.checkpoint(&store).unwrap();
+                        b.retire(&store, &workers[0]).unwrap();
+                    }
+                }
+                "conflict" => {
+                    let first = commit(&w0);
+                    let second = commit(&w1);
+                    git(&target, &["merge", "--no-ff", "--no-edit", &first]).unwrap();
+                    b.next = 1;
+                    b.tip = Some(head(&target).unwrap());
+                    b.checkpoint(&store).unwrap();
+                    assert!(git(&target, &["merge", "--no-ff", "--no-edit", &second]).is_err());
+                }
+                _ => {
+                    let first = commit(&w0);
+                    git(&target, &["merge", "--no-ff", "--no-edit", &first]).unwrap();
+                    if case == "extra" {
+                        git(&target, &["commit", "--allow-empty", "-m", "not from Skiff"]).unwrap();
+                    }
+                    if case == "lock" {
+                        let lock = target.join(git(&target, &["rev-parse", "--git-path", "index.lock"]).unwrap());
+                        fs::write(&lock, "").unwrap();
+                        let e = Batch::restore(&store, &id, &p, &owner, &workers, multi).err().unwrap();
+                        assert!(e.contains("index.lock"), "{e}");
+                        fs::remove_file(lock).unwrap();
+                    }
+                }
+            }
+            drop(b);
+            let restored = Batch::restore(&store, &id, &p, &owner, &workers, multi);
+            if case == "extra" {
+                // Only the exact merge Skiff would have made is accepted.
+                assert!(restored.is_err());
+                assert_eq!(head(&p).unwrap(), base);
+                continue;
+            }
+            let mut b = restored.unwrap();
+            let record = path(&store, &id).unwrap().with_extension("json");
+            if case == "cleanup" {
+                assert!(b.finished);
+                let out = b.close(&store).unwrap();
+                assert_eq!(out["cleanup"]["removed"].as_array().unwrap().len(), 3, "{out}");
+                assert!(!record.exists() && !w1.exists() && !target.exists());
+                continue;
+            }
+            match case {
+                "merged" | "lock" => assert_eq!(b.next, 1),
+                "conflict" => {
+                    assert_eq!(b.conflict.as_ref().unwrap().files, ["base"]);
+                    assert!(b.integrate(&store).is_err()); // still unresolved
+                    fs::write(target.join("base"), "0\n1\n").unwrap();
+                }
+                _ => {}
+            }
+            assert!(b.integrate(&store).unwrap().is_string());
+            b.tested = true;
+            b.finish(&store).unwrap();
+            let out = b.close(&store).unwrap();
+            assert_eq!(out["cleanup"]["removed"].as_array().unwrap().len(), 3, "{out}");
+            assert!(!record.exists());
+            if case == "conflict" {
+                assert_eq!(fs::read_to_string(p.join("base")).unwrap().replace('\r', ""), "0\n1\n");
+            } else {
+                assert!(p.join("0").exists() && p.join("1").exists());
+            }
+            clean(&p).unwrap();
         }
     }
 }
