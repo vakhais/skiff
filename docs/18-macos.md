@@ -83,8 +83,9 @@ ssh skiff-mac 'cd ~/project/skiff && git fetch -q origin && git status --porcela
 |---|---|
 | OS·칩 | macOS 26.4, Apple Silicon(arm64) |
 | 빌드 도구 | Xcode, Homebrew Rust 1.95, Node 25, git 2.53, PowerShell 7.7 |
-| 에이전트 CLI | Codex(`/opt/homebrew/bin`), Claude Code(`~/.local/bin`) 로그인됨. **agy CLI 미설치**, Antigravity 앱만 설치됨 |
+| 에이전트 CLI | Codex(`/opt/homebrew/bin`), Claude Code(`~/.local/bin`) 로그인됨, Agent SDK는 도구 폴더에 설치. **agy CLI 미설치**, Antigravity 앱만 설치됨 |
 | 첫 검사 | bundle·runs·scheduler 통과. Rust 컴파일 성공, 46 통과·5 실패·15 제외 |
+| 경로 정리 후 | Windows Rust 55 통과, 맥 55 통과·18 제외. 맥 Agent SDK 설치, Claude Code 준비 완료 |
 | 프로세스 정리 후 | Windows Rust 53 통과, 맥 53 통과·17 제외. 맥 미사용 `mut` 경고 해소 |
 | CLI 탐색 후 | Windows Rust 53 통과, 맥 52 통과·16 제외(로그인 셸 실연결 1건 추가) |
 | 경로 테스트 정리 후 | Rust 51 통과·0 실패·15 제외. Windows 전용 프로세스 정리 테스트 1건은 3단계에서 맥 판을 만든다. `agent.rs` `Process::spawn`의 `mut`가 맥에서 미사용 경고를 낸다(3단계에서 함께 정리) |
@@ -96,6 +97,6 @@ ssh skiff-mac 'cd ~/project/skiff && git fetch -q origin && git status --porcela
 1. ~~**Windows 경로 테스트 5건.**~~ 2026-12-19 완료. 테스트 픽스처는 Windows 경로로 적고, `agent::os_path`가 다른 OS에서 같은 경로를 그 OS 방식(`C:\work` → `/Users/dev/work`, AGY `/C:/work`도 동일)으로 바꾼다. 같은 단언이 두 OS에서 모두 실행된다. 맥 실연결 때 임시 폴더의 `/var`와 `/private/var`처럼 심볼릭 링크로 경로가 달라지는 경우 승인 화면의 프로젝트 내부 판정을 확인한다.
 2. ~~**CLI 탐색.**~~ 2026-12-19 완료. [env_path.rs](../src-tauri/src/env_path.rs)가 시작 시 사용자 로그인 셸(`$SHELL -ilc`, fish 대응, 5초 제한)에서 PATH를 읽고 Homebrew·`~/.local/bin` 등 있는 설치 폴더를 더해 프로세스 PATH로 설정한다. 자식 프로세스도 같은 PATH를 받는다. Windows는 그대로다. Claude 탐색은 공통 `find_on_path`로 합쳤고 Codex의 win32 후보와 agy의 `AppData` 폴더는 Windows에서만 본다. 맥에서 최소 PATH로 실행하면 이전에는 하나도 찾지 못하던 git·node·codex·claude를 모두 찾았다(agy는 미설치). 셸 읽기에 약 0.6초가 걸려 맥 시작이 그만큼 늦어진다. 실제 Finder 실행은 5단계 번들 후 확인한다.
 3. ~~**프로세스 정리.**~~ 2026-12-19 완료. Windows의 kill-on-close Job Object에 맞춰 macOS에서는 [agent.rs](../src-tauri/src/agent.rs) `Process`가 공급자·테스트 명령을 자체 프로세스 그룹으로 시작하고, 그룹 밖에 `/bin/sh` 감시 프로세스(`skiff-reaper`)를 둔다. 정상 종료 시 감시를 먼저 끝내고 그룹 전체를 종료한다. Skiff가 강제 종료되면 시스템이 감시의 stdin 파이프를 닫고 감시가 그룹을 종료한다. 감시도 자체 그룹이라 터미널의 Ctrl+C나 행업에 같이 끝나지 않는다. 맥에서 `group_is_killed_on_drop_and_when_skiff_dies`가 통과했고, 그룹을 가진 테스트 프로세스를 `kill -9`하자 손자 프로세스와 감시가 모두 종료됐다(`holds_group_until_killed`, 기본 제외). 한계: 하위 프로세스가 `setsid` 등으로 새 그룹을 만들면 따라가지 못한다. 맥 실연결에서 Codex 샌드박스 명령이 남는지 확인한다.
-4. **Windows 전용 경로.** `claude.rs`의 도구 폴더(`%LOCALAPPDATA%\Skiff\tools`), `codex.rs`의 win32 후보 경로, `antigravity.rs`의 `AppData/Local/agy/bin`을 macOS 위치로 나눈다.
+4. ~~**Windows 전용 경로.**~~ 2026-12-19 완료. 도구 폴더를 [agent.rs](../src-tauri/src/agent.rs) `tools_dir`로 합쳐 Windows `%LOCALAPPDATA%\Skiff\tools`, macOS `~/Library/Application Support/Skiff/tools`, 그 밖의 Unix `$XDG_DATA_HOME`(또는 `~/.local/share`)`/Skiff/tools`로 나눴다. Codex는 Windows에서 win32 실행 파일, 그 밖에서는 도구 폴더의 `node_modules/.bin/codex` 후보를 본다(agy 폴더는 2단계에서 정리). 맥 도구 폴더에 Agent SDK 0.3.352를 설치하고 `claude::ready_on_this_machine`(기본 제외)으로 Claude Code 준비 완료를 확인했다. 프론트엔드 단축키는 이미 Cmd를 Ctrl과 같이 받는다. 표시 문구와 `desktop.js`의 Ctrl 전용 처리는 5단계에서 본다. 등록 경로는 정규화(canonicalize)하므로 `/var`처럼 링크된 경로는 1단계 메모대로 실연결 때 확인한다.
 5. **빌드와 창.** `desktop.ps1`의 Windows 전용 부분(SkiffBuild 캐시, MinGW)을 나누고 `.icns`와 번들 설정을 추가한다. 테두리 없는 창의 창 버튼 위치와 Cmd 단축키를 맞춘다.
 6. **실기기 검증.** 세 공급자 대화·승인·재개, 워크트리, 앱 종료와 복원, 워커 5개(`five-test.ps1`)를 맥에서 실행한다. agy CLI 설치와 로그인은 사용자가 직접 한다.

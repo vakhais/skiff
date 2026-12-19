@@ -21,9 +21,7 @@ const AGENT_RULES: &str = "You are working in the user's local project folder th
 const CHAT_RULES: &str = "Text chat only. Do not use tools, access files, or execute commands.";
 const PLAN_STOP: &str = "The user reviews this plan in Skiff. Stop here and make no changes.";
 
-fn tools_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|r| PathBuf::from(r).join("Skiff/tools"))
-}
+use crate::agent::tools_dir;
 use crate::agent::find_on_path as find;
 pub(crate) fn executable() -> Option<PathBuf> {
     find("claude", &[".local/bin"])
@@ -485,6 +483,11 @@ pub(crate) fn exchange(
 mod tests {
     use super::*;
     use crate::agent::os_path;
+    #[test]
+    #[ignore = "checks this machine's Claude Code, Node and Agent SDK install; starts nothing"]
+    fn ready_on_this_machine() {
+        assert_eq!(missing(), None, "tools folder {:?}", tools_dir());
+    }
     fn turn(mode: Mode, prompt: &str, answer: &str) -> (Result<String, String>, Vec<Value>) {
         let seen = std::cell::RefCell::new(vec![]);
         let reply = exchange("haiku", prompt.into(), mode, None, || false, |v| {

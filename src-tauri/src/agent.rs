@@ -240,6 +240,21 @@ const PROVIDERS: &[Provider] = &[
 fn provider(id: &str) -> Result<&'static Provider, String> {
     PROVIDERS.iter().find(|p| p.id == id && p.connected).ok_or_else(|| "연결되지 않은 에이전트입니다.".into())
 }
+/// Where the user installs Skiff's npm helpers (the Claude Agent SDK, and
+/// optionally Codex): %LOCALAPPDATA%\Skiff\tools on Windows,
+/// ~/Library/Application Support/Skiff/tools on macOS, and
+/// $XDG_DATA_HOME (or ~/.local/share)/Skiff/tools elsewhere.
+pub(crate) fn tools_dir() -> Option<PathBuf> {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let base = if cfg!(windows) {
+        var("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|h| h.join("Library/Application Support"))
+    } else {
+        var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share")))
+    };
+    base.filter(|b| b.is_absolute()).map(|b| b.join("Skiff").join("tools"))
+}
 /// Whether `name` is on PATH or in one of the usual folders under the
 /// user's home.
 pub(crate) fn find_on_path(name: &str, home: &[&str]) -> Option<PathBuf> {
@@ -662,6 +677,13 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_secs(300));
     }
 
+    #[test]
+    fn tools_folder_per_os() {
+        let t = tools_dir().unwrap();
+        assert!(t.is_absolute() && t.ends_with("Skiff/tools"));
+        #[cfg(target_os = "macos")]
+        assert!(t.to_string_lossy().contains("/Library/Application Support/"));
+    }
     #[test]
     fn ids_and_providers() {
         assert!(valid_session("01a2890f-6599-77a0-95c0-f2955239d370"));

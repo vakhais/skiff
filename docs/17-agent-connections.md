@@ -182,6 +182,12 @@ npm install --prefix "$env:LOCALAPPDATA/Skiff/tools" --no-audit --no-fund --omit
 claude
 ~~~
 
+macOS에서는 도구 폴더가 `~/Library/Application Support/Skiff/tools`다(그 밖의 Unix는 `$XDG_DATA_HOME` 또는 `~/.local/share` 아래 `Skiff/tools`). 위치는 [agent.rs](../src-tauri/src/agent.rs) `tools_dir`이 정한다. Codex는 Homebrew나 npm 전역 설치를 PATH에서 찾으며, 도구 폴더에 설치했다면 `node_modules/.bin/codex`도 찾는다.
+
+~~~bash
+npm install --prefix "$HOME/Library/Application Support/Skiff/tools" --no-audit --no-fund --omit=optional @anthropic-ai/claude-agent-sdk@0.3.352
+~~~
+
 - 로그인은 **설정 › 에이전트**에서 한다. 공급자마다 각 CLI의 상태 명령(`codex login status`, `claude auth status --json`, `agy login --status`)으로 로그인 여부와 방식을 보여 주고, '로그인'을 누르면 그 CLI의 로그인 명령(`codex login`, `claude auth login`, `agy login`)을 수정 없이 별도 콘솔 창에서 연다. 사용자는 그 창과 공급자 페이지에서 로그인을 마치고, Skiff는 상태만 3초마다(최대 5분) 다시 읽는다. 인증 코드나 토큰은 Skiff를 거치지 않는다(T3 Code도 CLI 로그인 명령을 그대로 실행한다. 다만 Windows에서는 일회용 코드를 앱에 붙여 넣게 하는데, Skiff는 코드도 다루지 않도록 CLI 창에서 마치게 했다). 터미널에서 `claude`를 실행해 로그인해도 된다. Node.js가 PATH에 있어야 한다.
 - `--omit=optional`은 SDK에 딸린 Claude 실행 파일(약 320 MB)을 받지 않는다. Skiff는 사용자 CLI 경로(`pathToClaudeCodeExecutable`)를 넘긴다. 같은 폴더에서 이 옵션을 쓰면 Codex의 Windows 실행 파일도 빠지므로, 처음 설치했다면 `npm install --prefix "$env:LOCALAPPDATA/Skiff/tools" --omit=optional "@openai/codex-win32-x64@npm:@openai/codex@0.179.0-win32-x64"`로 다시 넣는다.
 - [연결 파일](../src-tauri/src/claude-bridge.mjs)은 실행 시 tools 폴더에 `skiff-claude-bridge.mjs`로 쓰고 Node로 실행한다. 한 줄에 JSON 하나로 시작·응답·중단을 주고받는다. [Rust 어댑터](../src-tauri/src/claude.rs)가 SDK 메시지와 권한 요청을 Skiff 이벤트로 바꾼다.

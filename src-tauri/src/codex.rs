@@ -11,10 +11,15 @@ use std::{
 
 pub(crate) fn executable() -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
-    #[cfg(windows)]
-    if let Some(root) = std::env::var_os("LOCALAPPDATA") {
-        candidates.push(PathBuf::from(&root).join("Skiff/tools/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe"));
-        candidates.push(PathBuf::from(root).join("Skiff/tools/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"));
+    if let Some(tools) = crate::agent::tools_dir() {
+        let modules = tools.join("node_modules");
+        #[cfg(windows)]
+        candidates.extend([
+            modules.join("@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe"),
+            modules.join("@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"),
+        ]);
+        #[cfg(not(windows))]
+        candidates.push(modules.join(".bin/codex"));
     }
     #[cfg(windows)]
     if let Some(root) = std::env::var_os("APPDATA") {
