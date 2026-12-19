@@ -11,6 +11,7 @@
 | ./restart-test.ps1 -Boundary | 프로젝트 밖 파일 읽기·생성 및 내부 일회용 파일 삭제 |
 | ./interrupt-test.ps1 | 승인 대기와 워커 실행 중 종료 및 재개 |
 | ./partial-test.ps1 [-Point advance\|finish] | 멀티 레포 강제 종료와 복구. advance(기본): 첫 레포 반영 직후, finish: 첫 레포 최종 병합·정리가 끝나고 화면 저장 전 |
+| ./five-test.ps1 | 메인 1개와 워커 5개(세 공급자), 워커 1개 실패와 1개 중단, 병합 보류 후 재개와 단일 병합 |
 
 권한 및 경계 검사는 -Provider antigravity 등으로 공급자를 한정할 수 있다. 경계 검사는 사용자 승인 요청을 모두 거절한다. 아래는 Windows 임시 폴더의 형제 디렉터리와 프로젝트 내부 파일 한 개로 관찰한 결과다.
 

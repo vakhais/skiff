@@ -349,7 +349,12 @@ async function runTeam(s,team,scope,resuming=null){
    delete t.workerWaiting;t.status='실패';t.messages.push({text:reason,time:now()});
    reportWorker(t,{text:reason},t.assignment);teamPaint()
   },()=>team.cancelled,!!resuming);
-  if(failed&&team.batches.length&&!team.cancelled)throw Error('실패 또는 중단된 작업이 있어 병합을 보류했습니다.');
+  if(failed&&team.batches.length&&!team.cancelled){
+   // The worktrees are kept: after fixing the cause the user can resume, and
+   // only the workers that did not finish run again.
+   restored=false;
+   throw Error('실패 또는 중단된 작업이 있어 병합을 보류했습니다.')
+  }
 
   if(team.cancelled)return;
   const reports=workers.map(t=>t.assignmentReport||{status:t.status,request:t.name});
