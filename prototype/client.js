@@ -1,0 +1,102 @@
+'use strict';
+// Client core: one connection to a Skiff host (docs/19-remote.md). It does
+// not touch the page, so connections to other hosts and the mobile app can
+// use it as it is. Commands carry an id made here; after a dropped
+// connection they are sent again with the same id and the host runs each
+// one once. Events carry a seq; a reconnect asks for those after the last.
+//
+// A transport opens with connect(from, receive, closed) and resolves with
+// {send(frame)} once the host has said welcome. Frames are the host's
+// messages: {cmd}, {reply}, {event}, {welcome}.
+function hostConnection(transport){
+ let link=null,ready=null,last=null,retry=0,timer=0;
+ const waiting=new Map(),runs=new Map();
+ const busy=()=>waiting.size||runs.size;
+ function reconnect(){
+  if(timer||!busy())return;
+  timer=setTimeout(()=>{timer=0;open().catch(reconnect)},Math.min(5000,250*2**retry++))
+ }
+ function receive(d){
+  if(d.welcome){
+   if(last===null)last=d.welcome.head;
+   return
+  }
+  if(d.reply){
+   const w=waiting.get(d.reply.id);
+   if(!w)return;
+   waiting.delete(d.reply.id);
+   const r=d.reply.result||{};
+   return r.error===undefined?w.resolve(r):w.reject(r.error)
+  }
+  if(d.event){
+   const e=d.event;
+   if(last!==null&&e.seq<=last)return;
+   last=e.seq;
+   const r=runs.get(e.run);
+   if(!r)return;
+   if(e.body.done)return finish(e.run,e.body.done);
+   r.onEvent(e.body)
+  }
+ }
+ function finish(run,done){
+  const r=runs.get(run);
+  if(!r)return;
+  runs.delete(run);
+  return done.error===undefined?r.resolve(done.result):r.reject(done.error)
+ }
+ function closed(){link=null;ready=null;reconnect()}
+ function open(){
+  return ready??=transport.connect(last,receive,closed).then(l=>{
+   link=l;retry=0;
+   for(const w of waiting.values())link.send(w.frame);
+  },e=>{ready=null;throw e})
+ }
+ function command(kind,args){
+  const id=crypto.randomUUID(),frame={cmd:{id,kind,args}};
+  return new Promise((resolve,reject)=>{
+   waiting.set(id,{frame,resolve,reject});
+   if(link)link.send(frame);
+   else open().catch(reconnect)
+  })
+ }
+ // Resolves with the turn's result when its done event arrives.
+ function turn(args,onEvent){
+  return new Promise((resolve,reject)=>{
+   runs.set(args.run,{onEvent,resolve,reject});
+   command('turn',args).then(r=>{if(r.done)finish(args.run,r.done)},e=>{runs.delete(args.run);reject(e)})
+  })
+ }
+ return {command,turn,open}
+}
+// The host in this app, over Tauri IPC. Only the main window may use it.
+function tauriTransport(){
+ const invoke=(name,args)=>window.__TAURI__.core.invoke(name,args);
+ return {async connect(from,receive){
+  const events=new window.__TAURI__.core.Channel();
+  events.onmessage=text=>receive(JSON.parse(text));
+  receive({welcome:await invoke('host_connect',{from,events})});
+  return {send(frame){
+   const {id,kind,args}=frame.cmd;
+   invoke('host_command',{id,kind,args}).then(result=>receive({reply:{id,result}}),e=>receive({reply:{id,result:{error:String(e)}}}))
+  }}
+ }}
+}
+// A host's WebSocket endpoint (remote access, roadmap 2-3).
+function socketTransport(url,token){
+ return {connect(from,receive,closed){
+  return new Promise((resolve,reject)=>{
+   const ws=new WebSocket(url);
+   let open=false;
+   ws.onopen=()=>ws.send(JSON.stringify({hello:{token,from}}));
+   ws.onmessage=m=>{
+    let d;try{d=JSON.parse(m.data)}catch{return}
+    if(d.error){ws.close();return reject(d.error)}
+    receive(d);
+    if(d.welcome){open=true;resolve({send:frame=>ws.send(JSON.stringify(frame))})}
+   };
+   ws.onclose=()=>{if(open)closed();else reject('호스트에 연결하지 못했습니다.')}
+  })
+ }}
+}
+let localHostConnection=null;
+const localHost=()=>localHostConnection??=hostConnection(tauriTransport());

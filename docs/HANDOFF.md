@@ -29,8 +29,23 @@ Skiff 안에서 실연결된 공급자는 Codex(App Server), Claude Code(공식 
 2. ~~AGY 기본 프로필의 공식 세션 이전 지원 여부를 조사한다.~~ 2026-12-19 조사 완료(아래 "AGY 세션 이전 조사"). 공식 이전 기능은 없다. 대신 `agy acp --cli_dir_name`으로 설정만 분리하면 기존 대화를 옮기지 않고 모든 모드에서 이어갈 수 있음을 실연결로 확인했다.
 3. ~~`--cli_dir_name` 전환 여부를 결정한다.~~ 2026-12-19 사용자 결정: AGY는 지금 방식(`--app-data-dir skiff-review-v1`)을 유지한다. 이전 기본 프로필 대화는 자동 승인·전체 액세스에서만 이어진다. 다시 검토할 때는 아래 조사와 다른 ADE 비교를 참고한다.
 4. ~~**로드맵 1단계(Windows·macOS 로컬 작업) 완료.**~~ 2026-12-19 완료. Windows와 맥 모두 메인 1개와 워커 5개 실연결을 통과했다(아래 "워커 5개 실연결", "macOS 실기기 검증"). 맥 원격 테스트 방법과 1~6단계 기록은 [macOS 문서](18-macos.md)에 있다. 맥 실연결은 `mac-gui.sh`로 실행한다. 남은 맥 미검증은 창 세부(분리 창 상단, 사이드바 접기, 전체 화면, 라이트 테마)와 Finder에서 연 `Skiff.app`으로 한 실연결 대화다.
+5. **로드맵 2단계(원격 연결) 설계 결정.** 2026-12-19 [원격 연결 설계](19-remote.md) 초안을 작성했다. 호스트 데몬(`skiffd`)이 세션·이벤트·승인의 원본이 되고, 모든 클라이언트(로컬 창, 다른 PC, iPhone 웹)가 같은 WebSocket API를 쓴다. `commandId`로 중복 실행을 막고 `seq`로 놓친 이벤트를 다시 받는다. 원격은 `tailscale serve`와 기기 페어링(일회용 코드, 기기 키 서명, 호스트 키 고정)으로 연다. 순서: 2-1 호스트 코어(앱 안) → 2-2 데몬 분리 → 2-3 원격 수신·페어링 → 2-4 팀 진행 로직 이전 → 2-5 모바일 PWA. 사용자 결정(2026-12-19): 데몬 우선, 모바일은 PWA로 맨 뒤, iOS·Android로 옮길 수 있는 구조(클라이언트 코어 분리, 키·알림·주소 인터페이스). 남은 미정은 원격 노출 방식과 데몬 자동 시작이며, 2-3 전에 정하면 된다. 다음은 2-1이다.
+6. **2-1 호스트 코어 남은 절반.** 2026-12-19 앞 절반 완료(아래 "호스트 코어 2-1 앞 절반"). 다음은 세션·대화·대기열·초안을 `localStorage`에서 호스트 저장소로 옮기는 일이다. 첫 실행 때 한 번 옮기고 원본은 표시만 남긴다. 옮긴 뒤 `native-smoke.js` 실연결 검사도 호스트 경로로 바꾸고 이전 Tauri 명령(`agent_chat` 등)을 지운다. 호스트 경로 실연결은 Codex 2·4단계만 확인했다. 나머지 공급자와 종료 후 복원은 뒤 절반을 마친 뒤 `restart-test.ps1`(기본)과 `five-test.ps1`로 함께 확인한다.
 
 ## 이전 작업 기록
+
+### 2026-12-19 · 호스트 코어 2-1 앞 절반 (Claude Code)
+
+- 변경: [host.rs](../src-tauri/src/host.rs)·[host/ws.rs](../src-tauri/src/host/ws.rs) 신규(`rusqlite` 번들, `tungstenite`). SQLite `host.db`에 이벤트(`seq`), 명령 기록(`commandId`), 승인(먼저 온 하나, 기기), 호스트 ID. `agent.rs`의 턴 실행을 `agent::chat`(등록 경로만 필요)과 `answer`·`cancel`로 나눴고 `project.rs`에 `registry_path`를 뒀다. 로컬 창은 Tauri IPC `host_connect`(이벤트 채널)·`host_command`로 붙는다. [client.js](../prototype/client.js) 클라이언트 코어(전송 교체 가능, 재접속 시 같은 ID로 재전송, `seq` 이어 받기)로 `codex.js`·`team.js`·`projects.js`·`app.js`의 턴·승인·중단을 바꿨다. `native-smoke.js`에 호스트 턴 `done`·중단 검사를 넣었다.
+- 확인한 것: WebView2는 앱 페이지(`http://tauri.localhost`)에서 `ws://127.0.0.1`로의 WebSocket을 연결 전에 막는다. 서버에 접속이 오지 않았다. 그래서 로컬은 IPC, 원격은 WebSocket으로 나눴다([설계](19-remote.md#목표-구조)).
+- 검증: Windows Rust 66 통과(호스트 10건 추가: 명령 1회 실행, 재접속 이어 받기, 먼저 온 승인, 재시작 시 승인 만료, 턴 `done`, 토큰, Origin, 소켓 재생), bundle·runs·scheduler, `desktop.ps1 -Test`·`-ExitTest` 통과. 맥 Rust 66 통과·18 제외, bundle·runs·scheduler, `desktop.ps1 -Test` 통과.
+- 실연결(Windows, 임시 샘플, Codex만): `restart-test.ps1 -Permissions 4 -Provider codex` 통과(편집·명령, 거절 대상 보존). `-Permissions 2 -Provider codex` 통과(파일·명령 승인 거절 후 미실행, 승인 후 실행). 테스트의 `host-test.db`에 턴 3, 응답 4(거절 2·승인 2, 기기 local), 끝나지 않은 명령 0이 남았다. 임시 폴더는 휴지통으로 옮겼다.
+- 미검증: Claude Code·Antigravity의 호스트 경로 턴, 앱 종료 후 복원(`restart-test.ps1` 기본 4·5·6단계), 맥 실연결. 디버깅 중 내가 띄운 smoke 인스턴스의 WebView2 하위 프로세스 3개가 남아 프로필을 잡고 있어 그것만 종료했다.
+
+### 2026-12-19 · 원격 연결 설계 (Claude Code)
+
+- 변경: [19-remote.md](19-remote.md) 신규. 지금 구조(실행은 Rust, 상태 원본과 팀 진행은 메인 창 JS·`localStorage`), T3 Code·Paseo·Orca·Codex·Claude Code의 원격 방식 비교, 목표 구조, 프로토콜(`commandId`, `seq`, 먼저 온 승인 하나), 노출과 페어링, 원격 금지 동작, 저장소, 데몬 수명, 2-1~2-5 순서와 통과 근거, 미정 4개, 위험. 문서 지도·로드맵·아키텍처에서 연결했다.
+- 검증: 문서만 바꿨다. 코드와 테스트는 그대로다. 다른 ADE 내용은 검색 요약과 공식 문서 링크 기준이며 각 제품을 직접 실행해 보지 않았다.
 
 ### 2026-12-19 · macOS 실기기 검증 (Claude Code)
 

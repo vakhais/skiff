@@ -25,6 +25,13 @@
      if(modeOf(s)!==(n===2?2:4))throw Error('mode restart')
     }
    }finally{localRoots=localRoots.filter(r=>r!==root);sessionModes.delete(s.uid);planSessions.delete(s.uid)}
+   // The host: a turn ends with its done event; a repeated command id gets the first reply.
+   const run=crypto.randomUUID();
+   const late=(p,label)=>Promise.race([p,pause(8000).then(()=>{throw Error('host '+label+' timeout')})]);
+   const failed=await late(localHost().turn({provider:'none',run,prompt:'x'},()=>{}),'turn').then(()=>'',e=>String(e));
+   if(!failed.includes('연결되지 않은'))throw Error('host turn '+failed);
+   const cancel=await late(localHost().command('cancel',{run}),'cancel').then(()=>'',e=>String(e));
+   if(!cancel.includes('종료'))throw Error('host cancel '+cancel);
   }
   const lifecycle=new BroadcastChannel('skiff-native-test');
   const arrived=new Set(),actions=[];

@@ -1,0 +1,450 @@
+//! The host core: the one place that keeps what clients see (events, the
+//! commands they sent, open approvals) and runs turns for them. Every client
+//! speaks the same messages (hello, command, reply, event). The local window
+//! carries them over Tauri IPC (`host_connect`, `host_command`): WebView2
+//! refuses a page's WebSocket to 127.0.0.1. Remote clients will use the
+//! WebSocket endpoint in `host/ws.rs`. Each command carries a client-made `commandId`, so sending
+//! it again after a dropped connection never runs it twice. Each event gets a
+//! `seq`, so a client that reconnects asks for what it missed.
+use crate::agent::{self, ChatRequest};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::{
+    path::{Path, PathBuf},
+    sync::{atomic::{AtomicU64, Ordering}, mpsc, Arc, Mutex, OnceLock},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[cfg_attr(not(test), allow(dead_code))]
+mod ws;
+
+/// Events kept for clients that reconnect; older ones are dropped at start.
+const KEEP_EVENTS: i64 = 50_000;
+/// Command records kept for repeated sends, in seconds.
+const KEEP_COMMANDS: i64 = 7 * 24 * 3600;
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+pub struct Store {
+    db: Connection,
+}
+
+/// What a command id has already done.
+#[derive(Debug, PartialEq)]
+pub enum Seen {
+    New,
+    Running,
+    Done(Value),
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let db = Connection::open(path).map_err(|e| e.to_string())?;
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;
+             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL,
+                 run TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL);
+             CREATE INDEX IF NOT EXISTS events_run ON events(run);
+             CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY, kind TEXT NOT NULL, at INTEGER NOT NULL,
+                 device TEXT NOT NULL, result TEXT);
+             CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, run TEXT NOT NULL, session TEXT NOT NULL,
+                 at INTEGER NOT NULL, body TEXT NOT NULL, decision TEXT, device TEXT);",
+        )
+        .map_err(|e| e.to_string())?;
+        let store = Store { db };
+        store.prune()?;
+        Ok(store)
+    }
+    fn prune(&self) -> Result<(), String> {
+        let head = self.head();
+        self.db.execute("DELETE FROM events WHERE seq <= ?1", params![head - KEEP_EVENTS]).map_err(|e| e.to_string())?;
+        self.db.execute("DELETE FROM commands WHERE at < ?1", params![now() - KEEP_COMMANDS]).map_err(|e| e.to_string())?;
+        // A turn that was running when the host stopped can no longer be answered.
+        self.db
+            .execute("UPDATE approvals SET decision='\"expired\"' WHERE decision IS NULL", [])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    /// This host's id, made once and kept.
+    pub fn host_id(&self) -> Result<String, String> {
+        let found: Option<String> = self
+            .db
+            .query_row("SELECT value FROM meta WHERE key='host'", [], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(id) = found {
+            return Ok(id);
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        self.db.execute("INSERT INTO meta(key,value) VALUES('host',?1)", params![id]).map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+    /// The newest event's seq, 0 when there is none.
+    pub fn head(&self) -> i64 {
+        self.db.query_row("SELECT COALESCE(MAX(seq),0) FROM events", [], |r| r.get(0)).unwrap_or(0)
+    }
+    pub fn append(&self, session: &str, run: &str, body: &Value) -> Result<i64, String> {
+        self.db
+            .execute("INSERT INTO events(session,run,at,body) VALUES(?1,?2,?3,?4)", params![session, run, now(), body.to_string()])
+            .map_err(|e| e.to_string())?;
+        Ok(self.db.last_insert_rowid())
+    }
+    /// Events after `seq`, oldest first, as the frames clients receive.
+    pub fn since(&self, seq: i64) -> Result<Vec<String>, String> {
+        let mut q = self
+            .db
+            .prepare("SELECT seq,session,run,body FROM events WHERE seq > ?1 ORDER BY seq")
+            .map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map(params![seq], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))
+            .map_err(|e| e.to_string())?;
+        rows.map(|r| {
+            let (seq, session, run, body) = r.map_err(|e| e.to_string())?;
+            Ok(frame(seq, &session, &run, serde_json::from_str(&body).unwrap_or(Value::Null)))
+        })
+        .collect()
+    }
+    /// Records a command the first time its id is seen.
+    pub fn begin(&self, id: &str, kind: &str, device: &str) -> Result<Seen, String> {
+        let found: Option<Option<String>> = self
+            .db
+            .query_row("SELECT result FROM commands WHERE id=?1", params![id], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match found {
+            Some(Some(result)) => Ok(Seen::Done(serde_json::from_str(&result).unwrap_or(Value::Null))),
+            Some(None) => Ok(Seen::Running),
+            None => {
+                self.db
+                    .execute("INSERT INTO commands(id,kind,at,device) VALUES(?1,?2,?3,?4)", params![id, kind, now(), device])
+                    .map_err(|e| e.to_string())?;
+                Ok(Seen::New)
+            }
+        }
+    }
+    pub fn finish(&self, id: &str, result: &Value) -> Result<(), String> {
+        self.db
+            .execute("UPDATE commands SET result=?2 WHERE id=?1", params![id, result.to_string()])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    pub fn open_approval(&self, id: &str, run: &str, session: &str, body: &Value) -> Result<(), String> {
+        self.db
+            .execute(
+                "INSERT OR IGNORE INTO approvals(id,run,session,at,body) VALUES(?1,?2,?3,?4,?5)",
+                params![id, run, session, now(), body.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    /// Keeps the first decision. Returns the one already kept, if any.
+    pub fn decide(&self, id: &str, decision: &Value, device: &str) -> Result<Option<Value>, String> {
+        let changed = self
+            .db
+            .execute(
+                "UPDATE approvals SET decision=?2, device=?3 WHERE id=?1 AND decision IS NULL",
+                params![id, decision.to_string(), device],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 1 {
+            return Ok(None);
+        }
+        let kept: Option<Option<String>> = self
+            .db
+            .query_row("SELECT decision FROM approvals WHERE id=?1", params![id], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(Some(kept.flatten().and_then(|d| serde_json::from_str(&d).ok()).unwrap_or(json!("unknown"))))
+    }
+}
+
+fn frame(seq: i64, session: &str, run: &str, body: Value) -> String {
+    json!({"event":{"seq":seq,"session":session,"run":run,"body":body}}).to_string()
+}
+
+pub struct Host {
+    store: Mutex<Store>,
+    subscribers: Mutex<Vec<mpsc::Sender<String>>>,
+    registry: PathBuf,
+    pub id: String,
+    #[cfg_attr(not(test), allow(dead_code))]
+    token: String,
+}
+
+static HOST: OnceLock<Arc<Host>> = OnceLock::new();
+
+/// Opens the store next to the project registry. Runs once, when the app
+/// starts. The WebSocket endpoint opens with remote access (roadmap 2-3).
+pub fn start(app: &tauri::AppHandle) -> Result<(), String> {
+    let registry = crate::project::registry_path(app)?;
+    let db = registry.with_file_name(if cfg!(feature = "smoke") { "host-test.db" } else { "host.db" });
+    let host = Arc::new(Host::new(Store::open(&db)?, registry)?);
+    HOST.set(host).map_err(|_| "host started twice".to_string())
+}
+
+fn local(window: &tauri::WebviewWindow) -> Result<&'static Arc<Host>, String> {
+    if window.label() != "main" {
+        return Err("메인 창에서만 사용할 수 있습니다.".into());
+    }
+    HOST.get().ok_or("호스트가 시작되지 않았습니다.".into())
+}
+
+/// Each new local connection ends the previous one's event forwarding.
+static LOCAL: AtomicU64 = AtomicU64::new(0);
+
+/// The local window's hello: events after `from` (none when absent), then
+/// new ones, arrive on `events` as the frames a socket client would get.
+#[tauri::command]
+pub fn host_connect(window: tauri::WebviewWindow, from: Option<i64>, events: tauri::ipc::Channel<String>) -> Result<Value, String> {
+    let host = local(&window)?;
+    let (tx, rx) = mpsc::channel::<String>();
+    let head = host.subscribe(from, tx)?;
+    let me = LOCAL.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        for text in rx {
+            if LOCAL.load(Ordering::SeqCst) != me || events.send(text).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(json!({"host":host.id,"head":head}))
+}
+
+/// One command from the local window.
+#[tauri::command]
+pub fn host_command(window: tauri::WebviewWindow, id: String, kind: String, args: Value) -> Result<Value, String> {
+    Ok(local(&window)?.command(&id, &kind, args, "local"))
+}
+
+impl Host {
+    pub fn new(store: Store, registry: PathBuf) -> Result<Self, String> {
+        let id = store.host_id()?;
+        Ok(Host {
+            store: Mutex::new(store),
+            subscribers: Default::default(),
+            registry,
+            id,
+            token: secret(),
+        })
+    }
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn authorized(&self, token: &str) -> bool {
+        // Same length and every byte compared, so timing says nothing.
+        token.len() == self.token.len() && token.bytes().zip(self.token.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0
+    }
+    /// Stores the event and hands it to every connected client.
+    fn publish(&self, session: &str, run: &str, body: Value) {
+        let store = self.store.lock().unwrap();
+        if let Some(key) = body["approval"]["id"].as_str().or(body["question"]["id"].as_str()) {
+            if body["approval"]["status"].is_null() {
+                let _ = store.open_approval(key, run, session, &body);
+            }
+        }
+        let Ok(seq) = store.append(session, run, &body) else { return };
+        let text = frame(seq, session, run, body);
+        self.subscribers.lock().unwrap().retain(|tx| tx.send(text.clone()).is_ok());
+    }
+    /// Adds a client. With `from`, it first gets the events after that seq;
+    /// without, only new ones. The store stays locked meanwhile, so nothing
+    /// is missed or sent twice in between.
+    fn subscribe(&self, from: Option<i64>, tx: mpsc::Sender<String>) -> Result<i64, String> {
+        let store = self.store.lock().unwrap();
+        if let Some(seq) = from {
+            for text in store.since(seq)? {
+                tx.send(text).map_err(|_| "closed")?;
+            }
+        }
+        self.subscribers.lock().unwrap().push(tx);
+        Ok(store.head())
+    }
+    /// Runs one client command once per id and returns its reply.
+    pub fn command(self: &Arc<Self>, id: &str, kind: &str, args: Value, device: &str) -> Value {
+        if uuid::Uuid::parse_str(id).is_err() {
+            return json!({"error":"명령 ID가 올바르지 않습니다."});
+        }
+        let seen = self.store.lock().unwrap().begin(id, kind, device);
+        match seen {
+            Ok(Seen::Done(reply)) => return reply,
+            Ok(Seen::Running) => return json!({"accepted":true,"repeated":true}),
+            Ok(Seen::New) => {}
+            Err(e) => return json!({"error":e}),
+        }
+        let reply = match kind {
+            "turn" => return self.turn(id, args),
+            "answer" => self.answer(args, device),
+            "cancel" => match args["run"].as_str() {
+                Some(run) => agent::cancel(run).map(|_| json!({"ok":true})).unwrap_or_else(|e| json!({"error":e})),
+                None => json!({"error":"실행 ID 누락"}),
+            },
+            _ => json!({"error":"알 수 없는 명령입니다."}),
+        };
+        let _ = self.store.lock().unwrap().finish(id, &reply);
+        reply
+    }
+    fn answer(&self, args: Value, device: &str) -> Value {
+        let (Some(run), Some(key)) = (args["run"].as_str(), args["id"].as_str()) else {
+            return json!({"error":"잘못된 응답입니다."});
+        };
+        let decision = args["decision"].clone();
+        // The running turn keeps the first answer; the store remembers who gave it.
+        if let Err(e) = agent::answer(run, key, decision.clone()) {
+            return json!({"error":e});
+        }
+        let _ = self.store.lock().unwrap().decide(key, &decision, device);
+        json!({"ok":true})
+    }
+    /// Starts the turn on its own thread. Its events, and a final `done`
+    /// event with the result or error, reach clients through the stream.
+    fn turn(self: &Arc<Self>, id: &str, args: Value) -> Value {
+        let request: ChatRequest = match serde_json::from_value(args) {
+            Ok(r) => r,
+            Err(_) => {
+                let reply = json!({"error":"요청을 확인해 주세요."});
+                let _ = self.store.lock().unwrap().finish(id, &reply);
+                return reply;
+            }
+        };
+        let run = request.run.clone();
+        let session = request
+            .session
+            .clone()
+            .or_else(|| request.workspace.as_ref().and_then(|w| w["session"].as_str().map(str::to_owned)))
+            .unwrap_or_else(|| run.clone());
+        let (host, command, reply) = (self.clone(), id.to_owned(), json!({"accepted":true,"run":run}));
+        std::thread::spawn(move || {
+            let result = agent::chat(&host.registry, request, &|v| {
+                host.publish(&session, &run, v);
+                true
+            });
+            let done = match result {
+                Ok(v) => json!({"done":{"result":v}}),
+                Err(e) => json!({"done":{"error":e}}),
+            };
+            host.publish(&session, &run, done.clone());
+            let _ = host.store.lock().unwrap().finish(&command, &json!({"accepted":true,"run":run,"done":done["done"]}));
+        });
+        reply
+    }
+}
+
+/// 32 random bytes as hex, from the OS generator behind UUID v4.
+fn secret() -> String {
+    let a = uuid::Uuid::new_v4().simple().to_string();
+    let b = uuid::Uuid::new_v4().simple().to_string();
+    a + &b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host() -> (tempfile::TempDir, Arc<Host>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("host.db")).unwrap();
+        let host = Arc::new(Host::new(store, dir.path().join("registry.json")).unwrap());
+        (dir, host)
+    }
+
+    #[test]
+    fn host_id_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host.db");
+        let first = Store::open(&path).unwrap().host_id().unwrap();
+        assert_eq!(Store::open(&path).unwrap().host_id().unwrap(), first);
+    }
+
+    #[test]
+    fn a_command_runs_once_per_id() {
+        let (_dir, host) = host();
+        let id = uuid::Uuid::new_v4().to_string();
+        // Cancelling a run that does not exist fails, and the same reply comes back
+        // for the same id without running it again.
+        let first = host.command(&id, "cancel", json!({"run":"none"}), "local");
+        assert!(first["error"].is_string());
+        assert_eq!(host.command(&id, "cancel", json!({"run":"other"}), "local"), first);
+        assert!(host.command("not-a-uuid", "cancel", json!({"run":"none"}), "local")["error"].is_string());
+    }
+
+    #[test]
+    fn reconnecting_gets_missed_events_once() {
+        let (_dir, host) = host();
+        host.publish("s", "r", json!({"delta":"a"}));
+        let (tx, rx) = mpsc::channel();
+        let head = host.subscribe(None, tx).unwrap();
+        assert_eq!(head, 1);
+        host.publish("s", "r", json!({"delta":"b"}));
+        host.publish("s", "r", json!({"delta":"c"}));
+        let live: Vec<Value> = rx.try_iter().map(|t| serde_json::from_str(&t).unwrap()).collect();
+        assert_eq!(live.iter().map(|v| v["event"]["seq"].as_i64().unwrap()).collect::<Vec<_>>(), [2, 3]);
+        // A client that saw up to 2 gets only 3, then live events.
+        let (tx, rx) = mpsc::channel();
+        host.subscribe(Some(2), tx).unwrap();
+        host.publish("s", "r", json!({"delta":"d"}));
+        let again: Vec<Value> = rx.try_iter().map(|t| serde_json::from_str(&t).unwrap()).collect();
+        assert_eq!(again.iter().map(|v| v["event"]["body"]["delta"].as_str().unwrap()).collect::<Vec<_>>(), ["c", "d"]);
+    }
+
+    #[test]
+    fn first_decision_is_kept() {
+        let (_dir, host) = host();
+        host.publish("s", "r", json!({"approval":{"id":"a1","kind":"command"}}));
+        let store = host.store.lock().unwrap();
+        assert_eq!(store.decide("a1", &json!("accept"), "phone").unwrap(), None);
+        assert_eq!(store.decide("a1", &json!("decline"), "laptop").unwrap(), Some(json!("accept")));
+    }
+
+    #[test]
+    fn open_approvals_expire_when_the_host_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host.db");
+        {
+            let store = Store::open(&path).unwrap();
+            store.open_approval("a1", "r", "s", &json!({})).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.decide("a1", &json!("accept"), "local").unwrap(), Some(json!("expired")));
+    }
+
+    #[test]
+    fn bad_turn_requests_are_refused() {
+        let (_dir, host) = host();
+        let id = uuid::Uuid::new_v4().to_string();
+        assert!(host.command(&id, "turn", json!({"run":"x"}), "local")["error"].is_string());
+        assert!(host.command(&id, "turn", json!({"run":"x"}), "local")["error"].is_string());
+    }
+
+    #[test]
+    fn a_turn_ends_with_a_done_event() {
+        let (_dir, host) = host();
+        let (tx, rx) = mpsc::channel();
+        host.subscribe(None, tx).unwrap();
+        let run = uuid::Uuid::new_v4().to_string();
+        let id = uuid::Uuid::new_v4().to_string();
+        let args = json!({"provider":"none","run":run,"prompt":"hi"});
+        assert_eq!(host.command(&id, "turn", args.clone(), "local")["accepted"], true);
+        let event: Value = serde_json::from_str(&rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()).unwrap();
+        assert_eq!(event["event"]["run"], run.as_str());
+        assert!(event["event"]["body"]["done"]["error"].is_string());
+        // Sent again after it finished: the stored outcome, not a second turn.
+        let mut again = host.command(&id, "turn", args.clone(), "local");
+        for _ in 0..50 {
+            if again["done"].is_object() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            again = host.command(&id, "turn", args.clone(), "local");
+        }
+        assert!(again["done"]["error"].is_string());
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn token_must_match_exactly() {
+        let (_dir, host) = host();
+        let token = host.token.clone();
+        assert!(host.authorized(&token));
+        assert!(!host.authorized(&token[1..]));
+        assert!(!host.authorized(""));
+    }
+}

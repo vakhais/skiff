@@ -721,7 +721,7 @@ function perform(go,locked=false){
   return modal('model','에이전트 선택',agentChoices(null)+each(models,(m,j)=>menuItem('setModel:'+j,'Bot',m,'데모',s.model===j)));
  case 'setModel':s.model=i;break;
  case 'stop':
-  if(s.provider)return window.__TAURI__.core.invoke('agent_cancel',{run:s.run.id}).catch(e=>toast(String(e)));
+  if(s.provider)return localHost().command('cancel',{run:s.run.id}).catch(e=>toast(String(e)));
   return modal('stop','작업 중단 범위',menuItem('halt:0','CircleStop','현재 세션만 중단','다른 세션은 계속 실행')+(s.parent===null?menuItem('halt:1','Layers','하위 워커도 중단',children().length+'개 워커 포함'):''));
  case 'stopRetry':{
   if(!children().includes(i)||flowState(i)!=='재시도 중')return;

@@ -625,7 +625,7 @@ async function localAction(action,key,repoId){
     if(value)answers[x.id]=[value]
    }
    if(action==='localReply'&&!Object.keys(answers).length)return toast('답을 고르거나 입력하세요.');
-   await sourceApi('agent_answer',{run:s.run.id,id:q.id,decision:action==='localReply'?{answers}:'decline'});
+   await localHost().command('answer',{run:s.run.id,id:q.id,decision:action==='localReply'?{answers}:'decline'});
    // Secret answers are not kept in the conversation.
    q.answers=Object.fromEntries(Object.entries(answers).map(([k,v])=>[k,q.questions.find(x=>x.id===k)?.isSecret?['••••']:v]));
    approvalIds.delete(q.id);q.status='응답 전달 중';
@@ -634,7 +634,7 @@ async function localAction(action,key,repoId){
   if(action==='localAccept'||action==='localDecline'){
    if(!approvalIds.has(key)||liveRuns.get(s.uid)?.id!==s.run?.id)return;
    const ask=s.messages.flatMap(m=>m.activity||[]).find(x=>x.id===key);
-   await sourceApi('agent_answer',{run:s.run.id,id:key,decision:action==='localAccept'?'accept':'decline'});
+   await localHost().command('answer',{run:s.run.id,id:key,decision:action==='localAccept'?'accept':'decline'});
    // The native side confirms with a resolved event; hide the buttons meanwhile.
    approvalIds.delete(key);if(ask&&!ask.status)ask.status='응답 전달 중';
    return render()

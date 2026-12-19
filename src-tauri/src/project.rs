@@ -23,6 +23,10 @@ fn registry(w: &WebviewWindow) -> Result<PathBuf> {
     if w.label() != "main" {
         return Err("메인 창에서만 사용할 수 있습니다.".into());
     }
+    registry_path(w.app_handle())
+}
+/// Where the project registry lives. Callers check who may use it.
+pub fn registry_path(app: &tauri::AppHandle) -> Result<PathBuf> {
     #[cfg(feature = "smoke")]
     if let Ok(id) = std::env::var("SKIFF_RESTART_TEST") {
         let uuid = Uuid::parse_str(&id).map_err(|_| "Invalid test ID")?;
@@ -35,7 +39,7 @@ fn registry(w: &WebviewWindow) -> Result<PathBuf> {
         fs::create_dir_all(&path).map_err(|e|e.to_string())?;
         return Ok(path.join("registry.json"));
     }
-    let base = w.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    let base = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&base).map_err(|e| e.to_string())?;
     Ok(base.join(if cfg!(feature = "smoke") {
         "projects-test.json"
@@ -287,12 +291,11 @@ fn root(db: &Path, project: &str) -> Result<PathBuf> {
 }
 /// The project folder and step for an agent run, if the stored step allows
 /// the one requested (`tier`, 2 when absent).
-pub fn agent_root(w: &WebviewWindow, request: &Value) -> Result<(PathBuf, u8)> {
-    let db = registry(w)?;
-    let (root, tier) = agent_root_from(&db, request)?;
+pub fn agent_root(db: &Path, request: &Value) -> Result<(PathBuf, u8)> {
+    let (root, tier) = agent_root_from(db, request)?;
     if request["worktree"] == true {
         if tier < 4 { return Err("워크트리 실행 권한을 확인하세요.".into()); }
-        return Ok((team::worker(&db, &root, request["session"].as_str().unwrap())?, tier));
+        return Ok((team::worker(db, &root, request["session"].as_str().unwrap())?, tier));
     }
     Ok((root, tier))
 }
@@ -524,10 +527,7 @@ pub struct Context {
     pub edit: bool,
 }
 impl Context {
-    pub fn load(w: &WebviewWindow, request: Value) -> Result<Self> {
-        Self::load_from(&registry(w)?, request)
-    }
-    fn load_from(db: &Path, request: Value) -> Result<Self> {
+    pub fn load_from(db: &Path, request: Value) -> Result<Self> {
         let selection = PICKS
             .lock()
             .unwrap()

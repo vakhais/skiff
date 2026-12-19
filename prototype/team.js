@@ -179,10 +179,10 @@ async function askMain(s){
 }
 async function coordinator(s,prompt){
  if(liveRuns.size>=6||running(s))throw Error('실행 중인 대화가 끝난 뒤 다시 시도하세요.');
- const run=crypto.randomUUID(),events=new window.__TAURI__.core.Channel();
+ const run=crypto.randomUUID();
  liveRuns.set(s.uid,{id:run});
  try{
-  const result=await sourceApi('agent_chat',{provider:s.provider,model:modelOf(s),session:s.uid,run,prior:null,workspace:null,events,prompt});
+  const result=await localHost().turn({provider:s.provider,model:modelOf(s),session:s.uid,run,prior:null,workspace:null,prompt},()=>{});
   return result.text
  }finally{liveRuns.delete(s.uid)}
 }
@@ -215,7 +215,7 @@ function workerSummary(s,start,end){
 async function stopMember(t){
  if(t.workerWaiting){delete t.workerWaiting;t.status='중단';reportWorker(t,{text:'실행 전에 취소됐습니다.'},t.assignment);teamPaint();return}
  const live=liveRuns.get(t.uid);
- if(live)await sourceApi('agent_cancel',{run:live.id})
+ if(live)await localHost().command('cancel',{run:live.id})
 }
 function canResumeTeam(s){
  const t=s.team;

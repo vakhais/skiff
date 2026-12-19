@@ -4,6 +4,7 @@ mod antigravity;
 mod claude;
 mod codex;
 mod env_path;
+mod host;
 mod project;
 use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 #[tauri::command]
@@ -113,8 +114,10 @@ fn main() {
         }
     }
     let builder = tauri::Builder::default();
-    #[cfg(feature = "smoke")]
     let builder = builder.setup(|app| {
+            host::start(app.handle())?;
+            #[cfg(feature = "smoke")]
+            {
             use tauri::Listener;
             let handle = app.handle().clone();
             app.listen("smoke-progress", |e| println!("CHECK {}", e.payload()));
@@ -122,10 +125,11 @@ fn main() {
                 println!("SKIFF {}", e.payload());
                 handle.exit(if e.payload() == "\"passed\"" { 0 } else { 1 });
             });
+            }
             Ok(())
         });
     builder
-        .invoke_handler(tauri::generate_handler![open_tools, focus_workspace, dock_point, instance_id, agent::agent_providers, agent::agent_auth, agent::agent_usage, agent::agent_login, agent::agent_chat, agent::agent_models, agent::agent_cancel, agent::agent_answer,
+        .invoke_handler(tauri::generate_handler![open_tools, focus_workspace, dock_point, instance_id, agent::agent_providers, agent::agent_auth, agent::agent_usage, agent::agent_login, agent::agent_chat, agent::agent_models, agent::agent_cancel, agent::agent_answer, host::host_connect, host::host_command,
             project::team::team_git, project::local_projects, project::pick_sources, project::list_tree, project::select_sources, project::review_source])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {

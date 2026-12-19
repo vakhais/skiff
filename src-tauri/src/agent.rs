@@ -388,6 +388,18 @@ pub async fn agent_models(window: tauri::WebviewWindow, provider: String) -> Res
     .await
     .map_err(|_| "에이전트 작업 오류")?
 }
+/// One turn as a client asks for it.
+#[derive(serde::Deserialize, Clone, Debug)]
+pub struct ChatRequest {
+    pub provider: String,
+    pub run: String,
+    pub session: Option<String>,
+    pub prompt: String,
+    pub prior: Option<String>,
+    pub workspace: Option<Value>,
+    pub model: Option<String>,
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_chat(
@@ -401,9 +413,24 @@ pub async fn agent_chat(
     model: Option<String>,
     events: tauri::ipc::Channel<Value>,
 ) -> Result<Value, String> {
+    if window.label() != "main" {
+        return Err("요청을 확인해 주세요. 텍스트는 최대 64KB입니다.".into());
+    }
+    use tauri::Manager;
+    let db = crate::project::registry_path(window.app_handle())?;
+    let request = ChatRequest { provider, run, session, prompt, prior, workspace, model };
+    tauri::async_runtime::spawn_blocking(move || chat(&db, request, &|v| events.send(v).is_ok()))
+        .await
+        .map_err(|_| "에이전트 작업 오류".to_string())?
+}
+
+/// Runs one turn to its end on this thread. `send` gets each event and
+/// returns false when nobody is listening any more, which stops the turn.
+pub fn chat(db: &Path, request: ChatRequest, send: &(dyn Fn(Value) -> bool + Sync)) -> Result<Value, String> {
+    let ChatRequest { provider, run, session, prompt, prior, workspace, model } = request;
     let p = self::provider(&provider)?;
     let model = model.unwrap_or_else(|| p.default_model.into());
-    if window.label() != "main" || !valid_model(&model) || prompt.trim().is_empty() || prompt.len() > 64000 || prior.as_deref().is_some_and(|s| !valid_session(s)) {
+    if !valid_model(&model) || prompt.trim().is_empty() || prompt.len() > 64000 || prior.as_deref().is_some_and(|s| !valid_session(s)) {
         return Err("요청을 확인해 주세요. 텍스트는 최대 64KB입니다.".into());
     }
     let scope = workspace.as_ref().and_then(|w|w["session"].as_str());
@@ -412,13 +439,13 @@ pub async fn agent_chat(
         return Err("실행 세션을 확인하세요.".into());
     }
     let agent = match &workspace {
-        Some(w) if w["agent"] == true => Some(crate::project::agent_root(&window, w)?),
+        Some(w) if w["agent"] == true => Some(crate::project::agent_root(db, w)?),
         _ => None,
     };
     let plan = workspace.as_ref().is_some_and(|w| w["plan"] == true);
     let context = match agent {
         Some(_) => None,
-        None => workspace.map(|r| crate::project::Context::load(&window, r)).transpose()?,
+        None => workspace.map(|r| crate::project::Context::load_from(db, r)).transpose()?,
     };
     let editing = context.as_ref().is_some_and(|c| c.edit);
     let prompt = context.as_ref().map(|c| c.prompt(&prompt)).unwrap_or(prompt);
@@ -434,7 +461,7 @@ pub async fn agent_chat(
     })?;
     let id = run.clone();
     let expected = prior.clone();
-    let answer = tauri::async_runtime::spawn_blocking(move || {
+    let answer = (|| {
         let cancelled = || !ACTIVE.lock().unwrap().get(&id).is_some_and(|t| t.running(&id));
         let mismatch = std::cell::Cell::new(false);
         let event = |v: Value| {
@@ -453,7 +480,7 @@ pub async fn agent_chat(
                     DECISIONS.lock().unwrap().insert(key.to_owned(), (id.clone(), None));
                 }
             }
-            events.send(v).is_ok()
+            send(v)
         };
         let decide = |key: &str| {
             let active = ACTIVE.lock().unwrap();
@@ -480,16 +507,15 @@ pub async fn agent_chat(
         };
         let summary = before.map(|(root, snapshot)| {
             let diff = snapshot.compare(&Snapshot::capture(&root));
-            // The result IPC can reject on stop/error after files have changed.
-            let _ = events.send(json!({"workspaceChanges":diff}));
+            // The result can be rejected on stop/error after files have changed.
+            let _ = send(json!({"workspaceChanges":diff}));
             diff
         });
         if mismatch.get() {
             return Err("이전 세션을 확인할 수 없어 연결을 종료했습니다. 기존 대화 ID는 유지됩니다.".into());
         }
         reply.map(|text| (text, summary))
-    })
-    .await;
+    })();
     DECISIONS.lock().unwrap().retain(|_, (owner, _)| owner != &run);
     let mut active = ACTIVE.lock().unwrap();
     if !active.contains_key(&run) {
@@ -499,7 +525,7 @@ pub async fn agent_chat(
         return Err("stopped".into());
     }
     drop(active);
-    let (reply, summary) = answer.map_err(|_| "에이전트 작업 오류")??;
+    let (reply, summary) = answer?;
     if let Some(ctx) = context.filter(|c| c.edit) {
         return ctx.proposals(&reply);
     }
@@ -509,20 +535,26 @@ pub async fn agent_chat(
 /// `decline` for approvals, `{"answers":{question id:[text]}}` for questions.
 #[tauri::command]
 pub fn agent_answer(window: tauri::WebviewWindow, run: String, id: String, decision: Value) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("잘못된 응답입니다.".into());
+    }
+    answer(&run, &id, decision)
+}
+pub fn answer(run: &str, id: &str, decision: Value) -> Result<(), String> {
     let valid = match &decision {
         Value::String(w) => matches!(w.as_str(), "accept" | "decline"),
         Value::Object(o) => o.len() == 1 && o.get("answers").and_then(Value::as_object).is_some_and(|a| a.len() <= 8),
         _ => false,
     };
-    if window.label() != "main" || !valid || decision.to_string().len() > 64000 {
+    if !valid || decision.to_string().len() > 64000 {
         return Err("잘못된 응답입니다.".into());
     }
     let active = ACTIVE.lock().unwrap();
-    if !active.get(&run).is_some_and(|t| t.running(&run)) {
+    if !active.get(run).is_some_and(|t| t.running(run)) {
         return Err("실행이 종료됐습니다.".into());
     }
     let mut all = DECISIONS.lock().unwrap();
-    match all.get_mut(&id) {
+    match all.get_mut(id) {
         Some((owner, slot @ None)) if *owner == run => {
             *slot = Some(decision);
             Ok(())
@@ -533,12 +565,18 @@ pub fn agent_answer(window: tauri::WebviewWindow, run: String, id: String, decis
 }
 #[tauri::command]
 pub fn agent_cancel(window: tauri::WebviewWindow, run: String) -> Result<(), String> {
-    let mut active = ACTIVE.lock().unwrap();
-    if window.label() != "main" || !active.contains_key(&run) {
+    if window.label() != "main" {
         return Err("실행이 종료됐습니다.".into());
     }
+    cancel(&run)
+}
+pub fn cancel(run: &str) -> Result<(), String> {
+    let mut active = ACTIVE.lock().unwrap();
+    let Some(turn) = active.get_mut(run) else {
+        return Err("실행이 종료됐습니다.".into());
+    };
     // Keep the slot until the adapter and its child processes have exited.
-    active.get_mut(&run).unwrap().stopping = true;
+    turn.stopping = true;
     Ok(())
 }
 pub fn shutdown() {

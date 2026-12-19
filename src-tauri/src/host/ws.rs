@@ -1,0 +1,156 @@
+//! The host's WebSocket endpoint on 127.0.0.1.
+//!
+//! A client first sends `{"hello":{"token":…,"from":seq|null}}`. After that it
+//! sends `{"cmd":{"id":commandId,"kind":…,"args":{…}}}` and gets
+//! `{"reply":{"id":commandId,"result":…}}`; events arrive as
+//! `{"event":{"seq":…,"session":…,"run":…,"body":{…}}}`.
+use super::Host;
+use serde_json::{json, Value};
+use std::{
+    net::{TcpListener, TcpStream},
+    sync::{mpsc, Arc},
+    time::{Duration, Instant},
+};
+use tungstenite::{
+    handshake::server::{ErrorResponse, Request, Response},
+    protocol::WebSocketConfig,
+    Message,
+};
+
+/// Pages that may open the socket: the app's own window on each OS. Tools
+/// without a browser send no Origin and still need the token.
+const ORIGINS: [&str; 3] = ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"];
+
+pub fn serve(host: Arc<Host>, listener: TcpListener) {
+    for stream in listener.incoming().flatten() {
+        let host = host.clone();
+        std::thread::spawn(move || {
+            let result = connection(host, stream);
+            #[cfg(feature = "smoke")]
+            if let Err(e) = result {
+                println!("HOST socket {e}");
+            }
+            #[cfg(not(feature = "smoke"))]
+            let _ = result;
+        });
+    }
+}
+
+fn origin_allowed(origin: Option<&str>) -> bool {
+    origin.is_none_or(|o| ORIGINS.contains(&o))
+}
+
+fn connection(host: Arc<Host>, stream: TcpStream) -> Result<(), String> {
+    stream.set_nodelay(true).map_err(|e| e.to_string())?;
+    let check = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
+        let origin = request.headers().get("origin").and_then(|o| o.to_str().ok());
+        if origin_allowed(origin) {
+            Ok(response)
+        } else {
+            let mut refused = ErrorResponse::new(None);
+            *refused.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
+            Err(refused)
+        }
+    };
+    let config = WebSocketConfig::default().max_message_size(Some(1 << 20)).max_frame_size(Some(1 << 20));
+    let mut ws = tungstenite::accept_hdr_with_config(stream, check, Some(config)).map_err(|e| e.to_string())?;
+    // Short reads let one thread both receive commands and send events.
+    ws.get_ref().set_read_timeout(Some(Duration::from_millis(25))).map_err(|e| e.to_string())?;
+    let (tx, rx) = mpsc::channel::<String>();
+    let mut joined = false;
+    let started = Instant::now();
+    loop {
+        match ws.read() {
+            Ok(Message::Text(text)) => {
+                let Ok(message) = serde_json::from_str::<Value>(text.as_str()) else { break };
+                if !joined {
+                    let hello = &message["hello"];
+                    if !hello["token"].as_str().is_some_and(|t| host.authorized(t)) {
+                        let _ = ws.send(Message::text(json!({"error":"unauthorized"}).to_string()));
+                        break;
+                    }
+                    let head = host.subscribe(hello["from"].as_i64(), tx.clone())?;
+                    ws.send(Message::text(json!({"welcome":{"host":host.id,"head":head}}).to_string())).map_err(|e| e.to_string())?;
+                    joined = true;
+                    continue;
+                }
+                let cmd = &message["cmd"];
+                let (Some(id), Some(kind)) = (cmd["id"].as_str(), cmd["kind"].as_str()) else { continue };
+                let result = host.command(id, kind, cmd["args"].clone(), "local");
+                ws.send(Message::text(json!({"reply":{"id":id,"result":result}}).to_string())).map_err(|e| e.to_string())?;
+            }
+            Ok(Message::Close(_)) => break,
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                if !joined && started.elapsed() > Duration::from_secs(5) {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+        let mut sent = false;
+        while let Ok(text) = rx.try_recv() {
+            ws.write(Message::text(text)).map_err(|e| e.to_string())?;
+            sent = true;
+        }
+        if sent {
+            ws.flush().map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::Store;
+
+    #[test]
+    fn only_the_app_window_may_connect_from_a_browser() {
+        assert!(origin_allowed(None));
+        assert!(origin_allowed(Some("tauri://localhost")));
+        assert!(origin_allowed(Some("http://tauri.localhost")));
+        assert!(!origin_allowed(Some("https://example.com")));
+        assert!(!origin_allowed(Some("http://localhost:1420")));
+    }
+
+    fn client(port: u16) -> tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>> {
+        tungstenite::connect(format!("ws://127.0.0.1:{port}")).unwrap().0
+    }
+    fn next(ws: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>) -> Value {
+        loop {
+            if let Message::Text(t) = ws.read().unwrap() {
+                return serde_json::from_str(t.as_str()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn socket_needs_the_token_and_replays_missed_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Arc::new(Host::new(Store::open(&dir.path().join("host.db")).unwrap(), dir.path().join("registry.json")).unwrap());
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = host.clone();
+        std::thread::spawn(move || serve(served, listener));
+
+        let mut bad = client(port);
+        bad.send(Message::text(json!({"hello":{"token":"wrong"}}).to_string())).unwrap();
+        assert_eq!(next(&mut bad)["error"], "unauthorized");
+
+        host.publish("s", "r", json!({"delta":"missed"}));
+        let mut ws = client(port);
+        ws.send(Message::text(json!({"hello":{"token":host.token,"from":0}}).to_string())).unwrap();
+        assert_eq!(next(&mut ws)["welcome"]["host"], host.id.as_str());
+        assert_eq!(next(&mut ws)["event"]["body"]["delta"], "missed");
+        host.publish("s", "r", json!({"delta":"live"}));
+        assert_eq!(next(&mut ws)["event"]["body"]["delta"], "live");
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let cmd = json!({"cmd":{"id":id,"kind":"cancel","args":{"run":"none"}}}).to_string();
+        ws.send(Message::text(cmd.clone())).unwrap();
+        let first = next(&mut ws);
+        ws.send(Message::text(cmd)).unwrap();
+        assert_eq!(next(&mut ws), first);
+    }
+}

@@ -242,8 +242,7 @@ async function sendCodex(s,assignment=null,planned=false){
  if(cur()===s&&assignment===null){update(true);focusDraft()}else{save();if(!dialog.open)render()}
  let partial='',paintTimer,keepTimer;
  try{
-  const events=new window.__TAURI__.core.Channel();
-  events.onmessage=e=>{
+  const onEvent=e=>{
    if(liveRuns.get(s.uid)?.id!==run||s.run.id!==run)return;
    if(e.progress){
     const live=liveRuns.get(s.uid);
@@ -279,7 +278,7 @@ async function sendCodex(s,assignment=null,planned=false){
     if(end)h.scrollTop=h.scrollHeight
    },80)
   };
-  const result=await window.__TAURI__.core.invoke('agent_chat',{provider:s.provider,session:s.uid,run,prompt:request,prior,events,workspace,model:modelOf(s)});
+  const result=await localHost().turn({provider:s.provider,session:s.uid,run,prompt:request,prior,workspace,model:modelOf(s)},onEvent);
   if(request!==prompt&&s.workerInbox===delivered)delete s.workerInbox;
   if(result.workspaceChanges)pending.workspaceChanges=result.workspaceChanges;
   pending.text=result.text;pending.changes=result.changes;

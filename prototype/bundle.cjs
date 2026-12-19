@@ -31,7 +31,7 @@ const html = read('index.html')
       }
       if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_INTERRUPT_TEST==='1'){
         if(file==='native-smoke.js')code=read('interrupt-smoke.js');
-        if(file==='codex.js')code=code.replace('events.onmessage=e=>{','events.onmessage=e=>{window.measureTurn?.(s,e);');
+        if(file==='codex.js')code=code.replace('const onEvent=e=>{','const onEvent=e=>{window.measureTurn?.(s,e);');
       }
       if(file==='native-smoke.js'&&process.env.SKIFF_EXIT_TEST==='1')code=read('exit-smoke.js');
       if(file==='data.js'&&!process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_EXIT_TEST!=='1')code=`'use strict';
