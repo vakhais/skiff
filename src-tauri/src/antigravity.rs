@@ -271,6 +271,18 @@ fn usage_view(data: &Value) -> Value {
     }
     json!({"plan":Value::Null,"windows":windows})
 }
+/// A Markdown note in agy's folder for this conversation
+/// (~/.gemini/<profile>/brain/<conversation>/*.md), never a project file.
+fn plan_note(path: &str, conversation: &str) -> Option<PathBuf> {
+    let p = Path::new(path);
+    let parts: Vec<_> = p.components().collect();
+    let plain = p.is_absolute() && parts.iter().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::RootDir | std::path::Component::Prefix(_)));
+    let n = parts.len();
+    let named = |i: usize, s: &str| parts.get(i).is_some_and(|c| c.as_os_str() == s);
+    let under_gemini = parts.iter().any(|c| c.as_os_str() == ".gemini");
+    (plain && under_gemini && n >= 3 && named(n - 3, "brain") && named(n - 2, conversation)
+        && p.extension().is_some_and(|e| e == "md")).then(|| p.to_path_buf())
+}
 /// agy writes some paths as "/C:/...".
 fn native_path(p: &str) -> String {
     let b = p.as_bytes();
@@ -516,6 +528,10 @@ pub(crate) fn exchange(
     let mut calls: HashMap<String, Value> = HashMap::new();
     let mut declined: HashSet<String> = HashSet::new();
     let mut logged: HashSet<String> = HashSet::new();
+    // AGY 1.6.1 saves a plan-mode answer as a Markdown note in its own
+    // conversation folder instead of replying with text.
+    let mut plan_notes: HashSet<String> = HashSet::new();
+    let mut plan_file: Option<PathBuf> = None;
     // Stops the turn and waits briefly for agy to end it, so its commands stop too.
     let stop = |rpc: &mut Rpc, pending: &mut HashMap<String, (Value, Ask)>| {
         for (_, (server_id, ask)) in pending.drain() {
@@ -587,6 +603,11 @@ pub(crate) fn exchange(
             if proposal {
                 return json_reply(&text).ok_or_else(|| "변경 응답 형식 오류".into());
             }
+            if text.trim().is_empty() {
+                if let Some(note) = plan_file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()) {
+                    return Ok(crate::agent::clip(&note, 64 * 1024));
+                }
+            }
             return Ok(text);
         }
         let p = &v["params"];
@@ -619,6 +640,9 @@ pub(crate) fn exchange(
                             }
                         }
                         if done && logged.insert(id.to_owned()) {
+                            if plan_notes.contains(id) {
+                                continue;
+                            }
                             match result_event(call, id, declined.contains(id), root.as_deref()) {
                                 Some(e) => event(e),
                                 None => true,
@@ -639,7 +663,14 @@ pub(crate) fn exchange(
                     continue;
                 };
                 if session_mode=="plan" {
-                    rpc.reply(&v["id"], answer(&Ask::Permission(allow, reject), &json!("decline")).0)?;
+                    // Only AGY's own plan note may be written; the project stays untouched.
+                    let note = plan_note(&path_of(call), &sid);
+                    if let (Some(path), Some(c)) = (&note, call["toolCallId"].as_str()) {
+                        plan_notes.insert(c.to_owned());
+                        plan_file = Some(path.clone());
+                    }
+                    let decision = if note.is_some() { "accept" } else { "decline" };
+                    rpc.reply(&v["id"], answer(&Ask::Permission(allow, reject), &json!(decision)).0)?;
                     continue;
                 }
                 if allow_all || (rpc.auto_edits && session_mode=="auto" && local_edit(call,r)) {
@@ -852,6 +883,20 @@ mod tests {
         let mut mixed=call("new.txt");
         mixed["rawInput"]=json!({"TargetFile":root.join(".env")});
         assert!(!local_edit(&mixed,root));
+    }
+    #[test]
+    fn plan_note_is_only_agys_own_file() {
+        let note = os_path(r"C:\Users\dev\.gemini\skiff-review-v1\brain\c1\implementation_plan.md");
+        assert_eq!(plan_note(&note, "c1"), Some(PathBuf::from(&note)));
+        for bad in [
+            os_path(r"C:\Users\dev\.gemini\skiff-review-v1\brain\c2\implementation_plan.md"),
+            os_path(r"C:\Users\dev\.gemini\skiff-review-v1\brain\c1\run.sh"),
+            os_path(r"C:\work\sample\brain\c1\plan.md"),
+            os_path(r"C:\Users\dev\.gemini\x\brain\c1\..\..\..\..\work\a.md"),
+            "brain/c1/plan.md".into(),
+        ] {
+            assert_eq!(plan_note(&bad, "c1"), None, "{bad}");
+        }
     }
     #[test]
     fn launches_turn_off_self_update() {

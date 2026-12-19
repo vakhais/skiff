@@ -1,6 +1,6 @@
 # 18. macOS 개발과 원격 테스트
 
-로드맵 1단계는 Windows와 macOS에서 메인 1개와 워커 4~5개를 실행해야 끝난다. Windows는 2026-12-19 [워커 5개 실연결](HANDOFF.md#2026-12-19--워커-5개-실연결-claude-code)을 통과했다. 이 문서는 Windows PC에서 맥북을 원격으로 빌드·테스트하는 방법과 macOS 남은 작업을 정리한다. Claude Code, Codex, Antigravity 모두 같은 방법을 쓴다.
+로드맵 1단계는 Windows와 macOS에서 메인 1개와 워커 4~5개를 실행해야 끝난다. 두 OS 모두 2026-12-19 워커 5개 실연결을 통과했다([Windows](HANDOFF.md#2026-12-19--워커-5개-실연결-claude-code), 맥은 아래 6단계). 이 문서는 Windows PC에서 맥북을 원격으로 빌드·테스트하는 방법과 macOS 작업 기록을 정리한다. Claude Code, Codex, Antigravity 모두 같은 방법을 쓴다.
 
 ## 원격 테스트 흐름
 
@@ -43,6 +43,18 @@ Finder 실행처럼 최소 PATH에서 CLI 탐색을 확인한다. cargo는 PATH�
 ssh skiff-mac 'cd ~/project/skiff/src-tauri && export PATH=/opt/homebrew/bin:$PATH && bin=$(cargo test --locked --no-run 2>&1 | grep -oE "target/debug/deps/skiff-[0-9a-f]+" | head -1) && env -i HOME="$HOME" SHELL="$SHELL" USER="$USER" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$bin" --ignored login_shell --nocapture'
 ```
 
+### 실연결은 `mac-gui.sh`로
+
+agy는 로그인 정보를 macOS 키체인에 둔다. SSH 세션은 로그인 키체인을 열 수 없어 agy가 `not signed in`으로 보인다. [mac-gui.sh](../mac-gui.sh)는 명령을 로그인한 사용자의 데스크톱 세션(launchd `gui/<uid>`)에서 실행하고 출력과 종료 코드를 그대로 돌려준다. 현재 폴더와 Homebrew·`~/.local/bin` PATH를 쓰며 SSH 환경 변수는 넘기지 않는다. 맥이 로그인 상태여야 한다.
+
+```powershell
+ssh skiff-mac 'cd ~/project/skiff && ./mac-gui.sh "cargo test --locked --manifest-path src-tauri/Cargo.toml -- --ignored --test-threads=1 live_claude live_antigravity live_chat live_project"'
+ssh skiff-mac 'cd ~/project/skiff && ./mac-gui.sh "pwsh -NoProfile -File five-test.ps1"'
+ssh skiff-mac 'cd ~/project/skiff && ./mac-gui.sh "pwsh -NoProfile -File restart-test.ps1"'
+```
+
+smoke 빌드는 맥에서 `WEBVIEW2_USER_DATA_FOLDER` 값으로 WebKit 저장소(`profile_identifier`)를 실행마다 따로 만든다. Windows에서 이 변수가 WebView2 프로필을 나누는 것과 같다. 일반 빌드는 기본 저장소를 쓴다. 저장소는 `~/Library/WebKit/skiff/WebsiteDataStore/<id>`에 실행마다 약 650KB씩 남으므로 테스트 후 휴지통으로 옮긴다.
+
 강제 종료 확인은 `holds_group_until_killed`를 백그라운드로 실행해 출력의 `GRANDCHILD` pid를 확인하고, 테스트 프로세스를 `kill -9`한 뒤 그 pid와 `skiff-reaper`가 사라졌는지 본다.
 
 원격 `main`으로 되돌린다(맥 작업 폴더 수정이 없을 때만).
@@ -82,8 +94,9 @@ ssh skiff-mac 'cd ~/project/skiff && git fetch -q origin && git status --porcela
 | 항목 | 상태 |
 |---|---|
 | OS·칩 | macOS 26.4, Apple Silicon(arm64) |
+| 실기기 검증 후 | agy 1.6.1 설치·로그인. Windows·맥 Rust 56 통과, 맥 실연결 아래 6단계 모두 통과 |
 | 빌드 도구 | Xcode, Homebrew Rust 1.95, Node 25, git 2.53, PowerShell 7.7 |
-| 에이전트 CLI | Codex(`/opt/homebrew/bin`), Claude Code(`~/.local/bin`) 로그인됨, Agent SDK는 도구 폴더에 설치. **agy CLI 미설치**, Antigravity 앱만 설치됨 |
+| 에이전트 CLI | Codex(`/opt/homebrew/bin`), Claude Code·agy(`~/.local/bin`) 로그인됨, Agent SDK는 도구 폴더에 설치 |
 | 첫 검사 | bundle·runs·scheduler 통과. Rust 컴파일 성공, 46 통과·5 실패·15 제외 |
 | 빌드와 창 후 | 맥 `desktop.ps1 -Test` 통과, `out/Skiff.app` 생성·실행. Windows `-Test`·`-ExitTest` 통과 |
 | 경로 정리 후 | Windows Rust 55 통과, 맥 55 통과·18 제외. 맥 Agent SDK 설치, Claude Code 준비 완료 |
@@ -91,9 +104,9 @@ ssh skiff-mac 'cd ~/project/skiff && git fetch -q origin && git status --porcela
 | CLI 탐색 후 | Windows Rust 53 통과, 맥 52 통과·16 제외(로그인 셸 실연결 1건 추가) |
 | 경로 테스트 정리 후 | Rust 51 통과·0 실패·15 제외. Windows 전용 프로세스 정리 테스트 1건은 3단계에서 맥 판을 만든다. `agent.rs` `Process::spawn`의 `mut`가 맥에서 미사용 경고를 낸다(3단계에서 함께 정리) |
 
-## macOS 남은 작업
+## macOS 작업 기록
 
-순서대로 진행한다. 각 단계 후 맥에서 오프라인 검사를 다시 실행한다.
+1~6단계를 모두 마쳤다. 각 단계 후 맥에서 오프라인 검사를 다시 실행했다.
 
 1. ~~**Windows 경로 테스트 5건.**~~ 2026-12-19 완료. 테스트 픽스처는 Windows 경로로 적고, `agent::os_path`가 다른 OS에서 같은 경로를 그 OS 방식(`C:\work` → `/Users/dev/work`, AGY `/C:/work`도 동일)으로 바꾼다. 같은 단언이 두 OS에서 모두 실행된다. 맥 실연결 때 임시 폴더의 `/var`와 `/private/var`처럼 심볼릭 링크로 경로가 달라지는 경우 승인 화면의 프로젝트 내부 판정을 확인한다.
 2. ~~**CLI 탐색.**~~ 2026-12-19 완료. [env_path.rs](../src-tauri/src/env_path.rs)가 시작 시 사용자 로그인 셸(`$SHELL -ilc`, fish 대응, 5초 제한)에서 PATH를 읽고 Homebrew·`~/.local/bin` 등 있는 설치 폴더를 더해 프로세스 PATH로 설정한다. 자식 프로세스도 같은 PATH를 받는다. Windows는 그대로다. Claude 탐색은 공통 `find_on_path`로 합쳤고 Codex의 win32 후보와 agy의 `AppData` 폴더는 Windows에서만 본다. 맥에서 최소 PATH로 실행하면 이전에는 하나도 찾지 못하던 git·node·codex·claude를 모두 찾았다(agy는 미설치). 셸 읽기에 약 0.6초가 걸려 맥 시작이 그만큼 늦어진다. 실제 Finder 실행은 5단계 번들 후 확인한다.
@@ -105,4 +118,11 @@ ssh skiff-mac 'cd ~/project/skiff && git fetch -q origin && git status --porcela
    - 단축키: 표시는 이미 ⌘·⌥였다. 새로고침 막기와 도구 창 분리(`desktop.js`)를 맥에서 Cmd로 받는다.
    - 검증: 맥 `desktop.ps1 -Test` 통과, `Skiff.app`을 `open`으로 실행해 Skiff 창만 캡처했다. 창 버튼과 사이드바 제목이 겹치지 않고, 상태 표시줄에 Codex·Claude Code 사용량이 나와 Finder식 실행에서도 CLI를 찾는 것을 확인했다. Windows `-Test`·`-ExitTest` 통과.
    - 미검증: 분리 창과 도구 전체 화면 상단(`#nativeStrip`), 사이드바를 접은 상태, 전체 화면 모드, 라이트 테마. 창 버튼은 상단 바 중앙(y 18)에 있어 창 높이에 따라 사이드바 제목 줄보다 약간 위에 보인다.
-6. **실기기 검증.** 세 공급자 대화·승인·재개, 워크트리, 앱 종료와 복원, 워커 5개(`five-test.ps1`)를 맥에서 실행한다. agy CLI 설치와 로그인은 사용자가 직접 한다.
+6. ~~**실기기 검증.**~~ 2026-12-19 완료. 맥에서 임시 샘플로 실행했다. 모두 `mac-gui.sh` 경유.
+   - 세 공급자: `live_claude`(대화·승인 2·3단계·계획 질문), `live_antigravity`, `live_review_files`, Codex `live_chat`·`live_project`·`live_create_delete`·`live_agent_approvals_and_sandbox`(macOS Seatbelt 샌드박스) 통과.
+   - 워커 5개: `five-test.ps1` 통과. 동시 실행 최대 5, 실패·중단 워커 때문에 병합 보류 후 이어서 진행해 완료 워커는 다시 실행하지 않고 병합 1회, 워크트리 6개 정리.
+   - 앱 종료와 복원: `restart-test.ps1` 4·5·6단계 통과. 세 공급자 모두 같은 대화 ID로 이어 가고 이전 내용을 기억했으며 디스크 수정과 명령 실행을 확인했다.
+   - 테스트 스크립트: `five-test.ps1`·`restart-test.ps1`의 Windows 전용 경로(`\\?\`, `.exe`, 숨김 창)를 나눴다. 맥 등록 경로는 `realpath`(`/private/var/...`)로 적는다.
+   - AGY 1.6.1 변화: 계획 모드 답을 텍스트로 보내지 않고 자기 대화 폴더(`~/.gemini/<프로필>/brain/<대화 ID>/*.md`)에 Markdown 파일로 쓰려 한다. 이전에는 계획 모드의 모든 쓰기 권한을 거절해 계획이 빈 답으로 끝났다(Windows도 같았다). [antigravity.rs](../src-tauri/src/antigravity.rs) `plan_note`가 그 대화의 노트 파일만 허용하고, 답 텍스트가 비면 그 파일 내용을 답으로 쓴다. 프로젝트 파일 쓰기는 그대로 거절한다.
+   - 남은 프로세스: 테스트 후 Skiff·agy·감시 프로세스가 남지 않았다. 맥에 떠 있는 Codex `app-server` 데몬은 사용자의 Codex 앱 것이다.
+   - 미검증: 5단계의 창 미검증 항목, 실제 Finder에서 연 `Skiff.app`으로 한 실연결 대화(테스트는 smoke 빌드).

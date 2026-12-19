@@ -41,6 +41,9 @@ async fn open_tools(window: WebviewWindow, id: usize, at_cursor: bool) -> Result
         .traffic_light_position(tauri::LogicalPosition::new(14., 18.));
     #[cfg(not(target_os = "macos"))]
     let child = child.decorations(false);
+    // Detached windows share the main window's store (BroadcastChannel).
+    #[cfg(target_os = "macos")]
+    let child = match test_store() { Some(id) => child.profile_identifier(id), None => child };
     let child = child.build().map_err(|e| e.to_string())?;
     if let (Ok(origin), Ok(size)) = (window.inner_position(), child.outer_size()) {
         let (x,y) = position.map(|p| (p.x as i32 - 90, p.y as i32 - 20))
@@ -85,8 +88,30 @@ fn focus_workspace(window: WebviewWindow) -> Result<(), String> {
     main.set_focus().map_err(|e| e.to_string())
 }
 
+/// Smoke builds on macOS: the test scripts' WEBVIEW2_USER_DATA_FOLDER picks
+/// a separate WebKit data store per run, as that variable picks a separate
+/// WebView2 profile on Windows. Other builds use the default store.
+fn test_store() -> Option<[u8; 16]> {
+    if !cfg!(all(feature = "smoke", target_os = "macos")) {
+        return None;
+    }
+    let key = std::env::var("WEBVIEW2_USER_DATA_FOLDER").ok().filter(|k| !k.is_empty())?;
+    let mut id = [0u8; 16];
+    for (half, seed) in [0xcbf29ce484222325u64, 0x84222325cbf29ce4].iter().enumerate() {
+        let hash = key.bytes().fold(*seed, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+        id[half * 8..half * 8 + 8].copy_from_slice(&hash.to_le_bytes());
+    }
+    Some(id)
+}
+
 fn main() {
     env_path::restore();
+    let mut context = tauri::generate_context!();
+    if let Some(id) = test_store() {
+        for w in &mut context.config_mut().app.windows {
+            w.profile_identifier = Some(id);
+        }
+    }
     let builder = tauri::Builder::default();
     #[cfg(feature = "smoke")]
     let builder = builder.setup(|app| {
@@ -113,5 +138,5 @@ fn main() {
                 }
             }
         })
-        .run(tauri::generate_context!()).expect("Skiff");
+        .run(context).expect("Skiff");
 }

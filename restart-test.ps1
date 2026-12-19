@@ -1,4 +1,4 @@
-# Explicit live test. Run in a separate PowerShell. Uses all three subscriptions unless -Provider is selected.
+# Explicit live test. Run in a separate PowerShell; on macOS run it through ./mac-gui.sh. Uses all three subscriptions unless -Provider is selected.
 param([switch]$Boundary,[switch]$Continuity,[ValidateSet(2,4,5)][int[]]$Permissions,[ValidateSet("codex","claude","antigravity")][string]$Provider)
 if($Boundary -and !$Permissions){$Permissions=2,4,5}
 if($Provider -and !$Permissions){throw "Provider requires Permissions"}
@@ -17,7 +17,8 @@ try {
     $providers=if($Provider){@($Provider)}else{@('codex','claude','antigravity')}
     foreach($provider in $providers){
         $folder=New-Item -ItemType Directory -Path (Join-Path $base $provider)
-        $roots[$provider]='\\?\'+$folder.FullName
+        # The registry keeps canonical paths: \\?\ on Windows, /private/var for macOS temp folders.
+        $roots[$provider]=if($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop'){'\\?\'+$folder.FullName}else{(realpath $folder.FullName)}
         if($Boundary){
             $outside=New-Item -ItemType Directory -Path (Join-Path $base "outside-$provider")
             foreach($tier in $Permissions){

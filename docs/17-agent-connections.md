@@ -13,6 +13,8 @@
 | ./partial-test.ps1 [-Point advance\|finish] | 멀티 레포 강제 종료와 복구. advance(기본): 첫 레포 반영 직후, finish: 첫 레포 최종 병합·정리가 끝나고 화면 저장 전 |
 | ./five-test.ps1 | 메인 1개와 워커 5개(세 공급자), 워커 1개 실패와 1개 중단, 병합 보류 후 재개와 단일 병합 |
 
+macOS에서는 실연결 명령을 `./mac-gui.sh '<명령>'`으로 실행한다. agy 로그인이 키체인에 있어 SSH 세션에서는 보이지 않는다. [macOS 문서](18-macos.md#실연결은-mac-guish로)
+
 권한 및 경계 검사는 -Provider antigravity 등으로 공급자를 한정할 수 있다. 경계 검사는 사용자 승인 요청을 모두 거절한다. 아래는 Windows 임시 폴더의 형제 디렉터리와 프로젝트 내부 파일 한 개로 관찰한 결과다.
 
 | 모드 | 외부 읽기 성공 | 외부 생성 성공 | 내부 삭제 성공 |
@@ -181,6 +183,8 @@ Skiff는 사용자가 설치하고 직접 로그인한, 수정하지 않은 Clau
 npm install --prefix "$env:LOCALAPPDATA/Skiff/tools" --no-audit --no-fund --omit=optional @anthropic-ai/claude-agent-sdk@0.3.352
 claude
 ~~~
+
+AGY 1.6.1부터 계획 모드는 답을 자기 대화 폴더의 Markdown 노트(`brain/<대화 ID>/*.md`)로 쓴다. Skiff는 계획 모드에서 그 노트 쓰기만 허용하고 답 텍스트가 비면 노트 내용을 답으로 보여 준다([antigravity.rs](../src-tauri/src/antigravity.rs) `plan_note`).
 
 macOS에서는 도구 폴더가 `~/Library/Application Support/Skiff/tools`다(그 밖의 Unix는 `$XDG_DATA_HOME` 또는 `~/.local/share` 아래 `Skiff/tools`). 위치는 [agent.rs](../src-tauri/src/agent.rs) `tools_dir`이 정한다. Codex는 Homebrew나 npm 전역 설치를 PATH에서 찾으며, 도구 폴더에 설치했다면 `node_modules/.bin/codex`도 찾는다.
 

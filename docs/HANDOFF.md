@@ -28,9 +28,17 @@ Skiff 안에서 실연결된 공급자는 Codex(App Server), Claude Code(공식 
 1. ~~Git 명령 실행 중과 최종 정리 도중 종료된 작업의 복구를 검증한다.~~ 2026-12-19 보완, 오프라인과 실연결 검증(아래 "Git 단계 직후 종료 복구").
 2. ~~AGY 기본 프로필의 공식 세션 이전 지원 여부를 조사한다.~~ 2026-12-19 조사 완료(아래 "AGY 세션 이전 조사"). 공식 이전 기능은 없다. 대신 `agy acp --cli_dir_name`으로 설정만 분리하면 기존 대화를 옮기지 않고 모든 모드에서 이어갈 수 있음을 실연결로 확인했다.
 3. ~~`--cli_dir_name` 전환 여부를 결정한다.~~ 2026-12-19 사용자 결정: AGY는 지금 방식(`--app-data-dir skiff-review-v1`)을 유지한다. 이전 기본 프로필 대화는 자동 승인·전체 액세스에서만 이어진다. 다시 검토할 때는 아래 조사와 다른 ADE 비교를 참고한다.
-4. **로드맵 1단계(Windows·macOS 로컬 작업) 완료.** ~~Windows 워커 5개 실연결~~ 2026-12-19 통과(아래 "워커 5개 실연결"). 남은 것은 macOS다. 맥북 원격 테스트 환경(Tailscale SSH, `git push mac`)을 2026-12-19 구성했다. 방법, 맥 환경과 남은 작업 6단계는 [macOS 문서](18-macos.md)에 있다. 2026-12-19 1단계(경로 테스트)를 마쳐 맥 Rust 51 통과, Windows 52 통과다. 2단계 CLI 탐색도 마쳐 Finder식 최소 PATH에서 git·node·codex·claude를 찾는다. 3단계 프로세스 정리도 마쳐 맥에서 강제 종료 후 손자 프로세스가 남지 않는다. 4단계 경로 정리도 마쳐 맥에서 Claude Code가 준비 완료로 나온다. 5단계 빌드와 창도 마쳐 맥에서 `desktop.ps1`로 `Skiff.app`을 만들고 macOS 창 버튼으로 실행된다. 다음은 6단계 실기기 검증(세 공급자, 워크트리, 종료·복원, 워커 5개)이며 agy CLI 설치가 먼저 필요하다.
+4. ~~**로드맵 1단계(Windows·macOS 로컬 작업) 완료.**~~ 2026-12-19 완료. Windows와 맥 모두 메인 1개와 워커 5개 실연결을 통과했다(아래 "워커 5개 실연결", "macOS 실기기 검증"). 맥 원격 테스트 방법과 1~6단계 기록은 [macOS 문서](18-macos.md)에 있다. 맥 실연결은 `mac-gui.sh`로 실행한다. 남은 맥 미검증은 창 세부(분리 창 상단, 사이드바 접기, 전체 화면, 라이트 테마)와 Finder에서 연 `Skiff.app`으로 한 실연결 대화다.
 
 ## 이전 작업 기록
+
+### 2026-12-19 · macOS 실기기 검증 (Claude Code)
+
+- 변경: [mac-gui.sh](../mac-gui.sh)가 SSH에서 맥 데스크톱 세션(launchd `gui/<uid>`)으로 명령을 실행한다. SSH 세션은 키체인을 열지 못해 agy가 로그아웃 상태로 보였다. `five-test.ps1`·`restart-test.ps1`의 Windows 전용 경로를 나눴고, smoke 빌드는 맥에서 `WEBVIEW2_USER_DATA_FOLDER`로 WebKit 저장소(`profile_identifier`)를 실행마다 나눈다([main.rs](../src-tauri/src/main.rs)).
+- AGY 1.6.1: 계획 모드 답을 텍스트 대신 `~/.gemini/<프로필>/brain/<대화 ID>/*.md`에 쓰려 해서 계획이 빈 답으로 끝났다(Windows도 같았다). [antigravity.rs](../src-tauri/src/antigravity.rs) `plan_note`가 그 대화의 노트 파일 쓰기만 허용하고 답이 비면 노트 내용을 답으로 쓴다. 프로젝트 파일 쓰기는 계속 거절한다.
+- 검증(맥, 임시 샘플): `live_claude`, `live_antigravity`, `live_review_files`, Codex `live_chat`·`live_project`·`live_create_delete`·`live_agent_approvals_and_sandbox` 통과. `five-test.ps1` 통과(최대 5개 동시, 실패·중단 후 이어서 진행, 병합 1회, 워크트리 6개 정리). `restart-test.ps1` 4·5·6단계 세 공급자 통과. 맥 Rust 56 통과·18 제외.
+- 검증(Windows): `live_antigravity` 수정 전 같은 실패, 수정 후 통과. Rust 56 통과·16 제외, bundle·runs·scheduler, `desktop.ps1 -Test`·`-ExitTest` 통과.
+- 미검증: 맥 창 세부(분리 창 상단, 사이드바 접기, 전체 화면, 라이트 테마), Finder에서 연 `Skiff.app`의 실연결 대화, Windows에서 `five-test.ps1`·`restart-test.ps1` 수정 후 재실행(경로 처리만 바뀜, 문법 확인).
 
 ### 2026-12-19 · AGY 자동 업데이트 창 (Claude Code)
 
