@@ -22,6 +22,12 @@ Windows 작업 폴더 ──git push mac──▶ 맥 ~/project/skiff (작업 �
 git push mac HEAD:main
 ```
 
+커밋하지 않은 변경은 임시 커밋으로 만들어 보낸다. 로컬 브랜치와 작업 폴더는 바뀌지 않는다. 파일을 압축해 복사하면 Windows에서 실행 권한 비트가 바뀌어 맥에 가짜 변경이 생기므로 이 방법을 쓴다.
+
+```powershell
+git push -f mac "$(git stash create):refs/heads/main"
+```
+
 오프라인 검사:
 
 ```powershell
@@ -68,12 +74,13 @@ ssh skiff-mac 'cd ~/project/skiff && git fetch -q origin && git status --porcela
 | 빌드 도구 | Xcode, Homebrew Rust 1.95, Node 25, git 2.53, PowerShell 7.7 |
 | 에이전트 CLI | Codex(`/opt/homebrew/bin`), Claude Code(`~/.local/bin`) 로그인됨. **agy CLI 미설치**, Antigravity 앱만 설치됨 |
 | 첫 검사 | bundle·runs·scheduler 통과. Rust 컴파일 성공, 46 통과·5 실패·15 제외 |
+| 경로 테스트 정리 후 | Rust 51 통과·0 실패·15 제외. Windows 전용 프로세스 정리 테스트 1건은 3단계에서 맥 판을 만든다. `agent.rs` `Process::spawn`의 `mut`가 맥에서 미사용 경고를 낸다(3단계에서 함께 정리) |
 
 ## macOS 남은 작업
 
 순서대로 진행한다. 각 단계 후 맥에서 오프라인 검사를 다시 실행한다.
 
-1. **Windows 경로 테스트 5건.** `agent::paths_inside_root`, `antigravity::views_and_answers`, `claude::approvals_from_tool_requests`, `codex::paths_are_relative_to_the_root_only`, `codex::file_change_requests_show_the_tracked_diff`가 `C:\…` 경로를 써서 실패한다. Windows 전용으로 나누고 `/Users/…` 경로 테스트를 추가한다. AGY의 `/C:/…` 형식처럼 실제 macOS 경로에서도 승인 화면 경로가 맞는지 함께 확인한다.
+1. ~~**Windows 경로 테스트 5건.**~~ 2026-12-19 완료. 테스트 픽스처는 Windows 경로로 적고, `agent::os_path`가 다른 OS에서 같은 경로를 그 OS 방식(`C:\work` → `/Users/dev/work`, AGY `/C:/work`도 동일)으로 바꾼다. 같은 단언이 두 OS에서 모두 실행된다. 맥 실연결 때 임시 폴더의 `/var`와 `/private/var`처럼 심볼릭 링크로 경로가 달라지는 경우 승인 화면의 프로젝트 내부 판정을 확인한다.
 2. **CLI 탐색.** Finder·Dock으로 실행한 앱은 셸 PATH를 받지 못한다. `codex`, `claude`, `agy`, `node`, `git`을 Homebrew(`/opt/homebrew/bin`, `/usr/local/bin`), `~/.local/bin` 등에서 찾거나 로그인 셸에서 PATH를 읽는다. 자식 프로세스에도 같은 PATH를 넘긴다.
 3. **프로세스 정리.** Windows는 Job Object로 앱이 강제 종료돼도 자식이 남지 않는다. macOS는 프로세스 그룹을 만들고 종료 시 그룹 전체에 신호를 보낸다. `dropping_bridge_terminates_its_worker` 같은 Windows 전용 테스트의 macOS 판을 만든다.
 4. **Windows 전용 경로.** `claude.rs`의 도구 폴더(`%LOCALAPPDATA%\Skiff\tools`), `codex.rs`의 win32 후보 경로, `antigravity.rs`의 `AppData/Local/agy/bin`을 macOS 위치로 나눈다.

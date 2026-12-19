@@ -836,24 +836,25 @@ fn live_chat() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::os_path;
     fn root() -> PathBuf {
-        PathBuf::from(r"\\?\C:\Work\프로젝트")
+        PathBuf::from(os_path(r"\\?\C:\Work\프로젝트"))
     }
     #[test]
     fn paths_are_relative_to_the_root_only() {
         let r = root();
-        assert_eq!(inside(&r, r"C:\Work\프로젝트").as_deref(), Some(""));
-        assert_eq!(inside(&r, r"c:\work\프로젝트\src\a.rs").as_deref(), Some("src/a.rs"));
-        assert_eq!(inside(&r, r"\\?\C:\Work\프로젝트\b").as_deref(), Some("b"));
-        for bad in [r"C:\Work", r"C:\Work\프로젝트2\a", r"C:\Work\프로젝트\..\x", r"D:\x", "", r"C:\Work\프"] {
-            assert_eq!(inside(&r, bad), None, "{bad}");
+        assert_eq!(inside(&r, &os_path(r"C:\Work\프로젝트")).as_deref(), Some(""));
+        assert_eq!(inside(&r, &os_path(r"c:\work\프로젝트\src\a.rs")).as_deref(), Some("src/a.rs"));
+        assert_eq!(inside(&r, &os_path(r"\\?\C:\Work\프로젝트\b")).as_deref(), Some("b"));
+        for bad in [r"C:\Work", r"C:\Work\프로젝트2\a", r"C:\Work\프로젝트\..\x", r"D:\x", "", r"C:\Work\프"].map(os_path) {
+            assert_eq!(inside(&r, &bad), None, "{bad}");
         }
     }
     #[test]
     fn command_requests_are_marked_not_answered() {
         let r = root();
         let ask = |extra: Value| {
-            let mut p = json!({"command":"pwsh -Command 'npm test'","cwd":r"C:\Work\프로젝트","commandActions":[{"command":"npm test"}]});
+            let mut p = json!({"command":"pwsh -Command 'npm test'","cwd":os_path(r"C:\Work\프로젝트"),"commandActions":[{"command":"npm test"}]});
             if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
                 p.extend(e.clone());
             }
@@ -865,18 +866,18 @@ mod tests {
         assert_eq!(ask(json!({"reason":"Allow writing outside?"}))["escalate"], true);
         assert_eq!(ask(json!({"reason":"  "}))["escalate"], false);
         assert!(ask(json!({"networkApprovalContext":{"host":"example.com"}}))["network"].is_string());
-        let elsewhere = ask(json!({"cwd":r"C:\Work"}));
-        assert_eq!((elsewhere["outside"].as_bool(), elsewhere["cwd"].as_str()), (Some(true), Some(r"C:\Work")));
+        let elsewhere = ask(json!({"cwd":os_path(r"C:\Work")}));
+        assert_eq!((elsewhere["outside"].as_bool(), elsewhere["cwd"].as_str()), (Some(true), Some(os_path(r"C:\Work").as_str())));
     }
     #[test]
     fn file_change_requests_show_the_tracked_diff() {
         let r = root();
         let change = |path: &str| json!([{"path":path,"kind":{"type":"update","move_path":null},"diff":"-a\n+b\n"}]);
         let mut items = HashMap::new();
-        items.insert("i1".to_owned(), change(r"C:\Work\프로젝트\src\a.rs"));
-        items.insert("i2".to_owned(), change(r"C:\Work\outside.rs"));
-        items.insert("i3".to_owned(), change(r"C:\Work\프로젝트\.env"));
-        items.insert("i4".to_owned(), json!([{"path":r"C:\Work\프로젝트\a","kind":{"type":"update","move_path":r"C:\Work\밖"},"diff":""}]));
+        items.insert("i1".to_owned(), change(&os_path(r"C:\Work\프로젝트\src\a.rs")));
+        items.insert("i2".to_owned(), change(&os_path(r"C:\Work\outside.rs")));
+        items.insert("i3".to_owned(), change(&os_path(r"C:\Work\프로젝트\.env")));
+        items.insert("i4".to_owned(), json!([{"path":os_path(r"C:\Work\프로젝트\a"),"kind":{"type":"update","move_path":os_path(r"C:\Work\밖")},"diff":""}]));
         let ask = |item: &str, extra: Value| {
             let mut p = json!({"itemId":item,"reason":null,"grantRoot":null});
             if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
@@ -890,12 +891,12 @@ mod tests {
             assert_eq!(v[flag], false, "{flag}");
         }
         assert_eq!(ask("i2", json!({}))["outside"], true);
-        assert_eq!(ask("i2", json!({}))["changes"][0]["path"], r"C:\Work\outside.rs");
+        assert_eq!(ask("i2", json!({}))["changes"][0]["path"], os_path(r"C:\Work\outside.rs"));
         assert_eq!(ask("i3", json!({}))["protected"], true);
         assert_eq!(ask("i4", json!({}))["outside"], true);
         assert_eq!(ask("unknown", json!({}))["unknown"], true);
-        let grant = ask("i1", json!({"grantRoot":r"C:\"}));
-        assert_eq!((grant["escalate"].as_bool(), grant["grantRoot"].as_str()), (Some(true), Some(r"C:\")));
+        let grant = ask("i1", json!({"grantRoot":os_path(r"C:\")}));
+        assert_eq!((grant["escalate"].as_bool(), grant["grantRoot"].as_str()), (Some(true), Some(os_path(r"C:\").as_str())));
         assert_eq!(ask("i1", json!({"reason":"need more"}))["escalate"], true);
     }
     /// Runs one agent turn on `root`. Requests that leave the sandbox are

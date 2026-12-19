@@ -489,6 +489,25 @@ pub fn shutdown() {
     ACTIVE.lock().unwrap().clear()
 }
 
+/// Test fixtures are written as Windows paths. On other systems this turns
+/// them into the same paths written that way ("C:\\work" → "/Users/dev/work",
+/// agy's "/C:/work" likewise), so each assertion runs on every OS.
+#[cfg(test)]
+pub(crate) fn os_path(p: &str) -> String {
+    if cfg!(windows) {
+        return p.to_owned();
+    }
+    let p = p.trim_start_matches(r"\\?\");
+    let p = p.strip_prefix('/').filter(|r| r.as_bytes().get(1) == Some(&b':')).unwrap_or(p);
+    let b = p.as_bytes();
+    let p = if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        let home = if b[0].eq_ignore_ascii_case(&b'c') { "/Users/dev".to_owned() } else { format!("/Volumes/{}", b[0].to_ascii_uppercase() as char) };
+        format!("{home}{}", &p[2..])
+    } else {
+        p.to_owned()
+    };
+    p.replace('\\', "/")
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -586,11 +605,11 @@ mod tests {
     }
     #[test]
     fn paths_inside_root() {
-        let root = Path::new(r"C:\work\sample");
-        assert_eq!(inside(root, r"C:\work\sample\src\a.js").as_deref(), Some("src/a.js"));
-        assert_eq!(inside(root, r"c:\WORK\sample").as_deref(), Some(""));
-        assert_eq!(inside(root, r"C:\work\sample2\a.js"), None);
-        assert_eq!(inside(root, r"C:\work\sample\..\x"), None);
+        let root = &PathBuf::from(os_path(r"C:\work\sample"));
+        assert_eq!(inside(root, &os_path(r"C:\work\sample\src\a.js")).as_deref(), Some("src/a.js"));
+        assert_eq!(inside(root, &os_path(r"c:\WORK\sample")).as_deref(), Some(""));
+        assert_eq!(inside(root, &os_path(r"C:\work\sample2\a.js")), None);
+        assert_eq!(inside(root, &os_path(r"C:\work\sample\..\x")), None);
         assert_eq!(clip("가나다", 4), "가…");
     }
     #[test]

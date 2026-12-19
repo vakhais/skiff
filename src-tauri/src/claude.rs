@@ -491,6 +491,7 @@ pub(crate) fn exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::os_path;
     fn turn(mode: Mode, prompt: &str, answer: &str) -> (Result<String, String>, Vec<Value>) {
         let seen = std::cell::RefCell::new(vec![]);
         let reply = exchange("haiku", prompt.into(), mode, None, || false, |v| {
@@ -533,17 +534,17 @@ mod tests {
     }
     #[test]
     fn approvals_from_tool_requests() {
-        let root = Path::new(r"C:\work\sample");
+        let root = &PathBuf::from(os_path(r"C:\work\sample"));
         let cmd = approval_view(&json!({"tool":"Bash","input":{"command":"npm test"},"reason":"Runs tests"}), root);
         assert_eq!((cmd["kind"].as_str(), cmd["command"].as_str(), cmd["outside"].as_bool()), (Some("command"), Some("npm test"), Some(false)));
-        let out = approval_view(&json!({"tool":"Bash","input":{"command":"type ..\\x"},"blockedPath":r"C:\work\x"}), root);
+        let out = approval_view(&json!({"tool":"Bash","input":{"command":"type ..\\x"},"blockedPath":os_path(r"C:\work\x")}), root);
         assert_eq!(out["outside"], true);
-        let edit = approval_view(&json!({"tool":"Edit","input":{"file_path":r"C:\work\sample\src\a.js","old_string":"41","new_string":"42"}}), root);
+        let edit = approval_view(&json!({"tool":"Edit","input":{"file_path":os_path(r"C:\work\sample\src\a.js"),"old_string":"41","new_string":"42"}}), root);
         assert_eq!(edit["changes"][0], json!({"path":"src/a.js","kind":"update","diff":"-41\n+42\n"}));
         assert_eq!((edit["outside"].as_bool(), edit["protected"].as_bool()), (Some(false), Some(false)));
-        let env = approval_view(&json!({"tool":"Write","input":{"file_path":r"C:\work\sample\.env","content":"K=1"}}), root);
+        let env = approval_view(&json!({"tool":"Write","input":{"file_path":os_path(r"C:\work\sample\.env"),"content":"K=1"}}), root);
         assert_eq!((env["protected"].as_bool(), env["changes"][0]["kind"].as_str()), (Some(true), Some("add")));
-        let far = approval_view(&json!({"tool":"Write","input":{"file_path":r"C:\other\a.txt","content":"x"}}), root);
+        let far = approval_view(&json!({"tool":"Write","input":{"file_path":os_path(r"C:\other\a.txt"),"content":"x"}}), root);
         assert_eq!(far["outside"], true);
         let mcp = approval_view(&json!({"tool":"mcp__tracker__delete_record","input":{"id":"7"},"mcp":{"name":"tracker","source":"user"}}), root);
         assert_eq!((mcp["kind"].as_str(), mcp["tool"].as_str(), mcp["params"][0]["value"].as_str()), (Some("mcp"), Some("delete_record"), Some("7")));

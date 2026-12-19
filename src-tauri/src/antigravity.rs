@@ -670,6 +670,7 @@ pub(crate) fn exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::os_path;
 
     #[test]
     fn cancel_during_initialization() {
@@ -842,16 +843,16 @@ mod tests {
     }
     #[test]
     fn views_and_answers() {
-        let root = Path::new(r"C:\work\sample");
+        let root = &PathBuf::from(os_path(r"C:\work\sample"));
         let cmd = json!({"toolCallId":"c1","name":"run_command","kind":"execute","title":"node a.js","rawInput":{"CommandLine":"node a.js","toolSummary":"Run it"}});
         let v = approval_view(&cmd, root);
         assert_eq!((v["kind"].as_str(), v["command"].as_str(), v["reason"].as_str()), (Some("command"), Some("node a.js"), Some("Run it")));
-        let edit = json!({"kind":"edit","name":"edit_file","locations":[{"path":"/C:/work/sample/src/a.js"}],"rawInput":{"Target":"41","Replacement":"42"}});
+        let edit = json!({"kind":"edit","name":"edit_file","locations":[{"path":os_path("/C:/work/sample/src/a.js")}],"rawInput":{"Target":"41","Replacement":"42"}});
         let v = approval_view(&edit, root);
         assert_eq!(v["changes"][0]["path"], "src/a.js");
         assert_eq!(v["changes"][0]["diff"], "-41\n+42\n");
-        assert_eq!(approval_view(&json!({"kind":"edit","locations":[{"path":r"C:\other\x.txt"}]}), root)["outside"], true);
-        assert_eq!(approval_view(&json!({"kind":"edit","locations":[{"path":r"C:\work\sample\.env"}]}), root)["protected"], true);
+        assert_eq!(approval_view(&json!({"kind":"edit","locations":[{"path":os_path(r"C:\other\x.txt")}]}), root)["outside"], true);
+        assert_eq!(approval_view(&json!({"kind":"edit","locations":[{"path":os_path(r"C:\work\sample\.env")}]}), root)["protected"], true);
         assert_eq!(approval_view(&json!({"kind":"fetch","name":"read_url","title":"Fetch example.com"}), root)["network"], true);
         let opts = json!([{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]);
         let ask = Ask::Permission(option_id(&opts, "allow_once"), option_id(&opts, "reject_once"));
@@ -871,12 +872,12 @@ mod tests {
     }
     #[test]
     fn work_log_and_helpers() {
-        let root = Path::new(r"C:\work\sample");
+        let root = &PathBuf::from(os_path(r"C:\work\sample"));
         let ran = json!({"kind":"execute","status":"completed","rawInput":{"CommandLine":"node a.js"},"rawOutput":{"output":"bye\n","exit_code":0}});
         assert_eq!(result_event(&ran, "c1", false, Some(root)).unwrap()["command"], json!({"id":"c1","command":"node a.js","status":"completed","exitCode":0,"output":"bye\n"}));
         let no = json!({"kind":"execute","status":"failed","rawInput":{"CommandLine":"rm x"},"rawOutput":"user denied permission"});
         assert_eq!(result_event(&no, "c2", true, Some(root)).unwrap()["command"]["status"], "declined");
-        let edit = json!({"kind":"edit","status":"completed","locations":[{"path":"/C:/work/sample/b.txt"}]});
+        let edit = json!({"kind":"edit","status":"completed","locations":[{"path":os_path("/C:/work/sample/b.txt")}]});
         assert_eq!(result_event(&edit, "c3", false, Some(root)).unwrap()["fileChange"]["paths"][0], "b.txt");
         assert!(result_event(&json!({"kind":"read","status":"completed"}), "c4", false, Some(root)).is_none());
         assert_eq!([2, 3, 4, 5].map(|t| session_mode(false, t)), ["default", "accept-edits", "auto", "default"]);
