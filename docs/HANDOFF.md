@@ -4,7 +4,17 @@
 
 ## 현재 상태
 
-**2026-12-19 인계 시점** · main 기준 커밋 `a53e3e6`. 2-2 후속과 2-3은 이 작업 폴더에만 있는 미커밋 변경이다. 원격 저장소만 새로 받으면 누락된다. `git status -sb`와 `git diff --stat`를 함께 확인한다. 특히 미추적 파일 `prototype/remote.js`, `prototype/remote-smoke.js`, `prototype/store.test.cjs`, `remote-test.cjs`, `src-tauri/src/host/remote.rs`, `prototype/chain-smoke.js`, `chain-test.cjs`를 보존한다. [바로 이어갈 작업](#next)으로 이동한다.
+**2026-12-20 인계 시점** · main 기준 커밋 `b89b8d1`(2-2 후속, 2-3, 2-4 후속 시작 포함). 그 위의 2-4 통합·병합 이전은 이 작업 폴더의 미커밋 변경이다. `git status -sb`와 `git diff --stat`를 함께 확인한다. [바로 이어갈 작업](#next)으로 이동한다.
+
+### 2-4 통합·병합 데몬 이전 (Claude Code, 2026-12-20)
+
+- 팀 Git 단계를 Tauri 명령 `team_git`에서 호스트 `git` 명령으로 옮겼다([team.rs](../src-tauri/src/project/team.rs) `step`). 배치는 데몬 한 곳에만 있고, 다시 연 창은 데몬 메모리에 남은 자기 배치를 이어 받는다. `team_git` Tauri 명령은 지웠다.
+- 레포 하나인 독립 워크트리 팀은 호스트 `finale`가 워커 완료 → 통합 → 메인 검증 턴 → 병합을 창 없이 진행한다([host.rs](../src-tauri/src/host.rs)). 실패·미통과·충돌은 held로 창에 넘기고, 충돌은 기존 해결 흐름, 나머지는 이어가기 때 새 기록으로 재시도한다. 데몬 재시작 중이던 통합은 held가 된다. 창은 상태를 읽고 검증 턴을 통합 대화에 붙인다([team.js](../prototype/team.js) `armFinale`·`awaitFinale`, [codex.js](../prototype/codex.js) `attachRun`). 원격 기기는 `git`·`finale`을 보낼 수 없다. [설계](19-remote.md#2-4-진행-상태)
+- 검증: Windows·macOS Rust 각 76건 통과(통합 1건 추가: 변경 없으면 바로 병합, 변경 있으면 검증 턴 1회 후 미통과 보류, 워커 실패 시 Git 전 보류, 재시작 시 보류, 원격 기기 거부), JS client·store·runs·scheduler, 양쪽 Native, Windows ExitTest 2회 통과.
+- 실연결(임시 레포·테스트 프로필): `node chain-test.cjs claude`가 Windows·macOS 모두 통과했다. w1 실행 중 앱 종료 → 창 없이 w2 시작·완료 → 검증 턴 1회 → main 병합까지 다시 열기 전에 확인했고, 다시 연 창에서 워커 재실행 없이 병합 보고 1건, 워크트리 3개 정리. 회귀: macOS `five-test.ps1` 통과(실패·중단 → 보류 → 재개 → 호스트 병합 1회, 워크트리 6개 정리). Codex 한도가 풀린 뒤 Windows `five-test.ps1`, Windows·macOS `node chain-test.cjs codex`, macOS `node chain-test.cjs antigravity`도 통과했다.
+- 실패와 수정: 첫 맥 실행은 통합 기록이 없었다. 창이 후속 워커 등록 직전에 통합을 확인해 그 워커를 놓쳤고 앱이 다음 주기 전에 닫혔다. 등록 순서를 바꾸고 테스트가 호스트 확인을 기다리게 했다. Windows Codex는 이번 작업 중 사용 한도에 도달해(w1 오류 "사용 한도에 도달했습니다") Codex 실연결과 Windows `five-test.ps1`은 다시 돌리지 못했고 chain-test에 공급자 인수를 추가해 Claude Code로 검증했다.
+- 관찰: Windows에서 호스트 단위 테스트를 병렬로 돌릴 때 테스트의 준비용 git이 간헐적으로 STATUS_CONTROL_C_EXIT(0xC000013A)로 끝났다. 코드에서 Ctrl+C를 보내는 곳은 찾지 못했다. 준비 단계만 재시도하게 했고 이후 5회 연속 통과. 배포 데몬은 콘솔이 없는 프로세스라 같은 경로는 아니지만 원인은 미확인이다.
+- 미검증: Windows AGY chain-test, 창 없는 충돌 해결, 여러 레포 팀의 창 없는 교차 테스트·병합, 창 없는 최종 종합, 검증 턴 도중 창을 열어 붙는 경로의 실연결, 다른 PC에서 메인 지시.
 
 ### 2-4 최소 경로 · 창 없이 다음 워커 시작 (Claude Code)
 
@@ -74,9 +84,10 @@ Skiff 안에서 실연결된 공급자는 Codex(App Server), Claude Code(공식 
 
 **추천 순서는 2-4 무인 오케스트레이션(통합·병합 이전) → 2-5 모바일 PWA다.** 새 요청이 있으면 그 범위를 우선한다.
 
-1. **통합·병합을 데몬으로 옮긴다.** 지금은 창이 닫혀도 워커는 끝까지 진행되지만 통합 검증·병합·재시도는 창에서 메인의 이어가기를 보내야 진행된다([2-4 진행 상태](19-remote.md#2-4-진행-상태)). [team.js](../prototype/team.js)의 통합 단계(`mainTurn('checking')`, `team_git`)와 [호스트](../src-tauri/src/host.rs) `follows`를 대조해 레포별 병합 상태, 워커 시도, 승인 대기를 저장한다. 실제 검증 명령의 종료 코드와 결과로 판단한다. 데몬 재시작 후 이미 성공한 병합을 반복하지 않는지, 재접속한 창과 원격 기기가 같은 실행을 보는지 확인한다.
-2. **후속 시작 범위를 넓힌다.** Claude Code·AGY 워커, 선행 여러 개, 실패 전파를 [chain-test.cjs](../chain-test.cjs)로 확인하고, 공유 체크아웃 워커(쓰기 잠금)도 호스트에서 순서를 지키게 한다.
-3. **최종 기준은 [2-4 통과 조건](19-remote.md#진행-순서)이다.** 창 없는 워커 5개 진행과 다른 PC에서의 메인 지시. 공유 범위와 승인 모드는 유지한다.
+1. **검증 턴 도중 창을 다시 열어 통합 대화에 붙는 경로를 실연결로 확인한다.** chain-test에 단계를 하나 더해 검증 턴 실행 중 앱을 열고 그 턴이 통합 대화에 한 번만 보이는지 본다.
+2. **여러 레포 팀과 최종 종합을 호스트로 옮긴다.** [team.js](../prototype/team.js)의 crosscheck(통합 테스트 명령, `advance`)와 synthesis를 `finale`처럼 호스트 기록으로 바꾼다. 충돌 해결은 사용자 판단이 필요할 수 있어 창에 남기되 held 상태를 원격 기기에서도 보이게 한다.
+3. **같은 레포 의존 작업(공유 체크아웃)도 호스트가 순서를 지키게 한다.** 지금은 쓰기 잠금 워커는 창에서만 분배된다.
+4. **최종 기준은 [2-4 통과 조건](19-remote.md#진행-순서)이다.** 창을 모두 닫은 상태의 워커 5개 진행과 다른 PC에서의 메인 지시. 공유 범위와 승인 모드는 유지한다.
 
 **기본 회귀 검사** · 저장소 루트에서 실행한다. smoke와 릴리스 빌드는 동시에 돌리지 않는다.
 

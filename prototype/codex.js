@@ -315,11 +315,14 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent){
 }
 // The host started this worker after its predecessors while no window was
 // open (or is about to). Show that run instead of starting another.
-async function attachFollow(t){
- const run=t.followRun;
+function attachFollow(t){
+ return attachRun(t,t.followRun,t.followTask||t.assignment,()=>t.followRun)
+}
+// Shows a run the host started for this conversation in the window.
+async function attachRun(t,run,prompt,still=()=>run){
  const {events=[]}=await localHost().command('resume',{session:t.uid,run}).catch(()=>({}));
- if(!events.length||t.followRun!==run||running(t))return;
- const prior=t.run?.providerSessionId||null,prompt=t.followTask||t.assignment;
+ if(!events.length||still()!==run||running(t)||t.run?.id===run)return;
+ const prior=t.run?.providerSessionId||null;
  beginRun(t,t.provider,prior,!!prior,run);
  t.messages.push({text:prompt,sources:t.branch,me:true,runId:run,time:now()});
  const pending={text:'',startedAt:Date.now(),model:providerIndex(t.provider),time:now(),runId:run,streaming:true};

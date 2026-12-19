@@ -273,7 +273,42 @@ async function runTeam(s,team,scope,resuming=null){
   // The native record stays until the result above is stored.
   await save();await git(lane,'forget').catch(()=>{})
  }
- const git=(lane,action)=>sourceApi('team_git',{request:{session:s.uid,project:lane.repo.id,tier:lane.level,requiresTest:groups.length>1,action,id:lane.batch?.id,workers:lane.workers.map(t=>t.uid)}});
+ const git=(lane,action)=>localHost().command('git',{request:{session:s.uid,project:lane.repo.id,tier:lane.level,requiresTest:groups.length>1,action,id:lane.batch?.id,workers:lane.workers.map(t=>t.uid)}}).then(r=>r.value);
+ // One repository: the host integrates, checks and merges once every worker
+ // has a result, with or without a window. The window follows along.
+ const finaleOf=lane=>lane.batch?.finale?localHost().command('finale',{id:lane.batch.finale}).catch(()=>null):Promise.resolve(null);
+ const runOf=t=>t.followRun||(t.run?.hostTurn&&(t.status==='완료'||liveRuns.get(t.uid)?.id===t.run.id)?t.run.id:null);
+ function armFinale(lane){
+  const b=lane.batch;
+  if(groups.length!==1||!b||b.result||b.finale||team.cancelled||!lane.workers.every(runOf))return;
+  const id=crypto.randomUUID();
+  b.finale=id;b.checkRun=crypto.randomUUID();save();
+  return localHost().command('finale',{id,batch:b.id,after:lane.workers.map(runOf),goal:team.goal,tasks:lane.workers.map(t=>t.assignment),
+   git:{session:s.uid,project:lane.repo.id,tier:lane.level,requiresTest:false,workers:lane.workers.map(t=>t.uid)},
+   check:{provider:s.provider,session:b.id,run:b.checkRun,model:modelOf(s),prior:null,
+    workspace:{session:b.id,project:lane.repo.id,agent:true,worktree:true,tier:lane.level,plan:false}}})
+   .catch(()=>{if(b.finale===id){delete b.finale;delete b.checkRun}})
+ }
+ function checkSession(lane){
+  const b=lane.batch;
+  let check=state.sessions.find(t=>t.uid===b.id&&t.parentUid===s.uid);
+  if(!check){
+   check={...newSession('통합 및 검증',providerIndex(s.provider),parent,s.p,s.h,'skiff/'+b.id),provider:s.provider,agentModel:modelOf(s),uid:b.id,parentUid:s.uid,localId:lane.repo.id,worktree:true};
+   team.members.push(check.uid);state.sessions.push(check)
+  }
+  sessionModes.set(check.uid,lane.level);
+  return check
+ }
+ async function awaitFinale(lane){
+  for(;;){
+   const f=await finaleOf(lane);
+   if(!f||team.cancelled||['merged','held'].includes(f.state))return f;
+   team.phase=f.state==='checking'||f.state==='merging'?'checking':'integrating';teamPaint();
+   const check=f.state==='checking'&&checkSession(lane);
+   if(check&&check.run?.id!==lane.batch.checkRun&&!running(check))attachRun(check,lane.batch.checkRun,f.result?.prompt||'');
+   await new Promise(r=>setTimeout(r,1000))
+  }
+ }
  if(resuming&&groups.length!==team.batches.length)throw Error('저장된 레포 구성이 달라졌습니다.');
  if(!resuming)team.batches=[];
  team.phase='starting';delete team.error;delete team.cancelled;delete team.testId;delete team.integration;teamPaint();
@@ -285,6 +320,11 @@ async function runTeam(s,team,scope,resuming=null){
     const batch=lane.batch=team.batches[groups.indexOf(lane)];
     // Merged and cleaned up before the restart: nothing left to resume.
     if(batch.result)continue;
+    const f=await finaleOf(lane);
+    if(f?.state==='merged'){await mergeReport(lane,f.result);continue}
+    // Still running in the host: follow it after the workers.
+    if(f&&f.state!=='held')continue;
+    delete batch.finale;
     const result=await git(lane,'resume');
     if(result.done)await mergeReport(lane,result.done);
     else lane.conflict=result.conflict;
@@ -352,6 +392,8 @@ async function runTeam(s,team,scope,resuming=null){
      workspace:{session:t.uid,project:t.localId,agent:true,worktree:!!t.worktree,tier:modeOf(t),plan:false},model:modelOf(t)}})
      .catch(()=>{if(t.followRun===run){delete t.followRun;delete t.followAfter;delete t.followTask}})
    }
+   // After the follow-ups above, so a worker handed over just now counts.
+   for(const lane of groups)armFinale(lane)
   };
   const armed=setInterval(arm,400);
   const failed=await scheduleWorkers(workers,workers.map(t=>t.needs),async(t,inputs)=>{
@@ -399,6 +441,20 @@ async function runTeam(s,team,scope,resuming=null){
     if(check.status!=='완료')held('통합 작업 미완료');
     return check.messages.at(-1)?.text?.trim()||''
    }
+   if(groups.length===1&&!lane.conflict){
+    await armFinale(lane);
+    const f=await awaitFinale(lane);
+    if(team.cancelled)return;
+    if(f?.state==='merged'){
+     const check=state.sessions.find(t=>t.uid===batch.id);
+     if(check?.assignmentReport)reports.push(check.assignmentReport);
+     await mergeReport(lane,f.result);continue
+    }
+    // A held run is retried with a new record when the user resumes.
+    delete batch.finale;
+    if(!f?.result?.conflict)held((f?.result?.reason||'통합 결과를 확인하지 못했습니다.')+(f?.result?.reply?' · '+f.result.reply:''));
+    lane.conflict=f.result.conflict
+   }
    let stat=lane.conflict||await gitStep('integrate');
    while(!team.cancelled&&Array.isArray(stat?.conflicts)){
     const context={goal:team.goal,worker:stat.worker,files:stat.conflicts,reports};
@@ -439,7 +495,7 @@ async function runTeam(s,team,scope,resuming=null){
    if(!lane||!config.testCommand)throw Error('기본 레포와 통합 테스트 명령을 설정하세요.');
    team.phase='crosscheck';team.testId=lane.batch.id;teamPaint();
    const targets=[lane,...groups.filter(x=>x!==lane).sort((a,b)=>config.ids.indexOf(a.repo.id)-config.ids.indexOf(b.repo.id))].map(x=>({id:x.batch.id,project:x.repo.id}));
-   const result=await sourceApi('team_git',{request:{action:'test',project:lane.repo.id,session:s.uid,tier:lane.level,command:config.testCommand,targets}});
+   const result=(await localHost().command('git',{request:{action:'test',project:lane.repo.id,session:s.uid,tier:lane.level,command:config.testCommand,targets}})).value;
    delete team.testId;
    team.integration={...result,passed:result.status==='passed'&&result.code===0};
    const summary='통합 테스트 '+(team.integration.passed?'통과':'보류')+' · '+(result.code==null?result.status:'exit '+result.code)+' · '+result.ms+'ms';
@@ -507,7 +563,7 @@ async function teamAction(action,arg){
   }
   if(action==='cancel'&&teamBusy(s)&&team.phase!=='finishing'){
    team.cancelled=true;
-   if(team.testId)await sourceApi('team_git',{request:{action:'stopTest',session:s.uid,project:s.localId,tier:modeOf(s),id:team.testId}});
+   if(team.testId)await localHost().command('git',{request:{action:'stopTest',session:s.uid,project:s.localId,tier:modeOf(s),id:team.testId}});
    mergeDecisions.get(team)?.(null);
    await Promise.allSettled([s,...state.sessions.filter(t=>team.members?.includes(t.uid)&&(t.batchRunning||t.workerWaiting))].map(stopMember));
    return

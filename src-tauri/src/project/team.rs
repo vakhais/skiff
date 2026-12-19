@@ -448,10 +448,13 @@ impl Batch {
     }
 }
 
-#[tauri::command]
-pub async fn team_git(window: WebviewWindow, request: Value) -> Result<Value> {
-    let db = registry(&window)?;
-    tauri::async_runtime::spawn_blocking(move || {
+/// One Git step of a team's isolated worktrees. Runs in the host process
+/// (skiffd), which owns every batch, so a window and the host never hold two
+/// copies of the same integration.
+pub fn step(db: &Path, request: &Value) -> Result<Value> {
+    {
+        let db = db.to_path_buf();
+        let request = request.clone();
         let (root, tier) = agent_root_from(&db, &request)?;
         if tier < 4 || request["plan"] == true {
             return Err("자동 Git 실행 권한이 없습니다.".into());
@@ -487,7 +490,13 @@ pub async fn team_git(window: WebviewWindow, request: Value) -> Result<Value> {
         }
         if action == "resume" {
             let workers: Vec<String> = serde_json::from_value(request["workers"].clone()).map_err(|_| "워커 목록 오류")?;
-            if batches.contains_key(id) { return Err("이미 진행 중인 통합입니다.".into()); }
+            // The host keeps batches across windows: a reopened window picks
+            // up the one it left, as long as it belongs to the same session.
+            if let Some(b) = batches.get(id) {
+                if b.root != root || b.owner != owner { return Err("이미 진행 중인 통합입니다.".into()); }
+                let conflict = b.conflict.as_ref().map(|c| json!({"conflicts":c.files,"worker":b.workers.get(b.next)}));
+                return Ok(json!({"conflict":conflict}));
+            }
             let mut b = Batch::restore(&store, id, &root, &owner, &workers, request["requiresTest"] == true)?;
             if b.finished {
                 return Ok(json!({"done":b.close(&store)?}));
@@ -516,9 +525,7 @@ pub async fn team_git(window: WebviewWindow, request: Value) -> Result<Value> {
         } else {
             Ok(Value::Null)
         }
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    }
 }
 
 #[cfg(test)]

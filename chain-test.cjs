@@ -1,9 +1,13 @@
-// Live test of a worker that starts with no window open. Uses Codex.
+// Live test of a team that carries on with no window open: the next worker
+// starts, then the host integrates, checks and merges. node chain-test.cjs
+// [codex|claude|antigravity] picks the provider for the main and both workers.
 // Build first: SKIFF_RESTART_TEST=1 SKIFF_CHAIN_TEST=1 node prototype/bundle.cjs --smoke
 // and cargo build --features smoke. Run with node chain-test.cjs (Node 24).
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),cp=require('node:child_process');
 const {randomUUID}=require('node:crypto');
 const win=process.platform==='win32';
+const provider=process.argv[2]||'codex';
+if(!['codex','claude','antigravity'].includes(provider))throw Error('unknown provider');
 const id=randomUUID(),base=path.join(os.tmpdir(),'skiff-restart-'+id),dir=path.join(base,'chain');
 const exe=path.resolve(process.env.CARGO_TARGET_DIR||'src-tauri/target','debug',win?'skiff.exe':'skiff');
 const env={...process.env,SKIFF_RESTART_TEST:id,SKIFF_DAEMON_TEST:'1',WEBVIEW2_USER_DATA_FOLDER:path.join(base,'webview')};
@@ -12,7 +16,7 @@ const check=(ok,msg)=>{if(!ok)throw Error(msg)};
 const git=(...a)=>cp.execFileSync('git',['-C',dir,...a],{encoding:'utf8',windowsHide:true}).trim();
 const endpoint=()=>JSON.parse(fs.readFileSync(path.join(base,'registry.daemon.json')));
 async function phase(n){
- const app=cp.spawn(exe,[],{env:{...env,SKIFF_TEST_PHASE:String(n)},windowsHide:true,stdio:['ignore','pipe','pipe']});
+ const app=cp.spawn(exe,[],{env:{...env,SKIFF_TEST_PHASE:n+'-'+provider},windowsHide:true,stdio:['ignore','pipe','pipe']});
  let log='';app.stdout.on('data',s=>log+=s);app.stderr.on('data',s=>log+=s);
  const timeout=setTimeout(()=>app.kill(),600000);
  const code=await new Promise(r=>app.on('exit',r));clearTimeout(timeout);
@@ -46,6 +50,15 @@ async function phase(n){
   check(w2&&JSON.parse(w2.body).done.result,'w2 result '+(w2?.body||'').slice(0,200));
   check(state.get(first.w2run).state==='started','follow state');
   console.log('daemon started and finished w2 with no window');
+  // Then the host integrates, checks and merges, still with no window.
+  const finale=db.prepare('SELECT state,result FROM finales');
+  for(let i=0;i<3000&&!['merged','held'].includes(finale.get()?.state);i++)await sleep(200);
+  const f=finale.get();
+  check(f?.state==='merged','finale '+(f?.state)+' '+(f?.result||'').slice(0,400));
+  check(git('show','HEAD:w1.txt').trim()==='w1'&&git('show','HEAD:w2.txt').trim()==='w2','merged files before reopening');
+  const checks=db.prepare("SELECT count(*) AS n FROM commands WHERE kind='turn' AND device='finale'").get().n;
+  check(checks===1,'check turns '+checks);
+  console.log('daemon checked and merged with no window');
   db.close();db=null;
   const second=await phase(2);
   check(second.w2run===first.w2run,'w2 run changed');
