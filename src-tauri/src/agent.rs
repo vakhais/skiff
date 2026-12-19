@@ -58,10 +58,35 @@ fn reserve(active: &mut Turns, turn: Turn) -> Result<(), String> {
 static DECISIONS: LazyLock<Mutex<HashMap<String, (String, Option<Value>)>>> = LazyLock::new(Default::default);
 
 /// A provider process that is killed when the turn ends, however it ends.
-pub(crate) struct Process(pub Child, #[cfg(windows)] Option<std::os::windows::io::OwnedHandle>);
+/// Windows: a kill-on-close job. Elsewhere: its own process group and a
+/// watchdog that kills the group once Skiff's end of the watchdog's stdin
+/// closes, which the system also does when Skiff is killed.
+pub(crate) struct Process(pub Child, Guard);
+#[cfg(windows)]
+type Guard = Option<std::os::windows::io::OwnedHandle>;
+#[cfg(unix)]
+type Guard = Option<Child>;
+#[cfg(unix)]
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
 impl Process {
     pub(crate) fn spawn(cmd: &mut Command) -> std::io::Result<Self> {
-        let mut child = Self(cmd.spawn()?, #[cfg(windows)] None);
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(cmd, 0);
+        let mut child = Self(cmd.spawn()?, None);
+        #[cfg(unix)]
+        {
+            // Its own group too, so Ctrl+C or a hangup aimed at Skiff's group
+            // does not stop it. Dropping `child` on error kills the group.
+            let mut dog = Command::new("/bin/sh");
+            dog.args(["-c", "trap '' HUP INT TERM; read _; kill -KILL -- -$1 2>/dev/null", "skiff-reaper", &child.0.id().to_string()])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            std::os::unix::process::CommandExt::process_group(&mut dog, 0);
+            child.1 = Some(dog.spawn()?);
+        }
         #[cfg(windows)]
         {
             // Before writing any requests, put the bridge and its future children
@@ -93,6 +118,16 @@ impl Drop for Process {
     fn drop(&mut self) {
         #[cfg(windows)]
         drop(self.1.take());
+        #[cfg(unix)]
+        {
+            if let Some(mut dog) = self.1.take() {
+                let _ = dog.kill();
+                let _ = dog.wait();
+            }
+            // The leader is not reaped yet, so the group id is still ours.
+            // SAFETY: plain libc call with a negative pid (the group).
+            unsafe { kill(-(self.0.id() as i32), 9) };
+        }
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -582,6 +617,43 @@ mod tests {
             drop(bridge);
             assert_eq!(WaitForSingleObject(handle.as_raw_handle(), 3000), WAIT_OBJECT_0);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn group_is_killed_on_drop_and_when_skiff_dies() {
+        use std::time::Duration;
+        let alive = |pid: i32| unsafe { kill(pid, 0) } == 0;
+        let gone = |pid: i32| (0..100).any(|_| !alive(pid) || { std::thread::sleep(Duration::from_millis(50)); false });
+        let start = || {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "sleep 30 & echo $!; wait"]);
+            let (p, input, lines) = spawn_lines(cmd, &std::env::temp_dir()).unwrap();
+            let pid: i32 = lines.recv_timeout(Duration::from_secs(5)).unwrap().parse().unwrap();
+            assert!(alive(pid));
+            (p, input, pid)
+        };
+        let (p, _input, pid) = start();
+        drop(p);
+        assert!(gone(pid), "drop left the grandchild");
+        // When Skiff is killed the system closes its end of the pipe.
+        let (mut p, _input, pid) = start();
+        drop(p.1.as_mut().unwrap().stdin.take());
+        assert!(gone(pid), "watchdog left the grandchild");
+        assert!(p.0.wait().is_ok());
+    }
+
+    /// Prints the grandchild's pid and waits; kill -9 this test process and
+    /// the grandchild must exit (see docs/18-macos.md).
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "waits to be killed from outside"]
+    fn holds_group_until_killed() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 300 & echo $!; wait"]);
+        let (_p, _input, lines) = spawn_lines(cmd, &std::env::temp_dir()).unwrap();
+        println!("GRANDCHILD {}", lines.recv().unwrap());
+        std::thread::sleep(std::time::Duration::from_secs(300));
     }
 
     #[test]
