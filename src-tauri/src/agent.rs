@@ -307,6 +307,9 @@ pub async fn agent_auth(window: tauri::WebviewWindow, provider: String) -> Resul
     tauri::async_runtime::spawn_blocking(move || {
         let (exe, _, status) = auth_commands(&provider)?;
         let mut cmd = Command::new(exe);
+        if provider == "antigravity" {
+            crate::antigravity::no_self_update(&mut cmd);
+        }
         cmd.args(status).stdin(Stdio::null()).stderr(Stdio::null());
         crate::claude::clean_env(&mut cmd);
         #[cfg(windows)]
@@ -327,6 +330,9 @@ pub fn agent_login(window: tauri::WebviewWindow, provider: String) -> Result<(),
     main_window(&window)?;
     let (exe, login, _) = auth_commands(&provider)?;
     let mut cmd = Command::new(exe);
+    if provider == "antigravity" {
+        crate::antigravity::no_self_update(&mut cmd);
+    }
     cmd.args(login);
     crate::claude::clean_env(&mut cmd);
     #[cfg(windows)]

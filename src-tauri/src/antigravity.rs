@@ -18,6 +18,18 @@ pub const DEFAULT_MODEL: &str = "gemini-4-neon-high";
 const AGENT_RULES: &str = "You are working in the user's local project folder through Skiff. Skiff shows every permission request to the user, who answers each one.";
 const CHAT_RULES: &str = "Text chat only. Do not use tools, access files, or execute commands.";
 
+/// agy checks for updates in the background on every launch and, on Windows,
+/// starts `agy --version` in a visible console to verify a download. Skiff
+/// turns that off for its own launches, as Orca and T3 Code do. agy honors
+/// only the exact value "true". The user updates with `agy update`.
+pub(crate) fn no_self_update(cmd: &mut Command) {
+    cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+}
+fn agy() -> Result<Command, String> {
+    let mut cmd = Command::new(executable().ok_or("Antigravity CLI(agy)를 찾지 못했습니다.")?);
+    no_self_update(&mut cmd);
+    Ok(cmd)
+}
 pub(crate) fn executable() -> Option<PathBuf> {
     crate::agent::find_on_path("agy", if cfg!(windows) { &["AppData/Local/agy/bin"] } else { &[".local/bin"] })
 }
@@ -109,7 +121,7 @@ struct Rpc<'a> {
 }
 impl<'a> Rpc<'a> {
     fn start(dir: &Path, cancelled: &'a dyn Fn() -> bool, review: bool) -> Result<Self, String> {
-        let mut cmd = Command::new(executable().ok_or("Antigravity CLI(agy)를 찾지 못했습니다.")?);
+        let mut cmd = agy()?;
         cmd.arg("acp");
         let mut auto_edits = false;
         if review {
@@ -220,7 +232,7 @@ fn models_view(models: &Value) -> Value {
 /// The plan's quota by model group, from `agy usage --json`. Starts no
 /// model turn.
 pub(crate) fn usage() -> Result<Value, String> {
-    let mut cmd = Command::new(executable().ok_or("Antigravity CLI(agy)를 찾지 못했습니다.")?);
+    let mut cmd = agy()?;
     cmd.args(["usage", "--json"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
     cmd.current_dir(scratch()?);
     #[cfg(windows)]
@@ -840,6 +852,12 @@ mod tests {
         let mut mixed=call("new.txt");
         mixed["rawInput"]=json!({"TargetFile":root.join(".env")});
         assert!(!local_edit(&mixed,root));
+    }
+    #[test]
+    fn launches_turn_off_self_update() {
+        let mut cmd = Command::new("agy");
+        no_self_update(&mut cmd);
+        assert!(cmd.get_envs().any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == Some(std::ffi::OsStr::new("true"))));
     }
     #[test]
     fn views_and_answers() {

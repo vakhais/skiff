@@ -32,6 +32,12 @@ Skiff 안에서 실연결된 공급자는 Codex(App Server), Claude Code(공식 
 
 ## 이전 작업 기록
 
+### 2026-12-19 · AGY 자동 업데이트 창 (Claude Code)
+
+- 증상: Windows 검사(`desktop.ps1 -Test`) 중 Windows 터미널 창에 `agy.exe --version` 시작 오류(0x800700e8)가 떴다. agy의 백그라운드 업데이트가 내려받은 파일을 검증하려고 띄운 창이다.
+- 수정: [antigravity.rs](../src-tauri/src/antigravity.rs)의 모든 agy 실행과 [agent.rs](../src-tauri/src/agent.rs)의 AGY 로그인 상태·로그인에 `AGY_CLI_DISABLE_AUTO_UPDATE=true`. 다른 ADE 비교와 단점은 [연결 문서](17-agent-connections.md)에 있다.
+- 검증: Rust 54 통과. 이 설정으로 `agy usage --json`을 실행하는 동안 `--bg-updater`·`--version` 하위 프로세스가 생기지 않았다. 다만 그 전에 원인 조사로 설정 없이 `agy --version`, `--help`, `update --help`를 실행하면서 대기 중이던 업데이트가 적용돼 이 PC의 agy가 1.6.0에서 1.6.1로 바뀌었다(이전 파일은 `agy.exe.*.old`로 남음). 그래서 설정 없이 실행했을 때와의 비교는 하지 못했다.
+
 ### 2026-12-19 · 워커 5개 실연결 (Claude Code)
 
 - 추가: [five-test.ps1](../five-test.ps1), [five-smoke.js](../prototype/five-smoke.js). 임시 Git 저장소 하나에 Codex 메인과 워커 5개(Claude Haiku 2, AGY Neon High 2, Codex 1)를 독립 워크트리로 실행한다. w4는 없는 모델로 실패시키고 w5는 실행 중 중단한다.
