@@ -407,14 +407,17 @@ impl Batch {
         if self.next != self.workers.len() || self.conflict.is_some() {
             return Err("통합이 끝나지 않았습니다.".into());
         }
-        if self.requires_test && !self.tested {
-            return Err("통합 테스트가 통과하지 않았습니다.".into());
-        }
         let tip = self.tip.as_ref().ok_or("통합 결과 없음")?;
         let target = tree(store, &self.root, &self.integration)?;
         clean(&target)?;
         clean(&self.root)?;
         let current = self.current_base()?;
+        // `tested` is not saved. A source branch already fast-forwarded to the
+        // tip passed the test before `advance`, even across a restart.
+        let advanced = self.merging && current == *tip;
+        if self.requires_test && !self.tested && !advanced {
+            return Err("통합 테스트가 통과하지 않았습니다.".into());
+        }
         if head(&target)? != *tip {
             return Err("시작 브랜치 또는 커밋이 변경되어 병합을 보류했습니다.".into());
         }
@@ -426,15 +429,22 @@ impl Batch {
         }
         Ok(self.summary())
     }
-    /// Keeps the record until every worktree is handled, so a restart during
-    /// cleanup reports the merge instead of a missing record.
+    /// Keeps the record after cleanup, so a restart before the front end
+    /// saved the result still reports the merge. `forget` removes it then.
     fn close(&mut self, store: &Path) -> Result<Value> {
         self.merging = true;
         self.finished = true;
         self.checkpoint(store)?;
-        let cleanup = self.cleanup(store);
-        let _ = fs::remove_file(path(store, &self.integration)?.with_extension("json"));
-        Ok(json!({"result":self.summary(),"cleanup":cleanup}))
+        Ok(json!({"result":self.summary(),"cleanup":self.cleanup(store)}))
+    }
+    fn forget(store: &Path, id: &str, root: &Path, owner: &str) -> Result<()> {
+        let file = path(store, id)?.with_extension("json");
+        let Ok(data) = fs::read(&file) else { return Ok(()) };
+        let b: Self = serde_json::from_slice(&data).map_err(|_| "통합 기록을 읽을 수 없습니다.")?;
+        if b.finished && b.owner == owner && b.root == root {
+            fs::remove_file(file).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 }
 
@@ -472,6 +482,9 @@ pub async fn team_git(window: WebviewWindow, request: Value) -> Result<Value> {
             return Ok(result);
         }
         let id = request["id"].as_str().ok_or("통합 ID 누락")?;
+        if action == "forget" {
+            return Batch::forget(&store, id, &root, &owner).map(|_| Value::Null);
+        }
         if action == "resume" {
             let workers: Vec<String> = serde_json::from_value(request["workers"].clone()).map_err(|_| "워커 목록 오류")?;
             if batches.contains_key(id) { return Err("이미 진행 중인 통합입니다.".into()); }
@@ -571,10 +584,10 @@ mod tests {
                 restored.finish(&store).unwrap();
                 assert!(p.join("0").exists() && p.join("1").exists());
                 let merged = head(&p).unwrap();
+                // Restart after the source branch advanced: the earlier test
+                // stands and nothing is merged twice.
                 let mut again = Batch::restore(&store, &integration, &p, &owner, &workers, true).unwrap();
-                assert!(again.finish(&store).is_err());
                 again.integrate(&store).unwrap();
-                again.tested = true;
                 again.finish(&store).unwrap();
                 assert_eq!(head(&p).unwrap(), merged);
                 git(&p, &["commit","--allow-empty","-m","unrelated"]).unwrap();
@@ -662,7 +675,7 @@ mod restart_after_git {
     /// The app dies after a Git command finished and before Skiff saved it.
     #[test]
     fn resumes_steps_git_finished() {
-        for case in ["merged", "conflict", "lock", "extra", "fast-forward", "cleanup"] {
+        for case in ["merged", "conflict", "lock", "extra", "fast-forward", "advanced", "cleanup"] {
             let tmp = tempfile::tempdir().unwrap();
             let store = tmp.path().canonicalize().unwrap();
             let p = repo(&store);
@@ -680,7 +693,7 @@ mod restart_after_git {
             let w0 = tree(&store, &p, &workers[0]).unwrap();
             let w1 = tree(&store, &p, &workers[1]).unwrap();
             match case {
-                "fast-forward" | "cleanup" => {
+                "fast-forward" | "advanced" | "cleanup" => {
                     b.integrate(&store).unwrap();
                     b.merging = true;
                     b.checkpoint(&store).unwrap();
@@ -729,7 +742,14 @@ mod restart_after_git {
                 assert!(b.finished);
                 let out = b.close(&store).unwrap();
                 assert_eq!(out["cleanup"]["removed"].as_array().unwrap().len(), 3, "{out}");
-                assert!(!record.exists() && !w1.exists() && !target.exists());
+                assert!(record.exists() && !w1.exists() && !target.exists());
+                // Restart again before the front end saved: the merge is still reported.
+                let mut again = Batch::restore(&store, &id, &p, &owner, &workers, multi).unwrap();
+                assert_eq!(again.close(&store).unwrap()["cleanup"]["removed"].as_array().unwrap().len(), 3);
+                Batch::forget(&store, &id, &p, "other").unwrap();
+                assert!(record.exists());
+                Batch::forget(&store, &id, &p, &owner).unwrap();
+                assert!(!record.exists());
                 continue;
             }
             match case {
@@ -742,10 +762,12 @@ mod restart_after_git {
                 _ => {}
             }
             assert!(b.integrate(&store).unwrap().is_string());
-            b.tested = true;
+            // 'advanced': the test passed before the restart; it is not run again.
+            b.tested = case != "advanced";
             b.finish(&store).unwrap();
             let out = b.close(&store).unwrap();
             assert_eq!(out["cleanup"]["removed"].as_array().unwrap().len(), 3, "{out}");
+            Batch::forget(&store, &id, &p, &owner).unwrap();
             assert!(!record.exists());
             if case == "conflict" {
                 assert_eq!(fs::read_to_string(p.join("base")).unwrap().replace('\r', ""), "0\n1\n");

@@ -18,11 +18,14 @@ const html = read('index.html')
       // Reset only the smoke fixture, once in the parent before data.js loads.
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST)code=read('restart-smoke.js');
       if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_PARTIAL_TEST==='1'){
-        if(file==='native-smoke.js')code=read('partial-smoke.js');
+        const finish=process.env.SKIFF_PARTIAL_POINT==='finish';
+        if(file==='native-smoke.js')code=read('partial-smoke.js').replace("const point='advance'","const point='"+(finish?'finish':'advance')+"'");
         if(file==='team.js'){
           const point="lane.batch.applied=await git(lane,'advance');";
-          if(!code.includes(point))throw Error('Missing partial merge checkpoint');
-          code=code.replace(point,point+'await window.afterAdvance(lane.batch.id);');
+          const done="await mergeReport(lane,await git(lane,'finish'))";
+          if(!code.includes(point)||!code.includes(done))throw Error('Missing partial merge checkpoint');
+          code=code.replace(point,point+'await window.afterAdvance(lane.batch.id);')
+            .replace(done,"{const finished=await git(lane,'finish');await window.afterFinish(lane.batch.id);await mergeReport(lane,finished)}");
         }
       }
       if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_INTERRUPT_TEST==='1'){

@@ -1,5 +1,8 @@
-// Explicit smoke build only. PowerShell kills this process after the first real fast-forward.
+// Explicit smoke build only. PowerShell kills this process after the first real
+// fast-forward ('advance'), or after the first repository's final merge and
+// cleanup returned but before the front end stored it ('finish').
 (async()=>{
+ const point='advance';
  const emit=window.__TAURI__.event.emit;
  const assert=(ok,msg)=>{if(!ok)throw Error(msg)};
  try{
@@ -8,11 +11,13 @@
   await refreshRoots();
   const roots=['web-client','api-server'].map(name=>localRoots.find(r=>r.name===name));
   assert(roots.every(r=>r?.level===4),'fixture roots');
-  window.afterAdvance=async id=>{
+  const hold=async label=>{
    if(phase!==1)return;
-   await emit('smoke-progress','first-advanced');
+   await emit('smoke-progress',label);
    await new Promise(()=>{})
   };
+  window.afterAdvance=()=>point==='advance'&&hold('first-advanced');
+  window.afterFinish=()=>point==='finish'&&hold('first-finished');
   if(phase===1){
    const ids=roots.map(r=>r.id);
    state.repoGroups=[{id:crypto.randomUUID(),ids,name:'Partial',testCommand:'node probe.js'}];
@@ -34,7 +39,9 @@
   assert(tests()===1,'initial test result');
   setMode(s,4);s.draft='이어서 진행해줘';await sendCodex(s);
   assert(s.team===team&&team.phase==='done',team.error||team.phase);
-  assert(tests()===2&&team.batches.every(b=>b.result&&b.cleanup.removed.length===2),'retest or cleanup');
+  // After 'finish' every repository already passed the test and advanced: no retest.
+  assert(tests()===(point==='finish'?1:2)&&team.batches.every(b=>b.result&&b.cleanup.removed.length===2),'retest or cleanup '+tests());
+  assert(s.messages.filter(m=>m.mergeResult).length===2,'merge reports');
   assert(team.members.slice(0,2).every((id,i)=>state.sessions.find(t=>t.uid===id).run.id===workerRuns[i]),'worker repeated');
   await emit('smoke-result','passed')
  }catch(e){await emit('smoke-result',String(e).slice(0,500))}

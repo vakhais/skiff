@@ -263,13 +263,15 @@ async function runTeam(s,team,scope,resuming=null){
  if(groups.some(x=>x.level>=2&&projectBusy(x.repo.id)))throw Error('대상 레포의 다른 실행이 끝난 뒤 다시 시도하세요.');
  if(liveRuns.size+(tier>=2&&!team.isolated?groups.length:workers.length)>6)throw Error('실행 슬롯이 부족합니다.');
  if(team.isolated&&groups.length>1&&!projectFor(s)?.testCommand)throw Error('프로젝트 설정에서 통합 테스트 명령을 먼저 지정하세요.');
- function mergeReport(lane,finished){
+ async function mergeReport(lane,finished){
   const batch=lane.batch;
   batch.result=finished.result;batch.cleanup=finished.cleanup;
   refreshFileTree(lane.repo.id);
   const {removed,retained}=batch.cleanup;
   const kept=retained.map(x=>'skiff/'+x.id+' · '+x.reason).join('\n');
-  s.messages.push({mergeResult:true,text:'Git · '+batch.repo+' · '+batch.result+' · 워크트리 '+removed.length+'개 정리'+(kept?'\n보존한 워크트리\n'+kept:''),time:now()});teamPaint()
+  s.messages.push({mergeResult:true,text:'Git · '+batch.repo+' · '+batch.result+' · 워크트리 '+removed.length+'개 정리'+(kept?'\n보존한 워크트리\n'+kept:''),time:now()});teamPaint();
+  // The native record stays until the result above is stored.
+  await save();await git(lane,'forget').catch(()=>{})
  }
  const git=(lane,action)=>sourceApi('team_git',{request:{session:s.uid,project:lane.repo.id,tier:lane.level,requiresTest:groups.length>1,action,id:lane.batch?.id,workers:lane.workers.map(t=>t.uid)}});
  if(resuming&&groups.length!==team.batches.length)throw Error('저장된 레포 구성이 달라졌습니다.');
@@ -284,7 +286,7 @@ async function runTeam(s,team,scope,resuming=null){
     // Merged and cleaned up before the restart: nothing left to resume.
     if(batch.result)continue;
     const result=await git(lane,'resume');
-    if(result.done)mergeReport(lane,result.done);
+    if(result.done)await mergeReport(lane,result.done);
     else lane.conflict=result.conflict;
     continue
    }
@@ -434,7 +436,7 @@ async function runTeam(s,team,scope,resuming=null){
    if(!batch||batch.result)continue;
    if(scope!==teamScope(s)||projectBusy(lane.repo.id))throw Error('원본 실행 상태가 변경되어 병합 보류');
    team.phase='finishing';teamPaint();
-   mergeReport(lane,await git(lane,'finish'))
+   await mergeReport(lane,await git(lane,'finish'))
   }
   team.phase='synthesis';teamPaint();
   await mainReplies.get(team);
