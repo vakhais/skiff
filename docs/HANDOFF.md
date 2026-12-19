@@ -26,11 +26,28 @@ Skiff 안에서 실연결된 공급자는 Codex(App Server), Claude Code(공식 
 ### 다음 작업
 
 1. ~~Git 명령 실행 중과 최종 정리 도중 종료된 작업의 복구를 검증한다.~~ 2026-12-19 보완, 오프라인과 실연결 검증(아래 "Git 단계 직후 종료 복구").
-2. AGY 기본 프로필의 공식 세션 이전 지원 여부를 조사한다. 기존 대화 파일을 임의로 복사하지 않는다.
+2. ~~AGY 기본 프로필의 공식 세션 이전 지원 여부를 조사한다.~~ 2026-12-19 조사 완료(아래 "AGY 세션 이전 조사"). 공식 이전 기능은 없다. 대신 `agy acp --cli_dir_name`으로 설정만 분리하면 기존 대화를 옮기지 않고 모든 모드에서 이어갈 수 있음을 실연결로 확인했다.
+3. ~~`--cli_dir_name` 전환 여부를 결정한다.~~ 2026-12-19 사용자 결정: AGY는 지금 방식(`--app-data-dir skiff-review-v1`)을 유지한다. 이전 기본 프로필 대화는 자동 승인·전체 액세스에서만 이어진다. 다시 검토할 때는 아래 조사와 다른 ADE 비교를 참고한다.
 
 ## 이전 작업 기록
 
 아래 기록은 당시 빌드 기준이다. 현재 정책과 검사 결과는 문서 상단을 우선한다.
+
+### 2026-12-19 · AGY 세션 이전 조사 (Claude Code)
+
+- 공식 이전 기능: 없음. `agy conversations`는 list·clean·compact뿐이다. 공식 문서(ACP, CLI conversations·reference·resume, settings, permissions)에도 프로필이나 app data 디렉터리 사이의 내보내기·가져오기·복사가 없다. `/fork`와 ACP 포크는 같은 저장소 안에서 새 세션을 만드는 기능이다. `--app-data-dir`과 `--cli_dir_name`은 문서에 없고 `agy acp --help`에만 있다.
+- 대안 확인: `agy acp --cli_dir_name <이름>`은 app data(대화 DB)를 기본 `~/.gemini/antigravity-cli`에 두고, 설정은 `~/.gemini/antigravity-cli/<이름>/settings.json`에서만 읽는다(ACP 로그의 app data·cliDir 줄과 설정 로드 경로로 확인). 기본 위치의 settings.json은 읽지 않는다.
+- 실연결(agy 1.6.0, Neon High, 임시 폴더, 코드는 커밋하지 않은 임시 분기): Skiff 검토 설정을 이 방식으로 넣고 `live_review_files` 통과(폴더 안팎 편집 요청, 거절 시 원본 유지, 승인 시 반영). `agy -p`로 기본 프로필에 만든 대화를 승인 요청(2)과 계획 모드로 재개: 같은 ID, 대화에만 넣은 키 회상, 편집 승인 요청 수신, 거절 후 원본 유지.
+- 다른 ADE 공개 코드(2026-12-19 GitHub 확인):
+  | 방식 | 사용처 | 대화·로그인 |
+  |---|---|---|
+  | `agy acp`만 | Paseo(전체 액세스 기본, CLI 세션 가져오기) | 사용자 기본 프로필과 설정을 그대로 씀 |
+  | `--cli_dir_name <자체 이름>` | Ghostex, Rho, AgentHerd | 설정만 분리, 로그인과 대화는 기본 프로필 공유. Ghostex는 사용자 `always-proceed` 설정과 분리해 자체 승인 단계를 지키려는 목적이라고 주석에 적었다 |
+  | `--gemini-dir <계정별> --app-data-dir antigravity-acp` | T3 Code | 계정별 완전 분리(로그인·대화). 다중 Google 계정 지원 목적, 사용자 스킬·설정은 링크·복사로 동기화 |
+  | `--app-data-dir <자체 이름>`(기본 gemini-dir) | 현재 Skiff | 로그인 공유, 대화 분리 |
+  compozy, kandev, VelaTerm, persona는 사용자가 준 인자에서 위 플래그를 해석만 한다. Skiff와 목적(자체 권한 규칙 + 기존 대화 공유)이 같은 쪽은 `--cli_dir_name` 계열이다.
+- 판단할 점: 문서화되지 않은 플래그라 agy 업데이트에서 바뀔 수 있다(위 세 도구도 같은 위험). 전환하면 Skiff 대화가 기본 프로필에 저장되어 사용자 agy 대화 목록에 보인다(전용 프로필 도입 전과 같음). 2026-12-19 사용자가 지금 방식 유지로 결정했다([다음 작업](#next) 3번).
+- 남은 흔적: 시험 대화 4개(기본 프로필, `agy -p` 1개와 `live_review_files` 3개)는 지우지 않았다. `~/.gemini/antigravity-cli/skiff-review-qa-7354`(이전 Codex 확인 흔적으로 보임)도 그대로 두었다.
 
 ### 2026-12-19 · Git 단계 직후 종료 복구 (Claude Code)
 
