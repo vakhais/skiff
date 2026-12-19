@@ -103,6 +103,13 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml
 node prototype/bundle.cjs
 ~~~
 
+**2-4 실연결 실행 메모** (다음 세션용)
+
+- Windows: 저장소 루트에서 `SKIFF_RESTART_TEST=1 SKIFF_CHAIN_TEST=1`로 `node prototype/bundle.cjs --smoke` 후 두 변수를 지우고 `cargo build --locked --manifest-path src-tauri/Cargo.toml --features smoke`. `CARGO_TARGET_DIR`를 빌드와 같게 두고 `node chain-test.cjs codex`(claude, antigravity도 가능). 테스트가 실행 때 데몬 모드를 켠다. 원격 양방향은 `node remote-test.cjs <공급자> [room|project]`.
+- 맥: 미커밋 소스는 Git push로 가지 않는다. Windows에서 `git ls-files -co --exclude-standard -z`로 고른 파일을 tar로 묶어 SSH로 맥의 별도 테스트 사본(`~/project/skiff22-test`, Git 저장소 아님)에 풀고, 같은 방식으로 빌드한 뒤 `./mac-gui.sh "node chain-test.cjs <공급자>"`로 실행한다(agy 키체인 때문). `CARGO_TARGET_DIR`는 `~/project/skiff/src-tauri/target`.
+- 이 PC에서는 사용자 배포본 `out/Skiff-Daemon`의 skiffd가 실행 중일 수 있다. 테스트는 별도 프로필과 smoke 빌드로만 하고 그 프로세스는 건드리지 않는다. 끝나면 일반 번들(`node prototype/bundle.cjs`)로 되돌리고 양쪽 테스트 앱·데몬·45463 리스너 잔류를 확인한다.
+- Codex 실연결은 구독 한도에 닿을 수 있다(2026-12-20 한 번 도달). 결과에 "사용 한도에 도달했습니다"가 보이면 코드 문제가 아니다.
+
 실연결은 별도 테스트 프로필과 임시 레포로만 진행한다. 양쪽에서 테스트 전후 PID와 TCP 45463 리스너를 비교하고 기존 앱·데몬을 보존한다. 맥은 [macOS 절차](18-macos.md)를 참고한다. 변경 후 이 문서 상단에 실제 검증 범위와 미검증 항목을 갱신한다.
 
 ### 완료한 설계 결정과 검증 이력
