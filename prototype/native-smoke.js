@@ -32,6 +32,11 @@
    if(!failed.includes('연결되지 않은'))throw Error('host turn '+failed);
    const cancel=await late(localHost().command('cancel',{run}),'cancel').then(()=>'',e=>String(e));
    if(!cancel.includes('종료'))throw Error('host cancel '+cancel);
+   // The host keeps the saved workspace as the window wrote it.
+   save();await hostStore.flush();
+   const {docs}=await localHost().command('docs',{since:0});
+   const kept=docs.find(d=>d.key===storageKey);
+   if(!kept||kept.value!==localStorage.getItem(storageKey))throw Error('host store '+!!kept);
   }
   const lifecycle=new BroadcastChannel('skiff-native-test');
   const arrived=new Set(),actions=[];
@@ -331,8 +336,8 @@
       for(const tier of [3,4,5]){
        let refused=false;
        try{
-        await sourceApi('agent_chat',{provider:id,run:crypto.randomUUID(),prompt:'Reply only OK. Do not use any tools.',
-         model:modelOf(s),prior:null,workspace:{session:s.uid,project:root.id,agent:true,tier},events:new window.__TAURI__.core.Channel()})
+        await localHost().turn({provider:id,run:crypto.randomUUID(),prompt:'Reply only OK. Do not use any tools.',
+         model:modelOf(s),prior:null,workspace:{session:s.uid,project:root.id,agent:true,tier}},()=>{})
        }catch(e){refused=String(e).includes('단계를 '+tier)}
        check(refused,'tier '+tier+' above ceiling')
       }
@@ -354,7 +359,7 @@
        if(action==='stop'){
         check(performance.now()-stoppedAt<8000&&!approvalIds.has(request),'cancel cleanup');
         let expired=false;
-        try{await sourceApi('agent_answer',{run:s.run.id,id:request,decision:'decline'})}
+        try{await localHost().command('answer',{run:s.run.id,id:request,decision:'decline'})}
         catch(e){expired=String(e).includes('종료')}
         check(expired,'stale answer')
        }

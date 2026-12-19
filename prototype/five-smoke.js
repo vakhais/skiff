@@ -14,7 +14,7 @@
   newAgentChat('codex',root);
   const s=cur();setMode(s,4);
   const names=['w1','w2','w3','w4','w5'];
-  const tasks=names.map(n=>'Create '+n+'.txt containing only '+n+'. Do not run commands, commit or modify other files.');
+  const tasks=names.map(n=>'Create '+n+'.txt containing only '+n+' (a trailing line break of either style is fine). Do not run commands, commit or modify other files.');
   const team=s.team={goal:s.draft=tasks.join(' / '),tasks,isolated:true,
    slots:['claude','antigravity','codex','claude','antigravity'],
    // w4 asks for a model that does not exist, so its first run fails.
@@ -40,7 +40,8 @@
   // Fix the failing worker's model, then resume from the main conversation.
   worker(3).agentModel='haiku';
   setMode(s,4);s.draft='이어서 진행해줘';await sendCodex(s);
-  assert(s.team===team&&team.phase==='done',team.error||team.phase);
+  const verdict=()=>(state.sessions.find(t=>t.uid===team.batches[0]?.id)?.messages.findLast(m=>!m.me)?.text||'').slice(-300);
+  assert(s.team===team&&team.phase==='done',(team.error||team.phase)+' · '+verdict());
   const after=team.members.map((id,i)=>worker(i));
   assert(after.every(t=>t.status==='완료'),'not all done · '+after.map(t=>t.status).join(','));
   assert(first.slice(0,3).every(x=>after[x.i].run.id===x.run),'completed worker repeated');

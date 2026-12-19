@@ -400,30 +400,6 @@ pub struct ChatRequest {
     pub model: Option<String>,
 }
 
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub async fn agent_chat(
-    window: tauri::WebviewWindow,
-    provider: String,
-    run: String,
-    session: Option<String>,
-    prompt: String,
-    prior: Option<String>,
-    workspace: Option<Value>,
-    model: Option<String>,
-    events: tauri::ipc::Channel<Value>,
-) -> Result<Value, String> {
-    if window.label() != "main" {
-        return Err("요청을 확인해 주세요. 텍스트는 최대 64KB입니다.".into());
-    }
-    use tauri::Manager;
-    let db = crate::project::registry_path(window.app_handle())?;
-    let request = ChatRequest { provider, run, session, prompt, prior, workspace, model };
-    tauri::async_runtime::spawn_blocking(move || chat(&db, request, &|v| events.send(v).is_ok()))
-        .await
-        .map_err(|_| "에이전트 작업 오류".to_string())?
-}
-
 /// Runs one turn to its end on this thread. `send` gets each event and
 /// returns false when nobody is listening any more, which stops the turn.
 pub fn chat(db: &Path, request: ChatRequest, send: &(dyn Fn(Value) -> bool + Sync)) -> Result<Value, String> {
@@ -533,13 +509,6 @@ pub fn chat(db: &Path, request: ChatRequest, send: &(dyn Fn(Value) -> bool + Syn
 }
 /// The user's answer to one request of the running turn: `accept` or
 /// `decline` for approvals, `{"answers":{question id:[text]}}` for questions.
-#[tauri::command]
-pub fn agent_answer(window: tauri::WebviewWindow, run: String, id: String, decision: Value) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("잘못된 응답입니다.".into());
-    }
-    answer(&run, &id, decision)
-}
 pub fn answer(run: &str, id: &str, decision: Value) -> Result<(), String> {
     let valid = match &decision {
         Value::String(w) => matches!(w.as_str(), "accept" | "decline"),
@@ -562,13 +531,6 @@ pub fn answer(run: &str, id: &str, decision: Value) -> Result<(), String> {
         Some((owner, Some(_))) if *owner == run => Err("이미 응답한 요청입니다.".into()),
         _ => Err("만료된 승인 요청입니다.".into()),
     }
-}
-#[tauri::command]
-pub fn agent_cancel(window: tauri::WebviewWindow, run: String) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("실행이 종료됐습니다.".into());
-    }
-    cancel(&run)
 }
 pub fn cancel(run: &str) -> Result<(), String> {
     let mut active = ACTIVE.lock().unwrap();

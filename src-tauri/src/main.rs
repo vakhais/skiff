@@ -129,7 +129,7 @@ fn main() {
             Ok(())
         });
     builder
-        .invoke_handler(tauri::generate_handler![open_tools, focus_workspace, dock_point, instance_id, agent::agent_providers, agent::agent_auth, agent::agent_usage, agent::agent_login, agent::agent_chat, agent::agent_models, agent::agent_cancel, agent::agent_answer, host::host_connect, host::host_command,
+        .invoke_handler(tauri::generate_handler![open_tools, focus_workspace, dock_point, instance_id, agent::agent_providers, agent::agent_auth, agent::agent_usage, agent::agent_login, agent::agent_models, host::host_connect, host::host_command,
             project::team::team_git, project::local_projects, project::pick_sources, project::list_tree, project::select_sources, project::review_source])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {

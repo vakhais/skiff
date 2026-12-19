@@ -51,7 +51,9 @@ impl Store {
              CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY, kind TEXT NOT NULL, at INTEGER NOT NULL,
                  device TEXT NOT NULL, result TEXT);
              CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, run TEXT NOT NULL, session TEXT NOT NULL,
-                 at INTEGER NOT NULL, body TEXT NOT NULL, decision TEXT, device TEXT);",
+                 at INTEGER NOT NULL, body TEXT NOT NULL, decision TEXT, device TEXT);
+             CREATE TABLE IF NOT EXISTS docs(key TEXT PRIMARY KEY, value TEXT NOT NULL, rev INTEGER NOT NULL,
+                 at INTEGER NOT NULL, device TEXT NOT NULL);",
         )
         .map_err(|e| e.to_string())?;
         let store = Store { db };
@@ -130,6 +132,29 @@ impl Store {
             .execute("UPDATE commands SET result=?2 WHERE id=?1", params![id, result.to_string()])
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+    /// Stores a saved-workspace entry (the window's snapshot, a draft, a queue
+    /// item) under its key; `None` removes it. Returns the new revision.
+    pub fn put(&self, key: &str, value: Option<&str>, device: &str) -> Result<i64, String> {
+        let rev: i64 = self.db.query_row("SELECT COALESCE(MAX(rev),0)+1 FROM docs", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        match value {
+            Some(v) => self.db.execute(
+                "INSERT INTO docs(key,value,rev,at,device) VALUES(?1,?2,?3,?4,?5)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value, rev=excluded.rev, at=excluded.at, device=excluded.device",
+                params![key, v, rev, now(), device],
+            ),
+            None => self.db.execute("DELETE FROM docs WHERE key=?1", params![key]),
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(rev)
+    }
+    /// Entries changed after `rev`, as {key, value, rev}.
+    pub fn docs(&self, rev: i64) -> Result<Vec<Value>, String> {
+        let mut q = self.db.prepare("SELECT key,value,rev FROM docs WHERE rev > ?1 ORDER BY rev").map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map(params![rev], |r| Ok(json!({"key":r.get::<_, String>(0)?,"value":r.get::<_, String>(1)?,"rev":r.get::<_, i64>(2)?})))
+            .map_err(|e| e.to_string())?;
+        rows.map(|r| r.map_err(|e| e.to_string())).collect()
     }
     pub fn open_approval(&self, id: &str, run: &str, session: &str, body: &Value) -> Result<(), String> {
         self.db
@@ -275,6 +300,11 @@ impl Host {
         let reply = match kind {
             "turn" => return self.turn(id, args),
             "answer" => self.answer(args, device),
+            "put" => self.put(&args, device),
+            "docs" => match self.store.lock().unwrap().docs(args["since"].as_i64().unwrap_or(0)) {
+                Ok(rows) => json!({"docs":rows}),
+                Err(e) => json!({"error":e}),
+            },
             "cancel" => match args["run"].as_str() {
                 Some(run) => agent::cancel(run).map(|_| json!({"ok":true})).unwrap_or_else(|e| json!({"error":e})),
                 None => json!({"error":"실행 ID 누락"}),
@@ -283,6 +313,33 @@ impl Host {
         };
         let _ = self.store.lock().unwrap().finish(id, &reply);
         reply
+    }
+    /// Saves workspace entries: {"entries":[{"key":…,"value":text|null}]}.
+    /// Clients learn of the change from a `doc` event with the new revision.
+    fn put(&self, args: &Value, device: &str) -> Value {
+        let Some(entries) = args["entries"].as_array().filter(|e| !e.is_empty() && e.len() <= 512) else {
+            return json!({"error":"저장할 항목이 없습니다."});
+        };
+        let valid = entries.iter().all(|e| {
+            e["key"].as_str().is_some_and(|k| !k.is_empty() && k.len() <= 256) && (e["value"].is_null() || e["value"].is_string())
+        });
+        if !valid {
+            return json!({"error":"저장 항목을 확인하세요."});
+        }
+        let rev = {
+            let store = self.store.lock().unwrap();
+            let mut rev = 0;
+            for e in entries {
+                match store.put(e["key"].as_str().unwrap(), e["value"].as_str(), device) {
+                    Ok(r) => rev = r,
+                    Err(err) => return json!({"error":err}),
+                }
+            }
+            rev
+        };
+        let keys: Vec<&str> = entries.iter().filter_map(|e| e["key"].as_str()).collect();
+        self.publish("", "", json!({"doc":{"keys":keys,"rev":rev,"device":device}}));
+        json!({"rev":rev})
     }
     fn answer(&self, args: Value, device: &str) -> Value {
         let (Some(run), Some(key)) = (args["run"].as_str(), args["id"].as_str()) else {
@@ -437,6 +494,26 @@ mod tests {
         }
         assert!(again["done"]["error"].is_string());
         assert!(rx.recv_timeout(std::time::Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn saved_entries_keep_the_latest_value() {
+        let (_dir, host) = host();
+        let id = || uuid::Uuid::new_v4().to_string();
+        let put = |entries: Value| host.command(&id(), "put", json!({"entries":entries}), "local");
+        assert_eq!(put(json!([{"key":"ws","value":"{\"a\":1}"},{"key":"ws.draft.s1","value":"hi"}]))["rev"], 2);
+        assert_eq!(put(json!([{"key":"ws","value":"{\"a\":2}"}]))["rev"], 3);
+        let docs = host.command(&id(), "docs", json!({"since":0}), "local");
+        let rows = docs["docs"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["key"], "ws");
+        assert_eq!(rows[1]["value"], "{\"a\":2}");
+        assert_eq!(host.command(&id(), "docs", json!({"since":2}), "local")["docs"].as_array().unwrap().len(), 1);
+        put(json!([{"key":"ws.draft.s1","value":null}]));
+        assert_eq!(host.command(&id(), "docs", json!({"since":0}), "local")["docs"].as_array().unwrap().len(), 1);
+        assert!(put(json!([]))["error"].is_string());
+        assert!(put(json!([{"key":"","value":"x"}]))["error"].is_string());
+        assert!(put(json!([{"key":"k","value":3}]))["error"].is_string());
     }
 
     #[test]
