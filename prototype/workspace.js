@@ -122,7 +122,7 @@ function sideTree(){
   </div>
   <div class="sideSearch">${btn('search',ic('Search',12)+'<span>검색 · 명령</span>'+shortKey('search'),'searchIn','통합 검색')}</div>
   <div class="scroll sideBody">
-   ${localTree()}
+   ${localTree()}<div data-computers="projects">${remoteUI.tree(false)}</div>
    ${nativeProjects()?'':'<div class="projectList">'+each(projects,(_,p)=>projectNode(p))+'</div>'}
    ${s.localId?fileTree(s):''}
    ${s.localId||nativeProjects()?'':pane('저장소',each(repos[s.p],(name,i)=>btn('pickRepo:'+i,`<span class="cut${i===ui.repo?' fg':''}">${name}</span>`+(i===ui.repo?'<span class="end good" style="font-size:11px">✓</span>':''),'treeItem repoItem',name+' Git 이력')),`<span class="projectCount">${repos[s.p].length}</span>`)}
@@ -231,6 +231,7 @@ function message(m,j){
  return `<article class="reply${warnReply?' isWarn':''}"><i class="turnNode"></i><div class="col">
   <div class="row sender">${agentMark(s,m)}${turnSender(s,m)}${s.parent!==null?`<span class="mono gold" style="font-size:11px">${tag(id)}</span>`:''}<time>${m.time}</time>${ib('copyMsg:'+j,'Copy','답변 복사','flatIc end copy',12)}</div>
   ${renderReply(m,liveRuns.get(s.uid)?.progress)}
+  ${s.run?.interrupted&&m.runId===s.run.id&&m.outcome==='stopped'?'<div class="traceRow gold">데몬이 종료돼 작업이 중단됐어요. 이미 실행된 명령이 있을 수 있어요.'+btn('recoverTurn:'+s.run.id,'이어서 작업할 초안 작성','softBtn end')+'</div>':''}
   ${sourceButtons(m)}${agentActivity(m)}${changeSummary(m)}${m.limit?handoffButtons(s,j):''}
   ${stepList.length?`<div class="steps">${stepList.join('')}</div>`:''}
  </div></article>`
@@ -420,6 +421,7 @@ function footer(){
 }
 
 function workspace(){
+ const peer=remoteUI.inline();if(peer)return peer;
  if(ui.botPage)return botWorkspace();
  const l=lay();
  const both=desktop.child||(!desktop.allOut&&!l.closed);

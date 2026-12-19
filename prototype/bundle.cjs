@@ -17,8 +17,9 @@ const html = read('index.html')
       code=code.replace('skiff-demo-v1','skiff-smoke-v2');
       // Reset only the smoke fixture, once in the parent before data.js loads.
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST)code=read('restart-smoke.js');
-      if(file==='native-smoke.js'&&process.env.SKIFF_DAEMON_TEST)code=read('daemon-smoke.js');
+      if(file==='native-smoke.js'&&process.env.SKIFF_DAEMON_TEST)code=read(process.env.SKIFF_REMOTE_TEST?'remote-smoke.js':'daemon-smoke.js');
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_FIVE_TEST==='1')code=read('five-smoke.js');
+      if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_CHAIN_TEST==='1')code=read('chain-smoke.js');
       if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_PARTIAL_TEST==='1'){
         const finish=process.env.SKIFF_PARTIAL_POINT==='finish';
         if(file==='native-smoke.js')code=read('partial-smoke.js').replace("const point='advance'","const point='"+(finish?'finish':'advance')+"'");
@@ -48,6 +49,7 @@ const html = read('index.html')
         code=code.replace('const liveTest=false','const liveTest=true');
       }
     }
+    if(file==='native-smoke.js')code='workspaceReady.then(()=>{\n'+code+'\n});';
     scripts.push("'sha256-" + createHash('sha256').update(code).digest('base64') + "'");
     return '<script>' + code + '</script>';
   })

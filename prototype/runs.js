@@ -14,10 +14,10 @@ function initRun(s){
  if(m?.error)m.eventId??=s.uid+'/legacy/'+(s.messages.length-1);
  s.run={id:s.uid+'/legacy',source:'demo',seq:0,phase,errorId:m?.error&&!['completed','stopped'].includes(phase)?m.eventId:null,retry:s.retry??null};
 }
-function beginRun(s,source='demo',providerSessionId=null,resume=false){
+function beginRun(s,source='demo',providerSessionId=null,resume=false,id=null){
  initRun(s);
  const prior=s.run;
- s.run={id:crypto.randomUUID(),source,providerSessionId,previousId:prior.id,seq:0,phase:'running',
+ s.run={id:id||crypto.randomUUID(),source,providerSessionId,previousId:prior.id,seq:0,phase:'running',
   model:s.model,host:s.h,branch:s.branch,errorId:null,retry:resume?prior.retry:null};
  s.status=runLabels.running;
  return s.run.id

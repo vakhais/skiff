@@ -1,8 +1,8 @@
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),cp=require('node:child_process');
 const provider=process.argv[2]||'codex',offset=['codex','claude','antigravity'].indexOf(provider)*10;
 if(offset<0)throw Error('unknown provider');
-const force=process.argv.includes('--force')&&process.platform==='darwin';
-console.log(process.platform,provider,force?'SIGKILL':'normal');
+const force=process.platform==='darwin';
+console.log(process.platform,provider,'SIGKILL');
 const id=require('node:crypto').randomUUID(),base=path.join(os.tmpdir(),'skiff-restart-'+id);
 const dir=path.join(base,'daemon-test'),win=process.platform==='win32';
 const exe=path.resolve(process.env.CARGO_TARGET_DIR||'src-tauri/target','debug',win?'skiff.exe':'skiff');
@@ -13,7 +13,8 @@ const has=file=>fs.existsSync(path.join(dir,file));
 fs.writeFileSync(path.join(base,'registry.json'),JSON.stringify({sample:path.toNamespacedPath(fs.realpathSync.native(dir))}));
 write('wait.cjs',`const fs=require('fs');fs.writeFileSync('started',String(process.pid));setTimeout(()=>{fs.writeFileSync('completed','yes');console.log('BACKGROUND_OK')},16000)`);
 write('closed.cjs',`setTimeout(()=>{require('fs').writeFileSync('closed','yes');console.log('CLOSED_OK')},4500)`);
-write('hold.cjs',`require('fs').writeFileSync('holding',String(process.pid));setTimeout(()=>{},90000)`);
+write('hold.cjs',`require('fs').appendFileSync('calls','1');require('fs').writeFileSync('holding',String(process.pid));setTimeout(()=>{},90000)`);
+write('pending.cjs',`require('fs').writeFileSync('unexpected','yes')`);
 write('approve.cjs',`require('fs').writeFileSync('approved','yes',{flag:'wx'});console.log('APPROVED_OK')`);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const endpoint=()=>JSON.parse(fs.readFileSync(path.join(base,'registry.daemon.json')));
@@ -53,13 +54,33 @@ async function phase(n){
   for(let i=0;i<600&&!has('holding');i++)await sleep(100);
   if(!has('holding')||endpoint().pid!==pid)throw Error('shutdown fixture');
   console.log('offline result restored, active child',fs.readFileSync(path.join(dir,'holding'),'utf8'))
- }finally{
+  await stop();
+  await phase(5);
+  if(endpoint().pid===pid||fs.readFileSync(path.join(dir,'calls'),'utf8')!=='1')throw Error('replayed interrupted command');
+  console.log('new daemon, continuation and document conflict passed');
+  const old=endpoint().pid;
+  const live=phase(6);
+  live.catch(()=>{});
+  const db2=new (require('node:sqlite').DatabaseSync)(path.join(base,'host-test.db'),{readOnly:true});
+  try{
+   const waiting=db2.prepare("SELECT count(*) AS n FROM approvals WHERE decision IS NULL AND body LIKE '%pending.cjs%'");
+   for(let i=0;i<600&&!waiting.get().n;i++)await sleep(100);
+   if(!waiting.get().n)throw Error('no pending fixture');
+   await sleep(500);
+   process.kill(old,'SIGKILL');
+   await live;
+   if(endpoint().pid===old||has('unexpected')||waiting.get().n)throw Error('stale approval');
+   console.log('live restart, stale approval expired without execution')
+  }finally{db2.close()}
+ }finally{await stop()}
+ async function stop(){
   if(fs.existsSync(path.join(base,'registry.daemon.json'))){
-   const pid=endpoint().pid;process.kill(pid,force?'SIGKILL':'SIGTERM');
+   const pid=endpoint().pid;try{process.kill(pid,'SIGKILL')}catch(e){if(e.code==='ESRCH')return;throw e}
    for(let n=0;n<80;n++){try{process.kill(pid,0)}catch{break}await sleep(100)}
    let alive=true;try{process.kill(pid,0)}catch{alive=false}
    if(alive)throw Error('daemon still running');console.log('daemon exited',pid);
-   if(has('holding')){
+   if(has('holding')&&!has('checked')){
+    write('checked','1');
     const child=Number(fs.readFileSync(path.join(dir,'holding'),'utf8'));
     for(let n=0;n<40;n++){
      try{process.kill(child,0)}catch{console.log('daemon restart test passed, child gone');break}

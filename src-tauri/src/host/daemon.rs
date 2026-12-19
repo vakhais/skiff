@@ -45,6 +45,8 @@ pub fn run(registry: PathBuf) -> Result<(), String> {
         "host.db"
     });
     let host = Arc::new(Host::new(Store::open(&db)?, registry)?);
+    // Follow-ups whose predecessors finished while the daemon was down.
+    host.advance();
     let mut tmp =
         tempfile::NamedTempFile::new_in(file.parent().unwrap()).map_err(|e| e.to_string())?;
     serde_json::to_writer(
@@ -90,6 +92,14 @@ pub fn start(registry: PathBuf) -> Result<(), String> {
     ENDPOINT
         .set(registry.with_extension("daemon.json"))
         .map_err(|_| "already started")?;
+    REGISTRY.set(registry).map_err(|_| "already started")?;
+    ensure()
+}
+static REGISTRY: OnceLock<PathBuf> = OnceLock::new();
+fn ensure() -> Result<(), String> {
+    static START: Mutex<()> = Mutex::new(());
+    let _guard = START.lock().unwrap();
+    let registry = REGISTRY.get().ok_or("daemon not initialized")?;
     if connect(None).is_ok() {
         return Ok(());
     }
@@ -128,7 +138,7 @@ pub fn start(registry: PathBuf) -> Result<(), String> {
     Err("skiffd startup failed".into())
 }
 pub fn subscribe(from: Option<i64>, events: tauri::ipc::Channel<String>) -> Result<Value, String> {
-    let (mut ws, welcome) = connect(from)?;
+    let (mut ws, welcome) = connect(from).or_else(|_| { ensure()?; connect(from) })?;
     ws.get_ref()
         .set_read_timeout(None)
         .map_err(|e| e.to_string())?;

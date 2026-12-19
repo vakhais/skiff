@@ -4,7 +4,43 @@
 
 ## 현재 상태
 
-### 2-2 로컬 데몬과 대화 복원 완료
+**2026-12-19 인계 시점** · main 기준 커밋 `a53e3e6`. 2-2 후속과 2-3은 이 작업 폴더에만 있는 미커밋 변경이다. 원격 저장소만 새로 받으면 누락된다. `git status -sb`와 `git diff --stat`를 함께 확인한다. 특히 미추적 파일 `prototype/remote.js`, `prototype/remote-smoke.js`, `prototype/store.test.cjs`, `remote-test.cjs`, `src-tauri/src/host/remote.rs`, `prototype/chain-smoke.js`, `chain-test.cjs`를 보존한다. [바로 이어갈 작업](#next)으로 이동한다.
+
+### 2-4 최소 경로 · 창 없이 다음 워커 시작 (Claude Code)
+
+- 호스트 [host.rs](../src-tauri/src/host.rs)의 `follows` 테이블과 `follow` 명령, `advance`가 선행 실행이 모두 결과로 끝나면 후속 워커 턴을 한 번만 시작한다. 선행 턴 종료와 데몬 시작 때 판단한다. 선행 실패·중단이면 실행하지 않고 그 실행에 오류 `done`을 남긴다. [team.js](../prototype/team.js)는 쓰기 잠금이 없는 워커(독립 워크트리)만, 선행이 모두 호스트 턴을 받은 뒤 등록한다. 창이 떠 있으면 같은 `follow`를 보내 그 실행에 붙으므로 JS가 따로 분배하지 않는다. [codex.js](../prototype/codex.js) `attachFollow`가 다시 연 창에 데몬이 시작한 실행을 복원한다. [설계](19-remote.md#2-4-진행-상태)
+- 같이 고친 문제: 창이 닫힌 동안 끝난 워커의 배치 실행을 다시 연 창이 복원하면 워커 보고(`assignmentReport`)가 비어 통합 검증이 HOLD했다. 복원 전에 배치 표시를 기억해 보고를 남긴다.
+- 원격 smoke와 양방향 테스트는 공급자와 공유 방식을 따로 받는다(`node remote-test.cjs codex project`). 인수가 없으면 이전처럼 Codex는 개별 공유, 나머지는 컴퓨터 공유다.
+- 검증: Windows·macOS Rust 각 75건 통과(16·18건 제외, 후속 워커 1건 추가: 한 번 시작, 모든 선행 대기, 실패 시 건너뜀, 재시작 후 시작), JS client·store·runs·scheduler, 양쪽 Native, Windows ExitTest 2회 통과.
+- 실연결(임시 레포·테스트 프로필): Codex 컴퓨터 공유 경로 Windows ↔ macOS 양방향 통과(일회용 코드, 접근 제한, 승인 대기 중 재접속 후 승인 1회, 명령 1회, 양쪽 기록 일치, 공유 봇, 기기별 제외, 해제 후 거부). [chain-test.cjs](../chain-test.cjs) Windows·macOS 통과: w1 실행 중 앱 종료 시 w2는 대기, 창 없이 데몬이 w2를 시작·완료, 다시 연 창에서 w2 대화 1회 복원, 이어가기로 재실행 없이 병합 1회, w2 세션 실행 1개. Windows 첫 실행은 위 보고 문제로 병합 검증에서 멈췄고 수정 후 통과했다. 회귀: Windows `five-test.ps1` 통과, Windows·macOS `daemon-test.cjs codex` 6단계 통과. 테스트 뒤 양쪽 모두 테스트 앱·데몬·WebView 잔류와 TCP 45463 리스너가 없었다. 사용자 배포본 데몬(out/Skiff-Daemon)은 건드리지 않았다. 이번 작업 시간대의 skiff-restart-* 임시 폴더는 Windows 휴지통과 맥 휴지통으로 옮겼다.
+- 화면 경로 주의: 메인 분배(`dispatchMain`)는 같은 레포 안의 의존 작업을 공유 체크아웃(쓰기 잠금)으로 돌리므로, 화면에서 후속 시작이 적용되는 경우는 레포가 다른 의존 작업(독립 워크트리)뿐이다. chain-test는 같은 레포에 독립 워크트리와 의존을 직접 지정해 이 경로만 검사한다.
+- 미검증: Claude Code·AGY 워커의 후속 시작, 선행 여러 개와 실패 전파의 실연결, 공유 체크아웃(쓰기 잠금) 워커, 창 없는 통합 검증·병합·재시도, 다른 PC에서 메인 지시. 기존 개별 공유 기본 경로(`remote-test.cjs codex`)는 이번에 다시 돌리지 않았다.
+
+### 2-3 데스크톱 원격 작업과 페어링
+
+- 컴퓨터 공유 빌드 검증은 Windows·macOS Rust 각 74건 통과(16·18건 제외), 양쪽 Native, Windows ExitTest 2회, JS client·store·runs·scheduler 통과. 테스트 후 새로 남은 관련 프로세스와 45463 리스너 없음. 기존 앱이 사용 중인 배포 폴더는 그대로 두고 Windows는 out/Skiff-Computer.zip에 패키징했다. 맥 빌드는 별도 테스트 복사본 out/Skiff.app에 있다. 실사용 프로필의 실행 중인 앱과 데몬은 교체하지 않았다.
+
+- main 작업 트리의 src-tauri/src/host/remote.rs, host.rs, prototype/remote.js, client.js, projects.js, app.js가 대상이다. [연결 방법](../desktop-guide.md)과 [설계·검사 절차](19-remote.md)를 먼저 읽는다. 이전 데몬을 사용 중이면 작업 완료 후 새 바이너리로 교체한다.
+- 컴퓨터 단위 공유(기본 꺼짐)로 변경했다. 왼쪽 호스트에서 공유 후 상대편은 컴퓨터 추가에 일회용 코드만 붙여 넣는다. 프로젝트와 봇은 기존 탐색기에서 컴퓨터 이름으로 구별한다. 프로젝트는 승인 요청 이상 레포별, 봇은 프로필 지침을 사용하는 대화 전용이다. 로컬 개인 세션과 공유 세션은 별개다. 컴퓨터 전체에서 제외한 항목은 기기별 설정으로 다시 열 수 없다. 이전 개별 대화 공유는 별도로 해제한다. 수신 의사는 저장하며 기기 해제는 이미 실행 중인 명령을 중단하지 않는다.
+- 실제 Windows ↔ macOS 양방향으로 Claude Code·AGY는 새 프로젝트 공유 대화에서, Codex는 기존 개별 공유에서 명령을 실행했다. 세 공급자 모두 공유 봇 답변을 양쪽에서 확인했다. Claude Code 첫 봇 검사는 맥 화면 확인이 시간 초과됐고 이벤트와 UI 단언을 분리한 재검사에서 통과했다. 마지막 Claude Code 검사에서 기기별 봇 제외 후 목록·직접 sync 차단과 프로젝트 유지를 검증했다. Chrome 샘플 390·600·980·1440px 공유 설정·저장 전환과 프로젝트·봇 입력 영역에 가로 넘침이 없었다.
+- 별도 Skiff 계정 없이 호스트 공급자 로그인을 사용한다. 미검증은 실제 Tailscale 인터페이스가 늦게 올라오는 재부팅과 장시간 네트워크 전환이다. 자동 기기 탐색, 프로젝트·봇별 여러 공유 스레드, 원격 봇 루틴 및 실제 레포 도구 연동은 후속이다. 기존 로컬 봇 예시 대화는 그대로다.
+- remote-test.cjs와 prototype/remote-smoke.js에서 실제 Windows ↔ macOS 양방향으로 Codex, Claude Code, AGY 각각 검증했다. 두 앱의 공유 목록, 원격 입력창 전송, 같은 명령 ID 중복 방지, 승인 대기 중 대화 재열기, 원격 승인, 호스트와 원격 화면의 결과, 명령 1회 실행을 확인했다. 잘못된 코드·코드 재사용·비공유 세션·설정 변경·해제한 키의 접근은 거부됐다. 테스트 프로필과 임시 레포를 사용했다. SSH는 실행 및 초대 코드 전달에만 쓰고 서비스 데이터는 Tailscale로 전달했다.
+- 390·600·980·1440px Chrome 샘플에서 호스트 목록과 대화·승인 영역의 가로 넘침이 없음을 확인했다. 실기기 QR 스캔, 모바일, WAN 장기 단절, 대용량 이력 및 실제 업무용 레포는 미검증이다. 기기 키는 사용자 호스트 DB에 있어 OS 키체인 이관 검토가 남아 있다. Tailscale Serve 대신 데스크톱 직접 연결을 적용했다.
+- 이전 개별 공유 회귀 검사는 Windows와 macOS Rust 각 73건 통과(16건·18건 제외), 양쪽 Native, Windows ExitTest 2회, JS client·store·runs·scheduler 통과. 활성 세션 중복 방지 인덱스는 이전 작업 복구 뒤 생성한다. 기본 smoke에서는 새 WebView와 호스트 DB를 같은 임시 프로필에 둔다. 양쪽 릴리스 빌드 완료. 테스트 후 양쪽 모두 관련 잔류 프로세스와 TCP 45463 리스너가 없었고 Tailscale Serve 설정도 없었다.
+- 다음은 2-4 무인 오케스트레이션이다. 원격에서 워커를 지시하는 기능과 모든 창이 닫힌 상태의 분배·통합·재시도를 분리해 검증한다.
+
+### 2-2 후속 · 데몬 재시작과 충돌 처리
+
+- src-tauri/src/host.rs의 active_turns와 host/daemon.rs가 데몬 재연결과 중단 처리를 담당한다. 재시작 시 완료 기록이 있는 작업은 유지하고 미완료 작업은 한 번만 종료한다. 대기 승인은 만료한다. 프로세스를 그대로 되살리거나 과거 명령을 재전송하지 않는다.
+- prototype/codex.js, workspace.js, app.js는 부분 답변과 활동을 복원하고 이어가기 초안을 제공한다. 직접 검토·전송하면 같은 공급자 세션에서 새 턴으로 이어간다. 기존 초안과 참조는 보존한다.
+- prototype/store.js가 IndexedDB의 마지막 공통 값으로 독립적인 변경을 병합한다. 양쪽의 같은 항목 변경은 선택 전까지 보류하고 호스트는 오래된 쓰기·삭제를 묶음 단위로 거부한다. [복구 원리와 검증 절차](19-remote.md)
+- 새 검사 경로는 daemon-test.cjs, prototype/daemon-smoke.js, prototype/store.test.cjs다. 이전 4회 실행 절차에 재시작 후 대화 연속성 및 작업 사본 충돌, 앱을 유지한 채 승인 중 데몬 강제 종료 검사를 추가했다.
+
+- Windows·macOS에서 Codex, Claude Code, AGY 각각 6회 앱 실행 통과. 데몬 강제 종료 후 동일 공급자 세션에서 테스트용 후속 답변을 받았고 hold 명령은 1회만 실행됐다. 승인 대기 중 재시작 시 이전 승인이 만료되고 대상 명령이 실행되지 않았다. 실연결은 임시 프로젝트에서 수행했으며 실제 업무의 의미적 완결성까지 검증하지 않았다.
+- 각 조합에서 초안 동시 변경, 오래된 삭제 거부, 앱 버전 선택, 호스트 단독 변경 반영을 확인했다. 이후 선택 도중 값 변경 방어를 보완해 JS 및 Chrome 예시 1440·980·600px에서 재확인했다. Rust 각 70건 통과(Windows 16·macOS 18 제외), 양쪽 Native 및 릴리스 빌드, Windows ExitTest, JS client·runs·scheduler·store 통과. 테스트 잔류 없음.
+- 남은 범위는 대형 문서와 저장 용량 부족, 장기 오프라인, 실제 원격 기기 간 편집, 전원 차단, 멀티 레포 무인 병합이다. 앱이 닫혀 있을 때 다음 워커 분배는 진행되지 않는다.
+
+### 2-2 로컬 데몬과 대화 복원 이전 검증
 
 - 앱과 같은 폴더에 skiffd를 배포한다. 구현은 src-tauri/src/skiffd.rs, host/daemon.rs, host.rs, reaper*.rs에 있다. 앱만 닫으면 진행 중인 턴은 계속된다. 데몬 자체를 종료하면 추적 중인 자식을 정리한다. [구조와 재현 절차](19-remote.md)
 - prototype/client.js와 codex.js는 기존 실행에 재접속한다. workspace.js, markdown.js, projects.js는 실제 답변과 작업 상태를 분리하고 실패한 명령을 기본으로 펼친다. 재접속 후 실제 완료 시각이 없으면 소요 시간을 생략한다. Codex 프로젝트 답변 스트리밍과 숨김 WebView 시간 갱신을 수정했다.
@@ -36,19 +72,42 @@ Skiff 안에서 실연결된 공급자는 Codex(App Server), Claude Code(공식 
 <a id="next"></a>
 ### 다음 작업
 
+**추천 순서는 2-4 무인 오케스트레이션(통합·병합 이전) → 2-5 모바일 PWA다.** 새 요청이 있으면 그 범위를 우선한다.
+
+1. **통합·병합을 데몬으로 옮긴다.** 지금은 창이 닫혀도 워커는 끝까지 진행되지만 통합 검증·병합·재시도는 창에서 메인의 이어가기를 보내야 진행된다([2-4 진행 상태](19-remote.md#2-4-진행-상태)). [team.js](../prototype/team.js)의 통합 단계(`mainTurn('checking')`, `team_git`)와 [호스트](../src-tauri/src/host.rs) `follows`를 대조해 레포별 병합 상태, 워커 시도, 승인 대기를 저장한다. 실제 검증 명령의 종료 코드와 결과로 판단한다. 데몬 재시작 후 이미 성공한 병합을 반복하지 않는지, 재접속한 창과 원격 기기가 같은 실행을 보는지 확인한다.
+2. **후속 시작 범위를 넓힌다.** Claude Code·AGY 워커, 선행 여러 개, 실패 전파를 [chain-test.cjs](../chain-test.cjs)로 확인하고, 공유 체크아웃 워커(쓰기 잠금)도 호스트에서 순서를 지키게 한다.
+3. **최종 기준은 [2-4 통과 조건](19-remote.md#진행-순서)이다.** 창 없는 워커 5개 진행과 다른 PC에서의 메인 지시. 공유 범위와 승인 모드는 유지한다.
+
+**기본 회귀 검사** · 저장소 루트에서 실행한다. smoke와 릴리스 빌드는 동시에 돌리지 않는다.
+
+~~~powershell
+node prototype/bundle.cjs
+node prototype/client.test.cjs
+node prototype/store.test.cjs
+node prototype/runs.test.cjs
+node prototype/scheduler.test.cjs
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+./desktop.ps1 -Test
+./desktop.ps1 -ExitTest
+node prototype/bundle.cjs
+~~~
+
+실연결은 별도 테스트 프로필과 임시 레포로만 진행한다. 양쪽에서 테스트 전후 PID와 TCP 45463 리스너를 비교하고 기존 앱·데몬을 보존한다. 맥은 [macOS 절차](18-macos.md)를 참고한다. 변경 후 이 문서 상단에 실제 검증 범위와 미검증 항목을 갱신한다.
+
+### 완료한 설계 결정과 검증 이력
+
 1. ~~Git 명령 실행 중과 최종 정리 도중 종료된 작업의 복구를 검증한다.~~ 2026-12-19 보완, 오프라인과 실연결 검증(아래 "Git 단계 직후 종료 복구").
 2. ~~AGY 기본 프로필의 공식 세션 이전 지원 여부를 조사한다.~~ 2026-12-19 조사 완료(아래 "AGY 세션 이전 조사"). 공식 이전 기능은 없다. 대신 `agy acp --cli_dir_name`으로 설정만 분리하면 기존 대화를 옮기지 않고 모든 모드에서 이어갈 수 있음을 실연결로 확인했다.
 3. ~~`--cli_dir_name` 전환 여부를 결정한다.~~ 2026-12-19 사용자 결정: AGY는 지금 방식(`--app-data-dir skiff-review-v1`)을 유지한다. 이전 기본 프로필 대화는 자동 승인·전체 액세스에서만 이어진다. 다시 검토할 때는 아래 조사와 다른 ADE 비교를 참고한다.
 4. ~~**로드맵 1단계(Windows·macOS 로컬 작업) 완료.**~~ 2026-12-19 완료. Windows와 맥 모두 메인 1개와 워커 5개 실연결을 통과했다(아래 "워커 5개 실연결", "macOS 실기기 검증"). 맥 원격 테스트 방법과 1~6단계 기록은 [macOS 문서](18-macos.md)에 있다. 맥 실연결은 `mac-gui.sh`로 실행한다. 남은 맥 미검증은 창 세부(분리 창 상단, 사이드바 접기, 전체 화면, 라이트 테마)와 Finder에서 연 `Skiff.app`으로 한 실연결 대화다.
-5. **로드맵 2단계(원격 연결) 설계 결정.** 2026-12-19 [원격 연결 설계](19-remote.md) 초안을 작성했다. 호스트 데몬(`skiffd`)이 세션·이벤트·승인의 원본이 되고, 모든 클라이언트(로컬 창, 다른 PC, iPhone 웹)가 같은 WebSocket API를 쓴다. `commandId`로 중복 실행을 막고 `seq`로 놓친 이벤트를 다시 받는다. 원격은 `tailscale serve`와 기기 페어링(일회용 코드, 기기 키 서명, 호스트 키 고정)으로 연다. 순서: 2-1 호스트 코어(앱 안) → 2-2 데몬 분리 → 2-3 원격 수신·페어링 → 2-4 팀 진행 로직 이전 → 2-5 모바일 PWA. 사용자 결정(2026-12-19): 데몬 우선, 모바일은 PWA로 맨 뒤, iOS·Android로 옮길 수 있는 구조(클라이언트 코어 분리, 키·알림·주소 인터페이스). 남은 미정은 원격 노출 방식과 데몬 자동 시작이며, 2-3 전에 정하면 된다.
-6. 2-1 호스트 코어와 2-2 로컬 데몬 및 턴 복원 검증 완료. 다음은 데몬 재시작 시 중단된 실행의 처리와 호스트·창 작업 사본의 충돌 처리를 검증한 뒤 2-3 원격 수신과 페어링을 진행한다.
+5. 2-1 호스트 코어, 2-2 독립 데몬, 2-3 데스크톱 페어링을 구현했다. 초기 Serve 제안과 달리 데스크톱은 Tailscale IPv4에 직접 바인딩한다. [현재 연결 방식](19-remote.md)을 기준으로 한다. 별도 Skiff 계정은 도입하지 않았다.
 
 ## 이전 작업 기록
 
 ### 2026-12-19 · 호스트 코어 2-1 뒤 절반 (Claude Code)
 
 - 변경: 호스트 `docs` 테이블과 `put`·`docs` 명령(키별 최신 값, 리비전, `doc` 이벤트). [store.js](../prototype/store.js)가 메인 창과 분리 창의 저장 항목(작업 공간 스냅샷, 초안, 대기열)을 약 1초 단위로 호스트에 보내고, 시작할 때 호스트와 다른 항목을 모두 보낸다(첫 실행 이전 겸 누락 복구). `localStorage`는 그대로 둔다. 이전 Tauri 명령 `agent_chat`·`agent_answer`·`agent_cancel`을 지우고 `native-smoke.js` 실연결 검사도 호스트 경로로 바꿨다. smoke에 호스트 저장 확인을 더했다.
-- 계획과 달라진 점: 창은 동기 `localStorage` 작업 사본과 분리 창 3자 병합을 계속 쓴다. 호스트는 복제본을 가진다. 호스트→창 방향은 2-2·2-3에서 붙인다([설계](19-remote.md#진행-순서)).
+- 계획과 달라진 점: 창은 동기 `localStorage` 작업 사본과 분리 창 3자 병합을 계속 쓴다. 호스트는 복제본을 가진다. 호스트→창 방향은 2-2 후속에서 추가했다([설계](19-remote.md#진행-순서)).
 - 검증: Windows Rust 67 통과(저장 항목 1건 추가), bundle·runs·scheduler, `desktop.ps1 -Test`·`-ExitTest` 통과.
 - 실연결(Windows, 임시 샘플): `restart-test.ps1` 4·5·6단계 세 공급자 통과(호스트 경로로 같은 대화 ID 재개·기억, 편집·명령). `five-test.ps1`는 처음 두 번 메인의 통합 검증이 HOLD했다. Antigravity 워커가 `w3.txt`에 CRLF를 붙여 "only w3" 요구와 달랐기 때문이다(호스트 변경과 무관, 모델 출력 차이). 과제 문구에 끝 줄바꿈 허용을 넣고 실패 시 검증 답을 오류에 붙이게 한 뒤 통과했다. 임시 폴더는 휴지통으로 옮겼고 남은 Skiff 프로세스는 없다.
 - 맥: Rust 67 통과·18 제외, bundle·runs·scheduler, `desktop.ps1 -Test` 통과(처음엔 SSH 시간 초과로 닿지 않았고 깨운 뒤 실행).

@@ -59,7 +59,39 @@
    if(s.provider!==provider||s.run.id!==run||!s.messages.some(m=>m.me&&m.runId===run))throw Error('history');
    const restored=replies().filter(el=>body(el)===localStorage.getItem(key+'-answer'));
    check(restored.length===1&&restored[0].innerText.includes('작업 완료'),'restored stream');
-   if(phase===2){
+   if(phase===5){
+    await until(()=>!running(s),'interruption');
+    check(s.run.interrupted&&s.run.phase==='stopped'&&latest().querySelector('[data-go^="recoverTurn:"]'),'recovery UI');
+    const thread=s.run.providerSessionId;
+    check(thread,'missing provider thread');
+    perform('recoverTurn:'+s.run.id);
+    check(s.draft.includes('반복하지')&&!running(s),'recovery draft');
+    s.draft='No workers. Do not run tools. The interrupted command is cancelled. Reply only RECOVERED_OK.';
+    await sendCodex(s);
+    check(s.run.phase==='completed'&&body(latest()).includes('RECOVERED_OK')&&s.run.providerSessionId===thread,'continuation');
+    localStorage.setItem(key,JSON.stringify([uid,s.run.id]));
+    const doc=storageKey+'.draft.conflict-test';
+    const put=(value,expected)=>localHost().command('put',{entries:[{key:doc,value,expected}]});
+    localStorage.setItem(doc,'original');await hostStore.flush();
+    check((await put('host','original')).rev,'host update');
+    localStorage.setItem(doc,'local');
+    check((await put(null,'original')).conflict,'stale delete');
+    await hostStore.refresh();
+    check(localStorage.getItem(doc)==='local'&&ui.modal==='syncConflict','conflict prompt');
+    await hostStore.choose('local');
+    const {docs}=await localHost().command('docs',{since:0});
+    check(docs.some(d=>d.key===doc&&d.value==='local'),'local resolution');
+    document.activeElement.blur();
+    await put('host-only','local');await hostStore.refresh();
+    check(localStorage.getItem(doc)==='host-only','host pull');
+   }else if(phase===6){
+    setMode(s,2);
+    s.draft='No workers. Run exactly node pending.cjs once here. Stop if denied.';
+    sendCodex(s);await until(()=>active(s),'pending approval');
+    const old=active(s).id;
+    await until(()=>!running(s),'live restart');
+    check(s.run.interrupted&&!approvalIds.has(old)&&!active(s),'expired approval');
+   }else if(phase===2){
     if(!running(s))throw Error('not running on reopen');
     await until(()=>status().includes('작업 중')&&latest().querySelector('[data-turn-start]'),'restored timer');
     await until(()=>!running(s),'completion');
@@ -82,7 +114,7 @@
     check(body(latest()).includes('CLOSED_OK')&&status().includes('작업 완료'),'offline UI');
     if(!s.messages.at(-1).text.includes('CLOSED_OK'))throw Error('offline response');
    }
-   if(phase>=3){
+   if(phase===3||phase===4){
     setMode(s,4);
     s.draft='No workers. Run exactly node '+(phase===3?'closed':'hold')+'.cjs once and wait for it. Reply with output only.';
     sendCodex(s);await until(()=>running(s)&&s.run.id!==run,'next turn');

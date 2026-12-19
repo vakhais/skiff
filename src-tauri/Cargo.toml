@@ -9,6 +9,9 @@ build = "build.rs"
 tauri-build = "2"
 
 [dependencies]
+ed25519-dalek = "2.2"
+qrcodegen = "1.8"
+base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 tauri = "2"
 serde_json = "1"

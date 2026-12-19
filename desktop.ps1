@@ -13,13 +13,17 @@ if ($win -and (Test-Path -LiteralPath "$cache\cargo\bin\cargo.exe")) {
     $env:Path = "$cache\cargo\bin;$cache\mingw64\bin;$env:Path"
 }
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $PSScriptRoot 'src-tauri/target' }
-if ($ExitTest) {
+# A clean WebView must use a matching host DB, including its IndexedDB sync base.
+$isolatedTest = $ExitTest -or ($Test -and !($env:SKIFF_RESTART_TEST -or $env:SKIFF_TREE_TEST -or $env:SKIFF_AGENT_TEST -or $env:SKIFF_TEAM_TEST -or $env:SKIFF_LIVE_TEST -or $env:SKIFF_DAEMON_TEST))
+if ($isolatedTest) {
     if ($env:SKIFF_RESTART_TEST -or $env:SKIFF_TREE_TEST -or $env:SKIFF_AGENT_TEST -or $env:SKIFF_TEAM_TEST -or $env:SKIFF_LIVE_TEST) { throw "Run ExitTest without live test flags" }
     $previousProfile = $env:WEBVIEW2_USER_DATA_FOLDER
     $previousExit = $env:SKIFF_EXIT_TEST
     $profileDir = Join-Path ([IO.Path]::GetTempPath()) ("SkiffExit-" + [guid]::NewGuid())
     $env:WEBVIEW2_USER_DATA_FOLDER = $profileDir
-    $env:SKIFF_EXIT_TEST = '1'
+    $previousIsolated = $env:SKIFF_ISOLATED_TEST
+    $env:SKIFF_ISOLATED_TEST = '1'
+    if ($ExitTest) { $env:SKIFF_EXIT_TEST = '1' }
 }
 if ($Test -or $ExitTest) {
     $smokeLog = [System.IO.Path]::GetTempFileName()
@@ -49,7 +53,8 @@ if ($Test -or $ExitTest) {
         }
         Write-Output 'Native checks passed'
     } finally {
-        if ($ExitTest) {
+        if ($isolatedTest) {
+            $env:SKIFF_ISOLATED_TEST = $previousIsolated
             $env:WEBVIEW2_USER_DATA_FOLDER = $previousProfile
             $env:SKIFF_EXIT_TEST = $previousExit
             if ((Test-Path -LiteralPath $profileDir) -and (Resolve-Path -LiteralPath $profileDir).Path -eq $profileDir) {

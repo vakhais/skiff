@@ -33,7 +33,7 @@
    const cancel=await late(localHost().command('cancel',{run}),'cancel').then(()=>'',e=>String(e));
    if(!cancel.includes('종료'))throw Error('host cancel '+cancel);
    // The host keeps the saved workspace as the window wrote it.
-   save();await hostStore.flush();
+   await save();await hostStore.flush();
    const {docs}=await localHost().command('docs',{since:0});
    const kept=docs.find(d=>d.key===storageKey);
    if(!kept||kept.value!==localStorage.getItem(storageKey))throw Error('host store '+!!kept);

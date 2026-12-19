@@ -231,7 +231,9 @@ async function sendCodex(s,assignment=null,planned=false){
  if(new TextEncoder().encode(request).length>64000)return toast('워커 결과와 요청이 64KB를 넘습니다. 요청을 줄여 주세요.');
  const delivered=s.workerInbox;
  const prior=s.run?.providerSessionId||null;
- const run=beginRun(s,s.provider,prior,!!prior);
+ // A worker the host may already have started after its predecessors.
+ const follow=assignment!==null&&s.followRun?s.followAfter:null;
+ const run=beginRun(s,s.provider,prior,!!prior,follow&&s.followRun);
  liveRuns.set(s.uid,{id:run,root:agent?(s.worktree?s.uid:s.localId):null});
  nameOnFirstSend(s,prompt,[]);
  s.messages.push({text:prompt,sources:s.worktree?s.branch:!workspace?undefined:agent?(workspace.plan?"에이전트 · 계획 먼저":"에이전트 · "+permissionLevels[workspace.tier].name):(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "),me:true,runId:run,time:now()});
@@ -242,7 +244,7 @@ async function sendCodex(s,assignment=null,planned=false){
  s.messages.push(pending);
  if(cur()===s&&assignment===null){update(true);focusDraft()}else{save();if(!dialog.open)render()}
  save();
- return trackHostTurn(s,pending,{provider:s.provider,session:s.uid,run,prompt:request,prior,workspace,model:modelOf(s)},prompt,delivered,agent)
+ return trackHostTurn(s,pending,{provider:s.provider,session:s.uid,run,prompt:request,prior,workspace,model:modelOf(s),follow},prompt,delivered,agent)
 }
 async function trackHostTurn(s,pending,args,prompt,delivered,agent){
  const run=s.run.id;
@@ -284,15 +286,18 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent){
     if(end)h.scrollTop=h.scrollHeight
    },80)
   };
-  const result=await (args?localHost().turn(args,onEvent):localHost().resume(s.uid,run,onEvent));
+  const {follow,...turn}=args||{};
+  const result=await (!args?localHost().resume(s.uid,run,onEvent):follow?localHost().follow(follow,turn,onEvent):localHost().turn(turn,onEvent));
   if(args&&args.prompt!==prompt&&s.workerInbox===delivered)delete s.workerInbox;
   if(result.workspaceChanges)pending.workspaceChanges=result.workspaceChanges;
   pending.text=result.text;pending.changes=result.changes;
   for(const c of pending.changes)reviewIds.add(c.id);
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:'completed'})
  }catch(err){
-  const stopped=String(err)==='stopped';
-  pending.text=partial|| (stopped?'응답을 중단했어요.':'응답을 받지 못했어요.');
+  const interrupted=String(err)==='host_interrupted';
+  if(interrupted)s.run.interrupted=true;
+  const stopped=interrupted||String(err)==='stopped';
+  pending.text=interrupted?(partial||''):partial|| (stopped?'응답을 중단했어요.':'응답을 받지 못했어요.');
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:stopped?'stopped':'failed',text:stopped?undefined:String(err)})
  }finally{
   clearTimeout(paintTimer);
@@ -301,16 +306,35 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent){
   // A replay may finish long after the real turn. Don't count offline time as work.
   if(args)pending.elapsedMs=Math.max(0,Date.now()-pending.startedAt);
   delete pending.streaming;delete pending.streamed;liveRuns.delete(s.uid);endApprovals(pending);
+  if(s.followRun===run){delete s.followRun;delete s.followAfter;delete s.followTask}
   if(s.parent!==null)reportWorker(s,pending,prompt);
   save();
   checkUsage(s.provider);
   if(!ui.botPage&&!dialog.open)render()
  }
 }
+// The host started this worker after its predecessors while no window was
+// open (or is about to). Show that run instead of starting another.
+async function attachFollow(t){
+ const run=t.followRun;
+ const {events=[]}=await localHost().command('resume',{session:t.uid,run}).catch(()=>({}));
+ if(!events.length||t.followRun!==run||running(t))return;
+ const prior=t.run?.providerSessionId||null,prompt=t.followTask||t.assignment;
+ beginRun(t,t.provider,prior,!!prior,run);
+ t.messages.push({text:prompt,sources:t.branch,me:true,runId:run,time:now()});
+ const pending={text:'',startedAt:Date.now(),model:providerIndex(t.provider),time:now(),runId:run,streaming:true};
+ t.run.hostTurn=true;t.messages.push(pending);
+ liveRuns.set(t.uid,{id:run,root:t.worktree?t.uid:t.localId});
+ t.batchRunning=true;save();render();
+ try{await trackHostTurn(t,pending,null,prompt,null,true)}finally{delete t.batchRunning;save();teamPaint()}
+}
 function recoverCodex(){
  if(!desktop.enabled||desktop.child)return;
  for(const s of state.sessions){
+  // A worker's batch run that outlived the window still owes its report.
+  const batch=s.batchRunning;
   delete s.batchRunning;
+  if(s.workerWaiting&&s.followRun)attachFollow(s);
   if(s.workerWaiting){delete s.workerWaiting;s.status='중단'}
   if(teamBusy(s)){s.team.phase='interrupted';s.team.error=canResumeTeam(s)?'워커 작업이 중단됐습니다. 메인에서 4단계 이상을 선택하고 “이어서 진행해줘”라고 보내세요.':'앱 종료로 분배가 중단됐습니다. 자동으로 다시 실행하지 않습니다.'}
   if(!s.provider||!s.run||!['running','retrying','waiting'].includes(s.run.phase))continue;
@@ -319,7 +343,8 @@ function recoverCodex(){
    const prompt=s.messages.findLast(x=>x.me&&x.runId===s.run.id)?.text||'';
    liveRuns.set(s.uid,{id:s.run.id,root:s.worktree?s.uid:s.localId});
    m.activity=[];m.text='';delete m.streamed;
-   trackHostTurn(s,m,null,prompt,null,!!s.localId);
+   if(batch)s.batchRunning=true;
+   trackHostTurn(s,m,null,prompt,null,!!s.localId).finally(()=>{if(batch){delete s.batchRunning;save()}});
    continue
   }
   // Approvals left open when the app quit were never answered and nothing ran.

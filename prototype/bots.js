@@ -35,6 +35,7 @@ const homeId=b=>threads.findIndex(t=>t.bot===b&&t.home);
 const threadIds=test=>threads.map((t,i)=>test(t)?i:-1).filter(i=>i>=0).reverse();
 Object.assign(ui,{thread:0,botPanel:0,botFilter:'',botDetails:false,botDrawer:false});
 function openThread(id,details=false){
+ remoteUI.leave();
  const t=threads[id];
  ui.botPage=true;ui.bot=t.bot;ui.thread=id;ui.botDrawer=false;ui.botDetails=details;ui.botFilter='';
  ui.botPanel=t.routine!=null?1:0;
@@ -55,7 +56,7 @@ function botSide(){
  <div class="panelTitle sideHead row" ${drag}><span class="wordmark">봇</span>${ib('botAdd','Plus','봇 추가','flatIc end',13)+ib('botList','X','목록 닫기','flatIc treeOpen',13)}</div>
  <div class="scroll sideBody">
  <label class="row botFind">${ic('Search',13)}<input id="botFind" aria-label="봇 검색" placeholder="봇 검색" value="${esc(ui.botFilter)}"></label>
- <div id="botList">${botList()}</div>${chats}
+ <div id="botList">${botList()}</div><div data-computers="bots">${remoteUI.tree(true)}</div>${chats}
  ${pane('루틴 실행 기록',runList(t=>t.bot===b),ib('allRuns','History','전체 실행 기록','flatIc',13))}
  </div></aside>`
 }

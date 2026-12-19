@@ -32,6 +32,8 @@ function hostConnection(transport){
    const e=d.event;
    if(last!==null&&e.seq<=last)return;
    last=e.seq;
+   if(e.body.remote&&e.body.prompt&&typeof remoteUI!=='undefined')remoteUI.incoming(e);
+   if(e.body.doc&&typeof hostStore!=='undefined')hostStore.changed(e.body.doc);
    const r=runs.get(e.run);
    if(!r)return;
    if(r.buffer){r.buffer.push(e);return}
@@ -84,7 +86,12 @@ function hostConnection(transport){
    }).catch(e=>finish(run,{error:String(e)}))
   })
  }
- return {command,turn,open,resume}
+ // A worker turn the host starts after `after` runs succeed, even with no
+ // window open. Asking again attaches to the same run instead of a second.
+ function follow(after,args,onEvent){
+  return command('follow',{after,turn:args}).then(()=>resume(args.session,args.run,onEvent))
+ }
+ return {command,turn,open,resume,follow}
 }
 // The host in this app, over Tauri IPC. Only the main window may use it.
 function tauriTransport(){

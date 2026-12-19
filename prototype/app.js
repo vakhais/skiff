@@ -232,7 +232,7 @@ function render(end=false){
  rememberHistory();
  const toolY=new Map($$('.work').map(el=>[el.dataset.active,$('.workBody',el).scrollTop]));
  const side=$('.sideBody'),sideY=side&&{bot:!!ui.botPage,y:side.scrollTop};
- const edit=active.matches('#sqlText,.terminalInput input,#draft,[data-peer]')?{
+ const edit=active.matches('#sqlText,.terminalInput input,#draft,#peerDraft,[data-peer]')?{
   selector:active.dataset.peer?'[data-peer="'+active.dataset.peer+'"]':active.id?'#'+active.id:'[data-tid="'+active.closest('.termLeaf').dataset.tid+'"] input',
   sid:$('#history')?.dataset.sid,range:[active.selectionStart,active.selectionEnd]
  }:null;
@@ -244,7 +244,7 @@ function render(end=false){
   else if($('.editTitle'))$('.editTitle').focus({preventScroll:true})
  }
  $('#history').dataset.sid=ui.botPage?'bot'+ui.thread:state.current;
- restoreHistory(end);
+ restoreHistory(end);remoteUI.mount();
  if(lay().mode===3)revealFile(reviewId());
  for(const el of $$('.work'))$('.workBody',el).scrollTop=toolY.get(el.dataset.active)||0;
  // A narrow tab strip scrolls; keep the active tab in it.
@@ -263,6 +263,7 @@ function render(end=false){
 }
 function update(end=false){closeModal();closePop();render(end)}
 function focusDraft(){
+ if($("#peerDraft"))return $("#peerDraft").focus();
  if(ui.expanded)toggleTool();
  const wasHidden=!$('#history').clientHeight;
  ui.mobileTool=false;$('.pair').classList.remove('showTools');
@@ -314,6 +315,7 @@ function exitReview(){
  l.mode=0;l.ratio=l.widths[0]??null
 }
 function openSession(i,travel=false){
+ remoteUI.leave();
  if(!travel&&i!==state.current){backStack.push(state.current);forwardStack.length=0}
  finishMark();
  ui.botPage=false;ui.expanded=false;
@@ -493,6 +495,19 @@ window.addEventListener('storage',e=>{
  }
 });
 function perform(go,locked=false){
+ if(/^(projects|bots|routines|localNew|agentNew|botProject|session|thread|bot)(:|$)/.test(go))remoteUI.leave();
+ if(go.startsWith("peer:"))return remoteUI.action(go.slice(5));
+ if(go.startsWith('syncChoice:'))return hostStore.choose(go.split(':')[1]);
+ if(go.startsWith('recoverTurn:')){
+  const s=cur();
+  if(!s.run?.interrupted||running(s)||go!=='recoverTurn:'+s.run.id)return;
+  if(s.draft||s.refs?.length)return toast('현재 초안과 참조를 먼저 확인해 주세요.');
+  const prompt=s.messages.findLast(m=>m.me&&m.runId===s.run.id)?.text;
+  if(!prompt)return;
+  s.draft='중단되기 전 결과부터 확인하고 이미 끝난 작업은 반복하지 마세요. 실행 여부가 불확실한 작업은 확인을 요청하세요. 남은 작업만 이어서 진행해 주세요.'+
+   (s.run.providerSessionId?'':'\n이전 요청: '+prompt);
+  update(true);focusDraft();return
+ }
  if(go.startsWith('team:'))return teamAction(...go.split(':').slice(1));
  if(go.startsWith('local'))return localAction(...go.split(':'));
  if(go.startsWith('codexModel'))return codexModelAction(...go.split(':'));
@@ -643,7 +658,8 @@ function perform(go,locked=false){
   const last=state.sessions[state.projectViews[i]?.session]||state.sessions.find(t=>t.p===i);
   return startChat(i,i===s.p?s.h:last.h)
  }
- case 'host':return modal('host','호스트별 세션',each(hosts,(name,j)=>pane(name,each(state.sessions,(t,id)=>t.h===j?menuItem('session:'+id,'MessageSquare',t.name,projects[t.p],id===state.current):''),ib('new:'+j,'Plus','이 호스트에서 새 세션'))));
+ case 'host':if(desktop.enabled&&!desktop.child)return remoteUI.open();
+ case 'hostSamples':return modal('host','호스트별 세션',each(hosts,(name,j)=>pane(name,each(state.sessions,(t,id)=>t.h===j?menuItem('session:'+id,'MessageSquare',t.name,projects[t.p],id===state.current):''),ib('new:'+j,'Plus','이 호스트에서 새 세션'))));
  case 'repo':return modal('repo','저장소 선택',each(repos[s.p],(p,j)=>menuItem('pickRepo:'+j,'GitBranch',p,'',j===ui.repo)));
  case 'pickRepo':ui.showHistory=true;ui.repo=i;ui.commit=repoCommits[i+(s.p?3:0)][0];return tool(1);
  case 'commit':{
@@ -1068,6 +1084,13 @@ document.addEventListener('drop',e=>{
 document.addEventListener('dragend',()=>{drag=null;cleanDrag()});
 document.addEventListener('toggle',e=>{if(e.target.dataset.fold){state.folds[e.target.dataset.fold]=e.target.open;save()}},true);
 window.addEventListener('pagehide',()=>{rememberProject();commitState()});
-recoverCodex();loadProviders();
-desktop.start();
-if(desktop.enabled&&!desktop.child)refreshRoots().then(()=>{if(localRoots.length)render()}).catch(e=>toast(String(e)));
+const workspaceReady=(async()=>{
+ const main=desktop.enabled&&!desktop.child;
+ if(main)await hostStore.start();
+ recoverCodex();loadProviders();
+ desktop.start();
+ if(main){
+  refreshRoots().then(()=>{if(localRoots.length)render();return remoteUI.restore()}).catch(e=>toast(String(e)));
+  hostStore.show()
+ }
+})();

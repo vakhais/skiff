@@ -331,8 +331,9 @@ function approvalFlags(a){
  if(a.extra?.length)flags.push('앞서 허용한 추가 권한으로 실행 · '+a.extra.join(', '));
  return flags.length?'<p class="gold">'+each(flags,f=>esc(f)+'<br>')+'</p>':''
 }
-function approvalCard(a){
- const open=!a.status&&approvalIds.has(a.id);
+function approvalCard(a,remoteIndex=null){
+ const remote=typeof remoteIndex==='string'&&remoteIndex.startsWith('peer:');
+ const open=!a.status&&(remote||approvalIds.has(a.id));
  const body=a.kind==='tool'?'<p class="mono">'+esc(a.tool)+'</p>'+(a.summary?'<small>'+esc(a.summary)+'</small>':''):a.kind==='permissions'?'<div class="logs">'+each(a.lines||[],x=>'<div>'+esc(x)+'</div>')+'</div><small>허용하면 이번 실행이 끝날 때까지 유지됩니다. 명령은 따로 승인합니다.</small>':
   a.kind==='mcp'?'<p class="mono">'+esc(a.server+' · '+a.tool)+'</p>'+(a.description?'<small>'+esc(a.description)+'</small>':'')+
   (a.params?.length?'<div class="logs">'+each(a.params,x=>'<div><span class="blue">'+esc(x.name)+'</span> '+esc(x.value)+'</div>')+'</div>':''):
@@ -340,7 +341,7 @@ function approvalCard(a){
   each(a.changes||[],c=>'<div class="patch"><div class="codeHeader row">'+ic('FileCode2',13,'accent')+'<span class="cut mono">'+esc(c.path)+'</span><span class="end mono">'+esc(fileKinds[c.kind]||c.kind)+'</span></div>'+
    '<pre class="sourceDiff">'+each(c.diff.replace(/\n$/,'').split('\n'),x=>'<span class="'+(x[0]==='+'?'good':x[0]==='-'?'red':'')+'">'+esc(x)+'</span>\n')+'</pre></div>');
  return '<div class="approval instruction"><b>'+(a.kind==='tool'?'도구 사용 승인':a.kind==='permissions'?'추가 권한 승인':a.kind==='mcp'?'MCP 도구 승인':a.kind==='command'?'명령 실행 승인':'파일 변경 승인')+'</b>'+approvalFlags(a)+(a.reason?'<p>'+esc(a.reason)+'</p>':'')+body+
-  (open?'<div class="row reviewActions">'+btn('localDecline:'+a.id,'거절','softBtn')+btn('localAccept:'+a.id,a.kind==='permissions'?'이번 실행 동안 허용':a.escalate?'승인':a.kind==='mcp'||a.kind==='tool'?'이번 호출 허용':a.kind==='command'?'이번 명령 실행':'이번 변경 반영','primary act end')+'</div>':
+  (open?'<div class="row reviewActions">'+btn(remote?remoteIndex+':decline':'localDecline:'+a.id,'거절','softBtn')+btn(remote?remoteIndex+':accept':'localAccept:'+a.id,a.kind==='permissions'?'이번 실행 동안 허용':a.escalate?'승인':a.kind==='mcp'||a.kind==='tool'?'이번 호출 허용':a.kind==='command'?'이번 명령 실행':'이번 변경 반영','primary act end')+'</div>':
   '<p class="small">'+esc(a.note||a.status||'응답 없음 · 만료')+'</p>')+'</div>'
 }
 const fileKinds={add:'새 파일',delete:'삭제',update:'수정'};
