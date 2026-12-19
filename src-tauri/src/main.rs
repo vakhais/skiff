@@ -20,6 +20,15 @@ async fn open_tools(window: WebviewWindow, id: usize, at_cursor: bool) -> Result
         return existing.set_focus().map_err(|e| e.to_string());
     }
     let position = if at_cursor { window.cursor_position().ok() } else { None };
+    // Smoke only: exercise placement on another monitor without moving the pointer.
+    #[cfg(feature = "smoke")]
+    let position = if std::env::var_os("SKIFF_SECOND_SCREEN").is_some() {
+        let here = window.current_monitor().map_err(|e| e.to_string())?.ok_or("missing main monitor")?;
+        let other = window.available_monitors().map_err(|e| e.to_string())?
+            .into_iter().find(|m| m.position() != here.position()).ok_or("second monitor required")?;
+        let p = other.work_area().position;
+        Some(tauri::PhysicalPosition::new(f64::from(p.x) + 160., f64::from(p.y) + 100.))
+    } else { position };
     let offset = app.webview_windows().len() as i32 * 28;
     let child = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title(format!("Skiff · {title}")).inner_size(900., 640.).min_inner_size(510., 360.)
@@ -38,7 +47,16 @@ async fn open_tools(window: WebviewWindow, id: usize, at_cursor: bool) -> Result
                 clamp(y,area.position.y,area.size.height,size.height)));
         }
     }
-    child.show().map_err(|e| e.to_string())
+    child.show().map_err(|e| e.to_string())?;
+    #[cfg(feature = "smoke")]
+    if std::env::var_os("SKIFF_SECOND_SCREEN").is_some() {
+        let monitor = |w: &WebviewWindow| w.current_monitor().ok().flatten().map(|m| *m.position());
+        if monitor(&child).is_none() || monitor(&child) == monitor(&window) {
+            return Err("child did not reach second monitor".into());
+        }
+        println!("MONITOR {} {:?} -> {:?}", id, monitor(&window), monitor(&child));
+    }
+    Ok(())
 }
 
 // Use the destination monitor's scale when dragging across mixed-DPI displays.

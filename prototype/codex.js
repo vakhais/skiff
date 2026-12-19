@@ -2,6 +2,16 @@
 // Only explicit, new conversations use the local subscription. Never forward
 // project history, attachments, or demo queue entries to a provider.
 const liveRuns=new Map();
+// Only the active run owns this transient status. Never replace saved reply text.
+function updateProgress(live,update){
+ const {id,label}=update;
+ const tools=live.tools??=new Map();
+ if(label)tools.set(id,label);else tools.delete(id);
+ const next=[...new Set(tools.values())].join(' · ');
+ if(next===live.progress)return false;
+ live.progress=next;
+ return true
+}
 const running=s=>liveRuns.has(s.uid);
 const projectBusy=id=>id&&[...liveRuns.values()].some(r=>r.root===id);
 // Providers the native side knows; only ready ones start conversations.
@@ -201,10 +211,14 @@ async function sendCodex(s,assignment=null,planned=false){
  if(running(s)||s.workerWaiting||teamBusy(s))return toast('이 대화의 실행이 끝난 뒤 보내세요.');
  if(liveRuns.size>=6)return toast('동시 실행은 최대 6개입니다.');
  if(s.worktree&&assignment===null&&teamBusy(state.sessions[s.parent]))return toast('통합 작업이 끝나면 워커에 직접 지시할 수 있습니다.');
- if(s.worktree&&modeOf(s)<4)return toast('워크트리 대화는 기존 프로젝트의 4단계 이상 실행 모드를 선택하세요.');
+ if(s.worktree&&modeOf(s)<4)return toast('워크트리 대화는 기존 프로젝트의 자동 승인 또는 전체 액세스 모드를 선택하세요.');
  if(s.refs.length)return toast('텍스트만 전송할 수 있어요. 첨부를 제거하세요.');
  const prompt=assignment??s.draft.trim();
  if(!prompt)return focusDraft();
+ if(assignment===null&&canResumeTeam(s)&&resumeIntent(prompt)){
+  try{await resumeTeam(s,prompt)}catch(e){toast(String(e))}
+  return
+ }
  if(new TextEncoder().encode(prompt).length>64000)return toast('메시지는 64KB까지 보낼 수 있어요.');
  const files=pickedFiles.get(s.uid),agent=agentOn(s);
  if(s.localId&&(!localRoot(s)||(!files&&!agent)))return toast("이 요청에 포함할 파일을 선택하세요.");
@@ -231,6 +245,14 @@ async function sendCodex(s,assignment=null,planned=false){
   const events=new window.__TAURI__.core.Channel();
   events.onmessage=e=>{
    if(liveRuns.get(s.uid)?.id!==run||s.run.id!==run)return;
+   if(e.progress){
+    const live=liveRuns.get(s.uid);
+    if(!pending.streamed&&updateProgress(live,e.progress)&&cur()===s&&!ui.botPage){
+     const line=$('#history [data-stream]');
+     if(line)line.outerHTML=renderReply(pending,live.progress)
+    }
+    return
+   }
    if(e.workspaceChanges){pending.workspaceChanges=e.workspaceChanges;return}
    if(e.fileChange)refreshFileTree(s.localId);
    if(e.thread){s.run.providerSessionId=e.thread;save()}
@@ -282,8 +304,8 @@ function recoverCodex(){
  for(const s of state.sessions){
   delete s.batchRunning;
   if(s.workerWaiting){delete s.workerWaiting;s.status='중단'}
-  if(teamBusy(s)){s.team.phase='interrupted';s.team.error='앱 종료로 분배가 중단됐습니다. 자동으로 다시 실행하지 않습니다.'}
-  if(!s.provider||s.status!=='실행 중')continue;
+  if(teamBusy(s)){s.team.phase='interrupted';s.team.error=canResumeTeam(s)?'워커 작업이 중단됐습니다. 메인에서 4단계 이상을 선택하고 “이어서 진행해줘”라고 보내세요.':'앱 종료로 분배가 중단됐습니다. 자동으로 다시 실행하지 않습니다.'}
+  if(!s.provider||!s.run||!['running','retrying','waiting'].includes(s.run.phase))continue;
   const m=s.messages.findLast(m=>m.streaming&&m.runId===s.run?.id);
   // Approvals left open when the app quit were never answered and nothing ran.
   if(m?.streaming){

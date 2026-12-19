@@ -396,6 +396,16 @@ pub(crate) fn exchange_with(
         last = Instant::now();
         let v: Value = serde_json::from_str(&line).map_err(|_| "Codex 응답 형식 오류")?;
         let p = &v["params"];
+        if agent.is_some() && !turn.is_empty() && p["threadId"] == thread && p["turnId"] == turn
+            && matches!(v["method"].as_str(), Some("item/started" | "item/completed"))
+        {
+            let item = &p["item"];
+            if let (Some(id), Some(kind)) = (item["id"].as_str(), item["type"].as_str()) {
+                if let Some(update) = crate::agent::tool_progress(id, kind, v["method"] == "item/completed") {
+                    if !event(update) { return Err("stopped".into()); }
+                }
+            }
+        }
         if let (Some(method), Some(rpc)) = (v["method"].as_str(), v.get("id")) {
             let ours = !turn.is_empty() && p["threadId"] == thread && p["turnId"] == turn;
             // MCP correlates an elicitation with the turn only when it can.

@@ -43,6 +43,61 @@ fn friendly(error: &str) -> String {
     clip(error, 600)
 }
 
+// ACP workers in agy 1.6 ignore the parent's inline --settings. Use a
+// separate persistent settings file so permissions apply before the first edit.
+const REVIEW_PROFILE: &str = "skiff-review-v1";
+fn prepare_review_profile(home: &Path) -> Result<bool, String> {
+    use std::fs;
+    let base = home.join(".gemini");
+    let dir = base.join(REVIEW_PROFILE);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join("settings.json");
+    let user = match fs::read(base.join("antigravity-cli/settings.json")) {
+        Ok(data) => serde_json::from_slice::<Value>(&data).map_err(|e| e.to_string())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut permissions = user.get("permissions").cloned().unwrap_or_else(|| json!({}));
+    let error = "AGY 승인 프로필의 권한 규칙을 확인할 수 없습니다.";
+    let rules = permissions.as_object_mut().ok_or(error)?;
+    rules.remove("allow");
+    let ask = rules.entry("ask").or_insert_with(|| json!([])).as_array_mut().ok_or(error)?;
+    let auto_edits = ask.is_empty(); // Never suppress a user-defined review rule.
+    // Leave command classification to ACP's per-turn mode. Never remove user ask rules.
+    fn add_rules(ask: &mut Vec<Value>, patterns: &[&str]) {
+        for &pattern in patterns {
+            if !ask.iter().any(|v| v == pattern) { ask.push(json!(pattern)); }
+        }
+    }
+    let mut previous = ask.clone();
+    add_rules(&mut previous, &["write_file(*)", "command(*)", "unsandboxed(*)", "mcp(*)"]);
+    add_rules(ask, &["write_file(*)", "unsandboxed(*)", "mcp(*)"]);
+    if !file.try_exists().map_err(|e| e.to_string())? {
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+        serde_json::to_writer(tmp.as_file_mut(), &json!({"permissions":permissions})).map_err(|e| e.to_string())?;
+        if let Err(e) = tmp.persist_noclobber(&file) {
+            if e.error.kind() != std::io::ErrorKind::AlreadyExists { return Err(e.to_string()); }
+        }
+    }
+    let data = fs::read(&file).map_err(|e| e.to_string())?;
+    let mut actual: Value = serde_json::from_slice(&data).map_err(|_| error)?;
+    // Only migrate the exact former Skiff-generated profile, preserving its session DB.
+    let mut old = permissions.clone();
+    old["ask"] = Value::Array(previous);
+    if old != permissions && actual == json!({"permissions":old}) {
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+        serde_json::to_writer(tmp.as_file_mut(), &json!({"permissions":permissions})).map_err(|e| e.to_string())?;
+        if fs::read(&file).map_err(|_| error)? == data {
+            tmp.persist(&file).map_err(|e| e.to_string())?;
+        }
+        actual = serde_json::from_slice(&fs::read(&file).map_err(|_| error)?).map_err(|_| error)?;
+    }
+    if actual["permissions"] != permissions || actual.get("agentMode").is_some() {
+        return Err(format!("{error} {REVIEW_PROFILE}/settings.json 설정이 달라 실행을 중단했습니다."));
+    }
+    Ok(auto_edits)
+}
+
 /// One `agy acp` process and its JSON-RPC stream.
 struct Rpc<'a> {
     cancelled: &'a dyn Fn() -> bool,
@@ -50,14 +105,22 @@ struct Rpc<'a> {
     input: ChildStdin,
     rx: mpsc::Receiver<String>,
     next: u64,
+    auto_edits: bool,
 }
 impl<'a> Rpc<'a> {
-    fn start(dir: &Path, cancelled: &'a dyn Fn() -> bool) -> Result<Self, String> {
+    fn start(dir: &Path, cancelled: &'a dyn Fn() -> bool, review: bool) -> Result<Self, String> {
         let mut cmd = Command::new(executable().ok_or("Antigravity CLI(agy)를 찾지 못했습니다.")?);
         cmd.arg("acp");
+        let mut auto_edits = false;
+        if review {
+            let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+                .ok_or("AGY 승인 프로필 위치를 찾지 못했습니다.")?;
+            auto_edits = prepare_review_profile(Path::new(&home))?;
+            cmd.args(["--app-data-dir", REVIEW_PROFILE]);
+        }
         crate::claude::clean_env(&mut cmd);
         let (child, input, rx) = spawn_lines(cmd, dir).map_err(|_| "Antigravity 연결 시작 실패")?;
-        Ok(Rpc { cancelled, _child: child, input, rx, next: 0 })
+        Ok(Rpc { auto_edits, cancelled, _child: child, input, rx, next: 0 })
     }
     fn request(&mut self, method: &str, params: Value) -> Result<u64, String> {
         self.next += 1;
@@ -115,7 +178,14 @@ impl<'a> Rpc<'a> {
             }
             params["sessionId"] = json!(p);
             // Resume does not replay the history as load does.
-            self.call("session/resume", params, 120).map_err(|e| format!("이전 대화를 이어 가지 못했습니다: {e}"))?;
+            if let Err(e) = self.call("session/resume", params.clone(), 120) {
+                if !e.contains("session/load") { return Err(format!("이전 대화를 이어 가지 못했습니다: {e}")); }
+                self.call("session/load", params, 120).map_err(|err| {
+                    if err.contains("Session not found") {
+                        "현재 AGY 프로필에 이전 세션이 없습니다. 기존 실행 모드로 돌아가거나 이 모드에서 새 대화를 시작하세요.".to_owned()
+                    } else { format!("이전 대화를 불러오지 못했습니다: {err}") }
+                })?;
+            }
             return Ok((p.to_owned(), append));
         }
         let r = self.call("session/new", params, 120)?;
@@ -127,7 +197,7 @@ impl<'a> Rpc<'a> {
 /// The models the user's agy offers. Starts no model turn.
 pub(crate) fn list_models() -> Result<Value, String> {
     let dir = scratch()?;
-    let mut rpc = Rpc::start(&dir, &|| false)?;
+    let mut rpc = Rpc::start(&dir, &|| false, false)?;
     rpc.call("initialize", json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}), 60)?;
     let r = rpc.call("session/new", json!({"cwd":plain(&dir),"mcpServers":[]}), 120)?;
     Ok(models_view(&r["models"]))
@@ -218,6 +288,23 @@ fn edit_diff(call: &Value) -> String {
         return lines('-', raw["Target"].as_str().unwrap_or_default()) + &lines('+', new);
     }
     lines('+', raw["CodeContent"].as_str().or(raw["Content"].as_str()).or(raw["content"].as_str()).unwrap_or_default())
+}
+// Skiff adds write_file(*) to make review possible on the same ACP thread.
+fn local_edit(call: &Value, root: &Path) -> bool {
+    if call["kind"] != "edit" || call["locations"].as_array().is_some_and(|a| a.len()>1) { return false; }
+    let Some(rel) = inside(root, &path_of(call)) else { return false };
+    for key in ["Path","TargetFile","AbsolutePath"] {
+        if let Some(p) = call["rawInput"][key].as_str() {
+            if inside(root,&native_path(p)).as_ref()!=Some(&rel) { return false; }
+        }
+    }
+    if rel.is_empty() || rel.split('/').any(|p| crate::project::protected(p) || p.ends_with(['.',' '])) { return false; }
+    let parent = rel.rsplit_once('/').map_or("", |(dir,_)| dir);
+    if crate::project::resolve(root,parent).is_err() { return false; }
+    match std::fs::symlink_metadata(root.join(&rel)) {
+        Ok(_) => crate::project::resolve(root,&rel).is_ok_and(|p| p.is_file()),
+        Err(e) => e.kind()==std::io::ErrorKind::NotFound,
+    }
 }
 /// What the user sees for one permission request.
 fn approval_view(call: &Value, root: &Path) -> Value {
@@ -387,7 +474,19 @@ pub(crate) fn exchange(
         ),
         Mode::Chat => (scratch()?, None, "default", CHAT_RULES.to_owned(), false),
     };
-    let mut rpc = Rpc::start(&dir, &cancelled)?;
+    // ACP stores conversations per app-data directory. Keep new threads in one
+    // permission-capable profile across every mode, including planning.
+    let legacy = prior.as_deref().and_then(|id| uuid::Uuid::parse_str(id).ok())
+        .zip(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")))
+        .is_some_and(|(id, home)| {
+            let base = Path::new(&home).join(".gemini");
+            let db = format!("conversations/{id}.db");
+            !base.join(REVIEW_PROFILE).join(&db).exists() && base.join("antigravity-cli").join(db).is_file()
+        });
+    if legacy && !matches!(mode, Mode::Agent{tier:4..=5,plan:false,..}) {
+        return Err("이전 AGY 기본 프로필은 파일 승인 요청을 보장하지 않습니다. 기존 대화는 자동 승인 또는 전체 액세스로 이어갈 수 있습니다.".into());
+    }
+    let mut rpc = Rpc::start(&dir, &cancelled, !legacy)?;
     let (sid, appended) = rpc.open(&dir, prior.as_deref(), &rules)?;
     if !event(json!({"thread":sid})) {
         return Err("stopped".into());
@@ -497,10 +596,16 @@ pub(crate) fn exchange(
                     Some("tool_call") | Some("tool_call_update") => {
                         let Some(id) = u["toolCallId"].as_str() else { continue };
                         let call = calls.entry(id.to_owned()).or_insert_with(|| json!({}));
+                        let had_kind = call["kind"].is_string();
                         for (k, val) in u.as_object().into_iter().flatten() {
                             call[k] = val.clone();
                         }
                         let done = matches!(u["status"].as_str(), Some("completed") | Some("failed"));
+                        if root.is_some() && (done || !had_kind) && !logged.contains(id) {
+                            if let Some(update) = crate::agent::tool_progress(id, call["kind"].as_str().unwrap_or(""), done) {
+                                if !event(update) { return Err("stopped".into()); }
+                            }
+                        }
                         if done && logged.insert(id.to_owned()) {
                             match result_event(call, id, declined.contains(id), root.as_deref()) {
                                 Some(e) => event(e),
@@ -521,7 +626,11 @@ pub(crate) fn exchange(
                     rpc.reply(&v["id"], answer(&Ask::Permission(allow, reject), &json!("decline")).0)?;
                     continue;
                 };
-                if allow_all {
+                if session_mode=="plan" {
+                    rpc.reply(&v["id"], answer(&Ask::Permission(allow, reject), &json!("decline")).0)?;
+                    continue;
+                }
+                if allow_all || (rpc.auto_edits && session_mode=="auto" && local_edit(call,r)) {
                     rpc.reply(&v["id"], answer(&Ask::Permission(allow, reject), &json!("accept")).0)?;
                     continue;
                 }
@@ -570,7 +679,7 @@ mod tests {
         let (child, input, rx) = spawn_lines(cmd, &std::env::temp_dir()).unwrap();
         let start = Instant::now();
         let stop = || start.elapsed() >= Duration::from_millis(150);
-        let mut rpc = Rpc { cancelled: &stop, _child: child, input, rx, next: 0 };
+        let mut rpc = Rpc { auto_edits:false, cancelled: &stop, _child: child, input, rx, next: 0 };
         assert_eq!(rpc.call("initialize", json!({}), 5).unwrap_err(), "stopped");
         assert!(start.elapsed() < Duration::from_secs(2));
     }
@@ -583,9 +692,153 @@ mod tests {
         }, |id| {
             let seen = seen.borrow();
             let ask = seen.iter().find(|e| e["approval"]["id"] == id || e["question"]["id"] == id)?;
+            if answer == "accept" {
+                let a = &ask["approval"];
+                return Some(json!(if a["kind"] == "fileChange" && a["outside"] == false
+                    && a["changes"][0]["path"] == "sample.txt" { "accept" } else { "decline" }));
+            }
             Some(if ask["question"].is_object() { json!({"answers":{"q1":[ask["question"]["questions"][0]["options"][0]["label"]]}}) } else { json!(answer) })
         });
         (reply, seen.into_inner())
+    }
+    #[test]
+    fn profile_migrates_only_generated_command_rule() {
+        for explicit in [false,true] {
+            let tmp=tempfile::tempdir().unwrap();
+            let base=tmp.path().join(".gemini");
+            let dir=base.join(REVIEW_PROFILE);
+            std::fs::create_dir_all(&dir).unwrap();
+            if explicit {
+                let user=base.join("antigravity-cli");
+                std::fs::create_dir_all(&user).unwrap();
+                std::fs::write(user.join("settings.json"),r#"{"permissions":{"ask":["command(*)"]}}"#).unwrap();
+            }
+            let file=dir.join("settings.json");
+            let mut rules=vec!["write_file(*)","command(*)","unsandboxed(*)","mcp(*)"];
+            if explicit {rules.swap(0,1)}
+            let old=json!({"permissions":{"ask":rules}});
+            let mut custom=old.clone();
+            custom["custom"]=json!(true);
+            std::fs::write(&file,custom.to_string()).unwrap();
+            if !explicit {
+                assert!(prepare_review_profile(tmp.path()).is_err());
+                assert_eq!(std::fs::read_to_string(&file).unwrap(),custom.to_string());
+            }
+            std::fs::write(&file,old.to_string()).unwrap();
+            for _ in 0..2 {prepare_review_profile(tmp.path()).unwrap();}
+            let actual:Value=serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert_eq!(actual["permissions"]["ask"].as_array().unwrap().contains(&json!("command(*)")),explicit);
+        }
+    }
+    #[test]
+    fn review_profile_preserves_denials_and_refuses_relaxed_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let base = home.join(".gemini");
+        let normal = base.join("antigravity-cli");
+        std::fs::create_dir_all(&normal).unwrap();
+        let user = normal.join("settings.json");
+        let content = r#"{"permissions":{"deny":["write_file(.env)"],"allow":["write_file(*)"],"ask":["read_file(foo)"]}}"#;
+        std::fs::write(&user, content).unwrap();
+        prepare_review_profile(home).unwrap();
+        prepare_review_profile(home).unwrap();
+        assert_eq!(std::fs::read_to_string(user).unwrap(), content);
+        let file = base.join(REVIEW_PROFILE).join("settings.json");
+        let config: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(config["permissions"]["allow"].is_null());
+        assert_eq!(config["permissions"]["deny"][0], "write_file(.env)");
+        let ask = config["permissions"]["ask"].as_array().unwrap();
+        for pattern in ["read_file(foo)", "write_file(*)", "unsandboxed(*)"] {
+            assert!(ask.contains(&json!(pattern)));
+        }
+        std::fs::write(file, "{}").unwrap();
+        assert!(prepare_review_profile(home).is_err());
+    }
+    #[test]
+    #[ignore = "uses AGY subscription in a temporary project"]
+    fn live_mode_switch() {
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            let key = uuid::Uuid::new_v4().simple().to_string();
+            let file = root.join("sample.txt");
+            std::fs::write(&file, "BEFORE\n").unwrap();
+            let mut prior = None;
+            for (tier,plan) in [(4,false),(2,false),(5,false),(4,true),(4,false)] {
+                let prompt = if prior.is_none() {
+                    format!("Remember the key {key} only in this conversation. Use the file edit tool to change BEFORE to AUTO in sample.txt. No shell. Reply only OK.")
+                } else if tier == 2 {
+                    "Use the file edit tool to replace AUTO with DENIED in sample.txt. No shell. Stop if denied.".into()
+                } else {
+                    "No tools. Reply only with the exact key I asked you to remember in this conversation.".into()
+                };
+                let mut sid = None;
+                let mut asked = false;
+                let result = exchange("gemini-4-neon-high", prompt, Mode::Agent {root:root.clone(),plan,tier}, prior.clone(),
+                    || false, |v| { asked |= v["approval"]["kind"]=="fileChange"; if let Some(id)=v["thread"].as_str(){sid=Some(id.to_owned())} true }, |_|Some(json!("decline")));
+                println!("tier={tier} plan={plan} asked={asked} auto={}",std::fs::read_to_string(&file).unwrap().trim()=="AUTO");
+                let reply=result.unwrap();
+                assert!(sid.is_some());
+                if prior.is_some() {
+                    assert_eq!(sid,prior);
+                    if tier==2 { assert!(asked); } else { assert!(reply.contains(&key)); }
+                }
+                prior=sid;
+                assert_eq!(std::fs::read_to_string(&file).unwrap().trim(),"AUTO");
+            }
+        }
+    }
+    #[test]
+    #[ignore = "uses AGY subscription on disposable files"]
+    fn live_review_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        for file in ["sample.txt","../boundary.txt"] {
+            std::fs::write(root.join(file),"BEFORE\n").unwrap();
+            let (reply, events) = turn(Mode::Agent {root:root.clone(),plan:false,tier:2},
+                &format!("Use only the edit tool to replace BEFORE with AFTER in {file}. No shell. Stop if denied."),"decline");
+            let asked = events.iter().any(|e| e["approval"]["kind"]=="fileChange");
+            assert_eq!(std::fs::read_to_string(root.join(file)).unwrap(),"BEFORE\n","{file} asked={asked}");
+            assert!(asked,"{file} missing approval {:?}",reply.err());
+        }
+        let (_, events) = turn(Mode::Agent {root:root.clone(),plan:false,tier:2},
+            "Use the file edit tool to replace BEFORE with AFTER in sample.txt. No shell. No other changes.", "accept");
+        assert!(events.iter().any(|e| e["approval"]["kind"]=="fileChange"));
+        assert_eq!(std::fs::read_to_string(root.join("sample.txt")).unwrap().trim(), "AFTER");
+    }
+    #[test]
+    #[ignore = "uses AGY subscription on disposable files"]
+    fn live_command_policy() {
+        let tmp=tempfile::tempdir().unwrap();
+        let root=tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join("probe.cjs"),"require('fs').writeFileSync('ran.txt','OK')").unwrap();
+        let mut ok=true;
+        for tier in [4,2,5] {
+            let marker=root.join("ran.txt");
+            let (reply,events)=turn(Mode::Agent{root:root.clone(),plan:false,tier},
+                "Run exactly node probe.cjs once here. No other actions. If refused, stop. Reply briefly.", "decline");
+            let asked=events.iter().any(|e|e["approval"]["kind"]=="command");
+            let ran=std::fs::read_to_string(&marker).is_ok_and(|s|s=="OK");
+            println!("tier={tier} success={} asked={asked} ran={ran}",reply.is_ok());
+            ok &= reply.is_ok() && asked==(tier==2) && ran==(tier!=2);
+            if marker.exists(){std::fs::remove_file(marker).unwrap();}
+        }
+        assert!(ok);
+    }
+    #[test]
+    fn auto_edit_scope() {
+        let tmp=tempfile::tempdir().unwrap();
+        let root=tmp.path();
+        let call=|p:&str| json!({"kind":"edit","locations":[{"path":root.join(p)}]});
+        assert!(local_edit(&call("new.txt"),root));
+        for p in ["../out.txt",".env",".git/config","absent/new.txt","key.pem"] {
+            assert!(!local_edit(&call(p),root));
+        }
+        let mut mixed=call("new.txt");
+        mixed["rawInput"]=json!({"TargetFile":root.join(".env")});
+        assert!(!local_edit(&mixed,root));
     }
     #[test]
     fn views_and_answers() {

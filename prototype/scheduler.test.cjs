@@ -23,6 +23,14 @@ async function test(){
   peak=Math.max(++active,peak);await Promise.resolve();active--;w.status='완료'
  },assert.fail,()=>false);
  assert.equal(peak,1);
+ const finished={status:'완료',assignmentReport:{reply:'contract'}};
+ const remaining={status:'중단',workerWaiting:true};
+ assert.equal(await scheduleWorkers([finished,remaining],[[],[0]],async(w,inputs)=>{
+  assert.equal(w,remaining);
+  assert.deepEqual(inputs,[finished]);
+  w.status='완료'
+ },assert.fail,()=>false,true),0);
+ assert.equal(remaining.status,'완료');
  let stopped=false;
  await scheduleWorkers([{workerWaiting:true},{workerWaiting:true}],[[],[0]],async w=>{
   assert(!stopped);stopped=true;w.status='완료'

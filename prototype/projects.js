@@ -2,17 +2,18 @@
 // Native selection tokens and unapproved diffs live only for this app instance.
 let localRoots=[];
 const pickedFiles=new Map(),reviewIds=new Set(),planSessions=new Set(),approvalIds=new Set(),questionDrafts=new Map();
-// Each conversation picks a mode in the composer: 0 read, 1 propose, then the
-// agent tiers 2 ask, 3 accept edits, 4 Codex reviewer, 5 full access.
-// It stays until changed, starts from the project's last choice and never
-// exceeds the project ceiling.
-const sessionModes=new Map(),projectModes=new Map();
-const modeOf=s=>Math.min(sessionModes.get(s.uid)??projectModes.get(s.localId)??0,localRoot(s)?.level||0);
-// Other conversations of the folder keep the mode they run with; only new
-// ones start from this choice.
+// Numeric IDs remain the native wire format. Only agent modes belong in the composer.
+const executionModes=[2,4,5],sessionModes=new Map();
+const capChoices=cap=>cap===3?[0,1,2,3,4,5]:[0,1,...executionModes];
+const defaultMode=cap=>cap>=4?4:cap>=2?2:cap;
+function modeOf(s){
+ const cap=localRoot(s)?.level||0,n=sessionModes.get(s.uid)??([0,1,2].includes(s.restrictedMode)?s.restrictedMode:null);
+ return n==null||n>cap?defaultMode(cap):n
+}
 function setMode(s,n){
- for(const t of state.sessions)if(t!==s&&t.localId===s.localId&&!sessionModes.has(t.uid))sessionModes.set(t.uid,modeOf(t));
- sessionModes.set(s.uid,n);projectModes.set(s.localId,n)
+ sessionModes.set(s.uid,n);
+ // Persist only restrictive choices. Full access always requires a fresh selection.
+ if(n<=2)s.restrictedMode=n;else delete s.restrictedMode
 }
 const agentOn=s=>!!s.localId&&modeOf(s)>=2;
 const sourceApi=(name,args)=>window.__TAURI__.core.invoke(name,args);
@@ -51,7 +52,7 @@ function projectEditor(){
    ib('localRemove:'+id,'Trash2','이 PC에서 폴더 등록 해제','flatIc')+'</div>'+
    '<div class="mono fg3 repoPath">'+esc(r.path)+'</div>'+
    '<div class="repoFields"><label>역할<input data-role="'+id+'" placeholder="예: 결제 API와 인증" maxlength="120" value="'+esc(g.roles[r.id]||'')+'"></label>'+
-   '<label>권한 상한<select data-cap="'+id+'">'+each(permissionLevels,(l,n)=>'<option value="'+n+'"'+(n===cap?' selected':'')+'>'+n+' · '+esc(l.name)+'</option>')+'</select></label>'+
+   '<label>권한 상한<select data-cap="'+id+'">'+each(capChoices(cap),n=>'<option value="'+n+'"'+(n===cap?' selected':'')+'>'+esc(permissionLevels[n].name)+'</option>')+'</select></label>'+
    btn('localCap:'+id,'권한 적용','softBtn','이 레포에만 즉시 적용',cap===r.level?'disabled':'')+'</div>'+
    '<small class="fg3" data-cap-note>'+esc(permissionLevels[cap].note)+'</small></section>'
  };
@@ -62,7 +63,7 @@ function projectEditor(){
   (choices.length?'<div><b>기존 레포 연결</b>'+each(choices,r=>'<div class="row setting">'+ic('Folder',13)+'<span class="grow cut" title="'+esc(r.path)+'">'+esc(r.name)+'<small class="cut">'+esc(r.path)+'</small></span>'+btn('localAttach:'+r.id,'추가','softBtn')+'</div>')+'</div>':'')+
   '<details class="group" '+(g.integration||g.testCommand?'open':'')+'><summary>'+ic('ChevronRight',13,'caret')+'통합 테스트 설정</summary><label>기본 레포에서 실행할 명령<input id="projectCommand" maxlength="1200" placeholder="node scripts/integration.js" value="'+esc(g.testCommand)+'"></label><small class="fg3">멀티 레포 자동 병합에 필요합니다. PATH의 실행 파일을 직접 실행합니다. 인수에 공백이 있으면 JSON 배열을 사용하세요. SKIFF_REPOS에 레포별 경로가 전달됩니다. 첫 실행 시 로컬 실행 권한을 확인합니다.</small>'+
   (g.integration?'<p class="small">이전 지침 (자동 실행 안 함)</p><div class="repoPath">'+esc(g.integration)+'</div>':'')+'</details>'+
-  '<small class="fg3">폴더 등록과 권한 적용은 즉시 저장됩니다. 프로젝트 저장 시 연결한 레포의 기존 대화도 함께 표시됩니다.</small>'+
+  '<small class="fg3">새 레포는 자동 승인으로 시작하며 파일 변경과 명령이 별도 확인 없이 실행될 수 있습니다. 폴더 등록과 권한 적용은 즉시 저장됩니다. 프로젝트 저장 시 연결한 레포의 기존 대화도 함께 표시됩니다.</small>'+
   '<div class="row repoFooter">'+btn('close','닫기','flatBtn')+btn('localSave',g.editing?'변경 저장':'저장 후 새 대화','primary act end')+'</div></div>',true);
  for(const el of dialog.querySelectorAll('[data-cap]'))el.onchange=()=>{
   const root=localRoots.find(r=>r.id===el.dataset.cap),entry=el.closest('.repoEntry');
@@ -72,7 +73,7 @@ function projectEditor(){
  }
 }
 function projectStart(g){
- modal('projectStart',g.name+' · 새 대화','<div class="teamForm"><label>시작 레포 <select id="startRepo">'+each(g.roots,r=>'<option value="'+esc(r.id)+'">'+esc(r.name)+' · 권한 '+r.level+'</option>')+'</select></label>'+
+ modal('projectStart',g.name+' · 새 대화','<div class="teamForm"><label>시작 레포 <select id="startRepo">'+each(g.roots,r=>'<option value="'+esc(r.id)+'">'+esc(r.name)+' · '+esc(levelName(r))+'</option>')+'</select></label>'+
   '<p class="small">에이전트 모드에서 메인이 필요한 레포를 선택합니다. @레포명으로 대상을 지정할 수 있습니다. 레포별 권한을 적용합니다.</p><div>'+agentChoices().replaceAll('agentNew:','localStart:')+'</div></div>')
 }
 function sessionBranch(i){
@@ -211,15 +212,15 @@ function localTools(s){
  const n=modeOf(s),name=permissionLevels[n].name,picked=pickedFiles.get(s.uid);
  return (agentOn(s)?'':ib('localPick','Paperclip',picked?'파일 다시 선택 · 탐색기 트리에서도 선택 · 최대 8개':'파일 선택 · 탐색기 트리에서도 선택 · 최대 8개','flatIc',15))+
   // The higher-risk modes keep the warning color.
-  btn('localModes',ic(modeIcons[n],12)+'<span>'+esc(name)+'</span><span class="fg3">상한 '+root.level+'</span>'+ic('ChevronDown',12),'cPill'+(n?' gold':''),'이 대화의 실행 모드 · '+name+' · 폴더 상한 '+root.level+' '+levelName(root),'aria-haspopup="listbox" aria-expanded="'+(ui.popup==='mode')+'"')+
+  btn('localModes',ic(modeIcons[n],12)+'<span>'+esc(name)+'</span>'+ic('ChevronDown',12),'cPill'+(n===5?' gold':''),'이 대화의 실행 모드 · '+name+' · 폴더 상한 '+levelName(root),'aria-haspopup="listbox" aria-expanded="'+(ui.popup==='mode')+'"')+
   (agentOn(s)?btn('localPlan',ic('ListChecks',12)+'<span>계획 먼저</span>','cPill'+(planSessions.has(s.uid)?' gold':''),'에이전트가 질문하고 계획만 세웁니다. 파일을 바꾸지 않습니다.','aria-pressed="'+planSessions.has(s.uid)+'"'):'')
 }
 // A dropdown anchored to the mode pill, like the mention list.
 function modeMenu(s,anchor){
  const root=localRoot(s),n=modeOf(s),pop=$('#pop');
- ui.popup='mode';ui.hover=n;
- pop.innerHTML='<div class="choices" role="listbox" aria-label="이 대화의 실행 모드">'+each(permissionLevels,(l,m)=>menuItem('localModeSet:'+m,modeIcons[m],l.name,
-  (m===root.level?'폴더 상한 · ':m>root.level?'상한 올림 · ':'')+l.note,n===m))+'</div>';
+ ui.popup='mode';ui.hover=Math.max(0,executionModes.indexOf(n));
+ pop.innerHTML='<div class="choices" role="listbox" aria-label="이 대화의 실행 모드">'+each(executionModes,m=>menuItem('localModeSet:'+m,modeIcons[m],permissionLevels[m].name,
+  (m>root.level?'권한 변경 필요 · ':'')+permissionLevels[m].note,n===m))+'</div>';
  const r=anchor.getBoundingClientRect(),w=Math.min(360,innerWidth-16);
  pop.style.cssText='display:block;left:'+Math.max(8,Math.min(r.left,innerWidth-w-8))+'px;bottom:'+(innerHeight-r.top+6)+'px;width:'+w+'px;max-height:'+(r.top-14)+'px';
 }
@@ -365,6 +366,8 @@ function agentEvent(s,pending,e){
  else if(e.fileChange)list.push(e.fileChange);
  else if(e.note)list.push({note:e.note});
  else if(e.review)list.push({review:e.review});
+ // An inactive worker or an open dialog skips render(), which normally saves.
+ if(e.approval||e.question||e.resolved)save();
  if(!ui.botPage&&!dialog.open){
   if(cur()===s)render();
   else if(s.parentUid===cur().uid&&(e.approval||e.question||e.resolved))refreshWorkerStrip()
@@ -380,23 +383,24 @@ function endApprovals(pending){
 const permissionLevels=[
  {name:'읽기 전용',note:'선택한 파일을 읽고 답합니다.'},
  {name:'변경 제안',note:'수정·새 파일·삭제를 제안하고 파일별로 승인합니다.'},
- {name:'승인 요청',note:'명령과 파일 변경마다 승인합니다.'},
+ {name:'승인 요청',note:'에이전트가 요청하는 명령과 파일 변경을 직접 검토합니다.'},
  {name:'편집 허용',note:'폴더 안 파일 변경은 바로 반영하고, 명령은 승인합니다.'},
- {name:'대신 승인',note:'샌드박스 안 작업은 묻지 않고, 밖으로 나가는 요청은 에이전트의 자동 검토가 판단합니다.'},
+ {name:'자동 승인',note:'일반 작업을 자동으로 처리합니다. 공급자 정책에 따라 추가 확인이 필요할 수 있습니다.'},
  {name:'전체 액세스',note:'샌드박스와 승인 없이 이 PC에서 무엇이든 실행합니다.'}
 ];
 const levelName=root=>permissionLevels[root?.level||0].name;
 // The ceiling is raised from the composer, where the mode is chosen; here it
 // can only be lowered.
 function levelPicker(root,s){
- const mode=s?modeOf(s):-1,rows=each(permissionLevels,(l,n)=>{
+ const mode=s?modeOf(s):-1,rows=each(capChoices(root.level),n=>{
+  const l=permissionLevels[n];
   const on=root.level===n,above=n>root.level;
-  return btn('localLevel:'+n,'<span class="fileCheck">'+(on?ic('Check',12):'')+'</span><span class="grow"><b>'+n+' · '+esc(l.name)+(n===mode?' <span class="fg3">· 이 대화</span>':'')+'</b><small>'+
+  return btn('localLevel:'+n,'<span class="fileCheck">'+(on?ic('Check',12):'')+'</span><span class="grow"><b>'+esc(l.name)+(n===mode?' <span class="fg3">· 이 대화</span>':'')+'</b><small>'+
    esc(l.note)+'</small></span>','treeItem levelRow'+(on?' selected':''),above?'입력창의 실행 모드에서 올립니다':'','role="radio" aria-checked="'+on+'"'+(above?' disabled':''))
  });
- // The ceiling and this conversation's mode stay visible; the six levels unfold to change it.
- const head='<span class="grow cut">'+root.level+' · '+esc(levelName(root))+'</span>'+
-  (mode>=0?'<small class="end fg3">이 대화 '+mode+' · '+esc(permissionLevels[mode].name)+'</small>':'');
+ // The ceiling and this conversation's mode stay visible; the permissions unfold to change it.
+ const head='<span class="grow cut">'+esc(levelName(root))+'</span>'+
+  (mode>=0?'<small class="end fg3">이 대화 '+esc(permissionLevels[mode].name)+'</small>':'');
  return group('levels-'+root.id,head,'<div class="levels" role="radiogroup" aria-label="프로젝트 권한 상한">'+rows+'</div>',false,'levelGroup')
 }
 const deltaLabels={added:['추가','good'],modified:['수정','gold'],deleted:['삭제','red']};
@@ -427,6 +431,7 @@ function projectInspector(){
  const summary=g?pane(esc(g.name),each(g.roots,r=>'<div class="row setting"><span class="grow cut" title="'+esc(r.path)+'">'+esc(r.name)+'<small class="cut">'+esc(g.roles?.[r.id]||r.path)+'</small></span><small class="fg3">'+(root===r?'실행 '+esc(permissionLevels[modeOf(s)].name)+' · ':'')+'상한 '+esc(levelName(r))+'</small></div>'),ib('localEdit:'+g.id,'Settings','프로젝트 설정','flatIc')):'';
  return '<div class="pad">'+(s.parent!==null?btn('parent','메인 대화로 돌아가기','link'):'')+summary+
  (jobs?pane('이번 작업',jobs):'')+pane('실행 레포','<p class="sourcePath">'+esc(root?.path||'등록 해제됨')+'</p>')+
+ (root?pane('선택 파일만 사용','<div class="row">'+each([0,1],n=>btn('localModeSet:'+n,permissionLevels[n].name,'softBtn'+(modeOf(s)===n?' selected':''),permissionLevels[n].note))+'</div>'):'')+
  (root?pane('권한 상한 · 폴더의 모든 대화',levelPicker(root,s)):'')+
  pane('변경 내역',s.messages.map(m=>sourceButtons(m)+changeSummary(m,'inspector')).join('')||'<small>아직 변경 내역이 없습니다.</small>')+
  '<p class="small">Git · 브라우저 · 터미널 · DB · 파일 탭은 예시 환경입니다.</p></div>'
@@ -521,7 +526,7 @@ async function localAction(action,key,repoId){
    state.repoGroups=(state.repoGroups||[]).map(g=>({...g,ids:g.ids.filter(id=>id!==key)})).filter(g=>g.ids.length);save();
    fileTrees.delete(key);
    for(const t of state.sessions.filter(t=>t.localId===key)){
-    pickedFiles.delete(t.uid);sessionModes.delete(t.uid);planSessions.delete(t.uid);
+    pickedFiles.delete(t.uid);sessionModes.delete(t.uid);delete t.restrictedMode;planSessions.delete(t.uid);
     for(const m of t.messages)for(const c of m.changes||[])reviewIds.delete(c.id)
    }
    await refreshRoots();if(projectEdit&&ui.modal==='removeProject'){projectEdit.ids=projectEdit.ids.filter(id=>id!==key);render();return projectEditor()}return update()
@@ -537,31 +542,32 @@ async function localAction(action,key,repoId){
   if(action==='localLevel'||action==='localRaise'){
    const level=Number(key),root=repoId?localRoots.find(t=>t.id===repoId):localRoot(s);
    if(!root||!Number.isInteger(level)||!(level in permissionLevels)||level===root.level)return;
-   if(projectInUse(root.id))return toast('응답이 끝난 뒤 권한 단계를 바꾸세요.');
+   if(projectInUse(root.id))return toast('응답이 끝난 뒤 권한을 바꾸세요.');
    if(action==='localLevel'&&level>root.level){
     // The ceiling is shared: say what happens to this and the other conversations.
     const others=state.sessions.filter(t=>t.localId===root.id&&(repoId||t!==s)).length;
-    const scope=(repoId?'':'이 대화는 이 단계로 실행합니다. ')+(others?(repoId?'이 레포의 대화 ':'이 폴더의 다른 대화 ')+others+'개는 지금 모드를 유지하고, 이 단계까지 고를 수 있게 됩니다.':'');
-    return modal('raiseLevel',root.name+' · 권한 단계 올리기','<p class="sourcePath">'+esc(root.path)+'</p><p><b>상한 '+level+' · '+esc(permissionLevels[level].name)+'</b></p><p>'+esc(permissionLevels[level].note)+'</p>'+
+    const scope=(repoId?'':'이 대화는 이 모드로 실행합니다. ')+(others?(repoId?'이 레포의 대화 ':'이 폴더의 다른 대화 ')+others+'개는 지금 모드를 유지하고, 이 모드까지 고를 수 있게 됩니다.':'');
+    return modal('raiseLevel',root.name+' · 권한 올리기','<p class="sourcePath">'+esc(root.path)+'</p><p><b>상한 '+esc(permissionLevels[level].name)+'</b></p><p>'+esc(permissionLevels[level].note)+'</p>'+
      (scope?'<p>'+esc(scope)+'</p>':'')+
      (level===5?'<p class="gold">폴더 밖 파일 수정, 네트워크 접근, 삭제가 승인 없이 일어날 수 있습니다.</p>':'')+
      (level>=2?'<p>에이전트가 이 폴더의 파일을 직접 읽을 수 있고, 읽은 내용은 에이전트 공급자에게 전달됩니다. 읽기는 프로젝트 폴더로 제한되지 않습니다. 비밀 파일이 있는 폴더라면 올리지 마세요.</p><p>이 PC의 에이전트 설정(규칙·훅·플러그인·MCP 서버)이 그대로 적용됩니다. 설정의 허용 규칙에 맞는 명령은 승인 요청 없이 실행될 수 있습니다.</p><p class="gold">승인한 명령은 이 PC에서 실제로 실행되고, 승인한 파일 변경은 바로 디스크에 반영됩니다. 명령 실행으로 바뀐 파일은 휴지통으로 되돌릴 수 없습니다.</p>':
       '<p>이 폴더의 모든 대화에서 입력창의 실행 모드로 변경 제안을 고를 수 있습니다. 변경은 승인하기 전까지 디스크에 반영되지 않습니다.</p>')+
-     '<div class="row">'+btn(repoId?'localBack':'close','취소','softBtn')+btn('localRaise:'+level+(repoId?':'+repoId:''),'단계 올리기','primary act end')+'</div>')
+     '<div class="row">'+btn(repoId?'localBack':'close','취소','softBtn')+btn('localRaise:'+level+(repoId?':'+repoId:''),'권한 올리기','primary act end')+'</div>')
    }
    if(action==='localRaise'&&ui.modal!=='raiseLevel')return;
    await sourceApi('local_projects',{action:'level',id:root.id,level});
    for(const t of state.sessions.filter(t=>t.localId===root.id)){
     if(level<2)planSessions.delete(t.uid);
-    if(sessionModes.get(t.uid)>level)sessionModes.set(t.uid,level);
+    const current=modeOf(t);
+    setMode(t,current>level?defaultMode(level):current);
     if(level>=1)continue;
     for(const m of t.messages)for(const c of m.changes||[])reviewIds.delete(c.id)
    }
-   if(projectModes.get(root.id)>level)projectModes.set(root.id,level);
    // Raising happens from the composer, so it also picks that mode here.
    if(action==='localRaise'&&!repoId)setMode(s,level);
-   if(repoId){await refreshRoots();delete projectEdit.caps[repoId];projectEditor();return toast(root.name+' · 권한 '+level)}
-   await refreshRoots();update();return toast(root.name+' · 권한 '+level+' · '+permissionLevels[level].name)
+   save();
+   if(repoId){await refreshRoots();delete projectEdit.caps[repoId];projectEditor();return toast(root.name+' · 권한 '+permissionLevels[level].name)}
+   await refreshRoots();update();return toast(root.name+' · 권한 '+permissionLevels[level].name)
   }
   if(action==='localDir'){
    const t=treeOf(s.localId);
@@ -595,7 +601,7 @@ async function localAction(action,key,repoId){
    if(!root||!Number.isInteger(n)||!(n in permissionLevels))return;
    if(running(s)||s.workerWaiting||teamBusy(s))return toast('응답이 끝난 뒤 전환하세요.');
    if(n>root.level)return localAction('localLevel',String(n));
-   setMode(s,n);update();return focusDraft()
+   setMode(s,n);save();update();return focusDraft()
   }
   if(action==='localPlan'){
    if(running(s)||s.workerWaiting||teamBusy(s))return toast('응답이 끝난 뒤 전환하세요.');

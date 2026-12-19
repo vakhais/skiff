@@ -3,6 +3,7 @@ mod suite;
 use super::*;
 use std::process::Command;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Batch {
     root: PathBuf,
     owner: String,
@@ -12,7 +13,10 @@ struct Batch {
     integration: String,
     tip: Option<String>,
     requires_test: bool,
+    #[serde(skip)]
     tested: bool,
+    #[serde(default)]
+    merging: bool,
     next: usize,
     conflict: Option<Conflict>,
 }
@@ -105,6 +109,7 @@ fn storage(db: &Path) -> Result<PathBuf> {
 pub(super) fn worker(db: &Path, root: &Path, id: &str) -> Result<PathBuf> {
     reopen(&storage(db)?, root, id)
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Conflict {
     previous: String,
     incoming: String,
@@ -154,6 +159,53 @@ fn reopen(store: &Path, root: &Path, id: &str) -> Result<PathBuf> {
     tree(store, root, id)
 }
 impl Batch {
+    // Between two repository fast-forwards the main checkout may already
+    // point at this exact validated tip. Never infer success from ancestry.
+    fn current_base(&self) -> Result<String> {
+        let current = head(&self.root)?;
+        if branch(&self.root)? != self.branch ||
+            (current != self.base && !(self.merging && self.tip.as_ref() == Some(&current))) {
+            return Err("시작 브랜치 또는 커밋이 변경됐습니다.".into());
+        }
+        Ok(current)
+    }
+    fn checkpoint(&self, store: &Path) -> Result<()> {
+        let file = path(store, &self.integration)?.with_extension("json");
+        replace(&file, &serde_json::to_vec(self).map_err(|e| e.to_string())?)
+    }
+
+    fn restore(store: &Path, id: &str, root: &Path, owner: &str, workers: &[String], multi: bool) -> Result<Self> {
+        let file = path(store, id)?.with_extension("json");
+        let data = fs::read(file).map_err(|_| "저장된 통합 기준이 없어 병합을 보류했습니다.")?;
+        let b: Self = serde_json::from_slice(&data).map_err(|_| "통합 기록을 읽을 수 없습니다.")?;
+        if b.integration != id || b.owner != owner || b.root != root || b.workers != workers
+            || b.requires_test != multi || b.next > workers.len()
+            || b.current_base().is_err() {
+            return Err("시작 브랜치, 커밋 또는 작업 구성이 달라 재개를 보류했습니다.".into());
+        }
+        clean(root)?;
+        let target = tree(store, root, id)?;
+        if let Some(c) = &b.conflict {
+            if head(&target)? != c.previous || git(&target, &["rev-parse", "--verify", "MERGE_HEAD"])? != c.incoming
+                || unaffected(&target, &c.files)? != c.index {
+                return Err("충돌 대상이 변경됐습니다.".into());
+            }
+        } else {
+            clean(&target)?;
+            if head(&target)? != *b.tip.as_ref().unwrap_or(&b.base) {
+                return Err("통합 브랜치가 변경됐습니다.".into());
+            }
+        }
+        for (i, worker) in workers.iter().enumerate() {
+            let p = tree(store, root, worker)?;
+            git(&p, &["merge-base", "--is-ancestor", &b.base, "HEAD"])?;
+            if i < b.next {
+                clean(&p)?;
+                git(&target, &["merge-base", "--is-ancestor", &head(&p)?, "HEAD"])?;
+            }
+        }
+        Ok(b)
+    }
     fn retire(&self, store: &Path, id: &str) -> Result<()> {
         let p = tree(store, &self.root, id)?;
         clean(&p)?;
@@ -201,6 +253,7 @@ impl Batch {
             tip: None,
             requires_test: false,
             tested: false,
+            merging: false,
             next: 0,
             conflict: None,
         };
@@ -226,6 +279,8 @@ impl Batch {
             c.complete(&target)?;
             self.next += 1;
             self.conflict = None;
+            self.tip = Some(head(&target)?);
+            self.checkpoint(store)?;
         }
         clean(&target)?;
         if self.next == 0 && head(&target)? != self.base {
@@ -271,16 +326,22 @@ impl Batch {
                         files,
                         index,
                     });
+                    self.checkpoint(store)?;
                     return Ok(out);
                 }
             }
             self.next += 1;
+            self.tip = Some(head(&target)?);
+            self.checkpoint(store)?;
         }
         git(&target, &["diff", "--check", &self.base, "HEAD"])?;
         self.tip = Some(head(&target)?);
         git(&target, &["diff", "--stat", &self.base, "HEAD"]).map(Value::String)
     }
-    fn finish(&self, store: &Path) -> Result<String> {
+    fn finish(&mut self, store: &Path) -> Result<String> {
+        if self.next != self.workers.len() || self.conflict.is_some() {
+            return Err("통합이 끝나지 않았습니다.".into());
+        }
         if self.requires_test && !self.tested {
             return Err("통합 테스트가 통과하지 않았습니다.".into());
         }
@@ -288,16 +349,17 @@ impl Batch {
         let target = tree(store, &self.root, &self.integration)?;
         clean(&target)?;
         clean(&self.root)?;
-        if head(&target)? != *tip
-            || branch(&self.root)? != self.branch
-            || head(&self.root)? != self.base
-        {
+        let current = self.current_base()?;
+        if head(&target)? != *tip {
             return Err("시작 브랜치 또는 커밋이 변경되어 병합을 보류했습니다.".into());
         }
-        git(
-            &self.root,
-            &["merge", "--ff-only", "--no-overwrite-ignore", tip],
-        )?;
+        if current != *tip {
+            if self.requires_test {
+                self.merging = true;
+                self.checkpoint(store)?;
+            }
+            git(&self.root, &["merge", "--ff-only", "--no-overwrite-ignore", tip])?;
+        }
         Ok(format!(
             "{} · {} → {}",
             self.branch,
@@ -334,12 +396,21 @@ pub async fn team_git(window: WebviewWindow, request: Value) -> Result<Value> {
                 serde_json::from_value(request["workers"].clone()).map_err(|_| "워커 목록 오류")?;
             let mut b = Batch::start(&store, root, owner, ids)?;
             b.requires_test = request["requiresTest"] == true;
+            b.checkpoint(&store)?;
             let id = b.integration.clone();
             let result = json!({"id":id,"branch":b.branch});
             batches.insert(id, b);
             return Ok(result);
         }
         let id = request["id"].as_str().ok_or("통합 ID 누락")?;
+        if action == "resume" {
+            let workers: Vec<String> = serde_json::from_value(request["workers"].clone()).map_err(|_| "워커 목록 오류")?;
+            if batches.contains_key(id) { return Err("이미 진행 중인 통합입니다.".into()); }
+            let b = Batch::restore(&store, id, &root, &owner, &workers, request["requiresTest"] == true)?;
+            let conflict = b.conflict.as_ref().map(|c| json!({"conflicts":c.files,"worker":b.workers.get(b.next)}));
+            batches.insert(id.to_owned(), b);
+            return Ok(json!({"conflict":conflict}));
+        }
         let b = batches
             .get_mut(id)
             .filter(|b| b.root == root && b.owner == owner)
@@ -349,12 +420,14 @@ pub async fn team_git(window: WebviewWindow, request: Value) -> Result<Value> {
                 b.tested = false;
                 return b.integrate(&store);
             }
+            "advance" if b.requires_test => return b.finish(&store).map(Value::String),
             "finish" | "release" => {}
             _ => return Err("Git 작업 오류".into()),
         }
-        let b = batches.remove(id).unwrap();
+        let mut b = batches.remove(id).unwrap();
         if action == "finish" {
             let result = b.finish(&store)?;
+            let _ = fs::remove_file(path(&store, id)?.with_extension("json"));
             Ok(json!({"result":result,"cleanup":b.cleanup(&store)}))
         } else {
             Ok(Value::Null)
@@ -369,7 +442,7 @@ mod tests {
     use super::*;
     #[test]
     fn parallel_merge_and_drift() {
-        for case in ["ok", "dirty", "conflict", "branch"] {
+        for case in ["ok", "dirty", "conflict", "branch", "quit-working", "quit-integrated"] {
             let tmp = tempfile::tempdir().unwrap();
             let store = tmp.path().canonicalize().unwrap();
             let p = store.join("source");
@@ -397,6 +470,45 @@ mod tests {
                     format!("{i}\n"),
                 )
                 .unwrap();
+            }
+            if case.starts_with("quit-") {
+                let integrated = case == "quit-integrated";
+                let owner = b.owner.clone();
+                b.requires_test = true;
+                b.checkpoint(&store).unwrap();
+                if integrated { b.integrate(&store).unwrap(); }
+                let (base, workers, integration) = (b.base.clone(), b.workers.clone(), b.integration.clone());
+                drop(b); // Lose the in-memory batch before finish or cleanup.
+                assert_eq!(head(&p).unwrap(), base);
+                assert_eq!(branch(&p).unwrap(), "main");
+                let target = tree(&store, &p, &integration).unwrap();
+                for (i, id) in workers.iter().enumerate() {
+                    let file = i.to_string();
+                    assert!(!p.join(&file).exists());
+                    assert_eq!(target.join(&file).exists(), integrated);
+                    let worker = tree(&store, &p, id).unwrap();
+                    assert_eq!(fs::read_to_string(worker.join(&file)).unwrap(), format!("{i}\n"));
+                }
+                assert!(Batch::restore(&store, &integration, &p, "wrong", &workers, true).is_err());
+                assert!(Batch::restore(&store, &integration, &p, &owner, &workers, false).is_err());
+                let mut restored = Batch::restore(&store, &integration, &p, &owner, &workers, true).unwrap();
+                let before = head(&target).unwrap();
+                restored.integrate(&store).unwrap();
+                if integrated { assert_eq!(head(&target).unwrap(), before); }
+                assert!(restored.finish(&store).is_err());
+                restored.tested = true;
+                restored.finish(&store).unwrap();
+                assert!(p.join("0").exists() && p.join("1").exists());
+                let merged = head(&p).unwrap();
+                let mut again = Batch::restore(&store, &integration, &p, &owner, &workers, true).unwrap();
+                assert!(again.finish(&store).is_err());
+                again.integrate(&store).unwrap();
+                again.tested = true;
+                again.finish(&store).unwrap();
+                assert_eq!(head(&p).unwrap(), merged);
+                git(&p, &["commit","--allow-empty","-m","unrelated"]).unwrap();
+                assert!(Batch::restore(&store, &integration, &p, &owner, &workers, true).is_err());
+                continue;
             }
             let result = b.integrate(&store);
             assert_eq!(head(&p).unwrap(), b.base);

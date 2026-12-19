@@ -2,7 +2,7 @@
 //! requests, cancelling, process handling and the IPC commands. Each
 //! provider module only speaks its own protocol and reports the same events
 //! (`thread`, `delta`, `approval`, `question`, `resolved`, `command`,
-//! `fileChange`, `mcp`, `review`, `note`, `usage`).
+//! `fileChange`, `mcp`, `review`, `note`, `usage`, `progress`).
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -15,6 +15,19 @@ use std::{
 /// Live slots include turns still shutting down. A registered directory has
 /// only one tool-enabled owner. Selected-file analysis has no write access.
 const CAPACITY: usize = 6;
+
+// Keep tool arguments, titles and reasoning out of the transient indicator.
+pub(crate) fn tool_progress(id: &str, kind: &str, done: bool) -> Option<Value> {
+    let label = match kind {
+        "execute" | "commandExecution" => "명령",
+        "edit" | "move" | "delete" | "fileChange" => "파일 변경",
+        "mcpToolCall" => "MCP",
+        "read" => "파일 읽기",
+        "search" | "webSearch" => "검색",
+        _ => return None,
+    };
+    Some(json!({"progress":{"id":id,"label":if done { "" } else { label }}}))
+}
 struct Turn {
     id: String,
     session: String,
@@ -479,6 +492,16 @@ pub fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn progress_only_reports_known_tool_categories() {
+        for (kind, label) in [("commandExecution", "명령"), ("execute", "명령"),
+            ("fileChange", "파일 변경"), ("read", "파일 읽기")] {
+            assert_eq!(tool_progress("a", kind, false).unwrap()["progress"]["label"], label);
+            assert_eq!(tool_progress("a", kind, true).unwrap()["progress"]["label"], "");
+        }
+        assert!(tool_progress("a", "reasoning", false).is_none());
+        assert!(tool_progress("a", "unknown", true).is_none());
+    }
     #[test]
     fn resume_requires_original_id() {
         assert!(matches_session(None, "new-session"));

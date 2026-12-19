@@ -18,9 +18,12 @@ function dependencyGraph(rows){
 }
 
 // A shared checkout has one writer. Isolated trees can proceed independently.
-async function scheduleWorkers(workers,edges,execute,blocked,cancelled){
+async function scheduleWorkers(workers,edges,execute,blocked,cancelled,resuming=false){
  const waiting=new Set(workers.map((_,i)=>i)),running=new Map(),locks=new Set();
  const passed=new Set(),failed=new Set();
+ if(resuming)for(const i of waiting)if(workers[i].status==='완료'){
+  waiting.delete(i);passed.add(i)
+ }
  while(waiting.size||running.size){
   if(!cancelled())for(const i of waiting){
    const t=workers[i],lock=t.checkoutLock;

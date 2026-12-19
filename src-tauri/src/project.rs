@@ -230,7 +230,7 @@ pub async fn local_projects(
                 continue;
             }
             let key = uid();
-            let entry = Entry { path, level: 0 };
+            let entry = Entry { path, level: 4 };
             result.push(describe(&key, &entry));
             list.insert(key, entry);
         }
@@ -307,7 +307,7 @@ fn agent_root_from(db: &Path, request: &Value) -> Result<(PathBuf, u8)> {
     };
     let e = entry(db, project)?;
     if e.level < tier {
-        return Err(format!("이 프로젝트는 이 실행 모드가 허용되지 않았습니다. 권한 단계를 {tier}로 올리세요."));
+        return Err("프로젝트 설정에서 이 레포의 실행 권한을 확인하세요.".into());
     }
     Ok((e.path, tier))
 }
@@ -351,7 +351,7 @@ fn is_link(meta: &fs::Metadata) -> bool {
 }
 /// Walks a project-relative path one component at a time. An empty name is
 /// the root itself. Protected names, links and `..` are refused at any depth.
-fn resolve(root: &Path, name: &str) -> Result<PathBuf> {
+pub(crate) fn resolve(root: &Path, name: &str) -> Result<PathBuf> {
     let mut path = root.to_owned();
     for c in Path::new(name).components() {
         let Component::Normal(part) = c else {
@@ -1078,12 +1078,12 @@ mod tests {
     fn agent_runs_need_level_two() {
         let f = Fixture::new();
         let request = json!({"session":f.ctx.session,"project":f.ctx.project,"agent":true});
-        assert!(agent_root_from(&f.db, &request).unwrap_err().contains("단계를 2"));
+        assert!(agent_root_from(&f.db, &request).unwrap_err().contains("실행 권한"));
         set_level(&f, 2).unwrap();
         assert_eq!(agent_root_from(&f.db, &request).unwrap(), (f.ctx.root.clone(), 2));
         // A higher tier needs that step; unknown tiers are refused.
         let tier = |t: Value| json!({"session":f.ctx.session,"project":f.ctx.project,"agent":true,"tier":t});
-        assert!(agent_root_from(&f.db, &tier(json!(4))).unwrap_err().contains("단계를 4"));
+        assert!(agent_root_from(&f.db, &tier(json!(4))).unwrap_err().contains("실행 권한"));
         for bad in [json!(1), json!(6), json!("5")] {
             assert!(agent_root_from(&f.db, &tier(bad)).is_err());
         }

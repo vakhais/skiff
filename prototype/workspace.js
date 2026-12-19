@@ -210,7 +210,7 @@ function message(m,j){
  const warnReply=!!m.error||(s.parent!==null&&lastFailure(s));
  return `<article class="reply${warnReply?' isWarn':''}"><i class="turnNode"></i><div class="col">
   <div class="row sender">${agentMark(s,m)}<b>${esc(agentLabel(s,m))}</b>${s.parent!==null?`<span class="mono gold" style="font-size:11px">${tag(id)}</span>`:''}<time>${m.time}</time>${ib('copyMsg:'+j,'Copy','답변 복사','flatIc end copy',12)}</div>
-  ${renderReply(m)}
+  ${renderReply(m,liveRuns.get(s.uid)?.progress)}
   ${sourceButtons(m)}${agentActivity(m)}${changeSummary(m)}${m.limit?handoffButtons(s,j):''}
   ${stepList.length?`<div class="steps">${stepList.join('')}</div>`:''}
  </div></article>`
@@ -299,7 +299,7 @@ function emptyConversation(t,project){
  const g=projectFor(t);
  if(g?.roots.length>1&&t.parent===null)return '<div class="welcome"><h2>'+esc(g.name)+'</h2><p>'+esc(g.roots.map(r=>r.name).join(' · '))+'<br>'+(agentOn(t)?'작업에 따라 레포를 선택합니다. @레포명으로 대상을 지정할 수 있습니다.':'시작 레포에서 파일을 선택하거나 에이전트 모드로 전환하세요.')+'</p></div>';
  if(t.localId&&agentOn(t))return '<div class="welcome"><h2>'+esc(agentLabel(t))+' · '+esc(t.branch)+'</h2><p>'+esc(permissionLevels[modeOf(t)].name)+' 모드로 프로젝트 폴더에서 작업합니다.</p></div>';
- if(t.localId)return '<div class="welcome"><h2>'+esc(t.branch)+'</h2><p>파일을 선택하고 질문하세요. 기본 권한은 읽기 전용입니다.<br>변경 제안은 승인한 뒤에만 파일에 반영됩니다.</p></div>';
+ if(t.localId)return '<div class="welcome"><h2>'+esc(t.branch)+'</h2><p>선택 파일만 사용 · '+esc(permissionLevels[modeOf(t)].name)+'<br>변경 제안은 승인한 뒤에만 파일에 반영됩니다.</p></div>';
  if(t.provider)return '<div class="welcome"><h2>'+esc(agentLabel(t))+' · 텍스트 대화</h2><p>이 PC에서 로그인한 '+esc(agentLabel(t))+' 계정을 사용합니다.<br>메시지는 해당 서비스로 전송되며 대화 기록은 로컬에 저장됩니다.<br>예시 프로젝트와 파일은 자동으로 첨부되지 않습니다.</p></div>';
  return `<div class="welcome">
   <svg viewBox="0 0 220 80" width="204" height="74" fill="none" aria-hidden="true">

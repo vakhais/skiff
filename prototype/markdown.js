@@ -24,8 +24,8 @@ const renderReply=(()=>{
    btn('wrapCode','줄바꿈','end','코드 줄바꿈','aria-pressed="false"')+
    btn('copyCode',ic('Copy',12)+'복사','','코드 복사')+'</div><pre tabindex="0"><code>'+code+'</code></pre></div>'
  };
- return m=>{
-  const raw=String(m.text??'');
+ return (m,progress)=>{
+  const raw=String((m.streaming&&!m.streamed&&progress)||m.text||'');
   if(m.error)return '<p>'+esc(raw)+'</p>';
   const old=cache.get(m);
   if(old&&old.raw===raw&&!m.streaming)return old.html;

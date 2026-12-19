@@ -108,7 +108,8 @@ fn validate(b: &Batch, store: &Path, db: &Path, project: &str) -> Result<PathBuf
     }
     let dir = tree(store, &b.root, &b.integration)?;
     clean(&dir)?;
-    if Some(head(&dir)?) != b.tip || head(&b.root)? != b.base || branch(&b.root)? != b.branch {
+    b.current_base()?;
+    if Some(head(&dir)?) != b.tip {
         return Err("테스트 대상 커밋이 변경됐습니다.".into());
     }
     clean(&b.root)?;

@@ -12,6 +12,20 @@
  const fill=(el,value)=>{el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}))};
  try{
   await until('title',()=>$('.winButtons'));
+  if(!desktop.child){
+   const root={id:'smoke-mode-fixture',level:5},s={uid:'mode-a',localId:root.id,run:{providerSessionId:'same'}};
+   localRoots.push(root);
+   try{
+    if(executionModes.join()!=='2,4,5'||[0,1,2,3,4,5].map(defaultMode).join()!=='0,1,2,2,4,4')throw Error('mode defaults');
+    planSessions.add(s.uid);
+    for(const n of executionModes){
+     setMode(s,n);
+     if(modeOf(s)!==n||modeOf({uid:'mode-b',localId:root.id})!==4||!planSessions.has(s.uid)||s.run.providerSessionId!=='same')throw Error('mode isolation');
+     sessionModes.delete(s.uid);
+     if(modeOf(s)!==(n===2?2:4))throw Error('mode restart')
+    }
+   }finally{localRoots=localRoots.filter(r=>r!==root);sessionModes.delete(s.uid);planSessions.delete(s.uid)}
+  }
   const lifecycle=new BroadcastChannel('skiff-native-test');
   const arrived=new Set(),actions=[];
   lifecycle.onmessage=e=>{arrived.add(e.data);actions.push(e.data)};
@@ -66,8 +80,22 @@
    click('layouts');dialog.querySelector('[data-go="mode:0"]').click();ui.repo=0;ui.commit=0;ui.db='harbor-dev';click('tool:4');
    fill($('#sqlText'),'SELECT 731 AS n;');
    fill($('#draft'),'native draft');
-   $('#draft').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true}));
+   const composingEnter=el=>{
+    for(const flags of [{isComposing:true},{keyCode:229}]){
+     const key=new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,...flags});
+     el.dispatchEvent(key);
+     if(key.defaultPrevented)throw Error('IME key was consumed')
+    }
+   };
+   composingEnter($('#draft'));
    if(cur().draft!=='native draft')throw Error('IME composition sent a draft');
+   const original=cur(),title=original.name;
+   search();composingEnter($('#query'));
+   if(!dialog.open||cur()!==original)throw Error('IME search');
+   closeModal();renameDialog();fill($('#renameChat input'),'한글 조합');
+   composingEnter($('#renameChat input'));
+   if(!dialog.open||original.name!==title)throw Error('IME rename');
+   closeModal();
    click('layouts');
    for(const space of [1,2,0]){
     click('space:'+space);

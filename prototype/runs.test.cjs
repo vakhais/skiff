@@ -42,6 +42,15 @@ assert.equal(s.status,'실행 중');
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'runs.js'),'utf8')+pick('projects.js','endApprovals')+pick('codex.js','recoverCodex'),ctx);
  const mk=(streamed)=>{const t={uid:'u'+streamed,provider:'codex',status:'실행 중',messages:[{text:'질문',me:true}]};ctx.initRun(t);const run=ctx.beginRun(t,'codex','thread-1');
   t.messages.push({text:streamed?'부분 답변':'작업 중이에요…',runId:run,streaming:true,streamed:streamed||undefined,activity:[{id:'a1',kind:'command'}]});return t};
+ vm.runInNewContext(pick('codex.js','updateProgress'),ctx);
+ const live={};
+ ctx.updateProgress(live,{id:'a',label:'명령'});
+ ctx.updateProgress(live,{id:'b',label:'파일 변경'});
+ assert.equal(live.progress,'명령 · 파일 변경');
+ ctx.updateProgress(live,{id:'b',label:''});
+ assert.equal(live.progress,'명령');
+ ctx.updateProgress(live,{id:'a',label:''});
+ assert.equal(live.progress,'');
  const partial=mk(true),empty=mk(false);ctx.state.sessions.push(partial,empty);
  ctx.recoverCodex();
  for(const t of [partial,empty]){

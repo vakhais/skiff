@@ -17,7 +17,20 @@ const html = read('index.html')
       code=code.replace('skiff-demo-v1','skiff-smoke-v2');
       // Reset only the smoke fixture, once in the parent before data.js loads.
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST)code=read('restart-smoke.js');
-      if(file==='data.js'&&!process.env.SKIFF_RESTART_TEST)code=`'use strict';
+      if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_PARTIAL_TEST==='1'){
+        if(file==='native-smoke.js')code=read('partial-smoke.js');
+        if(file==='team.js'){
+          const point="lane.batch.applied=await git(lane,'advance');";
+          if(!code.includes(point))throw Error('Missing partial merge checkpoint');
+          code=code.replace(point,point+'await window.afterAdvance(lane.batch.id);');
+        }
+      }
+      if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_INTERRUPT_TEST==='1'){
+        if(file==='native-smoke.js')code=read('interrupt-smoke.js');
+        if(file==='codex.js')code=code.replace('events.onmessage=e=>{','events.onmessage=e=>{window.measureTurn?.(s,e);');
+      }
+      if(file==='native-smoke.js'&&process.env.SKIFF_EXIT_TEST==='1')code=read('exit-smoke.js');
+      if(file==='data.js'&&!process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_EXIT_TEST!=='1')code=`'use strict';
       if(window.__TAURI__.window.getCurrentWindow().label==='main'){
         for(const k of Object.keys(localStorage)){
           if(k==='skiff-smoke-v2'||k.startsWith('skiff-smoke-v2.'))localStorage.removeItem(k)
