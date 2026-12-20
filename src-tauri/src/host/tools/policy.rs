@@ -163,6 +163,8 @@ pub(super) struct Profile {
     #[serde(default)]
     pub shared: bool,
     #[serde(default)]
+    pub peer_user: bool,
+    #[serde(default)]
     pub overrides: BTreeMap<Op, Policy>,
 }
 fn server(s: &str) -> bool {

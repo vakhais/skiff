@@ -356,6 +356,11 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
                 return Err(DENY.into());
             }
         }
+        if a["op"] == "projectTool" {
+            let grant=r.direct_room(&h,a,client).ok_or(DENY)?;
+            drop(r);
+            return super::tools::direct(&h,a,grant);
+        }
         if a["op"] == "gitRead" {
             let scope = git_scope(&r, a, client)?;
             drop(r);
@@ -412,6 +417,9 @@ fn call(peer: &Value, key: SigningKey, args: Value) -> R<Value> {
             json!({"type":"skiff-request-v1","host":id,"challenge":challenge,"args":args}),
         ),
     )?;
+    if args["op"]=="projectTool" {
+        ws.get_mut().set_read_timeout(Some(Duration::from_secs(70))).map_err(err)?;
+    }
     let reply = verify(pk, &read(&mut ws)?)?;
     if reply[0] != "skiff-reply-v1" || reply[1] != challenge {
         return Err(DENY.into());
@@ -445,6 +453,14 @@ pub(super) fn local(h: &Arc<Host>, a: Value) -> R<Value> {
         "scope" => {
             let items: Vec<String> = serde_json::from_value(a["excluded"].clone()).map_err(err)?;
             sessions::change_scope(&mut r, a["device"].as_str(), items, a["gitRead"].as_bool())?;
+            if let (Some(id),Some(grant))=(a["device"].as_str(),a["directTools"].as_bool()){
+                let generation=r.generation;
+                let d=r.devices.get_mut(id).ok_or(DENY)?;
+                if d["directTools"].as_bool().unwrap_or(false)!=grant {
+                    d["directTools"]=json!(grant);
+                    d["directGeneration"]=json!(generation);
+                }
+            }
             r.save(h)?;
         }
         "incoming" => return sessions::replay(&h.store.lock().unwrap(),&r,&a),
@@ -652,7 +668,7 @@ pub(super) struct ToolRoom {
     pub(super) session: String,
     pub(super) project: String,
     scope: String,
-    device: String,
+    pub(super) device: String,
     start: i64,
     epoch: u64,
     peer: Value,
@@ -679,6 +695,16 @@ impl Remote {
             scope: scope.into(), device: device.into(), start: sessions::access(self,room,device),
             epoch: self.epoch, peer, worker: room["parent"].is_string(),
         })
+    }
+    pub(super) fn direct_room(&self,h:&Host,a:&Value,device:&str)->Option<ToolRoom>{
+        let mut grant=self.tool_room(a["session"].as_str()?,device)?;
+        let room=self.rooms.get(&grant.session)?;
+        if self.private.contains(&grant.session) || room["limited"]==true || room["blocked"]==true
+            || self.devices.get(device)?["directTools"]!=true || grant.worker || grant.start!=a["start"].as_i64()?
+            || room["plan"]==true || room["workspace"]["plan"]==true || room["worktree"]==true
+            || !self.permits_tools_on(h,&grant){return None}
+        grant.peer=json!([grant.peer,self.devices.get(device)?["directGeneration"]]);
+        Some(grant)
     }
     pub(super) fn permits_tools(&self, room: &ToolRoom) -> bool {
         self.tool_room(&room.session, &room.device).as_ref() == Some(room)
@@ -1445,7 +1471,8 @@ fn delegate_turn(
                             provider: spec.provider.clone(),
                             run: worker_run.clone(),
                             session: Some(worker_sid.clone()),
-                            prompt: worker_prompt,
+                            // The planner may include the original routing sentence verbatim.
+                            prompt: format!("You are the assigned Skiff worker. Delegation is complete. Execute the assigned task yourself. Do not create workers or invoke another orchestrator. Respect all tool restrictions.\n\n{worker_prompt}"),
                             prior: None,
                             workspace: Some(worker_workspace),
                             model: spec.model.clone(),
@@ -1622,6 +1649,49 @@ mod tests {
         local(&h, json!({"op":"revoke","id":"peer"})).unwrap();
         drop(h);
         assert!(host(tmp.path()).remote.lock().unwrap().devices.is_empty());
+    }
+    #[test]
+    fn paired_user_tools_require_both_grants_and_live_scope() {
+        let tmp=tempfile::tempdir().unwrap();
+        let h=host(tmp.path());
+        let root=tmp.path().canonicalize().unwrap();
+        std::fs::write(&h.registry,json!({"version":2,"projects":{"app":{"path":root,"level":4}}}).to_string()).unwrap();
+        let a=json!({"session":"s","start":42,"action":"list"});
+        let lookup=||h.remote.lock().unwrap().direct_room(&h,&a,"peer");
+        {
+            let mut r=h.remote.lock().unwrap();
+            r.computer=true;
+            r.devices.insert("peer".into(),json!({"computer":true,"gitRead":true}));
+            r.rooms.insert("s".into(),json!({"scope":"p:app","workspace":{"session":"s","project":"app","agent":true,"tier":2},"start":42}));
+        }
+        assert!(lookup().is_none());
+        h.remote.lock().unwrap().devices.get_mut("peer").unwrap()["directTools"]=json!(true);
+        let grant=lookup().unwrap();
+        let direct=|a:&Value|super::tools::direct(&h,a,grant.clone());
+        let mut profile=json!({"op":"save","owner":h.id,"id":uuid::Uuid::new_v4(),"revision":0,"profile":{
+            "name":"Lab CLI","driver":"local","enabled":true,"main":true,"shared":true,
+            "environment":"development","repos":["app"]}});
+        let save=|p:&Value|super::tools::command(&h,&uuid::Uuid::new_v4().to_string(),p.clone()).unwrap();
+        save(&profile);
+        assert_eq!(direct(&a).unwrap()["connections"],json!([]));
+        profile["revision"]=json!(1);
+        profile["profile"]["peerUser"]=json!(true);
+        save(&profile);
+        assert_eq!(direct(&a).unwrap()["connections"].as_array().unwrap().len(),1);
+        let mut run=json!({"session":"s","start":42,"action":"command","command":"echo test","connection":profile["id"],"revision":2});
+        assert!(direct(&run).is_err());
+        run["confirmed"]=json!(true);
+        run["revision"]=json!(1);
+        assert!(direct(&run).is_err());
+        for flag in ["limited","blocked","worktree","plan"]{
+            h.remote.lock().unwrap().rooms.get_mut("s").unwrap()[flag]=json!(true);
+            assert!(lookup().is_none());
+            h.remote.lock().unwrap().rooms.get_mut("s").unwrap()[flag]=json!(false);
+        }
+        h.remote.lock().unwrap().devices.get_mut("peer").unwrap()["directGeneration"]=json!(123);
+        assert!(direct(&a).is_err());
+        h.remote.lock().unwrap().private.insert("s".into());
+        assert!(lookup().is_none());
     }
     #[test]
     fn shared_tools_require_explicit_role_and_profile_then_recheck_room_and_device() {

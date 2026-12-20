@@ -220,7 +220,7 @@ pub(super) fn create(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<Val
 pub(super) fn summary(r: &Remote, id: &str, v: &Value, device: &str) -> Value {
     let mut item = json!({"scope":v["scope"],"group":v["group"],"repoKey":v["repoKey"],
         "repoCount":v["repoCount"],"id":id,"name":v["name"],"provider":v["provider"],
-        "start":v["start"],"gitRead":git_allowed(r,v,device)});
+        "start":v["start"],"gitRead":git_allowed(r,v,device),"directTools":r.devices.get(device).is_some_and(|d|d["directTools"]==true) && r.tool_room(id,device).is_some_and(|g|!g.worker) && v["plan"]!=true && v["worktree"]!=true && v["limited"]!=true && v["blocked"]!=true});
     if v["session"] == true {
         item["start"] = json!(access(r, v, device));
         for key in [

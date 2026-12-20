@@ -41,7 +41,7 @@ const hostTools=(()=>{
  function line(row){
   const {profile:p,id,health}=row,repo=repoFor(p);
   const label=envs[p.environment],checks=health.at?new Date(health.at*1000).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit',hour12:false}):'';
-  const access=[p.main?'메인':'',p.workers?'워커':'',p.shared?'공유 프로젝트':''].filter(Boolean).join('·')||'사용자만';
+  const access=[p.main?'메인':'',p.workers?'워커':'',p.shared?'공유 프로젝트':'',p.peerUser?'원격 직접 실행':''].filter(Boolean).join('·')||'사용자만';
   const link=repo?repo.name+(p.repos.length>1?' 외 '+(p.repos.length-1)+'개':''):p.repos.length?'다른 레포 '+p.repos.length+'개':'연결된 레포 없음';
   return '<div class="setting row wrap connLine" data-host-profile="'+esc(id)+'"><div class="grow">'+
    '<div class="row wrap"><b>'+esc(p.name)+'</b>'+badge(label,p.environment==='production'?'red':p.environment==='staging'?'gold':'')+
@@ -97,6 +97,8 @@ const hostTools=(()=>{
    '<small>다음 실행부터 연결 이름, 환경, 마지막 확인 결과와 권한을 조회합니다. 주소와 계정은 보내지 않습니다.</small>'+
    '<label class="row">'+toggle('shared',p?.shared)+'공유 프로젝트 대화에서도 허용</label>'+
    '<small id="hostToolAudience">이 프로젝트를 공유받은 기기에서도 대화에 나온 연결 정보를 볼 수 있습니다.</small>'+
+   '<label class="row" id="peerAccess">'+toggle('peerUser',p?.peerUser)+'허용된 기기에서 사용자가 직접 실행</label>'+
+   '<small id="peerNote">기기 설정에서도 직접 실행을 허용해야 합니다. 셸은 호스트 계정 권한으로 실행되고 DB는 읽기 전용입니다.</small>'+
    '<div id="pgAccess"><label class="row">'+toggle('queries',p?.queries)+'에이전트 스키마·SQL 조회 허용</label>'+
    '<small>SQL과 조회 결과가 허용한 에이전트에게 전달됩니다. 데이터와 구조는 수정할 수 없습니다.</small></div>'+
    '<label class="row" id="commandAccess">'+toggle('commands',p?.commands)+'에이전트 셸 명령 허용</label>'+
@@ -121,6 +123,8 @@ const hostTools=(()=>{
    const shell=['terminal','ssh'].includes(spec.kind);
    display($('#commandAccess'),shell);$('#commandNote').hidden=!shell;
    display($('#pgAccess'),spec.id==='postgres');
+   display($('#peerAccess'),shell||spec.id==='postgres');$('#peerNote').hidden=!shell&&spec.id!=='postgres';
+   if(reset)el.peerUser.checked=false;
    if(reset)el.commands.checked=el.queries.checked=false;
    if(reset){el.port.value=spec.port||'';el.main.checked=el.workers.checked=el.shared.checked=false}
    audience();
@@ -212,7 +216,7 @@ const hostTools=(()=>{
   const data=new FormData(f),value=k=>String(data.get(k)||'').trim();
   const profile={name:value('name'),driver:value('driver'),environment:value('environment'),address:value('address'),
    port:Number(value('port'))||null,login:value('login'),database:value('database'),repos:data.getAll('repo'),
-   commands:data.has('commands'),queries:data.has('queries'),main:data.has('main'),workers:data.has('workers'),shared:data.has('shared'),enabled:data.has('enabled'),overrides:{}};
+   peerUser:data.has('peerUser'),commands:data.has('commands'),queries:data.has('queries'),main:data.has('main'),workers:data.has('workers'),shared:data.has('shared'),enabled:data.has('enabled'),overrides:{}};
   for(const op of driver(profile.driver).operations){
    const policy=value('policy_'+op.id);
    if(policy)profile.overrides[op.id]=policy

@@ -268,7 +268,9 @@ const remoteUI=(()=>{
    [...choices].map(([id,name])=>{const blocked=device&&status.excluded.includes(id);
    return field(esc(name),'<input type="checkbox" data-scope="'+esc(id)+'" '+(blocked?'disabled':excluded.includes(id)?'':'checked')+'>')}).join('')+
    (device?field('Git 조회 허용<small>공유 프로젝트의 브랜치 이력과 추적 중인 파일의 변경 내용을 이 기기에 표시합니다.</small>',
-    '<input id="peerGitRead" type="checkbox" '+(status.devices[device].gitRead?'checked':'')+'>'):'')+
+    '<input id="peerGitRead" type="checkbox" '+(status.devices[device].gitRead?'checked':'')+'>')+
+    field('도구 직접 실행<small>별도로 허용한 연결에서 호스트 계정으로 셸·SSH 명령 실행과 PostgreSQL 조회를 허용합니다.</small>',
+    '<input id="peerDirectTools" type="checkbox" '+(status.devices[device].directTools?'checked':'')+'>'):'')+
    button('apply:'+(device||''),'저장','primary act')+button('home','취소'))
  }
  async function open(){
@@ -295,21 +297,87 @@ const remoteUI=(()=>{
  function leave(){
   clearTimeout(timer);active=null
  }
+ // Keep peer input and results out of local terminal tabs and conversation snapshots.
+ async function mountDirect(r,box){
+  const sql=r.tool==='sql',start=r.start;
+  const call=args=>rpc(r.peer,{op:'projectTool',session:r.id,start,...args});
+  const valid=()=>active===r&&r.start===start&&r.directTools&&!r.offline;
+  box.textContent='연결 확인 중…';
+  try{
+   const {connections}=await call({action:'list'});
+   if(!valid())return;
+   const rows=connections.filter(c=>sql?c.driver==='postgres':['local','ssh'].includes(c.driver));
+   const heading='<div class="row"><b class="cut">'+esc(r.host)+' · '+esc(r.repo||r.name)+'</b>'+button('reloadTools','새로고침','softBtn end')+'</div>';
+   if(!rows.length){
+    box.innerHTML=heading+'<p>이 컴퓨터에서 사용할 수 있는 연결이 없습니다. 실행 컴퓨터의 연결 설정에서 원격 직접 실행을 허용하세요.</p>';
+    return
+   }
+   const label=c=>c.name+' · '+c.driver+' · '+c.environment;
+   box.innerHTML=heading+'<p>'+(sql?'PostgreSQL · 읽기 전용':'호스트 계정 · 명령마다 새 셸에서 실행')+'</p>'+
+    '<select aria-label="원격 연결">'+rows.map(c=>'<option>'+esc(label(c))+'</option>').join('')+'</select>'+
+    '<textarea aria-label="'+(sql?'SQL':'명령')+'" rows="6" spellcheck="false" placeholder="'+(sql?'SELECT …':'명령 입력')+'"></textarea>'+
+    '<div class="row"><button type="button" class="softBtn" disabled>취소</button><button type="button" class="primary act end">'+(sql?'조회':'실행')+'</button></div><div role="status"></div><div class="scroll peerOutput"></div>';
+   const select=box.querySelector('select'),edit=box.querySelector('textarea'),[cancel,run]=box.querySelectorAll('button[type=button]:not([data-go])');
+   const info=box.querySelector('[role=status]'),out=box.querySelector('.peerOutput');
+   const draft=r.toolDrafts??=new Map();
+   let armed=false;
+   const key=()=>rows[select.selectedIndex].id;
+   const reset=()=>{armed=false;cancel.disabled=true;run.textContent=sql?'조회':'실행';info.textContent=''};
+   select.onchange=()=>{reset();out.replaceChildren();edit.value=draft.get(key())||''};
+   select.onchange();
+   edit.oninput=()=>{reset();draft.set(key(),edit.value)};
+   cancel.onclick=reset;
+   run.onclick=async()=>{
+    if(!box.isConnected||!valid()||run.disabled||!edit.value.trim())return;
+    const c=rows[select.selectedIndex];
+    if(!armed){
+     armed=true;cancel.disabled=false;info.textContent=r.host+' · '+label(c);run.textContent=sql?'이번만 조회':'이번만 실행';return
+    }
+    reset();box.querySelector('[data-go]').disabled=run.disabled=edit.disabled=select.disabled=true;
+    info.textContent='실행 중…';out.replaceChildren();
+    try{
+     const data=await call({action:sql?'query':'command',connection:c.id,revision:c.revision,confirmed:true,[sql?'sql':'command']:edit.value});
+     if(!valid())return;
+     if(sql){
+      info.textContent=data.rows.length+'행'+(data.more||data.clipped?' · 일부만 표시':'');
+      const tr=(row,tag)=>'<tr>'+row.map(v=>'<'+tag+'>'+esc(String(v??'NULL'))+'</'+tag+'>').join('')+'</tr>';
+      out.innerHTML='<table><thead>'+tr(data.columns,'th')+'</thead><tbody>'+data.rows.map(row=>tr(row,'td')).join('')+'</tbody></table>'
+     }else{
+      info.textContent=(data.timedOut?'시간 초과':'종료 코드 '+(data.exitCode??'미확인'))+' · '+data.durationMs+'ms'+(data.truncated?' · 일부만 표시':'');
+      out.appendChild(document.createElement('pre')).textContent=[data.stdout,data.stderr].filter(Boolean).join('\n')
+     }
+    }catch(e){if(valid())info.textContent=String(e)+' · 실행 여부를 확인한 뒤 다시 시도하세요.'}
+    finally{box.querySelector('[data-go]').disabled=run.disabled=edit.disabled=select.disabled=false}
+   };
+   edit.onkeydown=e=>{if(!e.isComposing&&e.keyCode!==229&&(e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();e.stopPropagation();if(!e.repeat)run.click()}}
+  }catch(e){if(valid())box.textContent=String(e)}
+ }
  function sharedTools(r){
-  const enabled=r.gitRead&&!r.offline,git=enabled&&r.tool==='git';
+  const enabled=r.gitRead&&!r.offline,git=enabled&&r.tool==='git',direct=r.directTools&&!r.offline&&['shell','sql'].includes(r.tool);
   const tab=(id,label,on,extra='')=>btn('peer:tool:'+id,label,'gitTab'+(on?' selected':''),'','aria-pressed="'+on+'" '+extra);
-  return '<div class="toolHead row">'+tab('tasks','작업',!git)+
+  return '<div class="toolHead row">'+tab('tasks','작업',!git&&!direct)+
    (r.scope?.startsWith('p:')?tab('git','Git',!!git,enabled?'':'disabled title="컴퓨터의 기기별 공유 범위에서 Git 조회를 허용하세요."'):'')+
+   (r.directTools?tab('shell','터미널',r.tool==='shell')+tab('sql','DB',r.tool==='sql'):'')+
    '<span class="end small cut">'+esc(r.host)+'</span></div>'+
-   (git?gitView.slot():'')+'<div id="peerTasks" class="scroll workBody pad liveInspector"'+(git?' hidden':'')+'></div>'
+   (git?gitView.slot():direct?'<div id="peerToolForm" class="scroll pad"></div>':'')+'<div id="peerTasks" class="scroll workBody pad liveInspector"'+(git||direct?' hidden':'')+'></div>'
  }
  function updateTools(){
   const panel=$('#peerTools'),r=active;
   if(!panel||!r)return;
-  if(!r.gitRead||r.offline)r.tool='tasks';
-  const key=[r.tool||'tasks',!!r.gitRead,!!r.offline,r.host].join('/');
+  if(r.offline||(r.tool==='git'?!r.gitRead:!r.directTools))r.tool='tasks';
+  if(!r.directTools||r.offline||r.directStart!==r.start){
+   r.directForms=new Map();r.directStart=r.start;
+   if(!r.directTools)r.toolDrafts?.clear()
+  }
+  const key=[r.tool||'tasks',!!r.gitRead,!!r.directTools,r.start,!!r.offline,r.host].join('/');
   if(panel.dataset.key!==key){
-   panel.dataset.key=key;panel.innerHTML=sharedTools(r);refreshTasks()
+   panel.dataset.key=key;panel.innerHTML=sharedTools(r);refreshTasks();
+   const box=$('#peerToolForm');
+   if(box){
+    const forms=r.directForms??=new Map(),saved=forms.get(key);
+    if(saved?.querySelector('textarea'))box.replaceWith(saved);
+    else{forms.set(key,box);mountDirect(r,box)}
+   }
   }
   gitView.mount()
  }
@@ -473,7 +541,7 @@ const remoteUI=(()=>{
  function mount(){
   if(!active||!$('#peerDraft'))return;
   const r=active;
-  $('#history').dataset.sid=r.key;
+  $('#history').dataset.sid=r.key;updateTools();
   clearTimeout(timer);
   if(r.rows)paint(r,r.rows);
   if(r.offline){$('#peerNetwork').textContent='연결 중단 · 재연결 중';$('#peerDraft').readOnly=true}
@@ -495,9 +563,15 @@ const remoteUI=(()=>{
    if(op==='privacy')return await privacy(id);
    if(op==='back'){leave();return render()}
    if(op==='scope')return scope(id);
-   if(op==='apply'){await api('scope',{device:id||null,gitRead:$('#peerGitRead')?.checked,excluded:$$('[data-scope]:not(:checked)').map(el=>el.dataset.scope)});return await open()}
+   if(op==='apply'){await api('scope',{device:id||null,directTools:$('#peerDirectTools')?.checked,gitRead:$('#peerGitRead')?.checked,excluded:$$('[data-scope]:not(:checked)').map(el=>el.dataset.scope)});return await open()}
+   if(op==='reloadTools'&&active&&$('#peerToolForm')){
+    const panel=$('#peerTools');
+    active.directForms?.delete(panel.dataset.key);
+    delete panel.dataset.key;updateTools();return
+   }
    if(op==='tool'&&active){
-    active.tool=id==='git'?'git':'tasks';updateTools();
+    $('#peerToolForm button[type=button]:not([data-go])')?.click();
+    active.tool=['shell','sql','git'].includes(id)?id:'tasks';updateTools();
     return $('#peerTools [aria-pressed="true"]')?.focus({preventScroll:true})
    }
    if(op==='room')return await view(rooms.find(r=>keyOf(r)===id));

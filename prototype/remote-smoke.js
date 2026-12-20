@@ -63,10 +63,16 @@
    s.name=name+' last edit';save();
    return window.__TAURI__.window.getCurrentWindow().close()
   }
-  const delegated=mode==='workertools',toolMode=mode==='tools'||delegated;
+  const ops=['directops','liveops','workerops'].includes(mode),delegated=mode==='workertools'||mode==='workerops',toolMode=ops||mode==='tools'||delegated;
   if(toolMode){
    const {owner}=await localHost().command('tools',{op:'catalog'});
-   for(const kind of delegated?['Lab','Private','MainOnly']:['Lab','Private']){
+   if(ops){
+    for(const cfg of [{driver:'local'},...(name==='Windows'?[{driver:'ssh',address:'skiff-mac',port:22},{driver:'postgres',address:'127.0.0.1',port:55439,database:'skiff_lab',login:'skiff_lab_reader'}]:[])]){
+     await localHost().command('tools',{op:'save',owner,id:crypto.randomUUID(),revision:0,profile:{
+      ...cfg,name:'Lab '+cfg.driver,environment:'development',repos:[root.id],main:!delegated,workers:delegated,shared:true,peerUser:true,enabled:true,commands:cfg.driver!=='postgres',queries:cfg.driver==='postgres',overrides:cfg.driver==='postgres'?{query:'ask'}:{command:'ask'}
+     }})
+    }
+   }else for(const kind of delegated?['Lab','Private','MainOnly']:['Lab','Private']){
     const label=kind+'-'+name+'-'+crypto.randomUUID().slice(0,8);
     await localHost().command('tools',{op:'save',owner,id:crypto.randomUUID(),revision:0,profile:{
      name:label,environment:'development',overrides:{check:'ask'},
@@ -90,10 +96,15 @@
    await log('host window closing for headless peer');
    return emit('smoke-result','passed')
   }
+  if(ops){
+   const device=Object.keys((await api('status')).devices)[0];
+   await api('scope',{device,excluded:[],directTools:true})
+  }
   await remoteUI.open();
   check($('#peerRooms')?.innerText.includes('개 대화'),'paired session list');
   closeModal();
   const {rooms}=await rpc(peer,{op:'list'});
+  if(ops)await until(async()=>{const list=(await rpc(peer,{op:'list'})).rooms;if(!list.some(x=>x.directTools))return false;rooms.splice(0,rooms.length,...list);return true},'remote tool grant');
   const room={...rooms.find(r=>mode==='room'?r.name===other+' test':r.scope?.startsWith('p:')),peer,host:other};
   check(room.provider===provider,'host identity');
   await remoteUI.refresh();
@@ -117,8 +128,50 @@
    check(!room.gitRead,'tool grant must not enable git');
    await blocked('tools',{owner:'client',repo:root.id});
    await blocked('gitRead',{start:room.start,request:{action:'status'}});
-   const task='Use skiff_connections MCP list_connections with {} and then connection_status for its only entry, using the short connection handle. I request a live check: call check_connection once with this handle to trigger the approval dialog. Wait for the result and report the exact connection name and status. Use tool discovery if needed. Do not issue shell commands or access files or other services.';
-   const prompt=delegated?'Delegate exactly one task to 1 '+provider+' worker. Pass these instructions verbatim to the worker. '+task:task;
+   const sql="SELECT 'DB_OK' AS marker, count(*) AS total FROM skiff_lab.tasks";
+   if(ops){
+    const direct=args=>request('projectTool',{confirmed:true,...args});
+    const {connections}=await direct({action:'list'});
+    check(connections.length===(other==='Windows'?3:1),'direct catalog');
+    await blocked('projectTool',{action:'list',start:-1});
+    for(const c of connections){
+     const pg=c.driver==='postgres',ssh=c.driver==='ssh';
+     const v=await direct({connection:c.id,revision:c.revision,action:pg?'query':'command',...(pg?{sql}:{command:ssh?'echo SSH_OK':'echo DIRECT_OK'})});
+     check(pg?v.rows[0][0]==='DB_OK'&&Number(v.rows[0][1])>0:v.exitCode===0&&v.stdout.trim()===(ssh?'SSH_OK':'DIRECT_OK'),'direct '+c.driver)
+    }
+    await remoteUI.view(room);
+    for(const tab of other==='Windows'?['shell','sql']:['shell']){
+     const sel='#peerToolForm ',pg=tab==='sql';
+     $('[data-go="peer:tool:'+tab+'"]').click();
+     await until(()=>$(sel+'textarea'),'remote form '+tab);
+     if(mode==='directops'){
+      const form=$('#peerToolForm');
+      form.style.width='240px';
+      check(form.scrollWidth<=form.clientWidth+1,'narrow overflow');
+      $(sel+'textarea').value='draft';
+      $(sel+'textarea').dispatchEvent(new Event('input'));
+      $(sel+'[data-go="peer:reloadTools"]').click();
+      await until(()=>$('#peerToolForm')!==form&&$(sel+'textarea'),'remote reload');
+      check($(sel+'textarea').value==='draft','reload draft')
+     }
+     const pick=$(sel+'select');
+     if(!pg){pick.selectedIndex=[...pick.options].findIndex(o=>o.textContent.includes('local'));pick.onchange()}
+     $(sel+'textarea').value=pg?sql:'echo UI_OK';
+     const run=$(sel+'button.primary');run.click();check(run.textContent.includes('이번만'),'confirmation');run.click();
+     await until(()=>!run.disabled,'remote result');
+     if(!$(sel+'textarea')){
+      await log('remount '+JSON.stringify({tab,active:remoteUI.current()?.tool,offline:remoteUI.current()?.offline}));
+      await until(()=>$('[data-go="peer:tool:'+tab+'"]'),'remote reconnect');
+      $('[data-go="peer:tool:'+tab+'"]').click();await until(()=>$(sel+'textarea'),'remote restore')
+     }
+     check($(sel+'.peerOutput').textContent.includes(pg?'DB_OK':'UI_OK'),'remote UI '+$(sel+'[role=status]').textContent)
+    }
+    remoteUI.leave();render();
+    await log('direct host actions verified');
+    if(mode==='directops')return emit('smoke-result','passed')
+   }
+   const task=ops?'Use only skiff_connections MCP. Discover tools if needed. Call list_connections, then run_command on local connection with exactly node check.cjs once.'+(other==='Windows'?' Also call run_command on ssh with exactly echo SSH_OK and query_postgres on postgres with exactly '+sql+'.':'')+' Use the short handles c1 etc from the list. Return all output markers verbatim and the count if available. Do not use other shell or file tools.':'Use skiff_connections MCP list_connections with {} and then connection_status for its only entry, using the short connection handle. I request a live check: call check_connection once with this handle to trigger the approval dialog. Wait for the result and report the exact connection name and status. Use tool discovery if needed. Do not issue shell commands or access files or other services.';
+   const prompt=ops&&delegated?`Delegate to exactly one ${provider} worker. The worker itself must complete this task using only the supplied MCP. Task: ${task}`:delegated?'Delegate exactly one task to 1 '+provider+' worker. Pass these instructions verbatim to the worker. '+task:ops?'No workers. '+task:task;
    const {run}=await request('turn',{prompt,start:room.start});
    let from=0,done,target=delegated?null:run,result;
    const answered=new Set(),calls=new Set();
@@ -138,7 +191,7 @@
      if(approval&&!approval.status&&!answered.has(approval.id)){
       answered.add(approval.id);
       const destination='Lab-'+other+'-';
-      const allow=approval.kind==='mcp'&&approval.server==='skiff_connections'&&
+      const allow=ops?approval.kind==='mcp'&&approval.server==='skiff_connections'&&['list_connections','connection_status','query_postgres','run_command'].includes(approval.tool)||approval.kind==='tool'&&['node check.cjs','echo SSH_OK',sql].includes(approval.summary?.split('\n').at(-1)):approval.kind==='mcp'&&approval.server==='skiff_connections'&&
        (['list_connections','connection_status'].includes(approval.tool)||approval.tool==='check_connection'&&
         (!approval.skiffCheck||approval.description?.includes(destination)))||
        approval.kind==='tool'&&approval.tool==='Skiff · 연결 확인'&&approval.summary?.includes(destination);
@@ -148,9 +201,10 @@
     }
     return !!done
    },'remote connection lookup');
-   check(!done.error&&result&&!result.error&&calls.has('list_connections')&&calls.has('connection_status')&&calls.has('check_connection'),'missing signed host lookup');
+   if(ops)check(!done.error&&result&&!result.error&&calls.has('run_command')&&(other!=='Windows'||calls.has('query_postgres')),'operations '+[...calls].join(',')+' '+String(result?.error||result?.result?.text).slice(0,150));
+   else check(!done.error&&result&&!result.error&&calls.has('list_connections')&&calls.has('connection_status')&&calls.has('check_connection'),'missing signed host lookup');
    const text=result.result?.text||'';
-   check(text.includes('Lab-'+other+'-')&&!text.includes('Private-')&&!text.includes('MainOnly-')&&!text.includes('Lab-'+name+'-'),'host answer');
+   if(!ops)check(text.includes('Lab-'+other+'-')&&!text.includes('Private-')&&!text.includes('MainOnly-')&&!text.includes('Lab-'+name+'-'),'host answer');
    const rows=await sync({...room,seq:0});
    check(rows.find(r=>r.run===target)?.text===text,'synced remote answer');
    if(delegated)check(rows.some(r=>r.run===run&&!r.streaming&&!r.error&&r.text?.trim()),'synced main summary');

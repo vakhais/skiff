@@ -16,8 +16,9 @@ check(['codex','claude','antigravity'].includes(provider),'unknown provider');
 // processes. Other outage cases only affect the temporary test listener.
 const physical=mode==='lid'||mode==='wifi';
 const wakeMode=physical||['roam','pause','backlog','inflight'].includes(mode);
-check(wakeMode||['','room','project','delegate','groups','git','tools','workertools','sessions','reopen','relay','relayback','watch','reconnect','multi'].includes(mode),'unknown mode');
-const toolMode=mode==='tools'||mode==='workertools';
+check(wakeMode||['','room','project','delegate','groups','git','directops','liveops','workerops','tools','workertools','sessions','reopen','relay','relayback','watch','reconnect','multi'].includes(mode),'unknown mode');
+const ops=['directops','liveops','workerops'].includes(mode);
+const toolMode=ops||mode==='tools'||mode==='workertools';
 const file=path.join(base,'registry.daemon.json');
 const info=()=>JSON.parse(fs.readFileSync(file));
 async function wait(fn,label){
@@ -289,19 +290,27 @@ async function run(){
  check(hidden,'bot before device exclusions');
  // Keep both daemons alive until both clients have received the final turn.
  signal('done');await wait(()=>other('done'),'peer checks');
- if(toolMode){
+ if(toolMode&&mode!=='directops'){
   const db=new (require('node:sqlite').DatabaseSync)(path.join(base,'host-test.db'),{readOnly:true});
   try{
    const labels=db.prepare("SELECT json_extract(profile,'$.name') AS label FROM tool_connections").all();
-   const role=mode==='workertools'?'worker':'main';
+   const role=mode==='workertools'||mode==='workerops'?'worker':'main';
    const calls=db.prepare("SELECT DISTINCT run,json_extract(body,'$.toolLookup.actor') AS actor FROM events WHERE json_extract(body,'$.toolLookup') IS NOT NULL").all();
    check(calls.length===1&&calls[0].actor===role,'only the intended role used tools');
    const answer=db.prepare("SELECT json_extract(body,'$.done.result.text') AS reply FROM events WHERE run=? AND json_extract(body,'$.done.result.text') IS NOT NULL").get(calls[0].run)?.reply;
+   if(ops){
+    const names=db.prepare("SELECT DISTINCT json_extract(body,'$.toolLookup.name') AS name FROM events WHERE json_extract(body,'$.toolLookup') IS NOT NULL").all().map(x=>x.name);
+    check(names.includes('run_command')&&(!win||names.includes('query_postgres')),'missing host operation');
+    check(fs.readFileSync(path.join(dir,'count'),'utf8')==='1','single agent invocation');
+    check(answer?.includes(name+'_OK')&&(!win||answer.includes('SSH_OK')&&answer.includes('DB_OK')),'agent result');
+    log('verified '+role+' '+names.join(','));
+   }else{
    check(labels.length===(role==='worker'?3:2)&&labels.every(({label})=>answer?.includes(label)===label.startsWith('Lab-')),'only host shared profile');
    check(contacts===(win?0:1)&&bytes===0,'browser TCP or terminal path only');
    const approvals=db.prepare("SELECT count(*) AS n FROM approvals WHERE device=? AND decision='\"accept\"' AND (json_extract(body,'$.approval.skiffCheck')=1 OR json_extract(body,'$.approval.tool')='Skiff · 연결 확인')").get(device);
    check(approvals.n===1,'one scoped decision on paired computer');
    log('host opt-in and one paired-device approval verified, '+(win?'local path':'TCP handshake only'))
+   }
   }finally{db.close()}
  }
  if(((mode==='delegate'||mode==='relay')&&!win)||mode==='relayback'&&win){
@@ -316,12 +325,16 @@ async function run(){
   }finally{db.close()}
  }
  const blocked=st.rooms.filter(r=>r.scope?.startsWith('b:')).map(r=>r.scope);
- await local({op:'scope',device,excluded:blocked});
+ await local({op:'scope',device,excluded:blocked,...(ops?{directTools:false}:{})});
  signal('scope');await wait(()=>other('scope'),'scope');
  const rpc=request=>local({op:'rpc',id:joined.id,request});
  const filtered=(await rpc({op:'list'})).rooms;
  check(filtered.some(r=>r.scope?.startsWith('p:'))&&!filtered.some(r=>r.scope?.startsWith('b:')),'filtered catalog');
  check((await rpc({op:'sync',session:hidden.id})).error?.includes('페어링'),'direct access');
+ if(ops){
+  const room=filtered.find(r=>r.scope?.startsWith('p:'));
+  check(!room.directTools&&(await rpc({op:'projectTool',action:'list',session:room.id,start:room.start})).error?.includes('페어링'),'revoked direct tools')
+ }
  log('device exclusions verified');
  signal('checked');await wait(()=>other('checked'),'checked');
  await local({op:'revoke',id:device});

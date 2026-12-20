@@ -12,6 +12,8 @@ use std::{
 };
 mod bridge;
 mod database;
+mod peer;
+pub(super) use peer::direct;
 mod policy;
 mod terminal;
 #[allow(dead_code)]

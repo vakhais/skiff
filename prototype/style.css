@@ -818,7 +818,13 @@ footer .small{font-size:11px}
 .taskStep>.stepDot.err{border-color:var(--err)}
 .localFiles .fileNode{font-size:12.5px;min-height:27px}
 .localFiles .sourcePath{user-select:text;overflow-wrap:anywhere}
-.sharedPair .toolHead{padding-inline:14px}
+.sharedPair .toolHead{padding-inline:14px;overflow-x:auto}
+#peerToolForm{min-width:0;overflow-wrap:anywhere}
+#peerToolForm :is(select,textarea){display:block;width:100%;max-width:100%;margin-block:8px}
+#peerToolForm textarea{font-family:var(--mono);resize:vertical;user-select:text}
+.peerOutput{overflow:auto;user-select:text}
+.peerOutput pre{white-space:pre-wrap}
+.peerOutput :is(th,td){text-align:left;white-space:nowrap;padding:4px 8px;border-bottom:1px solid var(--line)}
 .sharedPair #peerTasks[hidden]{display:none}
 .sharedPair .work{flex-basis:min(46%,max(220px,var(--tool)))}
 
