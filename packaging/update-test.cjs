@@ -60,6 +60,8 @@ async function main(){
   const daemon=read(endpoint).pid;
   for(let i=0;i<250&&!fs.existsSync(verified);i++)await delay(200);
   const after=read(verified);
+  if(!fs.existsSync(path.join(feed,'contended')))throw Error('Missing concurrent shutdown probe');
+  console.log('Verified lock contention and automatic retry');
   if(after.pid===app.pid||after.version!==next||daemon===read(endpoint).pid)throw Error('Missing restart');
   await delay(1800);
   if(fs.readdirSync(path.join(base,'before')).length!==1)throw Error('Incomplete cleanup');

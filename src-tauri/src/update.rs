@@ -20,7 +20,74 @@ const PUBLIC: &str = include_str!("../update.pub");
 const NETWORK: &str = "GitHub에 연결하지 못했습니다. 네트워크를 확인하고 다시 시도하세요.";
 const INVALID: &str = "업데이트 서명을 확인할 수 없어 설치하지 않았습니다.";
 const FAILED: &str = "설치 폴더와 쓰기 권한, 여유 공간을 확인하세요.";
-static STAGE: Mutex<Option<(String, tempfile::TempDir)>> = Mutex::new(None);
+struct Stage {
+    version: String,
+    // Drop the file before TempDir on Windows.
+    _lease: fs::File,
+    dir: tempfile::TempDir,
+}
+static STAGE: Mutex<Option<Stage>> = Mutex::new(None);
+const LEASE: &str = ".skiff-preparing";
+fn stage_dir(base: &Path, version: String) -> R<Stage> {
+    let dir = tempfile::Builder::new()
+        .prefix(".skiff-update-")
+        .tempdir_in(base.parent().ok_or(FAILED)?)
+        .map_err(|_| FAILED)?;
+    let mut lease = fs::File::create_new(dir.path().join(LEASE)).map_err(|_| FAILED)?;
+    lease.try_lock().map_err(|_| FAILED)?;
+    serde_json::to_writer(&mut lease, base).map_err(|_| FAILED)?;
+    Ok(Stage {
+        version,
+        _lease: lease,
+        dir,
+    })
+}
+
+// Only reclaim our own abandoned preparation. A helper owns the directory
+// after handoff, and it may contain the only working backup.
+fn reclaim(base: &Path) {
+    let Some(parent) = base.parent() else { return };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".skiff-update-")
+            || !entry.file_type().is_ok_and(|t| t.is_dir())
+        {
+            continue;
+        }
+        let path = entry.path();
+        let mark = path.join(LEASE);
+        if !fs::symlink_metadata(&mark).is_ok_and(|m| m.is_file() && m.len() < 8192) {
+            continue;
+        }
+        let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(mark) else {
+            continue;
+        };
+        if file.try_lock().is_err()
+            || serde_json::from_reader::<_, PathBuf>(&file).as_deref().ok() != Some(base)
+        {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(&path) else {
+            continue;
+        };
+        if !files.into_iter().all(|f| {
+            f.is_ok_and(|e| {
+                matches!(
+                    e.file_name().to_str(),
+                    Some(LEASE | "app.zip" | "sig" | "Skiff" | "Skiff.app")
+                ) && e.file_type().is_ok_and(|t| t.is_file() || t.is_dir())
+            })
+        }) {
+            continue;
+        }
+        let _ = fs::remove_dir_all(&path);
+    }
+}
 
 fn version(v: &str) -> Option<[u32; 3]> {
     let mut p = v.split('.');
@@ -121,6 +188,10 @@ fn fetch(url: &str, path: &Path, limit: u64) -> R<()> {
             "=https",
             "--proto-redir",
             "=https",
+            "--retry",
+            "3",
+            "--retry-max-time",
+            "15",
             "--max-redirs",
             "5",
             "--connect-timeout",
@@ -176,11 +247,8 @@ fn prepare(v: String) -> R<Value> {
         return Err("새 버전을 다시 확인하세요.".into());
     }
     let base = location()?;
-    let tmp = tempfile::Builder::new()
-        .prefix(".skiff-update-")
-        .tempdir_in(base.parent().ok_or(FAILED)?)
-        .map_err(|_| FAILED)?;
-    let dir = tmp.path();
+    let pending = stage_dir(&base, v.clone())?;
+    let dir = pending.dir.path();
     let name = archive(&v)?;
     let url = format!("https://github.com/vakhais/skiff/releases/download/v{v}/{name}");
     let file = dir.join("app.zip");
@@ -232,10 +300,18 @@ fn prepare(v: String) -> R<Value> {
     {
         return Err(INVALID.into());
     }
-    *stage = Some((v, tmp));
+    *stage = Some(pending);
     Ok(json!(true))
 }
+pub fn discard_pending() {
+    if let Ok(mut slot) = STAGE.try_lock() {
+        slot.take();
+    }
+}
 pub fn started() {
+    if let Ok(base) = location() {
+        std::thread::spawn(move || reclaim(&base));
+    }
     if let Ok(id) = env::var("SKIFF_UPDATE_ACK") {
         if let Ok(id) = uuid::Uuid::parse_str(&id) {
             let path = env::temp_dir().join(format!("skiff-ack-{id}"));
@@ -249,9 +325,9 @@ pub fn started() {
 }
 fn install(app: tauri::AppHandle, v: String) -> R<Value> {
     let mut staged = STAGE.try_lock().map_err(|_| FAILED)?;
-    let (_, dir) = staged
+    let Stage { dir, .. } = staged
         .as_ref()
-        .filter(|(target, _)| *target == v)
+        .filter(|stage| stage.version == v)
         .ok_or(FAILED)?;
     let dest = location()?;
     let id = uuid::Uuid::new_v4();
@@ -285,11 +361,16 @@ fn install(app: tauri::AppHandle, v: String) -> R<Value> {
         return Err("분리한 도구 창을 먼저 도킹하세요.".into());
     }
     crate::host::daemon::stop_for_update()?;
+    // The installer must never be swept by a concurrent launch.
+    if fs::remove_file(dir.path().join(LEASE)).is_err() {
+        crate::host::daemon::resume_after_failure();
+        return Err(FAILED.into());
+    }
     if cmd.spawn().is_err() {
         crate::host::daemon::resume_after_failure();
         return Err(FAILED.into());
     }
-    let _ = staged.take().unwrap().1.keep();
+    let _ = staged.take().unwrap().dir.keep();
     app.exit(0);
     Ok(json!(true))
 }
@@ -336,6 +417,26 @@ pub async fn desktop_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cleanup_skips_live_foreign_and_backup() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("Skiff");
+        let pending = stage_dir(&app, "1".into()).unwrap();
+        let path = pending.dir.path().to_owned();
+        fs::write(path.join("app.zip"), b"partial").unwrap();
+        reclaim(&app);
+        assert!(path.exists());
+        drop(pending._lease);
+        let _ = pending.dir.keep();
+        reclaim(&root.path().join("Other"));
+        assert!(path.exists());
+        fs::create_dir(path.join("previous.app")).unwrap();
+        reclaim(&app);
+        assert!(path.exists());
+        fs::remove_dir(path.join("previous.app")).unwrap();
+        reclaim(&app);
+        assert!(!path.exists());
+    }
     #[test]
     fn version_and_target() {
         assert!(version("1.10.0") > version("1.9.9"));

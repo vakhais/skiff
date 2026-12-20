@@ -107,12 +107,26 @@ pub fn start(registry: PathBuf) -> Result<(), String> {
 }
 static REGISTRY: OnceLock<PathBuf> = OnceLock::new();
 static UPDATING:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+// Only wait for concurrent requests. Check actual work once, under the guard.
+pub(super) fn update_barrier(host:&Host)->Option<std::sync::RwLockWriteGuard<'_,()>> {
+    for delay in [0, 150, 400, 900] {
+        if delay != 0 { std::thread::sleep(Duration::from_millis(delay)); }
+        match host.maintenance.try_write() {
+            Ok(guard)=>return Some(guard),
+            Err(std::sync::TryLockError::WouldBlock)=>continue,
+            Err(_)=>break,
+        }
+    }
+    None
+}
 pub fn stop_for_update()->Result<(),String>{
     let path=std::env::current_exe().map_err(|e|e.to_string())?;
     UPDATING.store(true,Ordering::SeqCst);
     let result=send(uuid::Uuid::new_v4().to_string(),"quitForUpdate".into(),json!({"app":path}));
-    if result.is_ok_and(|v|v["stopping"]==true){return Ok(())}
+    if result.as_ref().is_ok_and(|v|v["stopping"]==true){return Ok(())}
     UPDATING.store(false,Ordering::SeqCst);
+    let reply=result.map_err(|_|"데몬의 종료 응답을 받지 못했습니다. 연결 상태를 확인하고 다시 시도하세요.")?;
+    if reply["busy"]==true{return Err("데몬 요청이 계속 처리 중입니다. 자동 재시도 3회 후 설치를 보류했습니다.".into())}
     Err("진행 중인 작업·승인·터미널을 마치고 다시 시도하세요. 다른 설치본의 데몬이 실행 중이면 먼저 종료하세요.".into())
 }
 pub fn resume_after_failure(){UPDATING.store(false,Ordering::SeqCst);let _=ensure();}
@@ -235,6 +249,22 @@ fn graceful_shutdown(host: Arc<Host>) {
 
         std::process::exit(0);
     });
+}
+
+#[test]
+fn transient_command_releases_update_barrier() {
+    let tmp=tempfile::tempdir().unwrap();
+    let h=Host::new(Store::open(&tmp.path().join("test.db")).unwrap(),tmp.path().join("registry.json")).unwrap();
+    std::thread::scope(|s|{
+        let reader=h.maintenance.read().unwrap();
+        assert!(h.maintenance.try_write().is_err());
+        let t=s.spawn(||update_barrier(&h).is_some());
+        std::thread::sleep(Duration::from_millis(70));
+        drop(reader);
+        assert!(t.join().unwrap());
+    });
+    let _reader=h.maintenance.read().unwrap();
+    assert!(update_barrier(&h).is_none());
 }
 
 #[test]

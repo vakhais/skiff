@@ -90,18 +90,34 @@ fn connection(host: Arc<Host>, stream: TcpStream) -> Result<(), String> {
                 let cmd = &message["cmd"];
                 let (Some(id), Some(kind)) = (cmd["id"].as_str(), cmd["kind"].as_str()) else { continue };
                 if kind=="quitForUpdate" && !cfg!(test) {
-                    if let Ok(_exclusive)=host.maintenance.try_write(){
+                    #[cfg(feature="smoke")]
+                    if let Some(feed)=std::env::var_os("SKIFF_UPDATE_FIXTURE") {
+                        // Hold a real command guard across the first shutdown probe.
+                        let other=host.clone();
+                        let (tx,rx)=mpsc::channel();
+                        std::thread::spawn(move || {
+                            let _reader=other.maintenance.read().unwrap();
+                            let _=tx.send(());
+                            std::thread::sleep(Duration::from_millis(260));
+                        });
+                        rx.recv().map_err(|e|e.to_string())?;
+                        if host.maintenance.try_write().is_err(){
+                            std::fs::write(std::path::PathBuf::from(feed).join("contended"),b"1").map_err(|e|e.to_string())?;
+                        }
+                    }
+                    let barrier=super::daemon::update_barrier(&host);
+                    if barrier.is_some(){
                         if super::daemon::can_update(&host,&cmd["args"]){
                             ws.send(Message::text(json!({"reply":{"id":id,"result":{"stopping":true}}}).to_string())).map_err(|e|e.to_string())?;
                             std::process::exit(0);
                         }
                     }
-                    ws.send(Message::text(json!({"reply":{"id":id,"result":{"stopping":false}}}).to_string())).map_err(|e|e.to_string())?;
+                    ws.send(Message::text(json!({"reply":{"id":id,"result":{"stopping":false,"busy":barrier.is_none()}}}).to_string())).map_err(|e|e.to_string())?;
                     continue
                 }
                 // A viewer usually has at least one read-only long poll open.
                 let args=&cmd["args"];
-                let poll=kind=="remote" && args["op"]=="rpc" &&
+                let poll=kind=="remote" && matches!(args["op"].as_str(),Some("rpc"|"here")) &&
                     matches!(args["request"]["op"].as_str(),Some("list"|"sync"));
                 let _operation=(!poll).then(||host.maintenance.read().unwrap());
                 let result = host.command(id, kind, cmd["args"].clone(), "local");

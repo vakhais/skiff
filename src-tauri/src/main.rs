@@ -174,6 +174,7 @@ fn main() {
             }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 if window.label() == "main" {
+                    update::discard_pending();
                     agent::shutdown();
                     window.app_handle().exit(0);
                 } else if window.label().starts_with("tools-") {
