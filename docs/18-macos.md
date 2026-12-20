@@ -55,6 +55,12 @@ ssh skiff-mac 'cd ~/project/skiff && ./mac-gui.sh "pwsh -NoProfile -File five-te
 ssh skiff-mac 'cd ~/project/skiff && ./mac-gui.sh "pwsh -NoProfile -File restart-test.ps1"'
 ```
 
+[대화 재개 실연결 검사](05-agent.md)는 앱을 세 차례 실행하며 같은 WebKit 프로필을 사용한다. SSH에서는 아래 두 작업을 한 번의 GUI 작업으로 묶어 실행한다.
+
+```powershell
+ssh skiff-mac 'cd ~/project/skiff && ./mac-gui.sh "node tests/native/build.cjs SESSION_RESUME && node tests/native/session-resume.cjs codex claude antigravity"'
+```
+
 smoke 빌드는 맥에서 `WEBVIEW2_USER_DATA_FOLDER` 값으로 WebKit 저장소(`profile_identifier`)를 실행마다 따로 만든다. Windows에서 이 변수가 WebView2 프로필을 나누는 것과 같다. 일반 빌드는 기본 저장소를 쓴다. 저장소는 `~/Library/WebKit/skiff/WebsiteDataStore/<id>`에 실행마다 약 650KB씩 남으므로 테스트 후 휴지통으로 옮긴다.
 
 강제 종료 확인은 `holds_group_until_killed`를 백그라운드로 실행해 출력의 `GRANDCHILD` pid를 확인하고, 테스트 프로세스를 `kill -9`한 뒤 그 pid와 `skiff-reaper`가 사라졌는지 본다.

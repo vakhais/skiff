@@ -91,7 +91,7 @@ const remoteUI=(()=>{
   const id=privacyId(s),hidden=isPrivate(s);
   const g=projectFor(s),available=status?.computer&&status.ip&&g&&!status.excluded.includes('p:'+g.id)&&localRoot(s).level>=2;
   const label=hidden?'비공개 · 대화와 워커의 전체 기록에 프로젝트 공유 설정 적용':available?'프로젝트 공유 중 · 대화와 워커를 비공개로 변경':'현재 공유 안 함 · 비공개로 고정';
-  return btn('peer:privacy:'+id,ic(hidden?'Lock':available?'Link2':'Monitor',13)+(hidden?'<span>비공개</span>':''),'flatBtn sessionPrivacy'+(hidden?' gold':''),label,
+  return btn('peer:privacy:'+id,ic(hidden?'Lock':available?'Link2':'Monitor',13)+(hidden?'<span>비공개</span>':available?'<span>공유 중</span>':''),'flatBtn sessionPrivacy'+(hidden?' gold':''),label,
    'aria-pressed="'+hidden+'" '+(!status||privacyBusy.has(id)?'disabled':''))
  }
  async function makePrivate(session){
@@ -389,7 +389,7 @@ const remoteUI=(()=>{
  function inline(){
   const r=active;if(!r)return '';
   return '<div class="desk '+(ui.botPage?'botDesk':lay().hidden?'noTree':'')+'">'+rail()+(ui.botPage?botSide():sideTree()+'<div class="split treeSplit" data-split="tree"></div>')+
-   '<div class="stage col"><header class="appbar row" data-tauri-drag-region>'+ib(ui.botPage?'botList':'tree','PanelLeft','목록','flatIc',15)+'<span id="peerTitle" class="cut">'+esc(heading(r))+'</span><span class="dragSpacer grow" data-tauri-drag-region></span><small id="peerNetwork">연결 중</small>'+button('back','닫기')+desktop.controls()+'</header>'+
+   '<div class="stage col"><header class="appbar row" data-tauri-drag-region>'+ib(ui.botPage?'botList':'tree','PanelLeft','목록','flatIc',15)+'<span id="peerTitle" class="cut">'+esc(heading(r))+'</span><span class="dragSpacer grow" data-tauri-drag-region></span><small id="peerNetwork">연결 중</small>'+(ui.botPage?button('back','닫기'):ib('peer:back','X','대화 닫기','flatIc',14))+desktop.controls()+'</header>'+
    '<div class="pair sharedPair"><main class="chat col"><div class="scroll dialogue" id="history"><div class="historyInner" id="peerLog"></div></div>'+
    '<div class="composer"><div class="entry compDock"><textarea id="peerDraft" aria-label="원격 대화" placeholder="메시지 입력" rows="3"></textarea><div class="row inputBar compFoot"><small>Enter 전송 · Shift + Enter 줄바꿈</small><span class="end" id="peerControl"></span></div></div>'+
    composerContext({recipient:providerMark(r.provider)+esc(providerNames[r.provider]||r.provider),host:r.host,repo:r.repo||r.name,remote:!!r.peer,delivery:delivery(r)})+'</div></main>'+
@@ -690,5 +690,5 @@ const remoteUI=(()=>{
   await tick();
   if(status?.sessionSync===2)await catchUp()
  }
- return {changed,flushPending,hostEvent,makePrivate,isPrivate,privacyButton,targets,title:titleOf,rooms:()=>rooms,current:()=>active,keyOf,inline,tree,leave,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
+ return {changed,flushPending,hostEvent,repaintTree,makePrivate,isPrivate,privacyButton,targets,title:titleOf,rooms:()=>rooms,current:()=>active,keyOf,inline,tree,leave,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
 })();

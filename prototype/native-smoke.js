@@ -205,6 +205,33 @@
     localRoots.push(root);state.current=state.sessions.length;state.sessions.push(t,w);
     lay().tool=0;lay().closed=true;render();
     if(!$('.liveInspector .taskStep')||$('.sideBody .fileTree')||!$('.sessionEntry.selected .sessionExtra')||!$('.dockContext')?.textContent.includes('main'))throw Error('live layout');
+    // Fold = tree only. Close = local view only. Neither operation stops a run.
+    {
+     const sid=state.current,count=state.sessions.length,fold=$('.activeProject .projectLink').dataset.go;
+     const editor=$('#draft'),run={providerSessionId:crypto.randomUUID()},history=t.messages;
+     t.run=run;t.status='실행 중';w.draft='worker draft';
+     click(fold);
+     if($('.activeProject .sessionList')||$('.activeProject .projectLink').getAttribute('aria-expanded')!=='false'||$('#draft')!==editor)throw Error('active project fold');
+     render();
+     if($('.activeProject .sessionList')||$('#draft').value!=='draft')throw Error('project reopened on refresh');
+     click(fold);
+     if(!$('.activeProject .sessionEntry.selected')||!$('[data-go="closeSession"]'))throw Error('active project unfold');
+     click('closeSession');
+     if(hostStore.mirrored(closedViewKey))throw Error('closed session is a local view preference');
+     if(!projectHome()||$('#draft')||$('.tree [aria-current="true"]')||!$('.work[data-active="home"]')||
+        cur()!==t||state.sessions.length!==count||localStorage.getItem(closedViewKey)!==uid)throw Error('close session view');
+     render();
+     if(!projectHome()||t.run!==run||t.status!=='실행 중'||t.messages!==history||t.draft!=='draft')throw Error('closed session run');
+     $('#history [data-go="new"]').click();
+     if(ui.modal!=='projectStart'||state.sessions.length!==count)throw Error('close session new chat picker');
+     closeModal();click('session:'+sid);
+     if(projectHome()||$('#draft').value!=='draft'||t.run!==run||t.messages!==history||localStorage.getItem(closedViewKey))throw Error('reopen session');
+     openSession(sid+1);click('closeSession');
+     if(!projectHome()||w.draft!=='worker draft'||t.draft!=='draft')throw Error('close worker');
+     $('#history .welcomeActions [data-go^="session:"]').click();
+     if(cur()!==w||$('#draft').value!=='worker draft'||state.sessions.length!==count)throw Error('reopen worker');
+     delete t.run;t.status='대기';w.draft='';openSession(sid)
+    }
     $('.jobRow summary').click();
     if(cur()!==t||$('#draft').value!=='draft')throw Error('worker inspection changed recipient');
     if(!$('.jobRow[open] [data-go="session:'+(state.current+1)+'"]'))throw Error('worker link');

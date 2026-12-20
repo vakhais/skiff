@@ -22,6 +22,14 @@
     check(active.parentUid===main.uid&&active.draft==='초안','worker identity')
    }
    check(!liveRuns.size&&!desktop.out,'unexpected restart');
+   check(projectHome()&&!$('#draft')&&cur().parentUid===ids[0],'closed session unexpectedly opened on restart');
+   const count=state.sessions.length;
+   $('#history [data-go="new"]').click();
+   check(ui.modal==='model'&&state.sessions.length===count,'unlinked conversation from home');closeModal();
+   $('#history .welcomeActions [data-go^="session:"]').click();
+   check(!projectHome()&&$('#draft').value==='초안'&&cur().run.providerSessionId===ids[0]&&!liveRuns.size,'reopen after restart');
+   $('.sideHead [data-go="new"]').click();
+   check(ui.modal==='model'&&state.sessions.length===count,'unlinked conversation from explorer');closeModal();
    return await emit('smoke-result','passed')
   }
   const add=(name,parent=null)=>{
@@ -45,6 +53,10 @@
   localStorage.setItem('exitFixture',JSON.stringify(parents));
   desktop.route('detach');
   await until(()=>desktop.out);
+  openSession(state.sessions.findIndex(s=>s.parentUid===parents[0]));
+  $('[data-go="closeSession"]').click();
+  check(projectHome()&&desktop.out,'close session leaves the other window open');
+  await save();
   await emit('smoke-progress','closing-main');
   await window.__TAURI__.window.getCurrentWindow().close()
  }catch(e){await emit('smoke-result',String(e)+' '+e.stack)}

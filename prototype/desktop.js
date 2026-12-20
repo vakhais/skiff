@@ -395,7 +395,7 @@ const desktop=(()=>{
     e.preventDefault();
     if(!e.repeat){
      if(child)dock();
-     else if($('.work'))detach(Number(document.activeElement.closest('.work')?.dataset.active??lay().tool))
+     else if(!projectHome()&&!remoteUI.current()&&$('.work'))detach(Number(document.activeElement.closest('.work')?.dataset.active??lay().tool))
     }
    }
   },true);

@@ -289,6 +289,7 @@ details[open]>summary .foldCurrent{display:none}
 
 /* Unified 35px Stage Topbar */
 .appbar{
+ container:sessionBar / inline-size;
  height:var(--head);min-height:var(--head);flex:none;
  background:var(--bar);border-bottom:1px solid var(--border);
  padding:0 10px 0 14px;gap:6px;position:relative;z-index:3;user-select:none;
@@ -314,6 +315,13 @@ details[open]>summary .foldCurrent{display:none}
  font-size:11px;color:var(--fg2);flex:none;
 }
 .runPill .mono{font-size:11px}
+@container sessionBar (max-width:920px){
+ .appbar .sessionPrivacy:not(.gold) span,.appbar .parentLink span{display:none}
+}
+@container sessionBar (max-width:740px){
+ .appbar .crumbParent,.appbar .crumbSep,.appbar .layoutChoice span{display:none}
+ .appbar .runPill:has(.providerMark) .mono{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+}
 .runStop{width:16px;height:16px;justify-content:center;border-radius:3px;color:var(--fg3);margin-left:1px}
 .runStop:hover{background:var(--bg-hover);color:var(--err)}
 .runStop.resume:hover{color:var(--ok)}
@@ -361,7 +369,8 @@ details[open]>summary .foldCurrent{display:none}
 
 .historyInner:has(.welcome){min-height:100%;justify-content:center}
 .welcome{text-align:center;margin:0 auto 6%;max-width:100%;line-height:1.6}
-.welcome svg{color:var(--tone);max-width:95%;margin-bottom:6px}
+.welcome>svg{color:var(--tone);max-width:95%;margin-bottom:6px}
+.welcomeActions{justify-content:center;flex-wrap:wrap;gap:6px;margin-top:12px}
 .welcome h2{font-size:18px;letter-spacing:-.03em;font-weight:600}
 .welcome p{margin:6px 0;font-size:12.5px;color:var(--fg3)}
 

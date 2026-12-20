@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict');
 // Real pointer and keyboard events in an isolated native WebView2. The Lab
 // database uses a separate least-privileged fixture (database.cjs).
-async function exercise({page,resize,capture}){
+async function exercise({page,resize,capture,widths}){
  page.setDefaultTimeout(3500);
  const errors=[];
  page.on('pageerror',err=>errors.push(err.message));
@@ -17,6 +17,15 @@ async function exercise({page,resize,capture}){
   assert.ok(dims&&dims.x>=0&&dims.y>=0&&await page.evaluate(r=>r.x+r.width<=innerWidth+1&&r.y+r.height<=innerHeight+1,dims),JSON.stringify(dims))
  }
  await resize(1366,820);
+ // Synthetic completed turn in the test profile. No provider or live conversation is used.
+ const thread=await page.evaluate(()=>{
+  const s=cur(),prior=crypto.randomUUID(),runId=beginRun(s,s.provider,prior);
+  s.name='업무 목록 화면 확인';s.awaitingTitle=false;
+  s.messages.push({me:true,time:'10:20',runId,text:'업무 목록을 확인하려면 어디로 가야 해?'},
+    {time:'10:20',runId,text:'왼쪽 메뉴에서 **업무**를 열면 상태별로 목록을 볼 수 있어요.',startedAt:Date.now()-4000,elapsedMs:4000,outcome:'completed'});
+  applyRunEvent(s,{sessionId:s.uid,runId,seq:1,phase:'completed'});render();
+  return prior
+ });
  const start=await page.evaluate(()=>[cur().uid,cur().draft,cur().messages.length]);
  assert.ok(start[1]);
  await get('#draft').click({button:'right'});await has('.contextMenu');await inside();
@@ -39,9 +48,47 @@ async function exercise({page,resize,capture}){
  assert.equal(await get('#draft').inputValue(),start[1]);
  assert.equal(await page.evaluate(()=>document.body.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))),false);
  await gone(menu);
- const session=get('.tree [data-go^="session:"]:visible');
- await session.click({button:'right'});await has(menu);await capture('session-menu');
- await key('Escape');
+ // Closing a view, collapsing its project and starting a new thread have different effects.
+ const current=get('.tree .sessionEntry[aria-current=true]');
+ const old=await current.getAttribute('data-go'),count=await page.evaluate(()=>state.sessions.length);
+ const fold=get('.activeProject .projectLink');
+ const same=async()=>assert.deepEqual(await page.evaluate(()=>[cur().uid,cur().draft,cur().messages.length]),start);
+ await fold.click();assert.equal(await fold.getAttribute('aria-expanded'),'false');
+ await gone('.activeProject .sessionList');await same();await has('#draft');
+ await fold.press('Enter');await has('.activeProject .sessionList');
+ assert.equal(await get('.appbar .runPill .treeMeta').innerText(),'완료');
+ assert.ok(!await get('.appbar .runPill').innerText().then(t=>t.includes('구독')));
+ for(const [w,h] of [...widths,[1024,720]]){
+  await resize(w,h);await has('.appbar [data-go=closeSession]');
+  await capture('session-open-'+w)
+ }
+ await resize(1366,820);
+ await current.click({button:'right'});await has(menu);await capture('session-menu');
+ assert.ok(!(await get(menu).innerText()).includes('대화 열기'));
+ await page.locator('.contextMenu button').filter({hasText:'대화 닫기'}).click();
+ await gone('#draft');await gone('.tree [aria-current=true]');await has('.work[data-active=home]');
+ await same();await capture('session-closed');
+ await key('F2');await gone('dialog');
+ await get('.tree [data-go="'+old+'"]').click({button:'right'});await has(menu);
+ assert.ok(!(await get(menu).innerText()).includes('대화 닫기'));
+ await page.locator('.contextMenu button').filter({hasText:'대화 열기'}).click();
+ await has('#draft');await same();
+ assert.equal(await get('#draft').inputValue(),start[1]);await has('.dbPanel[data-service]');
+ assert.equal(await page.evaluate(()=>cur().run.providerSessionId),thread);
+ assert.ok((await get('#history').innerText()).includes('업무 목록을 확인하려면'));
+ await key('Control+Shift+p');await get('#cmd').fill('대화 닫기');await key('Enter');
+ await gone('dialog');await has('.welcomeActions');
+ await get('.welcomeActions [data-go^="session:"]').click();await has('#draft');await same();
+ await click('closeSession');await has('.welcomeActions');
+ await get('.welcomeActions [data-go=new]').click();await has('#startRepo');
+ await key('Escape');await gone('dialog');
+ assert.equal(await page.evaluate(()=>state.sessions.length),count);
+ await get('.welcomeActions [data-go=new]').click();await has('#startRepo');
+ await click('localStart:codex');await has('#draft');
+ const fresh=await page.evaluate(()=>[cur().uid,cur().draft,cur().messages.length,cur().run?.providerSessionId||null,state.sessions.length]);
+ assert.notEqual(fresh[0],start[0]);assert.deepEqual(fresh.slice(1),['',0,null,count+1]);
+ await click('closeSession');await has('.welcomeActions');
+ await get('.tree [data-go="'+old+'"]').click();await has('#draft');await same();
  await click('routines');await has('[data-go="routineForm"]');
  await click('routineForm');
  await get('#routine [name=routineName]').fill('아침 업무 확인');

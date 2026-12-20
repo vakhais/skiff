@@ -53,7 +53,7 @@ function fixture({daemonOnlyFrom}={}){
   }
   throw Error('Test daemon did not exit')
  }
- async function phase(label,{timeout=180000,extra={},progress=()=>{},onApp=()=>{}}={}){
+ async function phase(label,{timeout=180000,extra={},progress=()=>{},onApp=()=>{},expectWindowClose=false}={}){
   const app=cp.spawn(path.join(bin,name),[],{env:{...env,...extra,SKIFF_TEST_PHASE:label},windowsHide:true,stdio:['ignore','pipe','pipe']});
   onApp(app);
   const timer=setTimeout(()=>app.kill(),timeout);
@@ -75,7 +75,10 @@ function fixture({daemonOnlyFrom}={}){
    const code=await new Promise((resolve,reject)=>{app.on('error',reject);app.on('exit',resolve)});
    await sleep(150);
    lines.close();app.stdout.destroy();app.stderr.destroy();
-   if(code!==0||error!=='"passed"')throw Error('Native '+label+' ('+code+') '+error.slice(-600));
+   // A real window close must exercise the normal save/exit listener, not the
+   // smoke-result hook that exits the process directly.
+   const passed=expectWindowClose?!error&&checks.at(-1)?.stage==='close-requested':error==='"passed"';
+   if(code!==0||!passed)throw Error('Native '+label+' ('+code+') '+error.slice(-600));
    return checks
   }finally{clearTimeout(timer)}
  }

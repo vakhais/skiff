@@ -308,7 +308,7 @@ function render(end=false){
 }
 function update(end=false){closeModal();closePop();render(end)}
 function focusDraft(){
- if(projectHome())return $('#history [data-go=localCreate]')?.focus();
+ if(projectHome())return $('#history .welcomeActions button')?.focus({preventScroll:true});
  if($("#peerDraft"))return $("#peerDraft").focus();
  if(ui.expanded)toggleTool();
  const wasHidden=!$('#history').clientHeight;
@@ -360,9 +360,19 @@ function exitReview(){
  (l.widths??={})[3]=l.ratio;
  l.mode=0;l.ratio=l.widths[0]??null
 }
+function closeSession(){
+ if(!canCloseSession())return;
+ finishMark();rememberProject();
+ setClosedView(cur().uid);
+ ui.detail=null;ui.drawer=false;ui.mobileTool=false;ui.expanded=false;
+ update();focusDraft()
+}
 function openSession(i,travel=false){
  const fromHome=projectHome();
- if(nativeProjects())ui.showExample=!state.sessions[i].provider;
+ if(nativeProjects()){
+  setClosedView(null);
+  ui.showExample=!state.sessions[i].provider
+ }
  remoteUI.leave();
  if(!travel&&i!==state.current){if(!fromHome)backStack.push(state.current);forwardStack.length=0}
  finishMark();
@@ -374,7 +384,10 @@ function openSession(i,travel=false){
  state.current=i;ui.projectCollapsed=false;
  if(cur().localId){
   const project=projectFor(cur());
-  if(project)(state.lastProjectSession||={})[project.id]=cur().parentUid||cur().uid;
+  if(project){
+   (state.lastProjectSession||={})[project.id]=cur().parentUid||cur().uid;
+   explorerFolds.delete('local/'+project.id)
+  }
   if(cur().parentUid)state.folds['workers-'+cur().parentUid]=true;
   refreshFileTree(cur().localId)
  }
@@ -497,12 +510,13 @@ function send(sid=state.current){
 const commands=[['search','통합 검색','Search'],['new','새 대화','SquarePen'],['bots','봇','Bot'],['routines','전체 루틴','Workflow'],['worker','워커 추가','Plus'],['parent',keyNames.parent,'Infinity'],['layouts','레이아웃 관리','PanelsTopLeft'],['theme','테마 변경','Palette'],['inbox','승인함','Inbox'],['settings:1','단축키 편집','Keyboard'],...toolNames.map((n,i)=>['tool:'+i,n,toolIcons[i]]),...modes.map((n,i)=>['mode:'+i,n,layoutIcons[i]])];
 function filterCommands(q){
  const items=commands.filter(([id])=>{
-  if(projectHome()&&/^(worker|parent|tool:|mode:|layouts|new)/.test(id))return false;
+  if(projectHome()&&(/^(worker|parent|tool:|mode:|layouts)/.test(id)||id==='new'&&!canStartChat(cur())))return false;
   if(id==='worker')return !cur().provider&&!ui.botPage&&!remoteUI.current();
   if(id==='parent')return cur().parent!==null&&!ui.botPage&&!remoteUI.current();
   if(remoteUI.current())return !/^(?:tool:|mode:|layouts|new)/.test(id);
   return true
  });
+ if(canCloseSession())items.push(['closeSession','대화 닫기','X']);
  if(nativeProjects())items.push(['host','컴퓨터 관리','Monitor'],['localCreate','프로젝트 추가','Folder'],['settings:4','에이전트 설정','Bot']);
  if(toolSurface.repo())items.push(['hostTools:list:all','이 PC 연결 관리','Cable']);
  if(!projectHome()&&!remoteUI.current()&&$('.work')?.clientWidth)items.push(['expandTool',keyNames.expandTool,ui.expanded?'Minimize2':'Maximize2']);
@@ -561,8 +575,9 @@ window.addEventListener('storage',e=>{
  }
 });
 function perform(go,locked=false){
+ if(go==='closeSession')return closeSession();
  if(go==='leaveExample'){ui.showExample=false;ui.expanded=false;return render()}
- if(projectHome()&&/^(slot\d+|worker|parent|tool|mode|expandTool|stop|layouts)(:|$)/.test(go))return focusDraft();
+ if(projectHome()&&/^(slot\d+|worker|parent|tool|term|mark|mode|expandTool|stop|layouts|rename)(:|$)/.test(go))return focusDraft();
  if(go.startsWith('inspect:'))return inspectorAction(go.slice(8));
  if(go.startsWith('explorer:'))return explorerAction(go);
  if(go==='new'&&remoteUI.current()&&!ui.botPage){
@@ -807,7 +822,16 @@ function perform(go,locked=false){
  case 'inbox':return openRequests();
  case 'moreHits':return updateHits(true);
  case 'copyHits':return skiffMenus.copy(ui.checked.map(id=>{const [sid,index]=id.split('-');return state.sessions[sid]?.messages[index]?.text}).filter(Boolean).join('\n\n'));
- case 'new':if(projectHome())return localAction('localCreate');if(nativeProjects()&&projectFor(s))return projectStart(projectFor(s));return startChat(s.p,v===undefined?s.h:i);
+ case 'new':{
+  if(nativeProjects()&&s.provider){
+   const project=projectFor(s);
+   if(project)return projectStart(project);
+   if(!s.localId)return modal('model','새 대화',agentChoices());
+   return localAction('localCreate')
+  }
+  if(projectHome())return localAction('localCreate');
+  return startChat(s.p,v===undefined?s.h:i)
+ }
  case 'worker':if(!s.provider)return workerForm();return;
  case 'rename':return renameDialog();
  case 'session':case 'direct':openSession(i);if(a==='direct')focusDraft();return;
@@ -1121,7 +1145,7 @@ document.addEventListener('keydown',e=>{
   return
  }
  if(e.target.id==='sqlText'&&combo==='Ctrl+Enter'){e.preventDefault();if(!e.repeat)return e.target.dataset.pg?pgPanel.action('run'):requestSQL();return}
- if((key==='Escape'&&ui.expanded)||(combo===state.keys.expandTool&&$('.work')?.clientWidth)){
+ if(!projectHome()&&((key==='Escape'&&ui.expanded)||(combo===state.keys.expandTool&&$('.work')?.clientWidth))){
   e.preventDefault();if(!e.repeat)toggleTool();return
  }
  if(e.target.form?.dataset.shell)return;
@@ -1130,7 +1154,7 @@ document.addEventListener('keydown',e=>{
  if(!ui.botPage&&!e.ctrlKey&&!e.shiftKey&&e.altKey&&['ArrowLeft','ArrowRight'].includes(key)){
   e.preventDefault();return perform(key==='ArrowLeft'?'backChat':'nextChat')
  }
- if(combo==='F2'&&!remoteUI.current()&&(!ui.botPage||(!currentThread().home&&currentThread().routine==null))){e.preventDefault();return renameDialog()}
+ if(combo==='F2'&&!projectHome()&&!remoteUI.current()&&(!ui.botPage||(!currentThread().home&&currentThread().routine==null))){e.preventDefault();return renameDialog()}
  if(e.target.id==='botDraft'&&key==='Enter'&&!e.shiftKey){e.preventDefault();return sendBot()}
  if(ui.botPage&&key==='Escape'){ui.botDetails=false;ui.botDrawer=false;return render()}
  if(e.target.matches('[data-peer]')&&key==='Enter'&&!e.shiftKey){e.preventDefault();if(!e.repeat)send(+e.target.dataset.peer);return}

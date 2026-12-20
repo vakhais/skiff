@@ -128,7 +128,7 @@ function explorerAction(go){
   explorerFolds.set(key,!(explorerFolds.get(key)??(a?.parent&&key.startsWith('remote/'+a.peer+'/'+a.parent+'/'))));return render()
  }
  if(op==='fold'){
-  explorerFolds.set(key,!explorerFolds.get(key));return render()
+  explorerFolds.set(key,!explorerFolds.get(key));return remoteUI.repaintTree()
  }
  if(op==='host'){
   explorerHost=key||null;closeModal();return render()
@@ -180,7 +180,7 @@ function sessionTime(s){
  return s.messages.findLast(m=>m.time)?.time||''
 }
 function liveTreeRow(i){
- const t=state.sessions[i],on=!remoteUI.current()&&i===state.current;
+ const t=state.sessions[i],on=!projectHome()&&!remoteUI.current()&&i===state.current;
  if(t.parent!==null)return btn('session:'+i,dot(statusColor(t.status))+agentMark(t)+'<span class="workerTag">'+tag(i)+'</span><span class="cut">'+esc(t.name)+'</span><small class="end">'+esc(workerState(t))+'</small>','treeItem childWorker'+selected(on),agentLabel(t)+' · '+t.name,on?'aria-current="true"':'');
  const root=localRoot(t),detail=[root?.name,root?.branch||agentLabel(t)].filter(Boolean).join(' · ');
  const hidden=remoteUI.isPrivate(t);
@@ -189,7 +189,7 @@ function liveTreeRow(i){
 }
 function localTree(){
  if(!nativeProjects())return '';
- const model=explorerModel(),peer=remoteUI.current(),local=projectFor(cur());
+ const model=explorerModel(),peer=remoteUI.current(),local=!projectHome()&&projectFor(cur());
  const filter=explorerHost==='local'?'이 PC':[...remoteUI.rooms(),...remoteUI.targets()].find(r=>r.peer===explorerHost)?.host;
  const rows=each(model.groups,g=>{
   const localHere=g.local&&(!explorerHost||explorerHost==='local');
@@ -208,7 +208,7 @@ function localTree(){
    if(!kids.length)return row(r);
    const token='remote/'+remoteUI.keyOf(r),open=explorerFolds.get(token)??kids.some(k=>peer?.key===remoteUI.keyOf(k));
    return '<div class="row sessionBranch">'+row(r)+btn('explorer:children:'+encodeURIComponent(token),String(kids.length)+ic(open?'ChevronDown':'ChevronRight',12),'flatBtn',open?'워커 접기':'워커 보기','aria-expanded="'+open+'"')+'</div>'+
-    (open?each(kids,(k,i)=>btn('peer:room:'+remoteUI.keyOf(k),providerMark(k.provider)+'<span class="workerTag">'+esc(k.worker||'W'+(i+1))+'</span><span class="cut">'+esc(k.name)+'</span><small class="end">'+esc(k.status||'')+'</small>','treeItem childWorker'+selected(peer?.key===remoteUI.keyOf(k)),k.host+' · '+k.name)):'')
+    (open?each(kids,(k,i)=>btn('peer:room:'+remoteUI.keyOf(k),providerMark(k.provider)+'<span class="workerTag">'+esc(k.worker||'W'+(i+1))+'</span><span class="cut">'+esc(k.name)+'</span><small class="end">'+esc(k.status||'')+'</small>','treeItem childWorker'+selected(peer?.key===remoteUI.keyOf(k)),k.host+' · '+k.name,peer?.key===remoteUI.keyOf(k)?'aria-current="true"':'')):'')
   };
   const mains=rooms.filter(r=>!r.parent);
   return '<section class="projectNode'+(current?' activeProject':'')+'"><div class="row projectRow">'+
@@ -216,9 +216,8 @@ function localTree(){
     (localHere?ib('localEdit:'+g.local.id,'Settings','프로젝트 설정','flatIc',13):'')+
     (hasPeers?ib('explorer:links:'+key,'Link2',suggest?'공통 저장소가 있어요 · 연결 추천':'그룹화 설정','flatIc'+(suggest?' accent':''),14):'')+
     ib('explorer:start:'+key,'Plus','실행 컴퓨터 선택','flatIc',14)+'</div>'+
-    (suggest?btn('explorer:links:'+key,ic('Link2',12)+'공통 저장소 · 연결 추천','flatBtn accent'):'')+
-    (expanded?'<div class="sessionList">'+each(chats,sessionBranch)+each(mains,branch)+'</div>':
-     current?'<div class="sessionList">'+(peer?row(peer):liveTreeRow(state.current))+'</div>':'')+'</section>'
+    (expanded&&suggest?btn('explorer:links:'+key,ic('Link2',12)+'공통 저장소 · 연결 추천','flatBtn accent'):'')+
+    (expanded?'<div class="sessionList">'+each(chats,sessionBranch)+each(mains,branch)+'</div>':'')+'</section>'
  });
  return '<div class="projectList liveProjects"><div class="row projectHeading">프로젝트'+btn('explorer:filter',ic('ListFilter',13)+esc(explorerHost?filter||'오프라인':'모든 컴퓨터'),'flatBtn end cut','컴퓨터 필터')+ib('localCreate','Plus','프로젝트 추가','flatIc',14)+'</div>'+
   (rows||'<p class="small">'+(explorerHost?'이 컴퓨터에 표시할 프로젝트가 없어요.':'프로젝트를 추가해 대화를 시작하세요.')+'</p>')+'</div>'
@@ -226,7 +225,7 @@ function localTree(){
 function conversationArchive(){
  if(!nativeProjects()||explorerHost&&explorerHost!=='local')return '';
  const loose=state.sessions.map((t,i)=>t.parent===null&&(t.localId?!localRoot(t):t.provider)?i:-1).filter(i=>i>=0);
- const here=!remoteUI.current()&&loose.includes(topId())?'<span class="foldCurrent cut">'+esc(cur().name)+'</span>':'';
+ const here=!projectHome()&&!remoteUI.current()&&loose.includes(topId())?'<span class="foldCurrent cut">'+esc(cur().name)+'</span>':'';
  const examples=explorerHost?'':group('examples','예시 프로젝트',each(projects,(_,p)=>projectNode(p)));
  return group('archive',ic('Inbox',14)+'대화 보관함'+here+'<span class="end projectCount">'+loose.length+'</span>',
   '<div class="sessionList">'+each(loose,sessionBranch)+examples+'</div>',false,'conversationArchive')
@@ -513,10 +512,10 @@ function agentEvent(s,pending,e){
   const a={...e.approval,...delegate};
   if(!a.status)approvalIds.add(a.id);
   list.push(a);
-  if(!a.status&&cur()!==s)toast(s.branch+' · 승인 요청')
+  if(!a.status&&(cur()!==s||projectHome()))toast(s.branch+' · 승인 요청')
  }else if(e.question){
   list.push({...e.question,...delegate});approvalIds.add(e.question.id);
-  if(cur()!==s)toast(s.branch+' · '+providerOf(s).name+'의 질문')
+  if(cur()!==s||projectHome())toast(s.branch+' · '+providerOf(s).name+'의 질문')
  }else if(e.resolved){
   const a=list.find(x=>x.id===e.resolved.id);
   approvalIds.delete(e.resolved.id);

@@ -31,8 +31,9 @@ function topbar(){
   <span class="crumbParent cut">${esc(s.localId?projectLabel(s):s.parent!==null?state.sessions[s.parent].name:projects[s.p])}</span>
   <span class="crumbSep">/</span>
   ${s.parent!==null?workerBadge(state.current):''}${editTitle(s.name)}
+  ${nativeProjects()&&s.provider?ib('closeSession','X','대화 닫기','flatIc',14):''}
   <span class="runPill" title="${esc(agentLabel(s)+' · '+st)}">
-   ${dot(statusColor(st))}${agentMark(s)}<span class="mono">${esc(agentLabel(s))+(s.provider?' · 구독':'')}</span>
+   ${dot(statusColor(st))}${agentMark(s)}<span class="mono">${esc(agentLabel(s))}</span>
    ${statusHint?`<span class="treeMeta ${statusColor(st)}">${esc(statusHint)}</span>`:''}
    ${s.provider&&!running?'':ib(running?'stop':'resume',running?'Square':'Play',running?'작업 중단':'작업 재개','runStop'+(running?'':' resume'),10)}
   </span>
@@ -98,7 +99,7 @@ function projectNode(p){
   ${expanded?`<div class="sessionList">${each(roots,i=>{
     const workers=children(i);
     return sessionItem(i)+(workers.length?`<div class="branch">${each(workers,id=>sessionItem(id,true))}</div>`:'')
-  })}</div>`:active?`<div class="sessionList">${sessionItem(state.current,cur().parent!==null)}</div>`:''}
+  })}</div>`:''}
  </section>`
 }
 
@@ -422,19 +423,42 @@ function footer(){
  </footer>`
 }
 
-// Keep the persisted sample cursor for the browser prototype and explicit sample visits only.
+// Closing a view never changes the session cursor used by runs, queues or detached tools.
+// Keep this choice on the viewing computer, outside the synced workspace.
+const closedViewKey='skiff.view.closedSession.'+storageKey;
+let closedView=null;
+try{closedView=localStorage.getItem(closedViewKey)}catch{}
+function setClosedView(uid){
+ if(closedView===uid)return;
+ closedView=uid;
+ try{
+  if(uid)localStorage.setItem(closedViewKey,uid);
+  else localStorage.removeItem(closedViewKey)
+ }catch{toast('이 창의 대화 열림 상태를 저장하지 못했어요.')}
+}
 function projectHome(){
- return nativeProjects()&&!ui.botPage&&!remoteUI.current()&&!cur().provider&&!ui.showExample
+ return nativeProjects()&&!ui.botPage&&!remoteUI.current()&&
+  (cur().provider?closedView===cur().uid:!ui.showExample)
+}
+function canCloseSession(){
+ return nativeProjects()&&!ui.botPage&&!remoteUI.current()&&!!cur().provider&&!projectHome()
+}
+function canStartChat(s,project=projectFor(s)){
+ return !!s.provider&&(!s.localId||!!project)
 }
 function projectLanding(){
- const linked=localRoots.length>0;
+ const linked=localRoots.length>0,s=cur(),project=projectFor(s);
+ const actions=s.provider?
+  ((canStartChat(s,project)?btn('new',ic('Plus',14)+'새 대화','softBtn'):'')+
+   btn('session:'+state.current,ic('History',14)+'이전 대화 열기','flatBtn','이전 대화 열기 · '+s.name)):
+  btn('localCreate',ic('Plus',14)+'프로젝트 추가','softBtn')+btn('host',ic('Monitor',14)+'컴퓨터 관리','softBtn');
  return `<div class="desk ${lay().hidden?'noTree':''}">${rail()}${sideTree()}<div class="split treeSplit" data-split="tree"></div>
  <div class="stage col"><header class="appbar row" data-tauri-drag-region>
- ${ib('tree','PanelLeft','탐색기 열기','flatIc treeOpen',15)}프로젝트<span class="dragSpacer grow" data-tauri-drag-region></span>${desktop.controls()}</header>
+ ${ib('tree','PanelLeft','탐색기 열기','flatIc treeOpen',15)}<span class="cut">${esc(project?.name||'프로젝트')}</span><span class="dragSpacer grow" data-tauri-drag-region></span>${desktop.out?desktop.recall():''}${desktop.controls()}</header>
  <div class="pair"><main class="chat col"><div id="history" class="scroll dialogue"><div class="historyInner"><div class="welcome">
- <h2>${linked?'대화를 선택하세요':'프로젝트로 시작하기'}</h2>
- <p>이 컴퓨터의 저장소를 추가하거나 공유 컴퓨터에 연결하세요.</p>
- ${btn('localCreate',ic('Plus',14)+'프로젝트 추가','softBtn') } ${btn('host',ic('Monitor',14)+'컴퓨터 관리','softBtn')}
+ <h2>${linked||s.provider?'대화를 선택하세요':'프로젝트로 시작하기'}</h2>
+ <p>${s.provider?'탐색기에서 기존 대화를 선택하면 이어서 작업할 수 있어요.':'이 컴퓨터의 저장소를 추가하거나 공유 컴퓨터에 연결하세요.'}</p>
+ <div class="row welcomeActions">${actions}</div>
  </div></div></div></main>
  <aside class="work col" data-active="home"><div class="workBody scroll">
  <div class="panelTitle row">작업</div><div class="empty">대화를 열면 작업과 변경 내역이 표시됩니다.</div>
