@@ -347,7 +347,7 @@ const desktop=(()=>{
   try{
    await win.onCloseRequested(async e=>{
     if(child){e.preventDefault();dock();return}
-    rememberProject();
+    try{rememberProject()}catch(err){console.warn('remember project on close',String(err))}
     // Tauri awaits this callback before destroying the main WebView.
     // Only flush local IPC. An unavailable daemon must not trap the window.
     const flush=async()=>{

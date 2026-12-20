@@ -44,6 +44,11 @@ const html = read('index.html')
         if(file==='codex.js')code=code.replace('const onEvent=e=>{','const onEvent=e=>{window.measureTurn?.(s,e);');
       }
       if(file==='native-smoke.js'&&process.env.SKIFF_EXIT_TEST==='1')code=read('exit-smoke.js');
+      if(file==='desktop.js'&&process.env.SKIFF_EXIT_STALL==='1'&&process.env.SKIFF_EXIT_TEST==='1'){
+        const hook='await win.onCloseRequested(async e=>{';
+        if(!code.includes(hook))throw Error('Missing close handler');
+        code=code.replace(hook,hook+"if(!child){await api.event.emit('smoke-progress','close-stalled');await new Promise(()=>{})}");
+      }
       if(file==='native-smoke.js'&&process.env.SKIFF_UI_BENCH==='1')code=read('ui-bench.js');
       if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_GIT_TEST==='1'){
         if(file==='native-smoke.js')code=read('git-smoke.js');

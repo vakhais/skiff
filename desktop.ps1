@@ -80,6 +80,16 @@ if ($Test -or $ExitTest) {
                 if (!$proc.HasExited) { throw 'Native benchmark timeout' }
                 if (!$proc.ExitCode -and $seen -ne 3) { throw 'Missing native samples' }
             }
+            if ($ExitTest -and $env:SKIFF_EXIT_STALL -eq '1' -and $pass -eq 1) {
+                if (!$proc.WaitForExit(12000)) {
+                    $proc.Kill()
+                    $proc.WaitForExit()
+                    Get-Content -LiteralPath $smokeLog | Select-String '^CHECK '
+                    throw 'Stalled close timeout'
+                }
+                if (!(Select-String -LiteralPath $smokeLog -Pattern '^CHECK "close-stalled"$')) { throw 'Close stall not reached' }
+                Write-Output 'Stalled close recovered'
+            }
             if (!$proc.WaitForExit($timeout)) { $proc.Kill(); throw 'Smoke timeout' }
             if ($env:SKIFF_RESTART_TEST) {
                 Write-Output "Exited Skiff PID $($proc.Id)"

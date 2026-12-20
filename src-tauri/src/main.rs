@@ -156,6 +156,22 @@ fn main() {
         .invoke_handler(tauri::generate_handler![update::desktop_update, open_tools, focus_workspace, dock_point, instance_id, agent::agent_providers, agent::agent_auth, agent::agent_usage, agent::agent_login, agent::agent_models, host::host_connect, host::host_command,
             project::local_projects, project::history::git_history, project::pick_sources, project::list_tree, project::select_sources, project::review_source])
         .on_window_event(|window, event| {
+            // Tauri defers a close to the registered JS listener. A suspended
+            // WebView cannot run even the listener's 1.5 s flush timeout.
+            // Main never vetoes closure. Tool windows must finish redocking.
+            #[cfg(windows)]
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                static CLOSING: std::sync::Once = std::sync::Once::new();
+                CLOSING.call_once(|| {
+                    let app = window.app_handle().clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(4));
+                        if let Some(main) = app.get_webview_window("main") {
+                            let _ = main.destroy();
+                        }
+                    });
+                });
+            }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 if window.label() == "main" {
                     agent::shutdown();
