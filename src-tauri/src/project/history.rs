@@ -1,0 +1,576 @@
+//! Read-only Git. The registered host resolves the checkout. A shared reader
+//! only sees published branches and tracked changes in the shared root.
+use super::*;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const PAGE: usize = 80;
+const PATCH_LIMIT: usize = 192 * 1024;
+const FILE_LIMIT: usize = 600;
+struct Output {
+    data: Vec<u8>,
+    clipped: bool,
+}
+
+fn git(dir: &Path, args: &[&str], cap: usize) -> Result<Output> {
+    let exe = crate::agent::find_on_path("git", &[]).ok_or("Git을 찾지 못했습니다.")?;
+    let mut cmd = Command::new(exe);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    for (name, _) in std::env::vars_os() {
+        if name
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("GIT_")
+        {
+            cmd.env_remove(name);
+        }
+    }
+    cmd.current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("LC_ALL", "C")
+        .args([
+            "--no-pager",
+            "--no-optional-locks",
+            "--literal-pathspecs",
+            "--no-replace-objects",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "color.ui=false",
+            "-c",
+            "log.showSignature=false",
+            "-c",
+            "core.quotePath=false",
+            "-c",
+            "diff.renames=false",
+            "-c",
+            "submodule.recurse=false",
+        ])
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|_| "Git 실행 실패")?;
+    let mut out = child.stdout.take().unwrap().take((cap + 1) as u64);
+    let reader = thread::spawn(move || {
+        let mut data = Vec::new();
+        out.read_to_end(&mut data)?;
+        Ok::<_, std::io::Error>(data)
+    });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if start.elapsed() < Duration::from_secs(12) => {
+                thread::sleep(Duration::from_millis(8))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Git 조회 시간이 초과됐습니다. 다시 시도하세요.".into());
+            }
+        }
+    };
+    let mut data = reader
+        .join()
+        .map_err(|_| "Git 출력 오류")?
+        .map_err(|_| "Git 출력 읽기 실패")?;
+    let clipped = data.len() > cap;
+    if !status.success() && !clipped {
+        return Err("저장소 또는 선택한 내역을 읽지 못했습니다. 새로고침해 주세요.".into());
+    }
+    data.truncate(cap);
+    Ok(Output { data, clipped })
+}
+fn valid_id(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+fn readable(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains(['\0', '\\'])
+        && path
+            .split('/')
+            .all(|p| !p.is_empty() && p != "." && p != ".." && !protected(p))
+}
+fn text(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+fn path_row(rows: &mut Vec<Value>, name: &[u8], kind: &str, change: &str) {
+    let Ok(file) = std::str::from_utf8(name) else {
+        rows.push(json!({"path":"UTF-8 외 경로","kind":kind,"change":change,"locked":true}));
+        return;
+    };
+    rows.push(json!({"path":file,"kind":kind,"change":change,"locked":!readable(file)}))
+}
+fn working_files(dir: &Path) -> Result<(String, Vec<Value>, bool)> {
+    let out = git(
+        dir,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--branch",
+            "--no-renames",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+            "-z",
+        ],
+        1024 * 1024,
+    )?;
+    let mut branch = String::new();
+    let mut files = Vec::new();
+    for row in out
+        .data
+        .split_inclusive(|b| *b == 0)
+        .filter_map(|r| r.strip_suffix(&[0]))
+    {
+        if row.starts_with(b"## ") {
+            branch = String::from_utf8_lossy(&row[3..]).into_owned();
+            continue;
+        }
+        if row.len() < 4 {
+            continue;
+        }
+        let code = String::from_utf8_lossy(&row[..2]);
+        let name = &row[3..];
+        match code.as_ref() {
+            "??" => path_row(&mut files, name, "new", "?"),
+            "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU" => {
+                path_row(&mut files, name, "work", "U")
+            }
+            _ => {
+                if row[0] != b' ' {
+                    path_row(&mut files, name, "index", &code[..1])
+                }
+                if row[1] != b' ' {
+                    path_row(&mut files, name, "work", &code[1..])
+                }
+            }
+        }
+        if files.len() > FILE_LIMIT {
+            break;
+        }
+    }
+    let clipped = out.clipped || files.len() > FILE_LIMIT;
+    files.truncate(FILE_LIMIT);
+    Ok((branch, files, clipped))
+}
+fn status(dir: &Path, shared: bool) -> Result<Value> {
+    let (branch, mut files, clipped) = working_files(dir)?;
+    if shared {
+        files.retain(|f| f["kind"] != "new");
+    }
+    let refs = git(
+        dir,
+        &[
+            "for-each-ref",
+            "--count=500",
+            "--sort=-committerdate",
+            "--format=%(objectname) %(refname:short)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+        160 * 1024,
+    )?;
+    let branches: Vec<_> = String::from_utf8_lossy(&refs.data)
+        .lines()
+        .filter_map(|l| {
+            let (id, name) = l.split_once(' ')?;
+            valid_id(id).then(|| json!({"id":id,"name":name}))
+        })
+        .collect();
+    let out = git(dir, &["worktree", "list", "--porcelain", "-z"], 200 * 1024)?;
+    let mut trees = Vec::new();
+    let mut tree = json!({});
+    for item in String::from_utf8_lossy(&out.data).split_terminator('\0') {
+        if item.is_empty() {
+            if tree["label"].is_string() {
+                trees.push(tree)
+            }
+            tree = json!({});
+        } else if let Some(root) = item.strip_prefix("worktree ") {
+            let root = Path::new(root);
+            tree["label"] = json!(root.file_name().unwrap_or_default().to_string_lossy());
+            tree["current"] = json!(root == Path::new(&crate::agent::plain(dir)));
+        } else if let Some(head) = item.strip_prefix("HEAD ") {
+            tree["id"] = json!(head)
+        } else if let Some(name) = item.strip_prefix("branch refs/heads/") {
+            tree["branch"] = json!(name)
+        } else if item.starts_with("locked") {
+            tree["locked"] = json!(true)
+        } else if item.starts_with("prunable") {
+            tree["stale"] = json!(true)
+        }
+    }
+    if shared {
+        trees.retain(|t| t["current"] == true);
+        for t in &mut trees {
+            t["label"] = json!("기본 트리");
+        }
+    }
+    // A change to an already-dirty file need not change its porcelain code.
+    // The stamp is a cache hint, never an authorization check.
+    let mut stamp = DefaultHasher::new();
+    (&branch, &files, &branches, &trees, clipped).hash(&mut stamp);
+    for f in &files {
+        if f["locked"] == false {
+            if let Some(p) = f["path"].as_str().and_then(|p| resolve(dir, p).ok()) {
+                if let Ok(m) = fs::symlink_metadata(p) {
+                    (m.len(), m.modified().ok()).hash(&mut stamp);
+                }
+            }
+        }
+    }
+    if let Ok(index) = git_index_metadata(dir) {
+        (index.len(), index.modified().ok()).hash(&mut stamp);
+    }
+    Ok(
+        json!({"branch":branch,"files":files,"clipped":clipped,"branches":branches,"trees":trees,"stamp":format!("{:016x}",stamp.finish()),
+        "empty":branches.is_empty()&&trees.iter().all(|t|t["id"].as_str().is_none_or(|id|id.chars().all(|c|c=='0')))}),
+    )
+}
+
+fn git_index_metadata(dir: &Path) -> std::io::Result<fs::Metadata> {
+    let dot = dir.join(".git");
+    if dot.is_dir() {
+        fs::symlink_metadata(dot.join("index"))
+    } else {
+        fs::symlink_metadata(dot)
+    }
+}
+
+fn log(dir: &Path, r: &Value, shared: bool) -> Result<Value> {
+    let q = r["query"].as_str().unwrap_or("").trim().to_lowercase();
+    let skip = r["offset"].as_u64().unwrap_or(0);
+    if q.len() > 512 || skip > 1000000 {
+        return Err("검색 범위를 줄여 주세요.".into());
+    }
+    let scan = if q.is_empty() { PAGE } else { 4000 };
+    let n = format!("--max-count={}", scan + 1);
+    let offset = format!("--skip={skip}");
+    let mut args = vec![
+        "log",
+        "-z",
+        "--topo-order",
+        "--decorate=short",
+        "--format=%H%x00%P%x00%an%x00%aI%x00%D%x00%s",
+        &n,
+        &offset,
+    ];
+    match r["ref"].as_str().unwrap_or("") {
+        "" if shared => args.extend(["--branches", "--remotes"]),
+        "" => args.push("--all"),
+        "HEAD" => args.push("HEAD"),
+        id if valid_id(id) => args.push(id),
+        _ => return Err("브랜치 선택을 확인하세요.".into()),
+    }
+    args.push("--");
+    let raw = git(dir, &args, 4 * 1024 * 1024)?;
+    let s = String::from_utf8_lossy(&raw.data);
+    let mut fields = s.split_terminator('\0');
+    let mut commits = Vec::new();
+    let mut seen = 0;
+    let mut more = raw.clipped;
+    while let Some(id) = fields.next() {
+        let (Some(parents), Some(author), Some(date), Some(refs), Some(subject)) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            break;
+        };
+        if !valid_id(id) {
+            continue;
+        }
+        if seen == scan || commits.len() >= PAGE {
+            more = true;
+            break;
+        }
+        seen += 1;
+        if !q.is_empty()
+            && ![id, author, date, subject, refs]
+                .iter()
+                .any(|v| v.to_lowercase().contains(&q))
+        {
+            continue;
+        }
+        commits.push(json!({"id":id,"parents":parents.split_whitespace().filter(|p|valid_id(p)).take(16).collect::<Vec<_>>(),
+            "author":text(author,160),"date":text(date,40),"refs":text(refs,520),"subject":text(subject,600)}))
+    }
+    let next = if more && seen > 0 {
+        Some(skip + seen as u64)
+    } else {
+        None
+    };
+    Ok(json!({"commits":commits,"next":next,"scanned":seen,"clipped":raw.clipped}))
+}
+fn commit(dir: &Path, id: &str) -> Result<Value> {
+    if !valid_id(id) {
+        return Err("커밋 ID 오류".into());
+    }
+    let meta = git(dir, &["show", "-s", "--format=%P%x00%B", id, "--"], 32768)?;
+    let data = String::from_utf8_lossy(&meta.data);
+    let (parents, body) = data.split_once('\0').ok_or("커밋 정보 오류")?;
+    let mut args = vec![
+        "diff-tree",
+        "--root",
+        "--no-commit-id",
+        "-r",
+        "--no-renames",
+        "--name-status",
+        "-z",
+    ];
+    if let Some(p) = parents.split_whitespace().next().filter(|p| valid_id(p)) {
+        args.push(p)
+    }
+    args.extend([id, "--"]);
+    let (files, clipped) = named_changes(dir, &args, "commit")?;
+    Ok(json!({"files":files,"clipped":clipped,"body":body.trim_end(),"bodyClipped":meta.clipped}))
+}
+
+fn named_changes(dir: &Path, args: &[&str], kind: &str) -> Result<(Vec<Value>, bool)> {
+    let out = git(dir, args, 1024 * 1024)?;
+    let mut fields = out
+        .data
+        .split_inclusive(|b| *b == 0)
+        .filter_map(|r| r.strip_suffix(&[0]));
+    let mut files = Vec::new();
+    while let (Some(code), Some(path)) = (fields.next(), fields.next()) {
+        path_row(&mut files, path, kind, &String::from_utf8_lossy(code));
+        if files.len() > FILE_LIMIT {
+            break;
+        }
+    }
+    let clipped = files.len() > FILE_LIMIT || out.clipped;
+    files.truncate(FILE_LIMIT);
+    Ok((files, clipped))
+}
+
+fn comparison(dir: &Path, r: &Value) -> Result<Value> {
+    let from = r["from"]
+        .as_str()
+        .filter(|v| valid_id(v))
+        .ok_or("기준 브랜치를 선택하세요.")?;
+    let to = r["to"]
+        .as_str()
+        .filter(|v| valid_id(v))
+        .ok_or("대상 브랜치를 선택하세요.")?;
+    let (files, clipped) = named_changes(
+        dir,
+        &[
+            "diff",
+            "--name-status",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=all",
+            from,
+            to,
+            "--",
+        ],
+        "compare",
+    )?;
+    Ok(json!({"files":files,"clipped":clipped,"from":from,"to":to}))
+}
+
+fn patch(dir: &Path, r: &Value) -> Result<Value> {
+    let file = r["path"]
+        .as_str()
+        .filter(|p| readable(p))
+        .ok_or("보호 경로 또는 잘못된 파일명입니다.")?;
+    let kind = r["kind"].as_str().unwrap_or("");
+    let out = if kind == "new" {
+        // Only a regular file that still appears in Git's untracked set.
+        let path = resolve(dir, file)?;
+        if !path.is_file()
+            || git(
+                dir,
+                &[
+                    "ls-files",
+                    "--others",
+                    "--exclude-standard",
+                    "-z",
+                    "--",
+                    file,
+                ],
+                8192,
+            )?
+            .data
+                != format!("{file}\0").as_bytes()
+        {
+            return Err("새 파일 상태가 변경됐습니다. 새로고침해 주세요.".into());
+        }
+        let mut data = Vec::new();
+        fs::File::open(path)
+            .and_then(|f| f.take((PATCH_LIMIT + 1) as u64).read_to_end(&mut data))
+            .map_err(|_| "파일 읽기 실패")?;
+        let clipped = data.len() > PATCH_LIMIT;
+        data.truncate(PATCH_LIMIT);
+        Output { data, clipped }
+    } else {
+        let id = r["id"].as_str().unwrap_or("");
+        // A literal Git pathspec can still select an entire directory. Only
+        // accept an individual blob listed in the requested set of changes.
+        let listed = if matches!(kind, "commit" | "compare") {
+            let view = if kind == "commit" {
+                commit(dir, id)?
+            } else {
+                comparison(dir, r)?
+            };
+            view["files"].as_array().cloned().unwrap_or_default()
+        } else if matches!(kind, "index" | "work") {
+            working_files(dir)?.1
+        } else {
+            return Err("변경 종류 오류".into());
+        };
+        if !listed
+            .iter()
+            .any(|f| f["kind"] == kind && f["path"] == file && f["locked"] == false)
+        {
+            return Err("선택한 변경 파일이 없습니다. 새로고침해 주세요.".into());
+        }
+        let mut args = match kind {
+            "work" => vec!["diff"],
+            "index" => vec!["diff", "--cached"],
+            "compare" => vec![
+                "diff",
+                r["from"].as_str().unwrap(),
+                r["to"].as_str().unwrap(),
+            ],
+            "commit" if valid_id(id) => vec!["show", "--format=", "--diff-merges=first-parent", id],
+            _ => return Err("변경 종류 오류".into()),
+        };
+        args.extend([
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--no-color",
+            "--ignore-submodules=all",
+            "--",
+            file,
+        ]);
+        git(dir, &args, PATCH_LIMIT)?
+    };
+    let binary = out.data.contains(&0);
+    let data = if binary {
+        String::new()
+    } else {
+        String::from_utf8_lossy(&out.data).into_owned()
+    };
+    Ok(json!({"text":data,"binary":binary,"clipped":out.clipped}))
+}
+// A peer may select an object seen in the shared log. Never accept detached,
+// unreferenced objects, path traversal, or a client-supplied checkout.
+fn public_commit(dir: &Path, id: &str) -> Result<()> {
+    if valid_id(id) {
+        let arg = format!("--contains={id}");
+        let refs = git(
+            dir,
+            &[
+                "for-each-ref",
+                "--count=1",
+                "--format=%(objectname)",
+                &arg,
+                "refs/heads",
+                "refs/remotes",
+            ],
+            128,
+        )?;
+        if !refs.data.is_empty() {
+            return Ok(());
+        }
+    }
+    Err("이 커밋은 공유 브랜치에서 확인할 수 없습니다.".into())
+}
+
+pub(crate) fn shared_read(db: &Path, project: &str, request: &Value) -> Result<Value> {
+    let mut r = request.clone();
+    if !r.is_object() || r.get("project").is_some() || r.get("worker").is_some() {
+        return Err("공유 호스트에서 선택한 레포만 조회할 수 있습니다.".into());
+    }
+    r["project"] = json!(project);
+    read_scoped(db, &r, true)
+}
+
+pub(crate) fn read(db: &Path, r: &Value) -> Result<Value> {
+    read_scoped(db, r, false)
+}
+fn read_scoped(db: &Path, r: &Value, shared: bool) -> Result<Value> {
+    let project = r["project"].as_str().ok_or("레포를 선택하세요.")?;
+    let folder = {
+        let _lock = STORE.lock().map_err(|_| "프로젝트 잠금 오류")?;
+        entry(db, project)?
+    };
+    if folder.level < 2 {
+        return Err(
+            "선택 파일만 허용한 레포입니다. 전체 Git 내역을 조회할 권한이 없습니다.".into(),
+        );
+    }
+    let mut dir = folder.path.clone();
+    if let Some(worker) = r["worker"].as_str() {
+        let store = db
+            .with_file_name("worktrees")
+            .canonicalize()
+            .map_err(|_| "워크트리가 정리됐습니다.")?;
+        dir = team::tree(&store, &dir, worker)?;
+    }
+    if !dir.join(".git").exists() {
+        return Err("선택한 폴더는 Git 저장소 루트가 아닙니다.".into());
+    }
+    if shared {
+        let action = r["action"].as_str();
+        let kind = r["kind"].as_str();
+        if action == Some("log") && r["ref"].as_str().is_some_and(|id| !id.is_empty()) {
+            public_commit(&dir, r["ref"].as_str().unwrap())?;
+        }
+        if action == Some("commit") || (action == Some("patch") && kind == Some("commit")) {
+            public_commit(&dir, r["id"].as_str().unwrap_or(""))?;
+        }
+        if action == Some("compare") || (action == Some("patch") && kind == Some("compare")) {
+            for key in ["from", "to"] {
+                public_commit(&dir, r[key].as_str().unwrap_or(""))?;
+            }
+        }
+        if action == Some("patch") && kind == Some("new") {
+            return Err("추적 전 파일은 공유하지 않습니다.".into());
+        }
+    }
+    let result = match r["action"].as_str() {
+        Some("status") => status(&dir, shared),
+        Some("stamp") => status(&dir, shared).map(|s| json!({"stamp":s["stamp"]})),
+        Some("log") => log(&dir, r, shared),
+        Some("compare") => comparison(&dir, r),
+        Some("commit") => commit(&dir, r["id"].as_str().unwrap_or("")),
+        Some("patch") => patch(&dir, r),
+        _ => Err("지원하지 않는 Git 조회입니다.".into()),
+    }?;
+    let _lock = STORE.lock().map_err(|_| "프로젝트 잠금 오류")?;
+    if entry(db, project)? != folder {
+        return Err("레포 권한이 변경됐습니다. 다시 선택하세요.".into());
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests;
+
+#[tauri::command]
+pub async fn git_history(window: WebviewWindow, request: Value) -> Result<Value> {
+    let db = registry(&window)?;
+    tauri::async_runtime::spawn_blocking(move || read(&db, &request))
+        .await
+        .map_err(|_| "Git 조회 실패")?
+}

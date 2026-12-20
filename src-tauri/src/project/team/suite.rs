@@ -122,6 +122,7 @@ pub(super) fn cancel(id: &str) -> Result<Value> {
     Ok(Value::Null)
 }
 pub(super) fn run(db: &Path, owner: &str, req: &Value, store: &Path) -> Result<Value> {
+    let preflight = req["action"] == "authorizeTest";
     let line = req["command"]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 4096 && !s.chars().any(char::is_control))
@@ -143,8 +144,16 @@ pub(super) fn run(db: &Path, owner: &str, req: &Value, store: &Path) -> Result<V
                 .get_mut(id)
                 .filter(|b| b.owner == owner && b.requires_test)
                 .ok_or("잘못된 통합 작업")?;
-            b.tested = false;
-            let p = validate(b, store, db, project)?;
+            let p = if preflight {
+                let e = entry(db, project)?;
+                if e.path != b.root || e.level < 4 {
+                    return Err("테스트 레포 권한 변경".into());
+                }
+                b.root.clone()
+            } else {
+                b.tested = false;
+                validate(b, store, db, project)?
+            };
             let name = b
                 .root
                 .file_name()
@@ -197,12 +206,18 @@ pub(super) fn run(db: &Path, owner: &str, req: &Value, store: &Path) -> Result<V
         }
     }
     let _guard = Guard(key);
+    if !allowed && req["unattended"] == true {
+        return Err("통합 테스트 승인 범위가 변경되었습니다.".into());
+    }
     if !allowed {
         let ok=rfd::MessageDialog::new().set_title("Skiff · 통합 테스트 명령 허용").set_description(format!("{}\n\n{}\n\n첫 레포의 통합 워크트리에서 로컬 사용자 권한으로 실행합니다. 에이전트 샌드박스 밖에서 변경된 코드도 실행할 수 있습니다. 이 레포 조합과 명령을 이후에도 허용할까요?",line,labels.join("\n"))).set_buttons(rfd::MessageButtons::YesNo).show();
         if ok != rfd::MessageDialogResult::Yes {
             return Err("통합 테스트 실행 거절".into());
         }
         replace(&file, approval.to_string().as_bytes())?;
+    }
+    if preflight {
+        return Ok(Value::Null);
     }
     if flag.load(Ordering::SeqCst) {
         return Err("통합 테스트 중단".into());

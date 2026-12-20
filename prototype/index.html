@@ -7,6 +7,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'wasm-unsafe-eval'; worker-src blob:; style-src 'self' 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'">
   <title>Skiff · Workspace</title>
   <link rel="icon" href="sail.svg">
+  <link rel="stylesheet" href="vendor/xterm.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -23,22 +24,35 @@
   <script src="vendor-markdown-it.js"></script>
   <script src="vendor-highlight.js"></script>
   <script src="markdown.js"></script>
+  <script src="timeline.js"></script>
   <script src="workspace.js"></script>
   <script src="panels.js"></script>
   <script src="dialogs.js"></script>
   <script src="bots.js"></script>
   <script src="vendor-sql.js"></script>
   <script src="connections.js"></script>
+  <script src="host-tools.js"></script>
+  <script src="tool-surface.js"></script>
+  <script src="vendor/xterm.js"></script>
+  <script src="vendor/addon-fit.js"></script>
   <script src="terminal.js"></script>
+  <script src="live-terminal.js"></script>
   <script src="database.js"></script>
+  <script src="postgres.js"></script>
   <script src="docking.js"></script>
   <script src="inner.js"></script>
   <script src="desktop.js"></script>
+  <script src="project-groups.js"></script>
   <script src="projects.js"></script>
   <script src="codex.js"></script>
   <script src="scheduler.js"></script>
   <script src="team.js"></script>
+  <script src="live-queue.js"></script>
+  <script src="session-sync.js"></script>
   <script src="remote.js"></script>
+  <script src="git-model.js"></script>
+  <script src="git.js"></script>
+  <script src="menus.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

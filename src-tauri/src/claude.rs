@@ -241,7 +241,8 @@ fn approval_view(ask: &Value, root: &Path) -> Value {
             .as_object()
             .map(|o| o.iter().take(12).map(|(k, v)| json!({"name":clip(k, 60),"value":clip(&v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string()), 400)})).collect())
             .unwrap_or_default();
-        return json!({"kind":"mcp","server":clip(server, 80),"tool":clip(name, 80),"message":ask["title"],"description":reason,"params":params,"destructive":false,"openWorld":false});
+        let target=crate::agent::check_handle(server,name,input);
+        return json!({"kind":"mcp","server":clip(server, 80),"tool":clip(name, 80),"message":ask["title"],"description":reason,"params":params,"destructive":false,"openWorld":target.is_some(),"skiffTarget":target});
     }
     let summary = ask["title"].as_str().map(str::to_owned).unwrap_or_else(|| clip(&input.to_string(), 600));
     json!({"kind":"tool","tool":clip(tool, 80),"summary":clip(&summary, 600),"reason":reason,"outside":outside,
@@ -288,12 +289,13 @@ pub(crate) fn exchange(
     prompt: String,
     mode: Mode,
     prior: Option<String>,
+    startup_retries: u8,
     cancelled: impl Fn() -> bool,
     mut event: impl FnMut(Value) -> bool,
     mut decide: impl FnMut(&str) -> Option<Value>,
 ) -> Result<String, String> {
     let (dir, start) = match &mode {
-        Mode::Agent { root, plan, tier } => (
+        Mode::Agent { root, plan, tier, .. } => (
             root.clone(),
             json!({"mode":"agent","permissionMode":permission_mode(*plan, *tier),"rules":AGENT_RULES}),
         ),
@@ -302,12 +304,15 @@ pub(crate) fn exchange(
     };
     let root = matches!(mode, Mode::Agent { .. }).then(|| dir.clone());
     let mut start = start;
+    if let Mode::Agent{tools:Some(server),..}=&mode {
+        start["skiffTools"]=server.clone();
+    }
     start["prompt"] = json!(prompt);
     start["cwd"] = json!(plain(&dir));
     start["claude"] = json!(claude_path()?);
     start["model"] = json!(model);
     start["resume"] = json!(prior);
-    let (_child, mut input, rx) = spawn(&dir)?;
+    let (_child, mut input, rx) = crate::agent::start_provider(startup_retries, &cancelled, &mut event, || spawn(&dir))?;
     send(&mut input, json!({"start":start}))?;
     let begun = Instant::now();
     let mut last = Instant::now();
@@ -490,7 +495,7 @@ mod tests {
     }
     fn turn(mode: Mode, prompt: &str, answer: &str) -> (Result<String, String>, Vec<Value>) {
         let seen = std::cell::RefCell::new(vec![]);
-        let reply = exchange("haiku", prompt.into(), mode, None, || false, |v| {
+        let reply = exchange("haiku", prompt.into(), mode, None, 0, || false, |v| {
             seen.borrow_mut().push(v);
             true
         }, |id| {
@@ -511,7 +516,7 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         std::fs::write(root.join("a.js"), "console.log('hi')\n").unwrap();
         // Step 2: the command is asked and declined, so it never runs; the edit is asked and accepted.
-        let agent = |tier| Mode::Agent { root: root.clone(), plan: false, tier };
+        let agent = |tier| Mode::Agent { tools: None, root: root.clone(), plan: false, tier };
         let (_, two) = turn(agent(2), "Run exactly: node a.js . Report briefly.", "decline");
         assert!(two.iter().any(|e| e["approval"]["kind"] == "command") && two.iter().any(|e| e["command"]["status"] == "declined"), "{two:?}");
         let (_, edit) = turn(agent(2), "Create b.txt containing ok using your Write tool. Report briefly.", "accept");
@@ -522,7 +527,7 @@ mod tests {
         assert!(!three.iter().any(|e| e["approval"]["kind"] == "fileChange"), "{three:?}");
         assert!(root.join("c.txt").exists());
         // Plan first: questions reach the panel and the plan comes back as the reply.
-        let (plan, asked) = turn(Mode::Agent { root: root.clone(), plan: true, tier: 2 },
+        let (plan, asked) = turn(Mode::Agent { tools: None, root: root.clone(), plan: true, tier: 2 },
             "Before planning, ask me with your AskUserQuestion tool whether the new script should be Python or JavaScript. Then write a two-step plan to add it.", "decline");
         assert!(asked.iter().any(|e| e["question"].is_object()), "{asked:?}");
         assert!(!plan.unwrap().trim().is_empty());

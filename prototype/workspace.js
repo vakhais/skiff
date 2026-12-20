@@ -23,10 +23,11 @@ function topbar(){
     ${ib('botDetails','PanelRight','봇 상세 정보','flatIc infoOpen',14)}
    </div>${desktop.enabled?'<i class="sep"></i>'+desktop.controls():''}</header>`
  }
- const s=cur(),l=lay(),st=flowState(state.current),running=s.status==='실행 중';
+ const s=cur(),l=lay(),st=teamBusy(s)?teamPhases[s.team.phase]:flowState(state.current),running=s.status==='실행 중';
  const statusHint=st==='실행 중'?'':st==='재시도 중'?'재시도':st;
  return `<header class="appbar row" ${drag}>
   ${ib('tree','PanelLeft','탐색기 열기','flatIc treeOpen',15)}
+  ${nativeProjects()&&!s.provider?btn('leaveExample',ic('X',13)+'예시 닫기','flatBtn'):''}
   <span class="crumbParent cut">${esc(s.localId?projectLabel(s):s.parent!==null?state.sessions[s.parent].name:projects[s.p])}</span>
   <span class="crumbSep">/</span>
   ${s.parent!==null?workerBadge(state.current):''}${editTitle(s.name)}
@@ -35,6 +36,7 @@ function topbar(){
    ${statusHint?`<span class="treeMeta ${statusColor(st)}">${esc(statusHint)}</span>`:''}
    ${s.provider&&!running?'':ib(running?'stop':'resume',running?'Square':'Play',running?'작업 중단':'작업 재개','runStop'+(running?'':' resume'),10)}
   </span>
+  ${remoteUI.privacyButton(s)}
   ${s.parent!==null?btn('parent',ic('CornerUpLeft',13)+'<span>상위 대화</span>','flatBtn accent parentLink',sessionTitle(s.parent)+' 대화로 돌아가기'):''}
   ${l.mode===5?btn('focusTree',ic('PanelLeft',13)+(l.hidden?'트리 열기':'트리 접기'),'flatBtn'):''}
   ${desktop.out?desktop.recall():''}
@@ -44,12 +46,11 @@ function topbar(){
     btn('mode:'+i,purposeShort[i],selected(l.mode===i),modes[i],'aria-pressed="'+(l.mode===i)+'"')
    ).join('')}</div>
    ${btn('layouts','<span>배치</span>'+ic('ChevronDown',12),'flatBtn layoutChoice','전체 배치 · '+modes[l.mode])}
-   ${desktop.allOut?'':ib('collapse','PanelRight',l.closed?'도구 펼치기':'도구 접기','flatIc'+(l.closed?'':' active'),14)}
   </div>${desktop.enabled?'<i class="sep"></i>'+desktop.controls():''}</header>`
 }
 
 function rail(){
- const n=pending(),h=ui.botPage?profiles[ui.bot]?.host:cur().h;
+ const n=inboxCount(),editBot=ui.botPage&&ui.bot>=0&&!remoteUI.current(),h=editBot?profiles[ui.bot]?.host:cur().h;
  const active=ui.botPage?(ui.bot<0?'routines':'bots'):'projects';
  const drag=desktop.enabled?'data-tauri-drag-region':'';
  const nav=(go,ico,t,extra='')=>btn(go,ic(ico,15)+extra,selected(go===active),t,go===active?'aria-current="page"':'');
@@ -63,14 +64,14 @@ function rail(){
   <div class="railFoot">
    ${nav('commands','Command','명령 팔레트 ('+displayKey(state.keys.commands)+')')}
    ${nav('theme','Palette','테마 편집')}
-   ${nav(ui.botPage?'botEdit':'host',h===1?'Laptop':'Monitor','호스트'+(h!=null?' · '+hosts[h]:''))}
+   ${nav(editBot?'botEdit':'host',h===1?'Laptop':'Monitor',editBot?'봇 프로필 편집':nativeProjects()?'컴퓨터 관리':'호스트'+(h!=null?' · '+hosts[h]:''))}
    ${nav('settings','Settings','설정')}
   </div></nav>`
 }
 
 function projectNode(p){
- const active=cur().p===p,expanded=active&&!ui.projectCollapsed;
- const roots=state.sessions.map((s,i)=>s.p===p&&!s.localId&&s.parent===null?i:-1).filter(i=>i!==-1);
+ const active=!projectHome()&&!cur().provider&&cur().p===p,expanded=active&&!ui.projectCollapsed;
+ const roots=state.sessions.map((s,i)=>s.p===p&&!s.localId&&!s.provider&&s.parent===null?i:-1).filter(i=>i!==-1);
  const sessionItem=(i,isWorker=false)=>{
   const t=state.sessions[i],st=flowState(i);
   const merge=state.approvals.some(r=>r.sid===i&&r.status==='대기'&&reviewType(r)==='merge');
@@ -82,6 +83,7 @@ function projectNode(p){
    ?(st.includes('재시도')?'<span class="end treeMeta gold">재시도</span>':t.status==='대기'?'<span class="end treeMeta fg3">대기</span>':t.status==='중단'?'<span class="end treeMeta fg3">중단</span>':'')
    :(merge?'<span class="end treeMeta gold">병합</span>':'')+
     (t.queue.length?`<span class="${merge?'':'end '}qPill">${t.queue.length}</span>`:'');
+  if(!isWorker)return explorerRow('session:'+i,agentMark(t),t.name,hosts[t.h],t.branch,state.current===i,lead+tail,false,sessionTime(t));
   return btn('session:'+i,
    lead+providerMark(t.provider)+(isWorker?`<span class="workerTag">${tag(i)}</span>`:'')+`<span class="cut">${esc(t.name)}</span>`+tail,
    'treeItem'+selected(state.current===i)+(warn&&isWorker?' isWarn':''),
@@ -122,9 +124,9 @@ function sideTree(){
   </div>
   <div class="sideSearch">${btn('search',ic('Search',12)+'<span>검색 · 명령</span>'+shortKey('search'),'searchIn','통합 검색')}</div>
   <div class="scroll sideBody">
-   ${localTree()}<div data-computers="projects">${remoteUI.tree(false)}</div>
+   <div data-computers="projects">${localTree()}</div>
    ${nativeProjects()?'':'<div class="projectList">'+each(projects,(_,p)=>projectNode(p))+'</div>'}
-   ${s.localId?fileTree(s):''}
+
    ${s.localId||nativeProjects()?'':pane('저장소',each(repos[s.p],(name,i)=>btn('pickRepo:'+i,`<span class="cut${i===ui.repo?' fg':''}">${name}</span>`+(i===ui.repo?'<span class="end good" style="font-size:11px">✓</span>':''),'treeItem repoItem',name+' Git 이력')),`<span class="projectCount">${repos[s.p].length}</span>`)}
    ${s.localId||nativeProjects()?'':pane('워크트리',each(wtNames,name=>{
     const id=treeIds().find(i=>state.sessions[i].branch===name);
@@ -133,6 +135,7 @@ function sideTree(){
     return btn('session:'+id,`<span class="cut${s.branch===name?' fg':''}">${esc(name)}</span><span class="end mono treeMeta ${isWarn?'gold':'fg3'}">${wTag}</span>`,'treeItem wtItem'+(s.branch===name?' accent':''),name+' 대화 열기')
    }),`<span class="projectCount">${wtNames.length}</span>`)}
   </div>
+  ${conversationArchive()}
  </aside>`
 }
 
@@ -140,7 +143,7 @@ function layoutBar(){
  return `<div class="layoutbar row">
   ${ib('tree','PanelLeft','세션 탐색기','flatIc treeOpen',15)}
   <div class="narrowSignals row">${children().filter(i=>lastFailure(state.sessions[i])).slice(0,1).map(i=>btn(failureLink(i),tag(i)+(flowState(i).includes('재시도')?' 재시도':' 오류'),'gold')).join('')}${pending()?btn('inbox','승인 '+pending(),'gold'):''}</div>
-  ${ib('mobile','PanelsTopLeft','대화와 도구 전환','flatIc mobileOnly end',15)}
+
  </div>`
 }
 
@@ -181,13 +184,13 @@ function turnTime(ms){
 function turnSender(s,m){
  const name=esc(agentLabel(s,m));
  if(!Number.isFinite(m.startedAt))return '<b>'+name+'</b>';
- const active=m.streaming&&s.run?.id===m.runId;
- const phase=active?s.run.phase:m.outcome;
- const label=phase==='running'?'작업 중':phase==='completed'?'작업 완료':runLabels[phase]||'';
+ const active=m.streaming&&(m.mainChat||s.run?.id===m.runId);
+ const phase=active?(m.mainChat?'running':s.run.phase):m.outcome;
+ const label=m.startupRetry?.waiting?'연결 재시도 '+Number(m.startupRetry.attempt)+'/'+Number(m.startupRetry.limit):phase==='running'?'작업 중':phase==='completed'?'작업 완료':runLabels[phase]||'';
  if(!label)return '<small>'+name+'</small>';
  const time=active?'<span data-turn-start="'+m.startedAt+'">'+turnTime(Date.now()-m.startedAt)+'</span> ':
   Number.isFinite(m.elapsedMs)?turnTime(m.elapsedMs)+' ':'';
- return '<small title="'+name+'">'+name+' · '+time+label+'</small>'
+ return '<small title="'+name+'">'+name+' · '+time+label+(!active&&m.startupRetry?' · 연결 재시도 '+Number(m.startupRetry.attempt)+'회':'')+'</small>'
 }
 window.setInterval(()=>{
  if(!liveRuns.size)return;
@@ -195,7 +198,8 @@ window.setInterval(()=>{
   el.textContent=turnTime(Date.now()-Number(el.dataset.turnStart))
 },1000);
 function group(key,heading,content,open=false,cls=''){
- return `<details class="group ${cls}" data-fold="${key}" ${(state.folds[key]??open)?'open':''}><summary>${ic('ChevronRight',13,'caret')}${heading}</summary>${content}</details>`
+ const lazy=typeof content==='function',expanded=state.folds[key]??open;
+ return `<details class="group ${cls}" data-fold="${esc(key)}" ${open?'data-auto-open':''} ${expanded?'open':lazy?'data-lazy':''}><summary>${ic('ChevronRight',13,'caret')}${heading}</summary>${lazy?(expanded?content():''):content}</details>`
 }
 
 function refHtml(ref,i=-1){
@@ -221,7 +225,7 @@ function message(m,j){
   stepList.push(`<div class="stepItem"><span class="stepDot warn"></span>${group(k+'e',`<span class="traceVerb">${esc(m.diagnostic?.title||'실행 오류')}</span>`+(m.diagnostic?.location?`<span class="end mono fg3" style="font-size:11px">${esc(m.diagnostic.location)}</span>`:''),'<div class="extra">'+esc([diagnosticText(m),m.diagnostic?.location].filter(Boolean).join(' · ')||m.text)+'</div>',true,'failure')}</div>`);
  }
  if(m.log){
-  stepList.push(`<div class="stepItem"><span class="stepDot"></span>${group(k+'l','<span class="traceVerb">참조 내역</span>',`<div class="extra">${esc(m.log)}</div>`)}</div>`);
+  stepList.push(`<div class="stepItem"><span class="stepDot"></span>${group(k+'l','<span class="traceVerb">참조 내역</span>',()=>`<div class="extra">${esc(m.log)}</div>`)}</div>`);
  }
  if(m.link!=null){
   const target=state.sessions[m.link],st=flowState(m.link),warn=lastFailure(target);
@@ -238,7 +242,17 @@ function message(m,j){
 }
 
 function queueItems(queue){
- return `<div class="queue"><div class="row queueHead"><b>대기열</b><span class="mono">${queue.length}</span>${btn('next',ic('Play',11)+'다음 요청 실행','flatBtn accent end')}</div>${each(queue,(q,j)=>`<div class="row queueRow"><span class="qNum">${j+1}</span><span class="cut grow">${esc(q.text||q.refs[0]?.label)}</span>${j?ib('up:'+j,'ArrowUp','위로 이동','flatIc',12):''}${j<queue.length-1?ib('down:'+j,'ArrowDown','아래로 이동','flatIc',12):''}${ib('edit:'+j,'Pencil','대기 메시지 수정','flatIc',12)+ib('delete:'+j,'Trash2','대기 메시지 삭제','flatIc',12)}</div>`)}</div>`
+ const s=cur(),live=!!s.provider,reason=live&&queueReason(s,queue[0]);
+ const waiting=live&&liveBlocked(s);
+ return `<div class="queue"><div class="row queueHead"><b>대기열</b><span class="mono">${queue.length}</span>${waiting?'<span class="end muted">완료 후 자동 실행</span>':btn('next',ic('Play',11)+'다음 요청 실행','flatBtn accent end','',reason?'disabled':'')}</div>
+ ${reason?'<div class="gold small">'+esc(reason)+'</div>':''}
+ ${each(queue,(q,j)=>`<div class="row queueRow"><span class="qNum">${j+1}</span>
+ <span class="cut grow" title="${esc(q.text||q.refs?.[0]?.label||'')}">${esc(q.text||q.refs?.[0]?.label||'')}</span>
+ ${q.live?.files?.length?'<span class="small muted" title="'+esc(q.live.files.join(', '))+'">파일 '+q.live.files.length+'</span>':''}
+ ${live&&q.live?ib('restoreQueued:'+j,'CornerUpLeft','초안으로 옮기기','flatIc',12):''}
+ ${j?ib('up:'+j,'ArrowUp','위로 이동','flatIc',12):''}
+ ${j<queue.length-1?ib('down:'+j,'ArrowDown','아래로 이동','flatIc',12):''}
+ ${ib('edit:'+j,'Pencil','대기 메시지 수정','flatIc',12)+ib('delete:'+j,'Trash2','대기 메시지 삭제','flatIc',12)}</div>`)}</div>`
 }
 function draftCopiesButton(){
  return Object.keys(cur().draftCopies||{}).length?btn('draftList','초안 비교','link'):''
@@ -257,7 +271,7 @@ function deliveryText(s){
 
 function contextUsage(s){
  const ctx=s?.run?.context??s?.context;
- if(!ctx)return null;
+ if(!ctx||s.provider&&ctx.model&&ctx.model!==modelOf(s))return null;
  const {used,limit}=ctx;
  if(!Number.isSafeInteger(used)||!Number.isSafeInteger(limit)||used<0||limit<=0)return null;
  const pct=Math.min(100,Math.floor(used/limit*100));
@@ -282,6 +296,12 @@ function addressedSend(action,id){
  return btn(action,ic('ArrowUp',15),'sendIcon'+(isWorker?' workerSend':''),who+'에게 보내기 · Enter')
 }
 
+function composerContext({recipient,host,repo,branch,delivery,worker,remote}){
+ const part=(icon,value)=>value?'<span class="row dockPart" title="'+esc(value)+'">'+ic(icon,12)+'<span class="cut">'+esc(value)+'</span></span>':'';
+ return '<div class="compHead dockContext'+(worker?' workerHead':'')+'">'+
+  (recipient?'<span class="row recvLabel"'+(worker?' title="'+esc(sessionTitle(state.current)+' · 직접 지시')+'"':'')+'>'+recipient+'</span>':'')+part(remote?'Server':'Monitor',host)+
+  part('Folder',repo)+part('GitBranch',branch)+'<span id="delivery">'+esc(delivery)+'</span></div>'
+}
 function composer(){
  if(cur().provider)return liveComposer(cur());
  const s=cur(),queue=s.queue,timing=deliveryText(s),isWorker=s.parent!==null;
@@ -289,13 +309,6 @@ function composer(){
  return `<div class="composer">
   <div id="pendingQueue">${pendingQueue(queue)}</div>
   <div class="entry compDock${isWorker?' workerMode':''}">
-   <div class="compHead${isWorker?' workerHead':''}">
-    ${dot(isWorker?'gold':'accent')}
-    <span class="recvLabel cut">${recvText}</span>
-    <span class="fg4 envSep">·</span>
-    <span class="envLabel cut">${esc(hosts[s.h])} · ${esc(s.branch)}</span>
-    <span id="delivery">${timing}</span>
-   </div>
    <div id="draftCopies">${draftCopiesButton()}</div>
    ${s.refs.length?`<div class="refList">${each(s.refs,refHtml)}</div>`:''}
    <textarea id="draft" aria-describedby="delivery" rows="2" spellcheck="false" placeholder="메시지를 입력하세요… (@ 파일 · 커밋 · 워커 참조)" aria-label="${esc(sessionTitle(state.current))}에게 메시지 입력">${esc(s.draft)}</textarea>
@@ -311,6 +324,7 @@ function composer(){
     ${addressedSend('send',state.current)}
    </div>
   </div>
+  ${composerContext({recipient:recvText,host:hosts[s.h],branch:s.branch,delivery:timing,worker:isWorker})}
  </div>`
 }
 
@@ -333,27 +347,6 @@ function emptyConversation(t,project){
   <h2>${esc(t.awaitingTitle?project:t.name)}</h2>
   <p>${t.awaitingTitle?'첫 메시지를 보내면 대화 제목이 자동으로 정해져요.':'첫 메시지를 입력하세요.'}</p>
  </div>`
-}
-
-const historyStarts=new Map();
-const historyLimits=new Map();
-function recentMessages(s){
- const start=Math.max(0,s.messages.length-(historyLimits.get(s.uid)||80));
- historyStarts.set(s.uid,start);
- return (start?btn('earlier','이전 메시지 '+Math.min(start,80)+'개 보기','softBtn earlier'):'')+
-  each(s.messages.slice(start),(m,i)=>{
-   const j=start+i;
-   if(m.testResult){
-    const t=m.testResult,failed=t.code!==0||t.status!=='passed';
-    return group('test-'+s.uid+'-'+j,esc(m.text),'<pre class="sourceDiff">'+esc([t.command,t.reason,t.stdout&&'stdout\n'+t.stdout,t.stderr&&'stderr\n'+t.stderr].filter(Boolean).join('\n'))+'</pre>',failed,failed?'failure':'')
-   }
-   if(m.mergeResult)return '<div class="traceRow">'+esc(m.text)+'</div>';
-   if(!m.workerReport)return message(m,j);
-   if(i&&s.messages[j-1].workerReport)return '';
-   let end=j+1;
-   while(s.messages[end]?.workerReport)end++;
-   return workerSummary(s,j,end)
-  })
 }
 
 function reviewId(){
@@ -383,6 +376,7 @@ function splitPatch(id){
  return '<div class="splitPatch"><small>이전</small><small>변경 후</small>'+rows.join('')+'</div>'
 }
 function reviewCenter(){
+ if(cur().provider)return gitView.slot(true);
  const ids=filesForProject(),selectedId=reviewId();
  return '<section class="reviewCenter col" aria-label="변경 검토"><div class="row reviewBar">'+
   btn('mode:0',ic('ChevronLeft',13)+'대화','flatBtn accent','대화로 돌아가기')+
@@ -404,11 +398,19 @@ function chatPanel(){
  return `<main class="chat col" data-zone="chat">
   ${lay().mode===3?reviewCenter():''}
   ${lay().mode===5&&lay().hidden?peerStrip([],true):''}
-  <div class="scroll dialogue" ${lay().mode===3?'hidden':''} id="history"><div class="historyInner">${s.messages.length?recentMessages(s):emptyConversation(s,projectLabel(s))}${inlineWorkers()}</div></div>
+  <div class="scroll dialogue" ${lay().mode===3?'hidden':''} id="history"><div class="historyInner" data-session="${esc(s.uid)}"></div></div>
   ${composer()}</main>`
 }
 
 function footer(){
+ const s=cur(),root=localRoot(s);
+ if(s.provider)return `<footer class="row">
+  ${usageBar()}<span class="row cut">${ic('Monitor',12)} 이 PC</span>
+  ${root?btn('tool:1',ic('GitBranch',12)+esc(s.worktree?s.branch:root.branch||root.name),'row cut flatBtn','이 PC · Git 변경 검토'):''}
+  ${teamBusy(s)?'':'<span class="small sys">'+esc(workerState(s))+'</span>'}
+  ${btn('settings:3','도구 연결 안내','end footDemo','도구 안내')}
+  ${btn('usage',ic('Activity',13),'sys','사용량 및 컨텍스트 상태')}
+ </footer>`;
  const count=treeIds().length,running=treeIds().filter(i=>state.sessions[i].status==='실행 중').length;
  return `<footer class="row">
   ${usageBar()}
@@ -420,12 +422,31 @@ function footer(){
  </footer>`
 }
 
+// Keep the persisted sample cursor for the browser prototype and explicit sample visits only.
+function projectHome(){
+ return nativeProjects()&&!ui.botPage&&!remoteUI.current()&&!cur().provider&&!ui.showExample
+}
+function projectLanding(){
+ const linked=localRoots.length>0;
+ return `<div class="desk ${lay().hidden?'noTree':''}">${rail()}${sideTree()}<div class="split treeSplit" data-split="tree"></div>
+ <div class="stage col"><header class="appbar row" data-tauri-drag-region>
+ ${ib('tree','PanelLeft','탐색기 열기','flatIc treeOpen',15)}프로젝트<span class="dragSpacer grow" data-tauri-drag-region></span>${desktop.controls()}</header>
+ <div class="pair"><main class="chat col"><div id="history" class="scroll dialogue"><div class="historyInner"><div class="welcome">
+ <h2>${linked?'대화를 선택하세요':'프로젝트로 시작하기'}</h2>
+ <p>이 컴퓨터의 저장소를 추가하거나 공유 컴퓨터에 연결하세요.</p>
+ ${btn('localCreate',ic('Plus',14)+'프로젝트 추가','softBtn') } ${btn('host',ic('Monitor',14)+'컴퓨터 관리','softBtn')}
+ </div></div></div></main>
+ <aside class="work col" data-active="home"><div class="workBody scroll">
+ <div class="panelTitle row">작업</div><div class="empty">대화를 열면 작업과 변경 내역이 표시됩니다.</div>
+ ${btn('inbox','승인 및 답변 · '+inboxCount(),'flatBtn')}</div></aside></div></div></div>
+ <footer class="row">${usageBar()}${btn('host',ic('Monitor',12)+'이 컴퓨터','flatBtn end')}</footer>`
+}
 function workspace(){
  const peer=remoteUI.inline();if(peer)return peer;
  if(ui.botPage)return botWorkspace();
+ if(projectHome())return projectLanding();
  const l=lay();
- const both=desktop.child||(!desktop.allOut&&!l.closed);
- const pair=desktop.enabled?dockLayout(both):`<div class="pair ${l.vertical?'vertical':''} ${l.reverse?'reverse':''} ${both?'':'alone'} ${ui.mobileTool&&both?'showTools':''}">${chatPanel()}${both?'<div class="split" data-split="tools"></div>'+toolsPanel():''}</div>`;
+ const pair=desktop.enabled?dockLayout():`<div class="pair ${l.vertical?'vertical':''} ${l.reverse?'reverse':''}">${chatPanel()}<div class="split" data-split="tools"></div>${toolsPanel()}</div>`;
  return `<div class="desk ${l.hidden?'noTree':''}">${rail()}${sideTree()}<div class="split treeSplit" data-split="tree"></div>
   <div class="stage col">${topbar()}${layoutBar()}${pair}</div></div>${footer()}`
 }

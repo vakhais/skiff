@@ -1,4 +1,4 @@
-param([switch]$Test, [switch]$SideBySide, [switch]$ExitTest)
+param([switch]$Test, [switch]$SideBySide, [switch]$ExitTest, [switch]$MeasureUI)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $win = $IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop'
@@ -15,6 +15,7 @@ if ($win -and (Test-Path -LiteralPath "$cache\cargo\bin\cargo.exe")) {
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $PSScriptRoot 'src-tauri/target' }
 # A clean WebView must use a matching host DB, including its IndexedDB sync base.
 $isolatedTest = $ExitTest -or ($Test -and !($env:SKIFF_RESTART_TEST -or $env:SKIFF_TREE_TEST -or $env:SKIFF_AGENT_TEST -or $env:SKIFF_TEAM_TEST -or $env:SKIFF_LIVE_TEST -or $env:SKIFF_DAEMON_TEST))
+if ($MeasureUI -and (!$win -or !$Test -or !$isolatedTest -or $ExitTest)) { throw 'Use -Test -MeasureUI on Windows without live test flags' }
 if ($isolatedTest) {
     if ($env:SKIFF_RESTART_TEST -or $env:SKIFF_TREE_TEST -or $env:SKIFF_AGENT_TEST -or $env:SKIFF_TEAM_TEST -or $env:SKIFF_LIVE_TEST) { throw "Run ExitTest without live test flags" }
     $previousProfile = $env:WEBVIEW2_USER_DATA_FOLDER
@@ -26,7 +27,10 @@ if ($isolatedTest) {
     if ($ExitTest) { $env:SKIFF_EXIT_TEST = '1' }
 }
 if ($Test -or $ExitTest) {
+    $priorBench = $env:SKIFF_UI_BENCH
+    $env:SKIFF_UI_BENCH = if ($MeasureUI) { '1' } else { '0' }
     $smokeLog = [System.IO.Path]::GetTempFileName()
+    $proc = $null
     try {
         node prototype/bundle.cjs --smoke
         if ($LASTEXITCODE) { throw 'Smoke frontend build failed' }
@@ -35,6 +39,40 @@ if ($Test -or $ExitTest) {
         foreach ($pass in 1..(1 + [int]$ExitTest.IsPresent)) {
             $proc = Start-Process -FilePath (Join-Path $target "debug/$exe") -PassThru @hide -RedirectStandardOutput $smokeLog
             $timeout = if ($env:SKIFF_AGENT_TEST -eq '1' -or $env:SKIFF_TEAM_TEST -eq '1' -or $env:SKIFF_TREE_TEST -or $env:SKIFF_RESTART_TEST) { 600000 } else { 60000 }
+            if ($MeasureUI) {
+                $seen = 0
+                $until = [DateTime]::UtcNow.AddMilliseconds($timeout)
+                while (!$proc.WaitForExit(120) -and [DateTime]::UtcNow -lt $until) {
+                    $points = @(Get-Content -LiteralPath $smokeLog | Where-Object { $_ -match '^CHECK .*"action":"render"' })
+                    if ($points.Count -le $seen) { continue }
+                    $seen = $points.Count
+                    $all = Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" -Property ProcessId,ParentProcessId
+                    $ids = @($proc.Id)
+                    do {
+                        $more = @($all | Where-Object { $_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids } | ForEach-Object { $_.ProcessId })
+                        $ids += $more
+                    } while ($more.Count)
+                    $processes = Get-Process -Id $ids -ErrorAction SilentlyContinue
+                    if ($processes.Count -lt 2) { throw 'WebView2 process not found' }
+                    $memory = ($processes | Measure-Object PrivateMemorySize64 -Sum).Sum
+                    Write-Output "Sample $seen Skiff + $($processes.Count-1) WebView2 processes private bytes $memory"
+                    # Classify only our sampled children. Do not print command
+                    # lines or count the user's existing WebView2 clients.
+                    $roles = @{}
+                    foreach ($child in $processes) {
+                        $role = 'Skiff'
+                        if ($child.Id -ne $proc.Id) {
+                            $argsText = (Get-CimInstance Win32_Process -Filter "ProcessId = $($child.Id)" -Property CommandLine -ErrorAction SilentlyContinue).CommandLine
+                            $role = if ($argsText -match '--type=([a-z-]+)') { $Matches[1] } else { 'browser' }
+                        }
+                        $roles[$role] += $child.PrivateMemorySize64
+                    }
+                    Write-Output ("Memory breakdown bytes " + ($roles | ConvertTo-Json -Compress))
+                }
+                Get-Content -LiteralPath $smokeLog | Where-Object { $_ -match '^CHECK ' }
+                if (!$proc.HasExited) { throw 'Native benchmark timeout' }
+                if (!$proc.ExitCode -and $seen -ne 3) { throw 'Missing native samples' }
+            }
             if (!$proc.WaitForExit($timeout)) { $proc.Kill(); throw 'Smoke timeout' }
             if ($env:SKIFF_RESTART_TEST) {
                 Write-Output "Exited Skiff PID $($proc.Id)"
@@ -53,6 +91,8 @@ if ($Test -or $ExitTest) {
         }
         Write-Output 'Native checks passed'
     } finally {
+        if ($MeasureUI -and $proc -and !$proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
+        $env:SKIFF_UI_BENCH = $priorBench
         if ($isolatedTest) {
             $env:SKIFF_ISOLATED_TEST = $previousIsolated
             $env:WEBVIEW2_USER_DATA_FOLDER = $previousProfile

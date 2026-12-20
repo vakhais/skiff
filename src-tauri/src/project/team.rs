@@ -25,7 +25,7 @@ struct Batch {
 }
 static BATCHES: LazyLock<Mutex<HashMap<String, Batch>>> = LazyLock::new(Default::default);
 
-fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let mut c = Command::new("git");
     #[cfg(windows)]
     {
@@ -92,7 +92,7 @@ fn common(p: &Path) -> Result<PathBuf> {
         .canonicalize()
         .map_err(|e| e.to_string())
 }
-fn tree(store: &Path, root: &Path, id: &str) -> Result<PathBuf> {
+pub(super) fn tree(store: &Path, root: &Path, id: &str) -> Result<PathBuf> {
     let p = path(store, id)?.canonicalize().map_err(|e| e.to_string())?;
     if p.parent() != Some(store)
         || !p.join(".git").is_file()
@@ -462,7 +462,7 @@ pub fn step(db: &Path, request: &Value) -> Result<Value> {
         let store = storage(&db)?;
         let owner = request["session"].as_str().unwrap().to_owned();
         match request["action"].as_str() {
-            Some("test") => return suite::run(&db, &owner, &request, &store),
+            Some("test" | "authorizeTest") => return suite::run(&db, &owner, &request, &store),
             Some("stopTest") => {
                 return suite::cancel(request["id"].as_str().ok_or("통합 ID 누락")?)
             }

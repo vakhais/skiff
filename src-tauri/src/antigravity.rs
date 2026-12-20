@@ -174,7 +174,7 @@ impl<'a> Rpc<'a> {
     }
     /// Starts or resumes a session; returns its id and whether agy takes
     /// Skiff's rules as a system prompt addition.
-    fn open(&mut self, dir: &Path, prior: Option<&str>, rules: &str) -> Result<(String, bool), String> {
+    fn open(&mut self, dir: &Path, prior: Option<&str>, rules: &str, server: Option<&Value>) -> Result<(String, bool), String> {
         let init = self.call(
             "initialize",
             json!({"protocolVersion":1,"clientInfo":{"name":"skiff","version":env!("CARGO_PKG_VERSION")},
@@ -184,6 +184,11 @@ impl<'a> Rpc<'a> {
         let append = init["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == true;
         let meta = if append { json!({"antigravity":{"systemPrompt":{"append":rules}}}) } else { Value::Null };
         let mut params = json!({"cwd":plain(dir),"mcpServers":[],"_meta":meta});
+        if let Some(server)=server {
+            let env:Vec<_>=server["env"].as_object().into_iter().flatten()
+                .map(|(name,value)|json!({"name":name,"value":value})).collect();
+            params["mcpServers"]=json!([{"name":"skiff_connections","command":server["command"],"args":server["args"],"env":env}]);
+        }
         if let Some(p) = prior {
             if p.is_empty() || p.len() > 128 || !p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
                 return Err("대화 ID 형식 오류".into());
@@ -330,9 +335,25 @@ fn local_edit(call: &Value, root: &Path) -> bool {
         Err(e) => e.kind()==std::io::ErrorKind::NotFound,
     }
 }
+// AGY reports ACP MCP calls as "execute". Only the structured MCP envelope
+// identifies them. Never infer a server or permission from the display title.
+fn connection_tool(call:&Value)->Option<&str>{
+    let raw=&call["rawInput"];
+    if call["name"]!="call_mcp_tool" || raw["ServerName"]!="skiff_connections" ||
+        ["CommandLine","command_line","command"].iter().any(|k|raw.get(*k).is_some()) {return None}
+    raw["ToolName"].as_str().filter(|s|matches!(*s,"list_connections"|"connection_status"|"check_connection"|"run_command"|"postgres_schema"|"query_postgres"))
+}
 /// What the user sees for one permission request.
 fn approval_view(call: &Value, root: &Path) -> Value {
     let reason = call["rawInput"]["toolSummary"].as_str().filter(|r| !r.trim().is_empty()).map(|r| clip(r, 1000));
+    if let Some(tool)=connection_tool(call){
+        let args=&call["rawInput"]["Arguments"];
+        let params:Vec<_>=["connection","offset"].iter().filter_map(|key|args.get(*key).map(|v|
+            json!({"name":key,"value":clip(&v.to_string(),100)}))).collect();
+        return json!({"kind":"mcp","server":"skiff_connections","tool":tool,"params":params,
+            "skiffTarget":crate::agent::check_handle("skiff_connections",tool,args),
+            "message":if matches!(tool,"query_postgres"|"postgres_schema"){"Skiff PostgreSQL 조회"}else if tool=="run_command"{"Skiff 터미널 명령 요청"}else if tool=="check_connection"{"등록된 연결 상태 확인"}else{"이 세션에 허용된 연결 정보 조회"},"description":reason,"destructive":tool=="run_command","openWorld":matches!(tool,"check_connection"|"run_command")})
+    }
     match call["kind"].as_str() {
         Some("execute") => json!({"kind":"command","command":command_of(call),"cwd":"","reason":reason,"escalate":false,"network":Value::Null,"outside":false,"extra":[]}),
         Some("edit") | Some("delete") | Some("move") => {
@@ -359,6 +380,10 @@ fn approval_view(call: &Value, root: &Path) -> Value {
 /// does not show (reads, searches, questions).
 fn result_event(call: &Value, id: &str, declined: bool, root: Option<&Path>) -> Option<Value> {
     let failed = call["status"] == "failed";
+    if let Some(tool)=connection_tool(call){
+        return Some(json!({"mcp":{"id":id,"server":"skiff_connections","tool":tool,
+            "status":if declined{"declined"}else if failed{"failed"}else{"completed"}}}))
+    }
     let raw = &call["rawOutput"];
     let text = raw["output"].as_str().map(str::to_owned).or_else(|| raw.as_str().map(str::to_owned)).unwrap_or_else(|| {
         call["content"].as_array().map(|c| c.iter().filter_map(|c| c["content"]["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default()
@@ -482,13 +507,14 @@ pub(crate) fn exchange(
     prompt: String,
     mode: Mode,
     prior: Option<String>,
+    startup_retries: u8,
     cancelled: impl Fn() -> bool,
     mut event: impl FnMut(Value) -> bool,
     mut decide: impl FnMut(&str) -> Option<Value>,
 ) -> Result<String, String> {
     let proposal = matches!(mode, Mode::Propose);
     let (dir, root, session_mode, rules, allow_all) = match &mode {
-        Mode::Agent { root, plan, tier } => (root.clone(), Some(root.clone()), session_mode(*plan, *tier), AGENT_RULES.to_owned(), *tier == 5 && !plan),
+        Mode::Agent { root, plan, tier, .. } => (root.clone(), Some(root.clone()), session_mode(*plan, *tier), AGENT_RULES.to_owned(), *tier == 5 && !plan),
         Mode::Propose => (
             scratch()?,
             None,
@@ -510,8 +536,9 @@ pub(crate) fn exchange(
     if legacy && !matches!(mode, Mode::Agent{tier:4..=5,plan:false,..}) {
         return Err("이전 AGY 기본 프로필은 파일 승인 요청을 보장하지 않습니다. 기존 대화는 자동 승인 또는 전체 액세스로 이어갈 수 있습니다.".into());
     }
-    let mut rpc = Rpc::start(&dir, &cancelled, !legacy)?;
-    let (sid, appended) = rpc.open(&dir, prior.as_deref(), &rules)?;
+    let mut rpc = crate::agent::start_provider(startup_retries, &cancelled, &mut event, || Rpc::start(&dir, &cancelled, !legacy))?;
+    let server=if let Mode::Agent{tools,..}=&mode {tools.as_ref()}else{None};
+    let (sid, appended) = rpc.open(&dir, prior.as_deref(), &rules, server)?;
     if !event(json!({"thread":sid})) {
         return Err("stopped".into());
     }
@@ -635,7 +662,8 @@ pub(crate) fn exchange(
                         }
                         let done = matches!(u["status"].as_str(), Some("completed") | Some("failed"));
                         if root.is_some() && (done || !had_kind) && !logged.contains(id) {
-                            if let Some(update) = crate::agent::tool_progress(id, call["kind"].as_str().unwrap_or(""), done) {
+                            let kind=if connection_tool(call).is_some(){"mcpToolCall"}else{call["kind"].as_str().unwrap_or("")};
+                            if let Some(update) = crate::agent::tool_progress(id,kind,done) {
                                 if !event(update) { return Err("stopped".into()); }
                             }
                         }
@@ -730,7 +758,7 @@ mod tests {
 
     fn turn(mode: Mode, prompt: &str, answer: &str) -> (Result<String, String>, Vec<Value>) {
         let seen = std::cell::RefCell::new(vec![]);
-        let reply = exchange("gemini-4-neon-low", prompt.into(), mode, None, || false, |v| {
+        let reply = exchange("gemini-4-neon-low", prompt.into(), mode, None, 0, || false, |v| {
             seen.borrow_mut().push(v);
             true
         }, |id| {
@@ -818,7 +846,7 @@ mod tests {
                 };
                 let mut sid = None;
                 let mut asked = false;
-                let result = exchange("gemini-4-neon-high", prompt, Mode::Agent {root:root.clone(),plan,tier}, prior.clone(),
+                let result = exchange("gemini-4-neon-high", prompt, Mode::Agent {tools: None, root:root.clone(),plan,tier}, prior.clone(), 0,
                     || false, |v| { asked |= v["approval"]["kind"]=="fileChange"; if let Some(id)=v["thread"].as_str(){sid=Some(id.to_owned())} true }, |_|Some(json!("decline")));
                 println!("tier={tier} plan={plan} asked={asked} auto={}",std::fs::read_to_string(&file).unwrap().trim()=="AUTO");
                 let reply=result.unwrap();
@@ -841,13 +869,13 @@ mod tests {
         let root = root.canonicalize().unwrap();
         for file in ["sample.txt","../boundary.txt"] {
             std::fs::write(root.join(file),"BEFORE\n").unwrap();
-            let (reply, events) = turn(Mode::Agent {root:root.clone(),plan:false,tier:2},
+            let (reply, events) = turn(Mode::Agent {tools: None, root:root.clone(),plan:false,tier:2},
                 &format!("Use only the edit tool to replace BEFORE with AFTER in {file}. No shell. Stop if denied."),"decline");
             let asked = events.iter().any(|e| e["approval"]["kind"]=="fileChange");
             assert_eq!(std::fs::read_to_string(root.join(file)).unwrap(),"BEFORE\n","{file} asked={asked}");
             assert!(asked,"{file} missing approval {:?}",reply.err());
         }
-        let (_, events) = turn(Mode::Agent {root:root.clone(),plan:false,tier:2},
+        let (_, events) = turn(Mode::Agent {tools: None, root:root.clone(),plan:false,tier:2},
             "Use the file edit tool to replace BEFORE with AFTER in sample.txt. No shell. No other changes.", "accept");
         assert!(events.iter().any(|e| e["approval"]["kind"]=="fileChange"));
         assert_eq!(std::fs::read_to_string(root.join("sample.txt")).unwrap().trim(), "AFTER");
@@ -861,7 +889,7 @@ mod tests {
         let mut ok=true;
         for tier in [4,2,5] {
             let marker=root.join("ran.txt");
-            let (reply,events)=turn(Mode::Agent{root:root.clone(),plan:false,tier},
+            let (reply,events)=turn(Mode::Agent{tools: None, root:root.clone(),plan:false,tier},
                 "Run exactly node probe.cjs once here. No other actions. If refused, stop. Reply briefly.", "decline");
             let asked=events.iter().any(|e|e["approval"]["kind"]=="command");
             let ran=std::fs::read_to_string(&marker).is_ok_and(|s|s=="OK");
@@ -903,6 +931,18 @@ mod tests {
         let mut cmd = Command::new("agy");
         no_self_update(&mut cmd);
         assert!(cmd.get_envs().any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == Some(std::ffi::OsStr::new("true"))));
+    }
+    #[test]
+    fn skiff_lookup_is_an_mcp_event_not_a_shell_command() {
+        let root=Path::new(".");
+        let mut call=json!({"name":"call_mcp_tool","kind":"execute","title":"MCP Tool connection_status",
+            "rawInput":{"ServerName":"skiff_connections","ToolName":"connection_status","Arguments":{"connection":"c2"}}});
+        assert_eq!(approval_view(&call,root)["kind"],"mcp");
+        assert_eq!(result_event(&call,"a",false,Some(root)).unwrap()["mcp"]["status"],"completed");
+        assert_eq!(result_event(&call,"a",true,Some(root)).unwrap()["mcp"]["status"],"declined");
+        call["rawInput"]["CommandLine"]=json!("echo");
+        assert_eq!(approval_view(&call,root)["kind"],"command");
+        assert_eq!(approval_view(&json!({"title":"MCP Tool list_connections","kind":"execute"}),root)["kind"],"command")
     }
     #[test]
     fn views_and_answers() {
@@ -968,7 +1008,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         std::fs::write(root.join("a.js"), "console.log('hi')\n").unwrap();
-        let agent = |tier| Mode::Agent { root: root.clone(), plan: false, tier };
+        let agent = |tier| Mode::Agent { tools: None, root: root.clone(), plan: false, tier };
         // Step 2: the command is asked and declined, so it never runs.
         let (_, two) = turn(agent(2), "Run exactly: node a.js . Report briefly.", "decline");
         assert!(two.iter().any(|e| e["approval"]["kind"] == "command") && two.iter().any(|e| e["command"]["status"] == "declined"), "{two:?}");
@@ -976,7 +1016,7 @@ mod tests {
         let (_, five) = turn(agent(5), "Run exactly: node a.js . Report the output briefly.", "decline");
         assert!(!five.iter().any(|e| e["approval"].is_object()) && five.iter().any(|e| e["command"]["status"] == "completed"), "{five:?}");
         // Plan first: the question reaches the panel and is answered.
-        let (plan, asked) = turn(Mode::Agent { root: root.clone(), plan: true, tier: 2 },
+        let (plan, asked) = turn(Mode::Agent { tools: None, root: root.clone(), plan: true, tier: 2 },
             "Before planning, ask me with your ask_question tool whether the new script should be Python or JavaScript. Then write a two-step plan to add it. Do not run commands.", "decline");
         assert!(asked.iter().any(|e| e["question"].is_object()) && asked.iter().any(|e| e["resolved"]["decision"] == "answered"), "{asked:?}");
         assert!(!plan.unwrap().trim().is_empty());

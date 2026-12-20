@@ -2,7 +2,7 @@
 const innerPorts=new Map();
 let innerSend;
 function innerReturns(kind){
- return [...innerPorts.values()].filter(r=>r.kind===kind&&r.moved&&r.p===cur().p).map(r=>{
+ return [...innerPorts.values()].filter(r=>r.kind===kind&&r.moved&&r.p===toolProject()).map(r=>{
   const title=kind===4?r.item.target+' · SQL '+r.item.number:termName(activeLeaf(r.item));
   return btn('rejoin:'+r.id,ic('PanelRight',13)+esc(title)+' 복귀','miniBtn',title+' 다시 도킹')
  }).join('')
@@ -29,7 +29,7 @@ function setupInner({slot,post,raise,win,ready,fail}){
  innerSend=(type,data)=>post(parent,'inner',{op:type,...data});
  function tear(kind,index,atCursor=false){
   if(inner)return;
-  const p=cur().p,t=kind===3?terminalState():null;
+  const p=toolProject(),t=kind===3?terminalState():null;
   const item=t?t.tabs[index]:queryTabs()[index];
   if(!item||[...innerPorts.values()].some(r=>r.item===item))return;
   if(kind===4&&databases.get(ui.db)?.worker)return toast('실행 후 분리하세요.');
@@ -58,16 +58,16 @@ function setupInner({slot,post,raise,win,ready,fail}){
    const empty=r.placeholder;
    if(empty&&!empty.away&&!empty.result&&!empty.history.length&&empty.text===tableSQL(empty.name))dbViews.delete(empty.uid);
    if(packet)Object.assign(item,{text:packet.text,name:packet.name});
-   chooseQuery(item);if(cur().p===p)ui.db=item.target
+   chooseQuery(item);if(toolProject()===p)ui.db=item.target
   }
-  if(cur().p===p&&!ui.botPage){
+  if(toolProject()===p&&!ui.botPage){
    if(packet&&sides.includes(packet.side)&&slot===-1)placeTab(kind,packet.side);
    tool(kind)
   }else{save();toast('원래 프로젝트에 탭을 복원했어요.')}
  }
  function dock(side){
   if(closing)return;
-  if(!local)return win.destroy();
+  if(!local)return disposeToolWindow(win);
   closing=true;
   innerSend('return',local===3?{tab:currentTab(),buffers:termBuffers,side}:{text:dbView().text,name:dbView().name,side})
  }
@@ -77,13 +77,13 @@ function setupInner({slot,post,raise,win,ready,fail}){
    if(m.op==='init'){
     Object.assign(state,m.context);local=m.kind;lay().tool=local;
     if(local===3){
-     state.terminals[cur().p]={tabs:[m.item],index:0};
+     state.terminals[toolProject()]={tabs:[m.item],index:0};
      for(const [k,v] of m.buffers)termBuffers.set(k,v)
     }else{
      ui.db=m.item.target;dbViews.set(m.item.uid,m.item)
     }
     ready();previous=JSON.stringify(state);render();innerSend('ready')
-   }else if(m.op==='ack')win.destroy().catch(fail);
+   }else if(m.op==='ack')disposeToolWindow(win).catch(fail);
    else if(m.op==='result'){Object.assign(dbView(),{result:m.result,history:m.history});displayDatabase()}
    else if(m.op==='notice')toast(m.text);
    else if(m.op==='dock')dock(m.side);

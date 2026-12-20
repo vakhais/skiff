@@ -4,39 +4,310 @@
  const log=msg=>emit('smoke-progress',msg);
  const check=(v,label)=>{if(!v)throw Error(label)};
  async function until(fn,label){
-  for(let i=0;i<400;i++){
+  if(label.startsWith('remote ')||label.startsWith('peer ')||label.startsWith('read '))await log('waiting '+label);
+  const gitViewCheck=/^(remote Git log|remote changes|peer patch|peer branch compare)$/.test(label);
+  for(let i=0;i<(gitViewCheck?65:400);i++){
    if(await fn())return;
+   if(gitViewCheck&&$('.gitNote.gold'))throw Error(label+' '+$('.gitNote.gold').textContent.slice(0,120));
+   if(gitViewCheck&&i===35)await log(JSON.stringify({waiting:label,commits:$$('.gitCommit').length,files:$$('.gitFile').length,tab:!!$('.gitLive'),busy:!!$('.gitWait')}));
    await new Promise(r=>setTimeout(r,300))
   }
-  throw Error(label)
+  throw Error(label+(label==='bot UI'?' '+JSON.stringify({network:$('#peerNetwork')?.textContent?.slice(0,70),count:$('#peerLog')?.childElementCount,seq:remoteUI.current()?.seq,latest:$('#peerLog')?.textContent?.slice(-60)}):''))
  }
  const {api,rpc,sync}=remoteUI;
  try{
   // name-provider[-mode]: mode 'room' shares this one conversation, 'project' the computer.
-  const [name,provider,given]=(await sourceApi('local_projects',{action:'restartPhase'})).split('-');
+  const [name,provider,given,localPort]=(await sourceApi('local_projects',{action:'restartPhase'})).split('-');
   const mode=given||(provider==='codex'?'room':'project');
   const other=name==='Windows'?'Mac':'Windows';
-  await until(()=>agentProviders.some(p=>p.id===provider&&p.ready),provider+' login');
+  if(mode!=='git')await until(()=>agentProviders.some(p=>p.id===provider&&p.ready),provider+' login');
   await refreshRoots();
   const root=localRoots.find(r=>r.name==='daemon-test');
   await sourceApi('local_projects',{action:'level',id:root.id,level:2});await refreshRoots();
+  if(mode==='multi'){
+   const uiRoot=localRoots.find(r=>r.name==='ui-test');
+   await sourceApi('local_projects',{action:'level',id:uiRoot.id,level:2});await refreshRoots();
+   state.repoGroups=[{name:'Multi',id:crypto.randomUUID(),ids:[root.id,uiRoot.id]}]
+  }
+  if(mode==='restored'){
+   await restoredSmoke({root,provider,name,other,log,check,until});
+   return emit('smoke-result','passed')
+  }
   newAgentChat(provider,localRoots.find(r=>r.id===root.id));
   const s=cur();setMode(s,2);s.name=name+' test';
+  if(mode==='reopen'){
+   s.draft='unsent '+name;s.awaitingTitle=false;
+   if(provider==='claude')s.agentModel='haiku';
+   if(provider==='antigravity')s.agentModel='gemini-4-neon-high'
+  }
+  if(mode==='backlog'||mode==='inflight'){
+   await outageSmoke({s,provider,name,log,check,until,inflight:mode==='inflight'});
+   return emit('smoke-result','passed')
+  }
+  if(['lid','wifi','roam','pause'].includes(mode)){
+   await wakeSmoke({s,root,provider,name,log,check,until,mode});
+   return emit('smoke-result','passed')
+  }
+  if(mode==='reconnect'){
+   await reconnectSmoke({s,root,provider,name,other,log,check,until});
+   return emit('smoke-result','passed')
+  }
+  if(mode==='watch'||mode==='multi'){
+   await watchSmoke({s,root,provider,name,other,log,check,until,multi:mode==='multi'});
+   return emit('smoke-result','passed')
+  }
+  if(mode==='sessions'){
+   await sessionSmoke({s,root,provider,name,other,log,check,until});
+   await log('closing after final edit');
+   // Do not emit smoke-result: it terminates without the native close callback.
+   s.name=name+' last edit';save();
+   return window.__TAURI__.window.getCurrentWindow().close()
+  }
+  const delegated=mode==='workertools',toolMode=mode==='tools'||delegated;
+  if(toolMode){
+   const {owner}=await localHost().command('tools',{op:'catalog'});
+   for(const kind of delegated?['Lab','Private','MainOnly']:['Lab','Private']){
+    const label=kind+'-'+name+'-'+crypto.randomUUID().slice(0,8);
+    await localHost().command('tools',{op:'save',owner,id:crypto.randomUUID(),revision:0,profile:{
+     name:label,environment:'development',overrides:{check:'ask'},
+     ...(name==='Windows'?{driver:'local'}:{driver:'http',port:Number(localPort),address:'127.0.0.1'}),
+     repos:[root.id],main:!delegated||kind==='MainOnly',workers:delegated&&kind!=='MainOnly',shared:kind!=='Private',enabled:true
+    }})
+   }
+   if(provider==='claude')s.agentModel='haiku';
+   if(provider==='antigravity')s.agentModel='gemini-4-neon-high'
+  }
+  if(['delegate','relay','relayback'].includes(mode)&&provider==='claude')s.agentModel='haiku';
   profiles[0].model=providerIndex(provider);profiles[0].prompt='Reply only BOT_OK to ping.';
   if(mode==='room')await remoteUI.share(s);
   await remoteUI.publish(true);await log('listening');
   let peer;
   await until(async()=>{const st=await api('status');peer=Object.keys(st.peers)[0];return peer&&Object.keys(st.devices).length===1},'pair');
+  if(mode==='reopen'||mode==='delegate'&&name==='Mac'){
+   // Close Mac's desktop window immediately after pairing so the daemon alone
+   // plans and runs the delegated workers requested by Windows!
+   await save();await hostStore.flush();
+   await log('host window closing for headless peer');
+   return emit('smoke-result','passed')
+  }
   await remoteUI.open();
-  check($('#peerRooms')?.innerText.includes('daemon-test'),'paired session list');
+  check($('#peerRooms')?.innerText.includes('개 대화'),'paired session list');
   closeModal();
   const {rooms}=await rpc(peer,{op:'list'});
   const room={...rooms.find(r=>mode==='room'?r.name===other+' test':r.scope?.startsWith('p:')),peer,host:other};
   check(room.provider===provider,'host identity');
-  const request=async(op,args={})=>rpc(peer,{op,id:crypto.randomUUID(),session:room.id,...args});
+  await remoteUI.refresh();
+  const merged=explorerModel().groups.find(g=>g.local?.ids.includes(root.id));
+  check(merged?.members.length===2&&merged.rooms.some(r=>r.peer===peer),'cross-host group');
+  check(!JSON.stringify(rooms).includes('git.example'),'raw origin shared');
+  check(document.querySelectorAll('.liveProjects > .projectNode').length===1,'one project after legacy room migration');
+  check(document.querySelector('.sessionEntry.selected .sessionExtra'),'expanded local session');
+  check(!resources().DB.length&&!resources()['서버'].length,'demo connections leaked');
+  const originalShell=terminalState();
+  await remoteUI.view(room);
+  check(document.querySelector('.sessionEntry.selected .sessionExtra')&&!document.querySelector('.termPanel,.dbPanel'),'remote host scope');
+  remoteUI.leave();render();
+  check(terminalState()===originalShell,'local terminal retained');
+  await log('one project, isolated host tools');
+  const request=async(op,args={})=>rpc(peer,{op,id:crypto.randomUUID(),session:room.id,start:room.start,...args});
   const blocked=async(op,args)=>{try{await request(op,args);throw Error('allowed '+op)}catch(e){if(!String(e).includes('페어링'))throw e}};
-  await blocked('put',{entries:[]});await blocked('enable');await blocked('share');await blocked('turn',{session:'private',prompt:'test'});
+  await blocked('put',{entries:[]});await blocked('enable');await blocked('share');await blocked('git',{request:{action:'start'}});await blocked('finale',{id:crypto.randomUUID()});await blocked('turn',{session:'private',prompt:'test'});
   await log('paired, access bounds passed');
+  if(toolMode){
+   check(!room.gitRead,'tool grant must not enable git');
+   await blocked('tools',{owner:'client',repo:root.id});
+   await blocked('gitRead',{start:room.start,request:{action:'status'}});
+   const task='Use skiff_connections MCP list_connections with {} and then connection_status for its only entry, using the short connection handle. I request a live check: call check_connection once with this handle to trigger the approval dialog. Wait for the result and report the exact connection name and status. Use tool discovery if needed. Do not issue shell commands or access files or other services.';
+   const prompt=delegated?'Delegate exactly one task to 1 '+provider+' worker. Pass these instructions verbatim to the worker. '+task:task;
+   const {run}=await request('turn',{prompt,start:room.start});
+   let from=0,done,target=delegated?null:run,result;
+   const answered=new Set(),calls=new Set();
+   await until(async()=>{
+    const {events}=await request('sync',{from,start:room.start});
+    for(const event of events){
+     from=event.seq;
+     const b=event.body,approval=b.approval;
+     if(delegated&&b.worker?.parent===run){
+      check(!target&&b.worker.total===1&&b.provider===provider,'delegated provider and count');
+      target=event.run;
+      await log('delegated to '+provider+' on '+other)
+     }
+     if(event.run===run&&b.done)done=b.done;
+     if(event.run!==target)continue;
+     if(b.toolLookup){check(b.toolLookup.actor===(delegated?'worker':'main'),'unexpected role');calls.add(b.toolLookup.name)}
+     if(approval&&!approval.status&&!answered.has(approval.id)){
+      answered.add(approval.id);
+      const destination='Lab-'+other+'-';
+      const allow=approval.kind==='mcp'&&approval.server==='skiff_connections'&&
+       (['list_connections','connection_status'].includes(approval.tool)||approval.tool==='check_connection'&&
+        (!approval.skiffCheck||approval.description?.includes(destination)))||
+       approval.kind==='tool'&&approval.tool==='Skiff · 연결 확인'&&approval.summary?.includes(destination);
+      await request('answer',{run:target,approval:approval.id,decision:allow?'accept':'decline'})
+     }
+     if(b.done)result=b.done
+    }
+    return !!done
+   },'remote connection lookup');
+   check(!done.error&&result&&!result.error&&calls.has('list_connections')&&calls.has('connection_status')&&calls.has('check_connection'),'missing signed host lookup');
+   const text=result.result?.text||'';
+   check(text.includes('Lab-'+other+'-')&&!text.includes('Private-')&&!text.includes('MainOnly-')&&!text.includes('Lab-'+name+'-'),'host answer');
+   const rows=await sync({...room,seq:0});
+   check(rows.find(r=>r.run===target)?.text===text,'synced remote answer');
+   if(delegated)check(rows.some(r=>r.run===run&&!r.streaming&&!r.error&&r.text?.trim()),'synced main summary');
+   await log('remote project tools and host isolation passed');
+   return emit('smoke-result','passed')
+  }
+  if(mode==='git'){
+   const scope=allowed=>remoteUI.rooms().find(r=>r.peer===peer&&r.id===room.id)?.gitRead===allowed;
+   const read=(action,fields={})=>request('gitRead',{start:room.start,request:{action,...fields}});
+   check(!room.gitRead,'no implicit Git grant');
+   await blocked('gitRead',{start:room.start,request:{action:'status'}});
+   await log('gitready');
+   await until(async()=>{await remoteUI.refresh();return scope(true)},'read enabled');
+   const status=await read('status');
+   check(status.files.length===1&&status.files[0].path==='board.txt','only tracked changes');
+   await log('tracked-only changes passed');
+   check(!(await read('log')).commits.some(c=>c.subject.includes(name)),'wrong host history');
+   await blocked('gitRead',{start:room.start+1,request:{action:'status'}});
+   await remoteUI.view(remoteUI.rooms().find(r=>r.peer===peer&&r.id===room.id));
+   await remoteUI.action('tool:git');
+   await until(()=>!$('.gitWait')&&$$('.gitCommit').length===2&&$('.gitCommit')?.textContent.includes(other),'remote Git log');
+   $('[data-go="vcs:changes"]').click();
+   await until(()=>!$('.gitWait')&&$('.gitFile')?.textContent.includes('board.txt'),'remote changes');
+   $('[data-go="vcs:file:0"]').click();
+   await until(()=>!$('.gitWait')&&$('.gitPatch')?.textContent.includes(other+' tracked change'),'peer patch');
+   $('[data-go="vcs:mention:diff"]').click();
+   check($('#peerDraft').value.includes('board.txt')&&!$('#peerDraft').value.includes('tracked change'),'remote reference');
+   $('[data-go="vcs:compare"]').click();
+   await until(()=>!$('.gitWait')&&$('.gitFile')?.textContent.includes('board.txt'),'peer branch compare');
+   await log('gitread');
+   await until(async()=>{await remoteUI.refresh();return scope(false)},'read revoked');
+   check(!$('.gitLive')&&!$('.gitPatch')&&$('#peerTasks')&&!$('#peerTasks').hidden&&$('#peerDraft').value.includes('board.txt'),'clear stale Git / keep draft');
+   await blocked('gitRead',{start:room.start,request:{action:'status'}});
+   remoteUI.leave();render();check(terminalState()===originalShell,'local tools untouched');
+   await log('remote Git permission, comparison and revocation passed')
+  }
+  if(mode==='groups'||mode==='git'){
+   const toggle=choice=>{
+    const g=explorerModel().groups.find(g=>g.members.some(p=>p.peer===peer));
+    explorerAction('explorer:links:'+encodeURIComponent(g.key));
+    const option=dialog.querySelector('[data-bind-host]');
+    option.value=choice;
+    check(option.value===choice,'missing grouping option');
+    explorerAction('explorer:save')
+   };
+   toggle('separate');
+   check(explorerModel().groups.length===2,'manual separation');
+   toggle(merged.key);
+   check(explorerModel().groups.length===1,'manual link');
+   toggle('');
+   explorerAction('explorer:host:'+encodeURIComponent(peer));
+   check(!document.querySelector('.sessionEntry[data-go^="session:"]')&&document.querySelector('.sessionEntry[data-go^="peer:"]'),'computer filter');
+   explorerAction('explorer:host:');
+   check(document.querySelector('.sessionEntry[data-go^="session:"]'),'clear filter');
+   await log('manual grouping and host filter passed');
+   await save();await hostStore.flush();
+   return emit('smoke-result','passed')
+  }
+  const relay=mode==='relay'||mode==='relayback';
+  if(relay&&name===(mode==='relay'?'Mac':'Windows')){
+   remoteUI.leave();openSession(state.sessions.indexOf(s));
+   const owner=()=>s.messages.at(-1)?.activity?.find(a=>a.delegatedFor?.label==='W2'&&approvalIds.has(a.id));
+   await until(()=>owner()&&document.querySelector('[data-go="localAccept:'+owner().id+'"]'),'second worker in host UI');
+   const click=document.querySelector('[data-go="localAccept:'+owner().id+'"]');
+   check(click.closest('.approval').textContent.includes('node step2.cjs')&&click.closest('.approval').textContent.includes('W2'),'delegated action has an owner and scope');
+   const first=s.messages.at(-1).activity.find(a=>a.delegatedFor?.label==='W1'&&a.kind==='command');
+   check(first&&!approvalIds.has(first.id),'first worker decision mirrored');
+   click.click();
+   await log('owner saw W1 decision, approved W2 locally');
+   await until(()=>s.messages.length>=6&&!running(s)&&!approvalIds.size,'all delegated turns');
+   check(s.messages.filter(m=>m.me).length===3&&s.messages.length===6,'no raw workers in owner conversation');
+   await save();await hostStore.flush();
+   return emit('smoke-result','passed')
+  }
+  if(mode==='delegate'||relay){
+   check(rooms.some(r=>r.scope?.startsWith('p:'))&&rooms.some(r=>r.scope?.startsWith('b:')),'computer catalog');
+   const marker=crypto.randomUUID().slice(0,12);
+   const direct=async prompt=>{
+    const {run}=await request('turn',{prompt});
+    const history={...room,seq:0,events:[]};
+    let answer;
+    await until(async()=>{
+     answer=(await sync(history)).find(r=>r.run===run);
+     if(answer?.error)throw Error(answer.error);
+     return answer&&!answer.streaming
+    },'direct reply');
+    return answer.text
+   };
+   check((await direct('Remember this conversation-only marker '+marker+'. Do not use tools or save it. Reply only READY.')).includes('READY'),'initial main reply');
+   await log('main conversation established');
+   const prompt='Delegate to 2 workers in order:\n- Worker 1: Run exactly node step1.cjs once in this directory. Do not run anything else or edit files. Reply with its output only.\n- Worker 2 '+(provider==='claude'?'using Codex ':'')+'(depends on Worker 1): Run exactly node step2.cjs once in this directory. Do not run anything else or edit files. Reply with its output only.';
+   await remoteUI.view(room);
+   const original=localHost().command;
+   let id;
+   localHost().command=(kind,args)=>{
+    if(args?.request?.op==='turn')id=args.request.id;
+    return original(kind,args)
+   };
+   $('#peerDraft').value=prompt;
+   await remoteUI.action('send');
+   localHost().command=original;
+   check(id&&!$('#peerDraft').value,'delegate send');
+   check((await request('turn',{prompt,id})).repeated,'delegate duplicate');
+   await until(()=>$('#peerLog .approval')?.innerText.includes('node step1.cjs')&&$('#peerLog .approval [data-go$=":accept"]'),'worker 1 approval UI');
+   closeModal();
+   const replay={...room,seq:0,events:[]};
+   const rows1=await sync(replay);
+   const w1=rows1.find(r=>r.worker?.index===1);
+   check(w1&&!rows1[0].worker,'worker 1 replay structure');
+   const apr1=[...w1.open.values()][0];
+   check(apr1?.command?.includes('step1.cjs')&&!apr1.escalate,'worker 1 approval scope');
+   await remoteUI.view(replay);
+   const clickAccept=async(label)=>{
+    const btn=$('#peerLog .approval [data-go$=":accept"]');
+    check(btn,label+' button');
+    const orig=localHost().command;
+    let ans=null,ansErr=null,sentReq=null;
+    localHost().command=(kind,args)=>{
+     if(args?.request?.op==='answer')sentReq=args.request;
+     const p=orig(kind,args);
+     if(args?.request?.op==='answer')p.then(r=>ans=r,e=>ansErr=String(e));
+     return p
+    };
+    try{await remoteUI.action(btn.dataset.go.slice(5))}finally{localHost().command=orig}
+    if(ansErr)throw Error(label+' rpc err: '+ansErr+' req='+JSON.stringify(sentReq));
+    check(ans?.ok,label+' not sent or rejected: '+JSON.stringify(ans)+' go='+btn.dataset.go+' toast='+($('#toast')?.textContent||''))
+   };
+   await clickAccept('worker 1 approval');
+   await log('approved worker 1 on peer');
+   if(!relay){
+   await until(()=>$('#peerLog .approval')?.innerText.includes('node step2.cjs')&&$('#peerLog .approval [data-go$=":accept"]'),'worker 2 approval UI');
+   await clickAccept('worker 2 approval');
+   await log('approved worker 2 on headless host');
+   }
+   const tail={...room,seq:0,events:[]};
+   await until(async()=>{
+    const curRows=await sync(tail);
+    const main=curRows.filter(r=>!r.worker).at(-1);
+    const workers=curRows.filter(r=>r.worker);
+    if(main?.error)throw Error('delegate main error '+main.error);
+    const bad=workers.find(w=>w.error);
+    if(bad)throw Error('delegate worker error '+bad.error);
+    return main&&!main.streaming&&workers.length===2&&workers.every(w=>!w.streaming&&!w.error)
+   },'delegation complete');
+   const finalRows=await sync({...room,seq:0,events:[]});
+   const joinedText=finalRows.map(r=>r.text).join('\n');
+   check(joinedText.includes(other+'_S1')&&joinedText.includes(other+'_S2'),'delegated worker outputs');
+   const workers=finalRows.filter(r=>r.worker);
+   check(workers[0].provider===provider&&workers[1].provider===(provider==='claude'?'codex':provider),'worker providers');
+   closeModal();
+   const answer=await direct('Without tools, repeat the conversation-only marker I gave you before delegation. Reply with the marker alone.');
+   check(answer.includes(marker),'main context lost after delegation');
+   await log('verified original main marker after '+workers.map(w=>w.provider).join(' + '));
+   await log('remote main delegation completed with 2 workers on '+(relay?'connected':'headless')+' host');
+   await save();await hostStore.flush();
+   return emit('smoke-result','passed')
+  }
   const prompt='No workers. Run exactly node check.cjs once in this directory. Do not run anything else. Reply with its output only.';
   check(rooms.some(r=>r.scope?.startsWith('p:'))&&rooms.some(r=>r.scope?.startsWith('b:')),'computer catalog');
   check(document.querySelector('[data-computers]')?.innerText.includes('daemon-test'),'sidebar');
@@ -65,11 +336,11 @@
   await remoteUI.action(yes.dataset.go.slice(5));
   await log('approved once after reconnect');
   await until(()=>$('#peerLog')?.innerText.includes(other+'_OK')&&$('#peerLog')?.innerText.includes('완료'),'remote reply');
-  if(mode==='room'){
+  if(mode==='room'||mode==='project'){
   await until(()=>s.messages.some(m=>m.text?.includes(name+'_OK'))&&s.run.phase==='completed','host reply');
   check(s.messages.filter(m=>m.me&&m.text===prompt).length===1,'local prompt duplicated');
   remoteUI.leave();closeModal();render();
-  check($('#history').innerText.includes(name+'_OK'),'local transcript');
+  check($('#history .reply')?.textContent.includes(name+'_OK'),'local transcript');
   }else{
    const local=(await api('status')).rooms.find(r=>r.scope?.startsWith('p:'));
    await until(async()=> (await sync({...local,peer:''})).some(t=>t.text.includes(name+'_OK')),'host shared reply')
@@ -98,5 +369,5 @@
   await log('shared bot answered');
   await save();await hostStore.flush();
   await emit('smoke-result','passed')
- }catch(e){await emit('smoke-result',String(e).slice(0,180))}
+ }catch(e){await emit('smoke-result',String(e).slice(0,450))}
 })();

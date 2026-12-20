@@ -22,6 +22,11 @@ use tungstenite::{
 const ORIGINS: [&str; 3] = ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"];
 
 pub fn serve(host: Arc<Host>, listener: TcpListener) {
+    if let Ok(addr)=listener.local_addr(){
+        if addr.ip().is_loopback(){
+            host.tools.port.store(addr.port(),std::sync::atomic::Ordering::Release);
+        }
+    }
     for stream in listener.incoming().flatten() {
         let host = host.clone();
         std::thread::spawn(move || {
@@ -64,6 +69,14 @@ fn connection(host: Arc<Host>, stream: TcpStream) -> Result<(), String> {
             Ok(Message::Text(text)) => {
                 let Ok(message) = serde_json::from_str::<Value>(text.as_str()) else { break };
                 if !joined {
+                    // One scoped MCP lookup. This path cannot subscribe to
+                    // events, issue host commands, or become a desktop client.
+                    if let Some(request)=message.get("toolLookup") {
+                        let reply=super::tools::call(&host,request)
+                            .unwrap_or_else(|_|json!({"error":"연결 범위가 변경됐거나 권한이 없습니다."}));
+                        ws.send(Message::text(reply.to_string())).map_err(|e|e.to_string())?;
+                        break;
+                    }
                     let hello = &message["hello"];
                     if !hello["token"].as_str().is_some_and(|t| host.authorized(t)) {
                         let _ = ws.send(Message::text(json!({"error":"unauthorized"}).to_string()));

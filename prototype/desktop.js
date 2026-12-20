@@ -1,4 +1,13 @@
 'use strict';
+// A dock acknowledgement can arrive while WebKit is committing the last
+// frame of a detached NSWindow. Order it out before tearing down its view.
+async function disposeToolWindow(win){
+ if(mac){
+  await win.hide().catch(()=>{});
+  await new Promise(resolve=>setTimeout(resolve,180))
+ }
+ return win.destroy()
+}
 // Each native label owns one tool. Slot 6 preserves the whole-panel workflow.
 const desktop=(()=>{
  const api=window.__TAURI__,win=api?.window.getCurrentWindow();
@@ -14,7 +23,7 @@ const desktop=(()=>{
  let ready=!child,closing=false,maximized=false,session;
  const post=(to,type,data={})=>bus.postMessage({from:slot,to,type,...data});
  const busy=id=>(id===4||id===6)&&[...databases.values()].some(db=>db.worker);
- const keys=[['detail'],['repo','commit','reviewFile','showHistory'],['width','ink','pen','mark','strokes','redo'],['server'],['db','table','dbClosed'],['file']];
+ const keys=[['detail'],['repo','commit','reviewFile','showHistory'],['width','ink','pen','mark','strokes','redo','webExample'],['server'],['db','table','dbClosed'],['file']];
  function snapshot(id){
   const active=id===6?lay().tool:id;
   const panel=$('[data-active="'+active+'"]');
@@ -57,28 +66,60 @@ const desktop=(()=>{
  }
  function controls(){
   return '<div class="winButtons row">'+ib('winMin','Minus','최소화')+
-    ib('winMax',maximized?'Copy':'Square',maximized?'이전 크기로':'최대화')+
+    ib('winMax',maximized||fullscreen?'Copy':'Square',zoomTitle())+
     ib('winClose','X',child?'원래 창에 도킹':'닫기')+'</div>'
  }
  function recall(){
   return btn('windowList',ic('ExternalLink',14)+open.size,'softBtn','분리된 창 관리')
  }
+ // Only the workspace calls the project registry. Child windows receive names,
+ // never the native selection token, and follow the current session.
+ let sentFiles,sentGit;
+ function syncGit(view){
+  const id=owner(1);
+  if(view?.remote||remoteUI.current())view=null;
+  if(child||id==null||!ready)return;
+  const key=id+'|'+cur().uid+'|'+(view?.revision??'none');
+  if(key===sentGit)return;
+  sentGit=key;
+  post(id,'gitState',{uid:cur().uid,view})
+ }
+ function syncFiles(force=false){
+  const id=owner(5),s=cur();
+  if(child||id==null||!s.localId||remoteUI.current()){sentFiles=null;return}
+  const root=localRoot(s),tree=treeOf(s.localId);
+  const version=[id,s.uid,root,tree,modeOf(s),pickedFiles.get(s.uid),...tree.open];
+  if(!force&&sentFiles?.length===version.length&&version.every((v,i)=>sentFiles[i]===v))return;
+  sentFiles=version;
+  if(root){
+   const visit=dir=>{
+    const page=tree.dirs.get(dir);
+    if(!page){queueMicrotask(()=>loadDir(root.id,dir));return}
+    for(const entry of page.entries||[])if(entry.dir&&!entry.blocked&&tree.open.has(entry.path))visit(entry.path)
+   };
+   visit('')
+  }
+  post(id,'fileState',{uid:s.uid,root,tree,mode:modeOf(s),files:pickedFiles.get(s.uid)?.files||[]})
+ }
  function paintDesktop(){
   dockSizes();
   const bar=$('#nativeStrip');
   bar.hidden=!child&&!ui.expanded;
-  if(!bar.hidden)bar.innerHTML='<b>Skiff</b><span class="cut">'+esc(projects[cur().p])+'　/　'+esc(toolNames[lay().tool])+'</span>'+
+  const title=projectHome()?'프로젝트':workspaceLabel(cur());
+  if(!bar.hidden)bar.innerHTML='<b>Skiff</b><span class="cut">'+esc(title)+'　/　'+esc(toolNames[lay().tool])+'</span>'+
     (child?btn('dock',ic('PanelRight',15)+'도킹','softBtn end')+ib('dockMenu','ChevronDown','도킹 위치 선택'):'<span class="end"></span>')+controls();
-  document.title='Skiff · '+(child?toolNames[lay().tool]:projects[cur().p]);
+  document.title='Skiff · '+(child?toolNames[lay().tool]:title);
   if(!child&&session!==state.current){
    session=state.current;
    for(const id of open)post(id,'follow',{context:state,view:Object.fromEntries(viewKeys.map(k=>[k,ui[k]]))})
   }
+  if(!child)syncFiles()
  }
  function fail(err){console.error(err);toast('창을 제어할 수 없어요. 다시 시도하세요.')}
  function raise(id,atCursor=false){return invoke('open_tools',{id,atCursor})}
  async function detach(id=lay().tool,atCursor=false){
   if(child||opening.has(id)||open.has(id)||opening.has(6)||open.has(6))return;
+  if(toolSurface.mainOnly(id))return toast('이 연결은 메인 창에서만 열 수 있어요. 도구 전체 화면을 이용하세요.');
   if(id===6&&(open.size||opening.size))return toast('먼저 분리된 탭을 도킹하세요.');
   if(innerBusy(id))return toast('분리된 내부 탭을 먼저 도킹하세요.');
   if(busy(id))return toast('쿼리 실행이 끝나면 DB를 분리할 수 있어요.');
@@ -94,7 +135,7 @@ const desktop=(()=>{
   if(!child||closing)return;
   closeModal();
   if(busy(slot))return toast('쿼리 실행이 끝나면 다시 도킹하세요.');
-  if(!ready)return win.destroy();
+  if(!ready)return disposeToolWindow(win);
   save();closing=true;
   post(-1,'dock',{side,before,packet:snapshot(slot)});
   setTimeout(()=>{closing=false},3000)
@@ -121,18 +162,31 @@ const desktop=(()=>{
     previous=JSON.stringify(state);render();restore(m.packet);post(-1,'ready')
    }else if(m.type==='follow'){
     save();rememberProject();
-    const terminals=state.terminals,views=state.projectViews,active=lay().tool,p=cur().p;
+    const terminals=state.terminals,views=state.projectViews,active=lay().tool,p=toolProject();
     Object.assign(state,m.context,{terminals,projectViews:views});
     lay().tool=active;
-    if(cur().p!==p)Object.assign(ui,m.view,{dbClosed:false});
+    if(toolProject()!==p)Object.assign(ui,m.view,{dbClosed:false});
     Object.assign(ui,{detail:null,mark:false,strokes:[],redo:[],previousTool:null});
     closeModal();render()
+   }else if(m.type==='gitState'&&m.uid===cur().uid&&(slot===1||slot===6)){
+    gitView.receive(m.view)
+   }else if(m.type==='fileState'&&m.uid===cur().uid&&(slot===5||slot===6)){
+    const s=cur();
+    localRoots=m.root?[m.root]:[];
+    fileTrees.set(s.localId,m.tree);sessionModes.set(s.uid,m.mode);
+    pickedFiles.clear();if(m.files.length)pickedFiles.set(s.uid,{files:m.files});
+    const pane=$('.work[data-active="5"] .workBody');
+    if(pane){
+     const y=pane.scrollTop,focus=pane.contains(document.activeElement)&&document.activeElement.dataset.go;
+     pane.innerHTML=projectFiles(s);pane.scrollTop=y;
+     if(focus)$$('[data-go]',pane).find(b=>b.dataset.go===focus)?.focus({preventScroll:true})
+    }
    }else if(m.type==='requestDock')dock(m.side,m.before);
-   else if(m.type==='ack')win.destroy().catch(fail);
+   else if(m.type==='ack')disposeToolWindow(win).catch(fail);
    else if(m.type==='select'){
     if(m.file!=null)ui.file=m.file;
     if(m.purpose!=null){lay().mode=m.purpose;ui.showHistory=false;ui.detail=null}
-    if(m.mark){ui.mark=true;ui.pen='pen'}
+    if(m.mark){if(toolSurface.live())ui.webExample=cur().uid;ui.mark=true;ui.pen='pen'}
     tool(m.tool)
    }else if(m.type==='childAction')perform(m.action);
    else if(m.type==='decision'){
@@ -142,11 +196,24 @@ const desktop=(()=>{
    return
   }
   const id=m.from;
+  if(m.type==='gitAction'){
+   if(id===owner(1)&&m.uid===cur().uid&&!remoteUI.current())gitView.fromTool(m);
+   return
+  }
+  if(m.type==='fileAction'){
+   const s=cur();
+   if(id!==owner(5)||m.uid!==s.uid||remoteUI.current()||!localRoot(s))return;
+   // Reject stale items and mode changes, including a delayed click after a session switch.
+   const tree=document.createElement('template');
+   tree.innerHTML=fileTree(s);
+   if([...tree.content.querySelectorAll('button')].some(b=>b.dataset.go===m.action))perform(m.action);
+   return
+  }
   if(m.type==='hello'){
    if(!opening.has(id)||busy(id)){post(id,'requestDock');opening.delete(id);return}
    save();post(id,'init',{context:state,packet:snapshot(id)})
   }else if(m.type==='ready'){
-   opening.delete(id);open.add(id);ui.expanded=false;
+   opening.delete(id);open.add(id);ui.expanded=false;sentFiles=null;sentGit=null;
    if(id===0||id===6)ui.detail=null;
    if(id===2||id===6){ui.previousTool=null;ui.mark=false}
    render()
@@ -171,10 +238,40 @@ const desktop=(()=>{
  function menu(){
   const active=lay().tool;
   modal('dockMenu',toolNames[active]+' 배치',
-   (child?menuItem('dock','PanelRight','원래 위치'):menuItem('detach','ExternalLink','이 탭만 새 창으로'))+
+   (child?menuItem('dock','PanelRight','원래 위치'):toolSurface.mainOnly(active)?
+    menuItem('expandTool',ui.expanded?'Minimize2':'Maximize2',ui.expanded?'작업 공간으로 돌아가기':'전체 화면으로 보기','이 연결은 메인 창에서만 사용할 수 있습니다.'):
+    menuItem('detach','ExternalLink','이 탭만 새 창으로'))+
    each(sides,s=>menuItem('dock:'+s,'PanelsTopLeft',sideNames[s]+' 도킹'))+
    (child?'':menuItem('combine','LayoutGrid','도킹된 탭 한곳에 모으기')+
-    (open.size?menuItem('windowList','ExternalLink','분리된 창 관리'):menuItem('detachAll','ExternalLink','전체 도구를 한 창으로 분리'))))
+    (open.size?menuItem('windowList','ExternalLink','분리된 창 관리'):menuItem('detachAll','ExternalLink','전체 도구를 한 창으로 분리',toolSurface.live()?'DB 조회 및 새 연결은 메인 창으로 도킹 후 사용할 수 있습니다.':''))))
+ }
+ let firstZoomAt=0,zooming=false,fullscreen=false;
+ const zoomTitle=()=>fullscreen?'전체 화면 종료':maximized?'이전 크기로':'최대화';
+ async function refreshZoom(){
+  const value=await win.isMaximized();
+  const full=mac&&await win.isFullscreen();
+  if(zooming||value===maximized&&full===fullscreen)return;
+  fullscreen=full;
+  maximized=value;
+  for(const b of $$('[data-go="winMax"]')){
+   b.innerHTML=ic(maximized||fullscreen?'Copy':'Square',15);b.title=zoomTitle();b.setAttribute('aria-label',b.title)
+  }
+ }
+ async function toggleZoom(){
+  if(!mac)return win.toggleMaximize();
+  if(zooming)return;
+  zooming=true;
+  try{
+   // On first activation AppKit can change the visible frame by one point
+   // while the Dock settles. Zooming to that transient frame breaks restore.
+   const left=firstZoomAt-performance.now();
+   if(left>0)await new Promise(done=>setTimeout(done,left));
+   if(await win.isFullscreen())await win.setFullscreen(false);
+   else await win.toggleMaximize()
+  }finally{
+   // Tauri emits partial sizes during the macOS zoom animation.
+   setTimeout(()=>{zooming=false;refreshZoom().catch(fail)},420)
+  }
  }
  function route(go){
   const [action,arg]=go.split(':');
@@ -184,7 +281,7 @@ const desktop=(()=>{
    case 'tear':innerTabs.tear(+arg,+go.split(':')[2]);break;
    case 'rejoin':innerPorts.get(+arg)?.send('dock');break;
    case 'winMin':win.minimize().catch(fail);break;
-   case 'winMax':win.toggleMaximize().catch(fail);break;
+   case 'winMax':toggleZoom().catch(fail);break;
    case 'winClose':win.close().catch(fail);break;
    case 'detach':detach();break;
    case 'detachAll':detach(6);break;
@@ -199,7 +296,7 @@ const desktop=(()=>{
      const r=state.approvals[+arg],id=owner(r?.sql?4:r?.termId?3:-1);
      if(id!=null&&(r?.sql||r?.termId)){post(id,'decision',{action,id:r.uid});raise(id).catch(fail);break}
     }
-    if(child&&['direct','jump','session','parent','worker','new','bots','projects','search','commands','settings','mode','refWorker'].includes(action)){
+    if(child&&['direct','jump','session','parent','worker','new','bots','projects','search','commands','settings','inbox','mode','refWorker'].includes(action)){
      post(-1,'mainAction',{action:go});invoke('focus_workspace').catch(fail);break
     }
     if(child&&['expandTool','collapse'].includes(action)){dock();break}
@@ -221,6 +318,7 @@ const desktop=(()=>{
   return true
  }
  async function start(){
+  if(mac)firstZoomAt=performance.now()+450;
   document.body.classList.add('native');
   if(mac)document.body.classList.add('mac');
   document.body.insertAdjacentHTML('afterbegin','<header id="nativeStrip" class="row" data-tauri-drag-region hidden></header>');
@@ -246,25 +344,30 @@ const desktop=(()=>{
     }
    }
   },true);
-  const refresh=async()=>{
-   maximized=await win.isMaximized();
-   for(const b of $$('[data-go="winMax"]')){
-    b.innerHTML=ic(maximized?'Copy':'Square',15);b.title=maximized?'이전 크기로':'최대화';b.setAttribute('aria-label',b.title)
-   }
-  };
   try{
-   await win.onCloseRequested(e=>{
-    if(child){e.preventDefault();dock()}else{rememberProject();save()}
+   await win.onCloseRequested(async e=>{
+    if(child){e.preventDefault();dock();return}
+    rememberProject();
+    // Tauri awaits this callback before destroying the main WebView.
+    // Only flush local IPC. An unavailable daemon must not trap the window.
+    const flush=async()=>{
+     await save();
+     await Promise.all([hostStore.flush(),remoteUI.flushPending()])
+    };
+    try{await Promise.race([flush(),new Promise(resolve=>setTimeout(resolve,1500))])}
+    catch(err){console.warn('workspace close',String(err))}
    });
    await api.event.listen('tools-destroyed',e=>{
     const id=+e.payload.slice(6);
     if(id>=100000)innerTabs.restore(id);else if(!child)returned(id)
    });
-   await win.onResized(()=>refresh().catch(fail));
+   await win.onResized(()=>{if(!zooming)refreshZoom().catch(fail)});
    if(inner)innerTabs.start();else if(child)post(-1,'hello');else render(true);
-   await refresh()
+   await refreshZoom()
   }catch(err){if(!child)render(true);fail(err)}
  }
- return {enabled:true,child,inner,get ready(){return ready},get out(){return open.size>0},get allOut(){return !tabs().length},start,controls,recall,route,redirect,tabs,sync,paint:paintDesktop,
+ return {enabled:true,child,inner,get ready(){return ready},get out(){return open.size>0},get allOut(){return !tabs().length},get filesOut(){return !child&&owner(5)!=null},syncFiles,
+  get gitOut(){return !child&&owner(1)!=null},syncGit,gitAction(data){post(-1,'gitAction',data)},
+  fileAction(action){post(-1,'fileAction',{action,uid:cur().uid})},start,controls,recall,route,redirect,tabs,sync,paint:paintDesktop,
   attach(ref){post(-1,'attach',{ref});invoke('focus_workspace').catch(fail)}}
 })();

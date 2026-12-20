@@ -35,16 +35,16 @@ async fn open_tools(window: WebviewWindow, id: usize, at_cursor: bool) -> Result
     let child = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title(format!("Skiff · {title}")).inner_size(900., 640.).min_inner_size(510., 360.)
         .visible(false).center().disable_drag_drop_handler();
-    // macOS keeps its own window buttons over Skiff's title bar, as in
-    // tauri.macos.conf.json; elsewhere Skiff draws them.
-    #[cfg(target_os = "macos")]
-    let child = child.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true)
-        .traffic_light_position(tauri::LogicalPosition::new(14., 18.));
+    // Keep AppKit’s standard title bar in detached windows too.
     #[cfg(not(target_os = "macos"))]
     let child = child.decorations(false);
     // Detached windows share the main window's store (BroadcastChannel).
     #[cfg(target_os = "macos")]
     let child = match test_store() { Some(id) => child.profile_identifier(id), None => child };
+    #[cfg(all(target_os = "macos", feature = "smoke"))]
+    let child = if unattended_test() {
+        child.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+    } else { child };
     let child = child.build().map_err(|e| e.to_string())?;
     if let (Ok(origin), Ok(size)) = (window.inner_position(), child.outer_size()) {
         let (x,y) = position.map(|p| (p.x as i32 - 90, p.y as i32 - 20))
@@ -66,7 +66,8 @@ async fn open_tools(window: WebviewWindow, id: usize, at_cursor: bool) -> Result
         if monitor(&child).is_none() || monitor(&child) == monitor(&window) {
             return Err("child did not reach second monitor".into());
         }
-        println!("MONITOR {} {:?} -> {:?}", id, monitor(&window), monitor(&child));
+        println!("MONITOR {} {:?} -> {:?} scale {:?} -> {:?}", id, monitor(&window), monitor(&child),
+            window.scale_factor().ok(),child.scale_factor().ok());
     }
     Ok(())
 }
@@ -105,12 +106,33 @@ fn test_store() -> Option<[u8; 16]> {
     Some(id)
 }
 
+#[cfg(feature = "smoke")]
+fn unattended_test() -> bool {
+    std::env::var_os("SKIFF_RESTART_TEST").is_some()
+        && std::env::var("SKIFF_TEST_BACKGROUND").as_deref() == Ok("1")
+}
+
 fn main() {
     env_path::restore();
     let mut context = tauri::generate_context!();
     if let Some(id) = test_store() {
         for w in &mut context.config_mut().app.windows {
             w.profile_identifier = Some(id);
+        }
+    }
+    // Only isolated unattended test profiles may opt out of taking focus.
+    #[cfg(feature = "smoke")]
+    if unattended_test() {
+        for w in &mut context.config_mut().app.windows {
+            // A hidden WebKit fixture can be suspended mid-IPC. Keep only
+            // its test clock alive, never opt a normal window out of sleep.
+            #[cfg(target_os = "macos")]
+            {
+                w.background_throttling = Some(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+            }
+            w.visible = false;
+            w.focus = false;
+            w.skip_taskbar = true;
         }
     }
     let builder = tauri::Builder::default();
@@ -130,7 +152,7 @@ fn main() {
         });
     builder
         .invoke_handler(tauri::generate_handler![open_tools, focus_workspace, dock_point, instance_id, agent::agent_providers, agent::agent_auth, agent::agent_usage, agent::agent_login, agent::agent_models, host::host_connect, host::host_command,
-            project::local_projects, project::pick_sources, project::list_tree, project::select_sources, project::review_source])
+            project::local_projects, project::history::git_history, project::pick_sources, project::list_tree, project::select_sources, project::review_source])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 if window.label() == "main" {

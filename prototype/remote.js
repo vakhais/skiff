@@ -5,20 +5,32 @@ const remoteUI=(()=>{
  const rpc=(id,request)=>api(id?'rpc':'here',{id,request});
  const rpcId=()=>crypto.randomUUID();
  const button=(action,title,cls='softBtn')=>btn('peer:'+action,title,cls);
- const drafts=new Map(),imports=new Map(),unsent=new Map();
+ const titles=new Map(),drafts=new Map(),imports=new Map(),unsent=new Map();
  let status,active,timer,busy=false,rooms=[];
  const input=(id,title,type='text')=>'<label class="setting row">'+title+'<input class="end" type="'+type+'" id="'+id+'" autocomplete="off"></label>';
  const share=s=>api('share',{session:s.uid,name:s.name,provider:s.provider,project:s.localId,model:modelOf(s),prior:s.run?.providerSessionId||null});
- let catalogKey='',refreshing=false;
+ const cursors=new Map(),feeds=new Map(),privacyBusy=new Set();
+ let catalogKey='',privateIds=new Set(),flushTimer,writing=Promise.resolve(),reading=Promise.resolve(),refreshTimer;
  function catalog(){
-  const items=[];
+  const items=[],targets=[],byRoot=new Map(),sessions=new Map(state.sessions.map(s=>[s.uid,s]));
   const ids=JSON.parse(localStorage.getItem('skiff.shared.ids')||'{}');
+  const choices=agentProviders.filter(p=>p.ready).map(p=>({provider:p.id,model:modelOf({provider:p.id})||null}));
   for(const g of projectCatalog())for(const root of g.roots){
    if(root.level<2)continue;
-   const s=state.sessions.find(s=>s.localId===root.id&&s.parent===null&&s.provider&&!s.worktree);
-   const provider=s?.provider||agentProviders.find(p=>p.ready)?.id||'codex';
-   const key=[g.id,root.id,provider].join('/');
-   items.push({id:ids[key]??=rpcId(),scope:'p:'+g.id,group:g.name,name:root.name,root:root.id,provider,model:modelOf(s||{provider})||null})
+   const target={id:ids['target/'+g.id+'/'+root.id]??=rpcId(),scope:'p:'+g.id,group:g.name,name:root.name,
+    repoKey:root.repoKey||null,repoCount:g.roots.length,root:root.id,choices};
+   targets.push(target);byRoot.set(root.id,target)
+  }
+  for(const [position,s] of state.sessions.entries()){
+   const target=byRoot.get(s.localId);
+   if(!s.provider||!target)continue;
+   const main=s.parentUid?sessions.get(s.parentUid):s.parent!==null?state.sessions[s.parent]:s;
+   if(!main?.provider||main.parent!==null||target.scope!==byRoot.get(main.localId)?.scope)continue;
+   items.push({id:s.uid,target:target.id,scope:target.scope,name:s.name,untitled:!!s.awaitingTitle,
+    provider:s.provider,model:modelOf(s)||null,prior:s.run?.providerSessionId||null,
+    parent:main===s?null:main.uid,worktree:!!s.worktree,blocked:teamBusy(main)||!!s.workerWaiting,
+    limited:modeOf(s)<2,plan:planSessions.has(s.uid),
+    status:workerState(s),time:sessionTime(s),position,worker:main===s?null:tag(position)})
   }
   let changed=false;
   for(const p of profiles){
@@ -27,32 +39,216 @@ const remoteUI=(()=>{
    items.push({id:ids['bot/'+p.shareId+'/'+provider]??=rpcId(),scope:'b:'+p.shareId,name:p.name,provider,model:modelOf({provider})||null,instruction:p.prompt})
   }
   if(changed)save();
-  localStorage.setItem('skiff.shared.ids',JSON.stringify(ids));
-  return items
+  const next=JSON.stringify(ids);
+  if(localStorage.getItem('skiff.shared.ids')!==next)localStorage.setItem('skiff.shared.ids',next);
+  return {items,targets,sessions}
  }
- async function publish(enable=false){
-  const items=catalog(),key=JSON.stringify(items);
-  if(enable||key!==catalogKey){await api('catalog',{items,enable});catalogKey=key}
+ function publish(enable=false){
+  async function flush(){
+   if(status&&status.sessionSync!==2)throw Error('대화 동기화를 위해 이 컴퓨터의 Skiff 데몬을 업데이트해 주세요.');
+   const {items,targets,sessions}=catalog();
+   const key=JSON.stringify([items,targets]),history=[],advance=[];
+   for(const {id,parent} of items){
+    const s=sessions.get(id);
+    if(!s||privateIds.has(id)||privateIds.has(parent))continue;
+    const seen=cursors.get(id),messages=s.messages;
+    const from=seen?.messages===messages&&seen.index<=messages.length?seen.index:0;
+    if(from===messages.length)continue;
+    const index=sessionCursor(messages,from),turns=sessionHistory(messages,from);
+    if(turns.length)history.push({id,turns});
+    advance.push([id,{messages,index}])
+   }
+   if(enable||key!==catalogKey||history.length){
+    const result=await api('catalog',{version:2,items,targets,history,enable});
+    if(result.disabled)return;
+    if(result.sessionSync!==2)throw Error('이 컴퓨터의 Skiff 데몬을 업데이트해 주세요.');
+    catalogKey=key;
+    const included=new Set(items.map(t=>t.id));
+    for(const id of cursors.keys())if(!included.has(id))cursors.delete(id);
+    for(const [id,cursor] of advance)cursors.set(id,cursor)
+   }
+  }
+  return writing=writing.catch(()=>{}).then(flush)
+ }
+ function changed(){
+  if(!status?.computer||flushTimer||desktop.child)return;
+  flushTimer=setTimeout(()=>{
+   flushTimer=null;
+   publish().catch(e=>{catalogKey='';console.warn('session sync',String(e))})
+  },100)
+ }
+ // Never leave the last rename, completed message or new session in a
+ // WebView timer after the user closes the owner window.
+ async function flushPending(){
+  if(!status?.computer||desktop.child)return;
+  clearTimeout(flushTimer);flushTimer=null;
+  await publish()
+ }
+ const privacyId=s=>s?.parentUid||(s?.parent!=null?state.sessions[s.parent]?.uid:s?.uid);
+ const isPrivate=s=>privateIds.has(privacyId(s));
+ function privacyButton(s){
+  if(!nativeProjects()||!s.provider||!localRoot(s))return '';
+  const id=privacyId(s),hidden=isPrivate(s);
+  const g=projectFor(s),available=status?.computer&&status.ip&&g&&!status.excluded.includes('p:'+g.id)&&localRoot(s).level>=2;
+  const label=hidden?'비공개 · 대화와 워커의 전체 기록에 프로젝트 공유 설정 적용':available?'프로젝트 공유 중 · 대화와 워커를 비공개로 변경':'현재 공유 안 함 · 비공개로 고정';
+  return btn('peer:privacy:'+id,ic(hidden?'Lock':available?'Link2':'Monitor',13)+(hidden?'<span>비공개</span>':''),'flatBtn sessionPrivacy'+(hidden?' gold':''),label,
+   'aria-pressed="'+hidden+'" '+(!status||privacyBusy.has(id)?'disabled':''))
+ }
+ async function makePrivate(session){
+  const result=await api('privacy',{session,private:true});
+  privateIds=new Set(result.private)
+ }
+ async function privacy(id){
+  const s=state.sessions.find(t=>t.uid===id&&t.parent===null&&t.provider&&t.localId);
+  if(!s||!status||privacyBusy.has(id))return;
+  const privateValue=!isPrivate(s);
+  privacyBusy.add(id);
+  try{
+   const result=await api('privacy',{session:id,private:privateValue});
+   privateIds=new Set(result.private);
+   for(const t of state.sessions)if(privacyId(t)===id)cursors.delete(t.uid);
+   catalogKey='';
+   if(status.computer)await publish();
+   toast(privateValue?'이 대화와 워커를 비공개로 전환했어요.':'대화와 워커에 프로젝트 공유 설정을 적용했어요.')
+  }finally{privacyBusy.delete(id);render()}
+ }
+ function repaintTree(){
+  for(const el of $$('[data-computers]')){
+   const html=el.dataset.computers==='bots'?tree(true):localTree();
+   if(el.renderedTree===html&&el.innerHTML===el.renderedDom)continue;
+   const go=el.contains(document.activeElement)?document.activeElement.dataset.go:null;
+   el.innerHTML=html;el.renderedTree=html;el.renderedDom=el.innerHTML;
+   if(go)$$('[data-go]',el).find(n=>n.dataset.go===go)?.focus({preventScroll:true})
+  }
+ }
+ function reconcile(){
+  const visible=new Set(rooms.map(keyOf));
+  if(dialog.open&&((ui.modal==='search'&&ui.searchIndex?.groups.some(g=>g.rooms.some(r=>!visible.has(keyOf(r)))))||
+   (ui.modal==='realInbox'&&active&&!visible.has(active.key)))){
+   closeModal();dialog.replaceChildren()
+  }
+  for(const map of [titles,drafts,unsent])for(const key of map.keys()){
+   if(!visible.has(key)&&!feeds.get(key.split('/')[0])?.offline)map.delete(key)
+  }
+  if(active){
+   const room=rooms.find(r=>keyOf(r)===active.key);
+   if(room){
+    const before=delivery(active);
+    Object.assign(active,room);
+    if(before!==delivery(room)){
+     const label=$('#delivery');if(label)label.textContent=delivery(room);
+     if(active.rows)paint(active,active.rows)
+    }
+    const title=$('#peerTitle');if(title)title.textContent=heading(active);
+    updateTools()
+   }else if(!feeds.get(active.peer)?.offline){
+    connectionFailure(active,'대화가 비공개로 변경되었거나 공유가 해제됐어요.');
+    clearTimeout(timer);leave();render();toast('대화가 비공개로 변경되었거나 공유가 해제됐어요.')
+   }
+  }
+  repaintTree()
+ }
+ function applyFeed(feed,result){
+  if(feeds.get(feed.peer)!==feed)return;
+  feed.offline=false;
+  if(result.unchanged)return;
+  feed.rev=result.revision;
+  const wrap=r=>({...r,peer:feed.peer,host:feed.host});
+  feed.targets=(result.targets||[]).map(wrap);
+  rooms=rooms.filter(r=>r.peer!==feed.peer).concat(result.rooms.map(wrap).sort((a,b)=>(a.position??Infinity)-(b.position??Infinity)));
+  reconcile()
+ }
+ async function readPeer(feed,watch=false){
+  const order=++feed.order;
+  try{
+   const result=await rpc(feed.peer,{op:'list',...(watch&&feed.rev!=null?{since:feed.rev}:{})});
+   if(order===feed.order)applyFeed(feed,result)
+  }catch(e){
+   if(order!==feed.order||feeds.get(feed.peer)!==feed)return;
+   if(isOffline(e)){feed.offline=true;if(active?.peer===feed.peer)connectionFailure(active,e)}
+   else applyFeed(feed,{rooms:[]})
+  }
+ }
+ async function followPeer(feed){
+  if(feeds.get(feed.peer)!==feed||feed.waiting)return;
+  feed.waiting=true;
+  try{await readPeer(feed,true)}
+  finally{
+   feed.waiting=false;
+   if(feeds.get(feed.peer)===feed)
+    feed.timer=setTimeout(()=>followPeer(feed),feed.offline?3000:feed.rev==null?5000:60)
+  }
+ }
+ async function adopt(st){
+  let added=false;
+  for(const r of st.rooms){
+   if(!r.session||!r.pending||!localRoots.some(t=>t.id===r.root)||state.sessions.some(s=>s.uid===r.id))continue;
+   const s={...newSession(r.name,providerIndex(r.provider),null,cur().p,0,r.repo),
+    uid:r.id,provider:r.provider,localId:r.root,agentModel:r.model,awaitingTitle:true};
+   setMode(s,2);initRun(s);state.sessions.push(s);added=true
+  }
+  if(added){
+   // Store the host session before acknowledging a peer-created identity.
+   await save();await hostStore.flush();catalogKey=''
+  }
+ }
+ async function readLocal(){
+  let st=await api('status');
+  const wasReady=!!status;
+  status=st;privateIds=new Set(st.private||[]);
+  await adopt(st);
+  if(st.computer){
+   const old=catalogKey;await publish();
+   if(old!==catalogKey){st=await api('status');status=st;await adopt(st)}
+  }else catalogKey='';
+  for(const [peer,feed] of feeds)if(!st.peers[peer]){
+   clearTimeout(feed.timer);feeds.delete(peer);rooms=rooms.filter(r=>r.peer!==peer)
+  }
+  for(const [peer,p] of Object.entries(st.peers)){
+   if(!feeds.has(peer))feeds.set(peer,{peer,host:p.name,order:0,targets:[]});
+   feeds.get(peer).host=p.name
+  }
+  rooms=rooms.filter(r=>r.peer).concat(st.rooms.filter(r=>!r.session&&r.scope).map(r=>({...r,peer:'',host:'이 컴퓨터'})));
+  reconcile();
+  if(st.sessionSync===2&&wasReady)catchUp().catch(e=>console.warn('session replay',String(e)));
+  const toggle=$('.sessionPrivacy');
+  if(toggle&&!active)toggle.outerHTML=privacyButton(cur());
+  if(!wasReady&&privateIds.size)repaintTree();
+  return st
+ }
+ function reloadLocal(){
+  return reading=reading.catch(()=>{}).then(readLocal)
  }
  async function refresh(){
-  const st=await api('status');
-  if(st.computer)await publish();
-  const data=await Promise.all([['',{name:'이 컴퓨터'}],...Object.entries(st.peers)].map(async([peer,p])=>{
-   try{return (await rpc(peer,{op:'list'})).rooms.map(r=>({...r,peer,host:p.name}))}
-   catch{return []}
+  const st=await reloadLocal();
+  await Promise.all([...feeds.values()].map(async feed=>{
+   await readPeer(feed);
+   if(!feed.timer&&!feed.waiting)followPeer(feed)
   }));
-  status=st;rooms=data.flat();
-  for(const el of $$('[data-computers]'))el.innerHTML=tree(el.dataset.computers==='bots');
   return st
  }
  async function tick(){
-  if(refreshing)return;
-  refreshing=true;
-  try{await refresh()}catch(e){console.warn('computer refresh',String(e))}
-  finally{refreshing=false;setTimeout(tick,15000)}
+  clearTimeout(refreshTimer);
+  try{return await refresh()}catch(e){console.warn('computer refresh',String(e))}
+  finally{refreshTimer=setTimeout(tick,document.hidden?60000:15000)}
  }
+ document.addEventListener('visibilitychange',()=>{
+  if(document.hidden||!refreshTimer)return;
+  tick();if(active)poll(active)
+ });
  const keyOf=r=>r.peer+'/'+r.id+'/'+r.start;
+ const targets=()=>[...feeds.values()].flatMap(f=>f.targets);
+ async function create(peer,target,provider){
+  if(!targets().some(t=>t.peer===peer&&t.id===target&&t.choices.includes(provider)))return;
+  const request={op:'create',target,provider,id:rpcId()};
+  const room=await rpc(peer,request);
+  await refresh();
+  const item=rooms.find(r=>r.peer===peer&&r.id===room.id);
+  if(!item)throw Error('새 대화의 공유 상태를 확인하세요.');
+  await view(item);$('#peerDraft')?.focus()
+ }
  function tree(bot){
+  if(!bot)return localTree();
   const groups=new Map();
   for(const r of rooms){
    if(!!r.scope?.startsWith('b:')!==bot||(!r.peer&&!r.scope))continue;
@@ -65,99 +261,212 @@ const remoteUI=(()=>{
  }
  function scope(device){
   const excluded=device?status.devices[device].excluded||[]:status.excluded;
-  const choices=new Map(catalog().map(r=>[r.scope,(r.group?'프로젝트 · '+r.group:'봇 · '+r.name)]));
+  const {targets,items}=catalog();
+  const choices=new Map([...targets,...items.filter(i=>i.scope.startsWith('b:'))].map(r=>[r.scope,(r.group?'프로젝트 · '+r.group:'봇 · '+r.name)]));
   modal('peerScope',device?esc(status.devices[device].name)+'에 공유':'컴퓨터 공유 범위',
    '<p>새 항목도 자동으로 포함됩니다. 컴퓨터에서 제외한 항목은 모든 기기에 적용됩니다.</p>'+
    [...choices].map(([id,name])=>{const blocked=device&&status.excluded.includes(id);
    return field(esc(name),'<input type="checkbox" data-scope="'+esc(id)+'" '+(blocked?'disabled':excluded.includes(id)?'':'checked')+'>')}).join('')+
+   (device?field('Git 조회 허용<small>공유 프로젝트의 브랜치 이력과 추적 중인 파일의 변경 내용을 이 기기에 표시합니다.</small>',
+    '<input id="peerGitRead" type="checkbox" '+(status.devices[device].gitRead?'checked':'')+'>'):'')+
    button('apply:'+(device||''),'저장','primary act')+button('home','취소'))
  }
  async function open(){
+  modal('peers','컴퓨터','<p role="status" id="loadingPeers" class="small">연결 상태를 확인하고 있습니다…</p>');
+  const loading=$('#loadingPeers');
   try{
    const st=await refresh();
+   if(!dialog.open||!loading.isConnected)return;
    const devices=Object.entries(st.devices).map(([id,d])=>field(esc(d.name)+' · '+esc(d.ip),button('scope:'+id,d.computer?'범위 설정':'컴퓨터 공유 허용')+button('revoke:'+id,'연결 해제'))).join('');
    const local=pane('이 컴퓨터',field(esc(st.machine)+'<small>'+(st.ip?esc(st.ip):'공유 안 함')+'</small>',
     (st.computer?button('scope','공유 범위'):'')+(st.ip?button('disable','공유 중지'):'')+button(st.computer&&st.ip?'invite':'enable',st.computer&&st.ip?'기기 추가':'공유','primary act'))+
-    '<p class="small">Tailscale · 연결한 기기가 모든 프로젝트(승인 요청 이상)와 봇의 공유 대화에서 실행하고 승인할 수 있어요. 개인 대화는 분리됩니다.</p>'+devices+
+    '<p class="small">허용한 기기는 프로젝트의 기존·새 대화와 워커를 보고 실행·승인할 수 있어요. 대화 우클릭으로 비공개를 설정하세요. 초안과 전송 전 대기열은 이 컴퓨터에만 남습니다.</p>'+devices+
     st.rooms.filter(r=>!r.scope).map(r=>field(esc(r.name),button('unshare:'+r.id,'개별 공유 해제'))).join(''));
-   modal('peers','컴퓨터',local+pane('연결한 컴퓨터','<div id="peerRooms">'+Object.entries(st.peers).map(([id,p])=>{
+   const peers=Object.entries(st.peers).map(([id,p])=>{
     const list=rooms.filter(r=>r.peer===id);
-    return field(esc(p.name)+' · '+esc(p.ip)+'<small>'+esc(list.map(r=>r.name).join(', ')||'공유 항목 없음 또는 연결 끊김')+'</small>',button('forget:'+id,'삭제'))
-   }).join('')+'</div>',button('home','새로고침')+button('add','컴퓨터 추가','primary act'))+btn('hostSamples','기존 호스트별 세션','softBtn'))
-  }catch(e){toast(String(e))}
+    return field(esc(p.name)+' · '+esc(p.ip)+'<small>'+esc(feeds.get(id)?.offline?'연결 끊김':list.length+'개 대화 · '+(feeds.get(id)?.targets.length||0)+'개 레포')+'</small>',button('forget:'+id,'목록에서 삭제'))
+   }).join('')||'<p class="small">다른 컴퓨터에서 Skiff를 공유한 뒤 이곳에서 연결 코드를 입력하세요.</p>';
+   modal('peers','컴퓨터',local+pane('연결한 컴퓨터','<div id="peerRooms">'+peers+'</div>',button('home','새로고침')+button('add','컴퓨터 추가','primary act'))+
+    '<details><summary>'+ic('ChevronRight',13)+'예시 환경</summary>'+btn('hostSamples','예시 호스트별 대화','softBtn')+'</details>')
+  }catch(e){
+   if(dialog.open&&loading.isConnected)modal('peers','컴퓨터','<p class="red" role="alert">'+esc(String(e))+'</p>'+button('home','다시 시도'))
+  }
  }
  function leave(){
   clearTimeout(timer);active=null
  }
+ function sharedTools(r){
+  const enabled=r.gitRead&&!r.offline,git=enabled&&r.tool==='git';
+  const tab=(id,label,on,extra='')=>btn('peer:tool:'+id,label,'gitTab'+(on?' selected':''),'','aria-pressed="'+on+'" '+extra);
+  return '<div class="toolHead row">'+tab('tasks','작업',!git)+
+   (r.scope?.startsWith('p:')?tab('git','Git',!!git,enabled?'':'disabled title="컴퓨터의 기기별 공유 범위에서 Git 조회를 허용하세요."'):'')+
+   '<span class="end small cut">'+esc(r.host)+'</span></div>'+
+   (git?gitView.slot():'')+'<div id="peerTasks" class="scroll workBody pad liveInspector"'+(git?' hidden':'')+'></div>'
+ }
+ function updateTools(){
+  const panel=$('#peerTools'),r=active;
+  if(!panel||!r)return;
+  if(!r.gitRead||r.offline)r.tool='tasks';
+  const key=[r.tool||'tasks',!!r.gitRead,!!r.offline,r.host].join('/');
+  if(panel.dataset.key!==key){
+   panel.dataset.key=key;panel.innerHTML=sharedTools(r);refreshTasks()
+  }
+  gitView.mount()
+ }
+ const titleOf=r=>r.session&&!r.untitled?r.name:titles.get(keyOf(r))||r.name;
+ const heading=r=>[r.group||r.host,titleOf(r),r.peer?r.host:'이 PC'].join(' / ');
+ const delivery=r=>r.scope?.startsWith('b:')?'대화 전용':r.worktree?'독립 워크트리 · 조회 중':
+  r.limited?'선택 파일 · 조회 중':r.blocked?'팀 작업 중':r.plan?'계획 먼저 · 승인 요청':'승인 요청';
+ const readOnlyRoom=r=>r.worktree||r.limited||r.blocked;
  function inline(){
   const r=active;if(!r)return '';
   return '<div class="desk '+(ui.botPage?'botDesk':lay().hidden?'noTree':'')+'">'+rail()+(ui.botPage?botSide():sideTree()+'<div class="split treeSplit" data-split="tree"></div>')+
-   '<div class="stage col"><header class="appbar row" data-tauri-drag-region>'+ib(ui.botPage?'botList':'tree','PanelLeft','목록','flatIc',15)+'<span class="cut">'+esc(r.group||r.host)+' / '+esc(r.name)+'</span><span class="dragSpacer grow" data-tauri-drag-region></span><small id="peerNetwork">연결 중</small>'+button('back','닫기')+desktop.controls()+'</header>'+
-   '<div class="pair alone"><main class="chat col"><div class="scroll dialogue" id="history"><div class="historyInner" id="peerLog"></div></div>'+
-   '<div class="composer"><div class="entry compDock"><div class="compHead">'+ic('Monitor',13)+esc(r.host)+' · '+esc(r.provider)+' · '+(r.scope?.startsWith('b:')?'대화 전용':'승인 요청')+'</div><textarea id="peerDraft" aria-label="공유 대화" placeholder="메시지 입력" rows="3" style="width:100%"></textarea><div class="row inputBar compFoot"><small>Ctrl / ⌘ + Enter</small><span class="end" id="peerControl"></span></div></div></div></main></div></div></div>'
+   '<div class="stage col"><header class="appbar row" data-tauri-drag-region>'+ib(ui.botPage?'botList':'tree','PanelLeft','목록','flatIc',15)+'<span id="peerTitle" class="cut">'+esc(heading(r))+'</span><span class="dragSpacer grow" data-tauri-drag-region></span><small id="peerNetwork">연결 중</small>'+button('back','닫기')+desktop.controls()+'</header>'+
+   '<div class="pair sharedPair"><main class="chat col"><div class="scroll dialogue" id="history"><div class="historyInner" id="peerLog"></div></div>'+
+   '<div class="composer"><div class="entry compDock"><textarea id="peerDraft" aria-label="원격 대화" placeholder="메시지 입력" rows="3"></textarea><div class="row inputBar compFoot"><small>Enter 전송 · Shift + Enter 줄바꿈</small><span class="end" id="peerControl"></span></div></div>'+
+   composerContext({recipient:providerMark(r.provider)+esc(providerNames[r.provider]||r.provider),host:r.host,repo:r.repo||r.name,remote:!!r.peer,delivery:delivery(r)})+'</div></main>'+
+   '<div class="split" data-split="tools"></div><aside id="peerTools" class="work col" aria-label="공유 작업">'+sharedTools(r)+'</aside></div></div></div>'
  }
- function project(events){
-  const list=[],turns=new Map();
-  for(const {body:b,run} of events){
-   if(b.prompt&&!turns.has(run)){
-    const row={run,prompt:b.prompt,text:'',open:new Map(),streaming:true};
-    turns.set(run,row);list.push(row)
-   }
-   const t=turns.get(run);if(!t)continue;
-   if(b.delta){t.text+=b.delta;t.streamed=true}
-   const q=b.approval||b.question;
-   if(q&&!q.status)t.open.set(q.id,q);
-   if(b.resolved)t.open.delete(b.resolved.id);
-   if(b.done){
-    t.streaming=false;t.open.clear();
-    t.text=b.done.result?.text||t.text;
-    t.error=b.done.error==='host_interrupted'?'데몬 종료로 중단':b.done.error
-   }
+ function turnLabel(t){
+  const open=[...t.open.values()];
+  if(!open.length)return t.streaming?'작업 중':t.error?'중단':'완료';
+  const questions=open.some(a=>a.questions),approvals=open.some(a=>!a.questions);
+  return questions&&approvals?'답변·승인 대기':questions?'답변 대기':'승인 대기'
+ }
+ function sharedTasks(room,rows){
+  const live=rows.filter(t=>t.streaming),last=rows.findLast(t=>!t.worker);
+  const latest=rows.slice(Math.max(0,rows.lastIndexOf(last)));
+  const needs=each([...room.pending],([i,{a,label}])=>button('locate:'+i,esc(label)+' · '+(a.questions?'답변 대기':'승인 대기')+' ↗','flatBtn gold'));
+  return (room.offline?pane('읽기 전용','<p class="gold">연결 중단 · 마지막 동기화 '+esc(room.synced)+'</p>'):'')+
+   (needs&&!room.offline?pane('확인 필요',needs):'')+
+   pane('현재 작업',inspectorGoal(room,last?.prompt||'새 대화')+'<small>'+esc(live.length?'진행 중 '+live.length+'건':last?turnLabel(last):'대기')+'</small>')+
+   inspectorHistory(room,'flow',latest,t=>inspectorStep(t.worker?.label||providerNames[t.provider||room.provider]||room.provider,turnLabel(t),'',t.open.size?'warn':t.error?'err':t.streaming?'':'ok'))+
+   pane('공유 범위','<p class="small">'+esc(room.host)+' · '+esc(room.name)+'</p>')
+ }
+ function refreshTasks(){
+  refreshRequests();
+  if(active?.rows&&$('#peerTasks')){
+   patchLiveContent($('#peerTasks'),sharedTasks(active,active.rows),true);observeGoal()
   }
-  return list
  }
- async function sync(room){
-  const data=await rpc(room.peer,{op:'sync',session:room.id,from:room.seq||0});
-  if(data.start!==room.start)throw Error('공유 범위가 바뀌었어요. 다시 열어 주세요.');
-  room.events??=[];
-  for(const e of data.events)if(e.seq>(room.seq||0)){room.events.push(e);room.seq=e.seq}
-  return project(room.events)
+ function sync(room,wait=false){
+  let watch=wait;
+  return syncSession(room,request=>{
+   if(watch){request.wait=true;watch=false}
+   return rpc(room.peer,request)
+  })
+ }
+ // Full layout rebuilds may replace the entire workspace. Keep unsent values
+ // in the current room only, never in state, localStorage or shared events.
+ function rememberInputs(){
+  if(!active||$('#history')?.dataset.sid!==active.key)return;
+  active.inputs=$$('#peerLog .peerRequest input').map(el=>({
+   id:el.id,value:el.value,range:el===document.activeElement?[el.selectionStart,el.selectionEnd]:null
+  }))
  }
  function paint(room,rows){
-  const target=$('#peerLog');if(!target)return;
-  const scroll=$("#history"),bottom=scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<35;
-  room.pending=[];
-  target.innerHTML=rows.map(t=>'<article class="mine row"><div class="userBlock"><div class="utter">'+esc(t.prompt)+'</div></div></article>'+
-   '<article class="reply"><i class="turnNode"></i><div class="col"><small>'+esc(room.provider)+' · '+(t.streaming?t.open.size?'승인 대기':'작업 중':t.error?'중단':'완료')+'</small>'+
-   renderReply(t)+(t.error?'<p class="gold">'+esc(t.error)+'</p>':'')+[...t.open.values()].map(a=>{
-    const i=room.pending.push({a,run:t.run})-1;
-    if(!a.questions)return approvalCard(a,'peer:answer:'+i);
-    return a.questions.map((q,j)=>input('peerQ'+i+'-'+j,esc(q.question||q.header),q.isSecret?'password':'text')).join('')+button('answer:'+i+':reply','답하기')+button('answer:'+i+':decline','건너뛰기')
-   }).join('')+'</div></article>').join('')||'<p class="small">공유를 시작한 이후의 대화가 표시됩니다.</p>';
-  const live=rows.at(-1)?.streaming;room.run=live?rows.at(-1).run:null;
-  $('#peerControl').innerHTML=live?button('cancel','작업 중단'):button('send','전송','primary act');
-  if(bottom||room.pending.length)scroll.scrollTop=scroll.scrollHeight
- }
- async function poll(room){
-  if(room!==active||!$('#peerLog'))return;
-  const prev=room.seq;
-  try{
-   const rows=await sync(room);
-   if(room!==active||!$('#peerLog'))return;
-   $('#peerNetwork').textContent='연결됨';
-   if(prev!==room.seq||!room.pending||!$('#peerLog').childElementCount)paint(room,rows)
-  }catch(e){
-   if(room!==active||!$('#peerNetwork'))return;
-   $('#peerNetwork').textContent='연결 중단 · '+String(e);
-   $('#peerControl').innerHTML='';$('#peerLog').innerHTML='';room.pending=null
+  if((!room.session||room.untitled)&&room.scope?.startsWith("p:")&&rows[0]?.prompt&&!titles.has(room.key)){
+   titles.set(room.key,promptTitle(rows[0].prompt));
+   if($('#peerTitle'))$('#peerTitle').textContent=heading(room);
+   const el=$('[data-computers="projects"]');if(el)el.innerHTML=localTree()
   }
-  clearTimeout(timer);if(active!==room||!$('#peerLog'))return;
-  timer=setTimeout(()=>poll(room),room.run?650:1800)
+  const target=$('#peerLog');if(!target)return;
+  const scroll=$("#history");
+  if(target.rendered)rememberHistory();
+  const editing=target.contains(document.activeElement);
+  // A request keeps its identity even if an earlier request resolves.
+  const prior=new Map([...(room.pending||[])].map(([i,item])=>[item.key,i]));
+  room.pending=new Map();room.rows=rows;
+  if(!rows.length){
+   target.innerHTML='<p class="small">아직 메시지가 없어요. 이 컴퓨터에서 실행할 작업을 입력하세요.</p>';
+   target.rendered=null
+  }else if(!target.rendered){
+   target.replaceChildren();target.rendered=new WeakMap()
+  }
+  for(const t of rows){
+   const existing=target.rendered.get(t);
+   // Keep open forms in the request lookup even on an unrelated event.
+   if(existing&&existing.revision===t.revision&&!t.open.size)continue;
+   if(!existing&&!t.worker&&t.prompt!=null)target.insertAdjacentHTML('beforeend','<article data-key="user-'+esc(t.run)+'" class="mine row"><div class="userBlock"><div class="utter">'+esc(t.prompt)+'</div>'+(t.time?'<small class="fg3">'+esc(t.time)+'</small>':'')+'</div></article>');
+   if(t.userOnly){target.rendered.set(t,{node:null,revision:t.revision});continue}
+   const html='<article data-key="reply-'+esc(t.run)+'" class="reply"><i class="turnNode"></i><div class="col"><small>'+esc((t.worker?t.worker.label+' · ':'')+(providerNames[t.provider||room.provider]||t.provider||room.provider)+' · '+turnLabel(t)+(t.replyTime?' · '+t.replyTime:''))+'</small>'+
+   (t.worker?'<p class="small">'+esc(t.prompt.slice(0,240))+'</p>':'')+
+   renderReply(t)+(t.error?'<p class="gold">'+esc(t.error)+'</p>':'')+[...t.open.values()].map(a=>{
+    const key=JSON.stringify([t.run,a.id,a.questions?.map(q=>[q.id,q.isSecret])]);
+    const i=prior.get(key)??room.nextId++;
+    room.pending.set(i,{key,a,run:t.run,label:t.worker?.label||'메인'});
+    const form=a.questions?a.questions.map((q,j)=>input('peerQ'+i+'-'+j,esc(q.question||q.header),q.isSecret?'password':'text')).join('')+
+     button('answer:'+i+':reply','답하기')+button('answer:'+i+':decline','건너뛰기'):approvalCard(a,'peer:answer:'+i);
+    return '<div class="peerRequest" id="peerRequest'+i+'"'+(room.offline?' inert':'')+'>'+form+'</div>'
+   }).join('')+'</div></article>';
+   if(existing?.node)patchLiveContent(existing.node,html);
+   else target.insertAdjacentHTML('beforeend',html);
+   target.rendered.set(t,{node:existing?.node||target.lastElementChild,revision:t.revision})
+  }
+  for(const {id,value,range} of room.inputs||[]){
+   const el=document.getElementById(id);
+   if(!el)continue;
+   el.value=value;
+   if(range&&!room.offline&&!dialog.open){el.focus({preventScroll:true});el.setSelectionRange(...range)}
+  }
+  room.inputs=null;
+  const live=rows.findLast(t=>!t.worker&&t.streaming)||rows.findLast(t=>t.streaming);
+  refreshTasks();
+  room.run=live?live.run:null;
+  const readOnly=readOnlyRoom(room);
+  $('#peerControl').innerHTML=room.offline?'':live?button('cancel','작업 중단'):readOnly?'<small>실행 컴퓨터에서 관리</small>':button('send','전송','primary act');
+  $('#peerDraft').readOnly=!!(room.offline||readOnly);
+  refreshTail(scroll,!!rows.length,editing)
+ }
+ const isOffline=e=>String(e?.message??e).startsWith('remote_offline:');
+ function connectionFailure(room,error){
+  if(room!==active||!$('#peerNetwork'))return;
+  room.offline=true;updateTools();
+  $('#peerControl').replaceChildren();$('#peerDraft').readOnly=true;
+  if(isOffline(error)){
+   $('#peerNetwork').textContent='연결 중단 · 재연결 중';
+   for(const el of $$('.peerRequest'))el.inert=true;
+   refreshTasks();
+   return
+  }
+  // Never carry conversation contents or unsent answers across a scope change.
+  room.turns=null;room.seq=0;room.historyAfter=0;room.inputs=room.rows=room.pending=null;room.run=null;
+  room.version=(room.version||0)+1;
+  titles.delete(room.key);drafts.delete(room.key);unsent.delete(room.key);inspectorPages.delete(room);
+  $('#peerDraft').value='';$('#peerLog').replaceChildren();
+  const tree=$('[data-computers="projects"]');if(tree)tree.innerHTML=localTree();
+  $('#peerNetwork').textContent='공유 확인 필요';
+  $('#peerTasks').textContent=String(error)
+ }
+ async function poll(room,scheduled=false){
+  if(room!==active||!$('#peerLog'))return;
+  if(room.polling)return room.polling;
+  const prev=room.seq,prevHistory=room.historyAfter;
+  room.polling=(async()=>{
+   try{
+    const rows=await sync(room,scheduled&&room.session&&room.peer&&!room.run&&!room.offline);
+    if(room!==active||!$('#peerLog'))return;
+    $('#peerNetwork').textContent='연결됨';
+    const retry=room.offline;
+    room.offline=false;room.synced=now();
+    if(retry)updateTools();
+    if(retry||prev!==room.seq||prevHistory!==room.historyAfter||!room.pending||!$('#peerLog').childElementCount)paint(room,rows)
+   }catch(e){connectionFailure(room,e)}
+   finally{
+    room.polling=null;
+    if(active===room&&$('#peerLog')){
+     clearTimeout(timer);
+     const delay=room.offline?2000:room.session&&room.peer?(room.run?240:90):document.hidden?3000:room.run?300:850;
+     timer=setTimeout(()=>poll(room,true),delay)
+    }
+   }
+  })();
+  return room.polling
  }
  function view(item){
   if(!item)return;
   if(dialog.open)closeModal();
-  leave();active={...item,key:keyOf(item)};
+  leave();active={...item,key:keyOf(item),nextId:0};ui.projectCollapsed=false;
   ui.botPage=!!item.scope?.startsWith('b:');ui.drawer=ui.botDrawer=false;
   render();return active.ready
  }
@@ -166,12 +475,13 @@ const remoteUI=(()=>{
   const r=active;
   $('#history').dataset.sid=r.key;
   clearTimeout(timer);
-  if(r.pending&&r.events)paint(r,project(r.events));
+  if(r.rows)paint(r,r.rows);
+  if(r.offline){$('#peerNetwork').textContent='연결 중단 · 재연결 중';$('#peerDraft').readOnly=true}
   const box=$('#peerDraft');box.value=drafts.get(r.key)||'';
   box.oninput=()=>drafts.set(r.key,box.value);
   box.onkeydown=e=>{
-   if(!e.repeat&&!e.isComposing&&e.keyCode!==229&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)){
-    e.preventDefault();if($('#peerControl [data-go="peer:send"]'))action('send')
+   if(!e.isComposing&&e.keyCode!==229&&e.key==='Enter'&&!e.shiftKey&&!e.altKey){
+    e.preventDefault();if(!e.repeat&&$('#peerControl [data-go="peer:send"]'))action('send')
    }
   };
   return r.ready=poll(r)
@@ -182,11 +492,25 @@ const remoteUI=(()=>{
   busy=true;
   try{
    if(op==='home')return await open();
+   if(op==='privacy')return await privacy(id);
    if(op==='back'){leave();return render()}
    if(op==='scope')return scope(id);
-   if(op==='apply'){await api('scope',{device:id||null,excluded:$$('[data-scope]:not(:checked)').map(el=>el.dataset.scope)});return await open()}
+   if(op==='apply'){await api('scope',{device:id||null,gitRead:$('#peerGitRead')?.checked,excluded:$$('[data-scope]:not(:checked)').map(el=>el.dataset.scope)});return await open()}
+   if(op==='tool'&&active){
+    active.tool=id==='git'?'git':'tasks';updateTools();
+    return $('#peerTools [aria-pressed="true"]')?.focus({preventScroll:true})
+   }
    if(op==='room')return await view(rooms.find(r=>keyOf(r)===id));
-   if(op==='add')return modal('peerAdd','컴퓨터 추가','<p>다른 컴퓨터의 Skiff에서 공유를 누르고 코드를 붙여 넣으세요.</p>'+input('peerCode','연결 코드','password')+button('join','연결','primary act'));
+   if(op==='create')return await create(id,choice,go.split(':')[3]);
+   if(op==='add'){
+    modal('peerAdd','컴퓨터 추가','<form id="peerPair"><p>다른 컴퓨터의 Skiff에서 공유를 누르고 일회용 코드를 붙여 넣으세요.</p>'+
+     '<label>연결 코드<input id="peerCode" type="password" autocomplete="off" required></label>'+
+     '<div class="row">'+button('home','취소','softBtn end')+'<button id="peerConnect" class="primary act" type="submit" disabled>연결</button></div></form>');
+    const code=$('#peerCode'),join=$('#peerConnect');
+    code.oninput=()=>{join.disabled=!code.value.trim()};
+    $('#peerPair').onsubmit=e=>{e.preventDefault();if(!join.disabled)action('join')};
+    code.focus();return
+   }
    if(op==='enable')await publish(true);
    if(op==='invite'||op==='enable'){
     await refresh();const {token,qr}=await api('invite');
@@ -194,11 +518,17 @@ const remoteUI=(()=>{
     $('#inviteCode').value=token;return
    }
    if(op==='copy'){const node=$('#inviteCode');node.select();await navigator.clipboard.writeText(node.value);return toast('복사했어요.')}
+   if(op==='locate'){
+    if(ui.modal==='realInbox')closeModal();
+    const el=document.getElementById('peerRequest'+id);
+    el?.scrollIntoView({block:'center'});el?.querySelector('input,button')?.focus({preventScroll:true});return
+   }
    if(['send','answer','cancel'].includes(op)){
     const r=active,box=$('#peerDraft');
-    if(!r||!box)return;
+    if(!r||!box||r.offline)return;
     const request={session:r.id,start:r.start,id:rpcId(),op};
     if(op==='send'){
+     if(readOnlyRoom(r))return toast('이 작업은 실행 컴퓨터에서 확인해 주세요.');
      if(r.run||!box.value.trim())return;
      request.op='turn';request.prompt=box.value;
      const prior=unsent.get(r.key);
@@ -206,51 +536,85 @@ const remoteUI=(()=>{
      unsent.set(r.key,request)
     }else if(op==='cancel'){request.run=r.run}
     else{
-     const {a,run}=r.pending[+id];
+     const item=r.pending?.get(+id);if(!item)return;
+     const {a,run}=item;
      request.run=run;request.approval=a.id;request.decision=choice;
      if(choice==='reply')request.decision={answers:Object.fromEntries(a.questions.map((q,j)=>[q.id,[$('#peerQ'+id+'-'+j).value]]))}
     }
-    const result=await rpc(r.peer,request);
-    if(op==='send'&&active===r&&result.run){r.run=result.run;$('#peerControl').innerHTML=button('cancel','작업 중단')}
+    let result;
+    try{result=await rpc(r.peer,request)}catch(e){
+     if(isOffline(e)||/공유 권한|공유 범위|호스트 키/.test(String(e)))connectionFailure(r,e);
+     throw e
+    }
+    if(op==='answer'&&active===r){
+     const el=document.getElementById('peerRequest'+id);
+     if(el){el.inert=true;for(const field of $$('input',el))field.value=''}
+     clearTimeout(timer);timer=setTimeout(()=>poll(r),150)
+    }
+    if(op==='send'&&active===r&&result.run){r.run=result.run;clearTimeout(timer);timer=setTimeout(()=>poll(r),150);$('#peerControl').innerHTML=button('cancel','작업 중단')}
     if(op==='send'&&box.value===request.prompt&&(!drafts.has(r.key)||drafts.get(r.key)===request.prompt)){box.value='';if(active===r&&$("#peerDraft"))$("#peerDraft").value="";drafts.delete(r.key);unsent.delete(r.key)}
     return
    }
-   if(op==='join')await api('join',{token:$('#peerCode').value.trim()});
+   if(op==='join'){
+    const code=$('#peerCode'),join=$('#peerConnect');
+    if(!code?.value.trim())return;
+    code.readOnly=true;join.disabled=true;join.textContent='연결 중…';
+    try{await api('join',{token:code.value.trim()})}
+    finally{code.readOnly=false;join.disabled=false;join.textContent='연결'}
+    if(!code.isConnected||!dialog.open)return
+   }
    else if(op==='unshare')await api(op,{session:id});
    else await api(op,{id});
    await open()
   }catch(e){toast(String(e))}finally{busy=false}
  }
  function incoming(e){
+  if(e.body.worker)return;
   const s=state.sessions.find(t=>t.uid===e.session);
   if(!s||!s.provider||s.messages.some(m=>m.runId===e.run))return;
-  const chain=(imports.get(s.uid)||Promise.resolve()).then(async()=>{
-   if(s.messages.some(m=>m.runId===e.run))return;
-   if(running(s)){
-    setTimeout(()=>incoming(e),500);return
-   }
+  const chain=(imports.get(s.uid)||Promise.resolve()).catch(()=>{}).then(async()=>{
+   // Keep replay ordered across the local turn's final render/save.
+   while(running(s)&&state.sessions.includes(s))await new Promise(resolve=>setTimeout(resolve,150));
+   if(!state.sessions.includes(s)||s.messages.some(m=>m.runId===e.run))return;
    const prior=s.run?.providerSessionId;
-   beginRun(s,s.provider,prior,!!prior);s.run.id=e.run;s.run.hostTurn=true;
-   const pending={text:'',startedAt:Date.now(),time:now(),runId:e.run,model:providerIndex(s.provider),streaming:true};
-   s.messages.push({me:true,runId:e.run,time:now(),text:e.body.prompt,sources:'원격 지시'},pending);
+   beginRun(s,s.provider,prior,!!prior);s.run.id=e.run;s.run.hostTurn=true;s.run.requestModel=modelOf(s);
+   nameOnFirstSend(s,e.body.prompt,[]);
+   const when=e.at?new Date(e.at*1000).toTimeString().slice(0,5):now();
+   const pending={text:'',startedAt:e.at?e.at*1000:Date.now(),time:when,runId:e.run,model:providerIndex(s.provider),streaming:true};
+   s.messages.push({me:true,runId:e.run,time:when,text:e.body.prompt,sources:'원격 지시'},pending);
    liveRuns.set(s.uid,{id:e.run,root:s.localId});save();
    if(cur()===s&&!dialog.open)render();
    await trackHostTurn(s,pending,null,e.body.prompt,null,true)
   });
-  imports.set(s.uid,chain);return chain
+  imports.set(s.uid,chain);
+  chain.catch(e=>console.warn('remote turn',String(e))).finally(()=>{
+   if(imports.get(s.uid)===chain)imports.delete(s.uid)
+  });
+  return chain
+ }
+ let localSeq=0,catching=Promise.resolve();
+ function catchUp(){
+  return catching=catching.catch(()=>{}).then(async()=>{
+   for(;;){
+    const data=await api('incoming',{from:localSeq});
+    if(data.pending?.length)await adopt({rooms:data.pending});
+    for(const e of data.events)incoming(e);
+    localSeq=data.next;
+    if(!data.more)break
+   }
+  })
+ }
+ function hostEvent(e){
+  // A pre-restore notification cannot publish a blank project catalog.
+  // Startup and reconnect use the same ordered cursor as live deliveries.
+  if(!status)return;
+  if(e.body.catalogChanged)reloadLocal().catch(e=>console.warn('session list',String(e)));
+  else if(status.sessionSync===2)catchUp().catch(e=>console.warn('session replay',String(e)));
+  else incoming(e)
  }
  async function restore(){
-  tick();const st=await api('status');
-  for(const room of st.rooms){
-   const session=state.sessions.find(s=>s.uid===room.id);if(!session)continue;
-   let from=room.start;
-   for(;;){
-    const {events}=await rpc('',{op:'sync',session:room.id,from});
-    for(const e of events)if(e.body.remote&&e.body.prompt)incoming({...e,session:room.id});
-    if(!events.length)break;
-    from=events.at(-1).seq
-   }
-  }
+  await tick();
+  if(status?.sessionSync===2)await catchUp()
  }
- return {inline,tree,leave,mount,publish,refresh,open,action,api,rpc,sync,view,share,incoming,restore}
+ return {changed,flushPending,hostEvent,makePrivate,isPrivate,privacyButton,targets,title:titleOf,rooms:()=>rooms,current:()=>active,keyOf,inline,tree,leave,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
 })();

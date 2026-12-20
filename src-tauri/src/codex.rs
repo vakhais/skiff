@@ -272,8 +272,33 @@ fn mcp_view(p: &Value) -> Option<Value> {
         .unwrap_or_default();
     let notes = &meta["tool_annotations"];
     Some(json!({"kind":"mcp","server":p["serverName"],"tool":meta["tool_name"],"message":clip(p["message"].as_str().unwrap_or_default(), 2000),
+        "skiffTarget":crate::agent::check_handle(p["serverName"].as_str().unwrap_or(""), meta["tool_name"].as_str().unwrap_or(""), &meta["tool_params"]),
         "description":meta["tool_description"].as_str().map(|d| clip(d, 1000)),"params":params,
         "destructive":notes["destructiveHint"] == true,"openWorld":notes["openWorldHint"] == true}))
+}
+
+// Some app-server responses omit _meta.tool_name. Only associate the
+// elicitation with an unambiguous, still-running call in this turn. A
+// message or a human-readable description is never a tool identifier.
+fn mcp_approval(p: &Value, items: &HashMap<String,Value>) -> Option<Value> {
+    let mut view=mcp_view(p)?;
+    let meta=&p["_meta"];
+    let tool=meta["tool_name"].as_str();
+    let mut candidates=items.iter().filter(|(_,item)|{
+        if item["server"]!=p["serverName"] || !item["tool"].is_string(){return false}
+        if let Some(name)=tool{return item["tool"]==name}
+        meta["codex_approval_kind"]=="mcp_tool_call" && meta["tool_params"].is_object()
+            && item["arguments"]==meta["tool_params"]
+    });
+    if let Some((id,item))=candidates.next().filter(|_|candidates.next().is_none()){
+        view["item"]=json!(id);
+        if tool.is_none(){
+            view["tool"]=item["tool"].clone();
+            view["skiffTarget"]=json!(crate::agent::check_handle(
+                p["serverName"].as_str().unwrap_or(""), item["tool"].as_str().unwrap_or(""), &meta["tool_params"]));
+        }
+    }
+    Some(view)
 }
 
 pub const DEFAULT_MODEL: &str = "gpt-5.6-sol";
@@ -286,7 +311,7 @@ pub(crate) fn exchange(
     event: impl FnMut(Value) -> bool,
     decide: impl FnMut(&str) -> Option<Value>,
 ) -> Result<String, String> {
-    exchange_with(DEFAULT_MODEL, prompt, mode, prior, cancelled, event, decide)
+    exchange_with(DEFAULT_MODEL, prompt, mode, prior, 0, cancelled, event, decide)
 }
 /// Starts Codex App Server over stdio in `dir`, reading its lines on a thread.
 fn server(dir: &Path, extra: &[&str]) -> Result<(Process, std::process::ChildStdin, mpsc::Receiver<String>), String> {
@@ -303,6 +328,7 @@ pub(crate) fn exchange_with(
     prompt: String,
     mode: Mode,
     prior: Option<String>,
+    startup_retries: u8,
     cancelled: impl Fn() -> bool,
     mut event: impl FnMut(Value) -> bool,
     mut decide: impl FnMut(&str) -> Option<Value>,
@@ -330,7 +356,7 @@ pub(crate) fn exchange_with(
     } else {
         &[]
     };
-    let (_child, mut input, rx) = server(&dir, extra)?;
+    let (_child, mut input, rx) = crate::agent::start_provider(startup_retries, &cancelled, &mut event, || server(&dir, extra))?;
     send(
         &mut input,
         // Plan mode is part of Codex's experimental API.
@@ -421,11 +447,9 @@ pub(crate) fn exchange_with(
             match &agent {
                 Some(_) if ours_mcp && method == "mcpServer/elicitation/request" => {
                     let id = uuid::Uuid::new_v4().to_string();
-                    let report = match mcp_view(p) {
+                    let report = match mcp_approval(p,&mcp_items) {
                         Some(mut view) => {
                             view["id"] = json!(id);
-                            let key = format!("{}/{}", p["serverName"].as_str().unwrap_or_default(), view["tool"].as_str().unwrap_or_default());
-                            view["item"] = mcp_items.get(&key).cloned().unwrap_or(Value::Null);
                             pending.insert(id, (rpc.clone(), Ask::Mcp));
                             json!({"approval":view})
                         }
@@ -519,6 +543,9 @@ pub(crate) fn exchange_with(
             }
             Some(3) => {
                 let mut config = json!({});
+                if let Mode::Agent{tools:Some(server),..}=&mode {
+                    config["mcp_servers"]["skiff_connections"]=server.clone();
+                }
                 let servers = r["config"]["mcp_servers"].as_object().filter(|_| agent.is_none());
                 if let Some(servers) = servers {
                     for name in servers.keys() {
@@ -611,8 +638,9 @@ pub(crate) fn exchange_with(
                     if p["turnId"] == turn && p["item"]["type"] == "mcpToolCall" =>
                 {
                     let item = &p["item"];
-                    let key = format!("{}/{}", item["server"].as_str().unwrap_or_default(), item["tool"].as_str().unwrap_or_default());
-                    mcp_items.insert(key, item["id"].clone());
+                    if let Some(id)=item["id"].as_str(){
+                        mcp_items.insert(id.into(),json!({"server":item["server"],"tool":item["tool"],"arguments":item["arguments"]}));
+                    }
                 }
                 Some("item/completed") if p["turnId"] == turn => {
                     let item = &p["item"];
@@ -637,6 +665,7 @@ pub(crate) fn exchange_with(
                             Some(json!({"command":{"id":item["id"],"command":clip(&actions.join("\n"), 4000),"status":item["status"],"exitCode":item["exitCode"],"output":tail}}))
                         }
                         (Some("mcpToolCall"), Some(_)) => {
+                            if let Some(id)=item["id"].as_str(){mcp_items.remove(id);}
                             let error = item["error"]["message"].as_str().or(item["error"].as_str()).map(|e| clip(e, 400));
                             Some(json!({"mcp":{"id":item["id"],"server":item["server"],"tool":item["tool"],"status":item["status"],"error":error}}))
                         }
@@ -836,7 +865,7 @@ fn live_chat() {
     assert!(!list.is_empty() && list.iter().filter(|m| m["default"] == true).count() == 1);
     // A model picked from the list answers too.
     let pick = list.iter().find(|m| m["default"] == true).unwrap()["id"].as_str().unwrap().to_owned();
-    let other = exchange_with(&pick, "Reply only SKIFF_MODEL".into(), Mode::Chat, None, || false, |_| true, |_| None).unwrap();
+    let other = exchange_with(&pick, "Reply only SKIFF_MODEL".into(), Mode::Chat, None, 0, || false, |_| true, |_| None).unwrap();
     assert!(other.contains("SKIFF_MODEL"), "{pick}: {other}");
     let next = exchange(
         "Repeat your last answer exactly.".into(),
@@ -925,7 +954,7 @@ mod tests {
         let seen = std::cell::RefCell::new(vec![]);
         let reply = exchange(
             prompt.into(),
-            Mode::Agent { root: root.to_owned(), plan: false, tier },
+            Mode::Agent { tools: None, root: root.to_owned(), plan: false, tier },
             None,
             || false,
             |v| {
@@ -968,6 +997,25 @@ mod tests {
             let id = &e["resolved"]["id"];
             accepted.iter().any(|a| a["approval"]["id"] == *id && a["approval"]["escalate"] == false)
         }));
+    }
+    #[test]
+    fn mcp_missing_name_only_matches_a_unique_active_call() {
+        let p=json!({"serverName":"skiff_connections","mode":"form","message":"check_connection",
+            "_meta":{"codex_approval_kind":"mcp_tool_call","tool_params":{"connection":"c2"}},
+            "requestedSchema":{"type":"object","properties":{}}});
+        let item=json!({"server":"skiff_connections","tool":"check_connection","arguments":{"connection":"c2"}});
+        let mut calls=HashMap::new();
+        assert!(mcp_approval(&p,&calls).unwrap()["skiffTarget"].is_null());
+        calls.insert("first".into(),item.clone());
+        let matched=mcp_approval(&p,&calls).unwrap();
+        assert_eq!(matched["item"],"first");
+        assert_eq!(matched["tool"],"check_connection");
+        assert_eq!(matched["skiffTarget"],"c2");
+        calls.insert("second".into(),item);
+        assert!(mcp_approval(&p,&calls).unwrap()["skiffTarget"].is_null());
+        calls.get_mut("second").unwrap()["server"]=json!("another");
+        calls.get_mut("first").unwrap()["arguments"]["connection"]=json!("c3");
+        assert!(mcp_approval(&p,&calls).unwrap()["skiffTarget"].is_null());
     }
     #[test]
     fn mcp_tool_approvals_are_shown_and_forms_are_not() {
@@ -1061,7 +1109,7 @@ rl.on('line',l=>{let m;try{m=JSON.parse(l)}catch{return}
         let prompt = "Use your request_permissions tool to ask for network access. If it is granted, run exactly: curl.exe -s -o NUL https://example.com . If not, do not run anything. Report briefly.";
         let run = |grant: &str| {
             let seen = std::cell::RefCell::new(vec![]);
-            let reply = exchange(prompt.into(), Mode::Agent { root: root.clone(), plan: false, tier: 2 }, None, || false,
+            let reply = exchange(prompt.into(), Mode::Agent { tools: None, root: root.clone(), plan: false, tier: 2 }, None, || false,
                 |v| {
                     seen.borrow_mut().push(v);
                     true
@@ -1168,7 +1216,7 @@ rl.on('line',l=>{let m;try{m=JSON.parse(l)}catch{return}
         let seen = std::cell::RefCell::new(vec![]);
         let reply = exchange(
             "I want a hello world file. Ask me which language to use (Python or JavaScript) with your question tool before planning. After my answer, give a two-line plan only.".into(),
-            Mode::Agent { root: root.clone(), plan: true, tier: 2 },
+            Mode::Agent { tools: None, root: root.clone(), plan: true, tier: 2 },
             None,
             || false,
             |v| {

@@ -17,8 +17,14 @@ pub fn run(registry: PathBuf) -> Result<(), String> {
         .open(registry.with_extension("daemon.lock"))
         .map_err(|e| e.to_string())?;
     lock.try_lock().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let needs_watchdog = !agent::guard_daemon();
+    #[cfg(target_os = "macos")]
+    let needs_watchdog = true;
+    // Some managed Windows hosts prohibit nested jobs. On those machines
+    // retain the PID/lifetime-checked watchdog as a fallback.
     #[cfg(any(windows, target_os = "macos"))]
-    {
+    if needs_watchdog {
         let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -46,7 +52,11 @@ pub fn run(registry: PathBuf) -> Result<(), String> {
     });
     let host = Arc::new(Host::new(Store::open(&db)?, registry)?);
     // Follow-ups whose predecessors finished while the daemon was down.
+    host.recover_multi()?;
     host.advance();
+    // Production uses this standalone daemon, not the embedded smoke host.
+    // Resume only an explicitly enabled computer share with its original key.
+    super::remote::resume(&host);
     let mut tmp =
         tempfile::NamedTempFile::new_in(file.parent().unwrap()).map_err(|e| e.to_string())?;
     serde_json::to_writer(
@@ -155,13 +165,17 @@ pub fn subscribe(from: Option<i64>, events: tauri::ipc::Channel<String>) -> Resu
     Ok(welcome)
 }
 pub fn send(id: String, kind: String, args: Value) -> Result<Value, String> {
-    let (mut ws, _) = connect(None)?;
+    let peer=kind=="remote"&&args["op"]=="rpc";
+    // A local daemon restart can interrupt an outstanding peer long poll.
+    // A signed remote denial still arrives as a normal application reply.
+    let offline=|e:String|if peer{format!("remote_offline: {e}")}else{e};
+    let (mut ws, _) = connect(None).map_err(|e|if e=="daemon authentication failed"{e}else{offline(e)})?;
     ws.send(tungstenite::Message::text(
         json!({"cmd":{"id":id,"kind":kind,"args":args}}).to_string(),
     ))
-    .map_err(|e| e.to_string())?;
+    .map_err(|e|offline(e.to_string()))?;
     loop {
-        let msg = read(&mut ws)?;
+        let msg = read(&mut ws).map_err(offline)?;
         if msg["reply"]["id"] == id {
             return Ok(msg["reply"]["result"].clone());
         }

@@ -17,6 +17,33 @@ function dependencyGraph(rows){
  return edges
 }
 
+// A host follow can bypass the window's lock only when the dependency
+// graph itself excludes overlap with every other writer of this checkout.
+function orderedWriter(t,workers){
+ if(!t.checkoutLock)return true;
+ function depends(a,b,seen=new Set()){
+  if(seen.has(a))return false;
+  seen.add(a);
+  return a.needs.some(i=>workers[i]===b||depends(workers[i],b,seen))
+ }
+ return workers.every(w=>w===t||w.checkoutLock!==t.checkoutLock||depends(t,w)||depends(w,t))
+}
+
+// A lost acknowledgement is ambiguous. Replay the same request ID, never
+// expose a speculative dependency to another follow or a finale.
+async function confirmRegistration(send,valid,delay=ms=>new Promise(r=>setTimeout(r,ms))){
+ for(let attempt=0;;attempt++){
+  try{
+   const reply=await send();
+   if(!valid(reply))throw Error('데몬 등록 응답을 확인하지 못했습니다.');
+   return reply
+  }catch(e){
+   if(attempt===3)throw e;
+   await delay(200*2**attempt)
+  }
+ }
+}
+
 // A shared checkout has one writer. Isolated trees can proceed independently.
 async function scheduleWorkers(workers,edges,execute,blocked,cancelled,resuming=false){
  const waiting=new Set(workers.map((_,i)=>i)),running=new Map(),locks=new Set();
@@ -52,4 +79,4 @@ async function scheduleWorkers(workers,edges,execute,blocked,cancelled,resuming=
 function integrationPassed(answer){
  return typeof answer==='string'&&answer.trim().split(/\r?\n/).at(-1)==='SKIFF_PASS'
 }
-if(typeof module!=='undefined'&&module.exports)module.exports={dependencyGraph,scheduleWorkers,integrationPassed};
+if(typeof module!=='undefined'&&module.exports)module.exports={dependencyGraph,scheduleWorkers,integrationPassed,orderedWriter,confirmRegistration};

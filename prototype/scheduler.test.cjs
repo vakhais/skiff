@@ -1,7 +1,29 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {dependencyGraph,scheduleWorkers,integrationPassed}=require('./scheduler.js');
+const {dependencyGraph,scheduleWorkers,integrationPassed,orderedWriter,confirmRegistration}=require('./scheduler.js');
 async function test(){
+ const delays=[],ids=new Set();
+ let attempts=0;
+ const register=async()=>{
+  attempts++;
+  if(attempts===1)throw Error('before write');
+  ids.add('stable');
+  if(attempts===2)throw Error('lost reply');
+  return {run:attempts===3?'wrong':'stable'}
+ };
+ assert.deepEqual(await confirmRegistration(register,r=>r.run==='stable',n=>delays.push(n)),{run:'stable'});
+ assert.deepEqual(delays,[200,400,800]);
+ assert.equal(ids.size,1);
+ let failures=0;
+ await assert.rejects(confirmRegistration(async()=>{failures++;throw Error('denied')},()=>true,()=>{}),/denied/);
+ assert.equal(failures,4);
+ const chain=[[],[0],[1],[2]].map(needs=>({needs,checkoutLock:'repo'}));
+ assert(chain.every(w=>orderedWriter(w,chain)));
+ chain[3].needs=[0];
+ assert(!orderedWriter(chain[1],chain));
+ assert(!orderedWriter(chain[3],chain));
+ chain[3].checkoutLock='other';
+ assert(chain.every(w=>orderedWriter(w,chain)));
  for(const dependsOn of [[1],[0],[3],['2'],'2'])assert.throws(()=>dependencyGraph([{dependsOn},{}]));
  assert.throws(()=>dependencyGraph([{dependsOn:[2]},{dependsOn:[1]}]));
  const rows=[{dependsOn:[3,3]},{},{},{dependsOn:[1]},{dependsOn:[2]}];

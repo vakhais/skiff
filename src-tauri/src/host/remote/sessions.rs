@@ -1,0 +1,724 @@
+//! Project sessions keep the host UID. A checkout target describes where a
+//! new session can start; a target is never itself a conversation.
+use super::*;
+use std::collections::{BTreeSet, HashSet};
+
+fn provider(s: &Value) -> R<&str> {
+    let id = text(s, "provider")?;
+    matches!(id, "codex" | "claude" | "antigravity")
+        .then_some(id)
+        .ok_or_else(|| DENY.into())
+}
+fn uid<'a>(v: &'a Value, key: &str) -> R<&'a str> {
+    let id = text(v, key)?;
+    uuid::Uuid::parse_str(id).map_err(err)?;
+    Ok(id)
+}
+
+// Older local profiles have stable "session-N" ids. Only ids originating
+// from the host's own workspace can use this format, never command ids.
+fn session_id<'a>(v: &'a Value, key: &str) -> R<&'a str> {
+    let sid = text(v, key)?;
+    if sid.len() <= 128
+        && sid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    {
+        Ok(sid)
+    } else {
+        Err(DENY.into())
+    }
+}
+
+pub(super) fn floor(room: &Value) -> i64 {
+    // Session start is an opaque permission generation, not a history cutoff.
+    let key = if room["session"] == true {
+        "floor"
+    } else {
+        "start"
+    };
+    room[key].as_i64().unwrap_or(0)
+}
+
+fn next_generation(r: &mut Remote) -> i64 {
+    r.generation = (r.generation + 1).max(now() * 1000);
+    r.generation
+}
+
+pub(super) fn expire_access(r: &mut Remote) {
+    let generation = next_generation(r);
+    for room in r.rooms.values_mut().filter(|v| v["session"] == true) {
+        room["start"] = json!(generation);
+    }
+}
+
+// The session id is stable. In-flight requests from a previous grant must
+// expire even when the project was re-enabled between two list responses.
+pub(super) fn change_scope(
+    r: &mut Remote,
+    device: Option<&str>,
+    items: Vec<String>,
+    git: Option<bool>,
+) -> R<()> {
+    let old = if let Some(id) = device {
+        let d = r.devices.get(id).ok_or(DENY)?;
+        serde_json::from_value(d["excluded"].clone()).unwrap_or_default()
+    } else {
+        r.excluded.clone()
+    };
+    let changed = old
+        .iter()
+        .chain(&items)
+        .filter(|s| s.starts_with("p:") && old.contains(s) != items.contains(s))
+        .collect::<BTreeSet<_>>();
+    let generation = next_generation(r);
+    if let Some(id) = device {
+        let d = r.devices.get_mut(id).ok_or(DENY)?;
+        for key in changed {
+            d["scopeEpochs"][key] = json!(generation);
+        }
+        d["computer"] = json!(true);
+        d["excluded"] = json!(items);
+        if let Some(grant) = git {
+            d["gitRead"] = json!(grant);
+        }
+    } else {
+        for v in r.rooms.values_mut() {
+            if v["session"] == true
+                && v["scope"]
+                    .as_str()
+                    .is_some_and(|s| changed.iter().any(|key| key.as_str() == s))
+            {
+                v["start"] = json!(generation)
+            }
+        }
+        r.excluded = items;
+    }
+    Ok(())
+}
+
+pub(super) fn access(r: &Remote, room: &Value, device: &str) -> i64 {
+    let start = room["start"].as_i64().unwrap_or_default();
+    if room["session"] != true {
+        return start;
+    }
+    let scope = room["scope"].as_str().unwrap_or_default();
+    r.devices
+        .get(device)
+        .and_then(|d| d["scopeEpochs"][scope].as_i64())
+        .unwrap_or_default()
+        .max(start)
+}
+
+pub(super) fn hidden(r: &Remote, v: &Value) -> bool {
+    if v["workspace"]["session"]
+        .as_str()
+        .is_some_and(|id| r.private.contains(id))
+    {
+        return true;
+    }
+    if let Some(parent) = v["parent"].as_str() {
+        return r.private.contains(parent)
+            || !r.rooms.get(parent).is_some_and(|main| {
+                main["scope"] == v["scope"] && main["parent"].is_null() && main["session"] == true
+            });
+    }
+    false
+}
+
+pub(super) fn privacy(h: &Host, r: &mut Remote, a: &Value) -> R<Value> {
+    let id = session_id(a, "session")?;
+    let private = a["private"].as_bool().ok_or(DENY)?;
+    r.identity(h)?;
+    let before = r.private.clone();
+    if private {
+        r.private.insert(id.to_string());
+    } else {
+        r.private.remove(id);
+    }
+    if before != r.private {
+        let generation = next_generation(r);
+        let rooms = r.rooms.clone();
+        for (sid, v) in &mut r.rooms {
+            if v["session"] == true && (sid == id || v["parent"] == id) {
+                v["start"] = json!(generation);
+            }
+        }
+        if let Err(e) = r.save(h) {
+            r.private = before;
+            r.rooms = rooms;
+            return Err(e);
+        }
+    }
+    Ok(json!({"private":r.private}))
+}
+
+pub(super) fn check_root(h: &Host, r: &Remote, room: &Value) -> R<()> {
+    if let Some(id) = room["parent"].as_str() {
+        let parent = r.rooms.get(id).ok_or(DENY)?;
+        crate::project::agent_root(&h.registry, &parent["workspace"]).map_err(|_| DENY)?;
+    }
+    crate::project::agent_root(&h.registry, &room["workspace"])
+        .map(|_| ())
+        .map_err(|_| DENY.into())
+}
+
+// Target ids are opaque on the client. A peer can never submit a path,
+// an arbitrary provider/model, a resume token or a desired permission tier.
+fn session(target: &Value, sid: &str, choice: &Value, start: i64) -> R<Value> {
+    Ok(json!({
+        "session":true,"target":target["id"],"scope":target["scope"],"group":target["group"],
+        "repoKey":target["repoKey"],"repoCount":target["repoCount"],"repo":target["name"],
+        "name":format!("{} · 새 대화",text(target,"name")?),"provider":provider(choice)?,
+        "model":choice["model"],"start":start,"floor":0,
+        "workspace":{"session":sid,"project":text(target,"root")?,"agent":true,"tier":2}
+    }))
+}
+
+pub(super) fn create(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<Value> {
+    let key = uid(a, "id")?;
+    let target = r
+        .targets
+        .get(uid(a, "target")?)
+        .filter(|t| visible(r, t, device))
+        .ok_or(DENY)?
+        .clone();
+    let choice = target["choices"]
+        .as_array()
+        .ok_or(DENY)?
+        .iter()
+        .find(|v| v["provider"] == a["provider"])
+        .ok_or(DENY)?;
+    if let Some((sid, v)) = r
+        .rooms
+        .iter()
+        .find(|(_, v)| v["createdBy"] == device && v["createKey"] == key)
+    {
+        if !visible(r, v, device) || v["target"] != target["id"] || v["provider"] != a["provider"] {
+            return Err(DENY.into());
+        }
+        check_root(h, r, v)?;
+        return Ok(summary(r, sid, v, device));
+    }
+    let sid = uuid::Uuid::new_v4().to_string();
+    let mut v = session(&target, &sid, choice, next_generation(r))?;
+    check_root(h, r, &v)?;
+    v["untitled"] = json!(true);
+    v["createdBy"] = json!(device);
+    v["createKey"] = json!(key);
+    v["pending"] = json!(true);
+    r.rooms.insert(sid.clone(), v.clone());
+    if let Err(e) = r.save(h) {
+        r.rooms.remove(&sid);
+        return Err(e);
+    }
+    // Wake the local main window even if its session tree is collapsed.
+    h.publish("", "", json!({"catalogChanged":true}));
+    Ok(summary(r, &sid, &v, device))
+}
+
+pub(super) fn summary(r: &Remote, id: &str, v: &Value, device: &str) -> Value {
+    let mut item = json!({"scope":v["scope"],"group":v["group"],"repoKey":v["repoKey"],
+        "repoCount":v["repoCount"],"id":id,"name":v["name"],"provider":v["provider"],
+        "start":v["start"],"gitRead":git_allowed(r,v,device)});
+    if v["session"] == true {
+        item["start"] = json!(access(r, v, device));
+        for key in [
+            "session", "target", "repo", "parent", "worker", "position", "worktree", "blocked",
+            "status", "time", "untitled", "limited", "plan",
+        ] {
+            item[key] = v[key].clone();
+        }
+        if device == "local" {
+            item["root"] = v["workspace"]["project"].clone();
+            item["model"] = v["model"].clone();
+            item["pending"] = v["pending"].clone();
+            item["floor"] = json!(floor(v));
+        }
+    }
+    item
+}
+
+pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
+    let revision = r.revision.load(Ordering::Acquire);
+    if a["since"].as_u64() == Some(revision) {
+        return Ok(json!({"unchanged":true,"revision":revision}));
+    }
+    let mut allowed = HashSet::new();
+    let targets = r
+        .targets
+        .iter()
+        .filter(|(_, v)| visible(r, v, device))
+        .filter_map(|(id, v)| {
+            let ws = json!({"session":id,"project":v["root"],"agent":true,"tier":2});
+            if crate::project::agent_root(&h.registry, &ws).is_err() {
+                return None;
+            }
+            allowed.insert(id.as_str());
+            let choices = v["choices"]
+                .as_array()?
+                .iter()
+                .filter_map(|p| p["provider"].as_str())
+                .collect::<Vec<_>>();
+            Some(
+                json!({"id":id,"name":v["name"],"scope":v["scope"],"group":v["group"],
+                "repoKey":v["repoKey"],"repoCount":v["repoCount"],"choices":choices}),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut rows = room_list(r, device);
+    rows.as_array_mut().unwrap().retain(|v| {
+        v["session"] != true
+            || (v["target"].as_str().is_some_and(|k| allowed.contains(k))
+                && v["parent"].as_str().is_none_or(|parent| {
+                    r.rooms
+                        .get(parent)
+                        .and_then(|p| p["target"].as_str())
+                        .is_some_and(|k| allowed.contains(k))
+                }))
+    });
+    // While the owning desktop is closed, a newly created session still needs
+    // a recognizable title after navigating away or reopening another client.
+    // Use the first public question only, after filtering device and root scope.
+    // The owner's eventual automatic or manual title always takes precedence.
+    for item in rows
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter(|v| v["untitled"] == true)
+    {
+        let sid = text(item, "id")?;
+        let preview: Option<String> = h
+            .store
+            .lock()
+            .unwrap()
+            .db
+            .query_row(
+                "SELECT substr(json_extract(body,'$.prompt'),1,128) FROM events
+             WHERE session=?1 AND seq>?2 AND json_extract(body,'$.remote')=1
+             AND json_type(body,'$.prompt')='text' AND json_type(body,'$.worker') IS NULL
+             ORDER BY seq LIMIT 1",
+                params![sid, floor(&r.rooms[sid])],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        if let Some(line) = preview
+            .as_deref()
+            .map(str::trim)
+            .and_then(|s| s.lines().next())
+            .filter(|s| !s.is_empty())
+        {
+            let mut title: String = line.chars().take(36).collect();
+            if line.len() > title.len() {
+                title.pop();
+                title.push('…')
+            }
+            item["name"] = json!(title);
+        }
+    }
+    Ok(json!({"rooms":rows,"targets":targets,"revision":revision,"sessionSync":2}))
+}
+
+pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
+    let enable = a["enable"] == true;
+    if !enable && !r.computer {
+        return Ok(json!({"disabled":true}));
+    }
+    let mut targets = BTreeMap::new();
+    for t in a["targets"].as_array().ok_or(DENY)? {
+        let id = uid(t, "id")?;
+        if !text(t, "scope")?.starts_with("p:") {
+            return Err(DENY.into());
+        }
+        let ws = json!({"session":id,"project":text(t,"root")?,"agent":true,"tier":2});
+        if crate::project::agent_root(&h.registry, &ws).is_ok() {
+            targets.insert(id.to_string(), t.clone());
+        }
+    }
+    let head = h.store.lock().unwrap().head();
+    let mut next = BTreeMap::new();
+    let mut legacy = Vec::new();
+    for (sid, v) in &r.rooms {
+        if v["scope"].is_null() {
+            next.insert(sid.clone(), v.clone());
+            continue;
+        }
+        // Adopt a session created while the host window was closed. Preserve
+        // populated v1 project rooms, never resurrect their unused placeholders.
+        let old_project =
+            v["session"] != true && v["scope"].as_str().is_some_and(|s| s.starts_with("p:"));
+        if v["pending"] != true && !old_project {
+            continue;
+        }
+        let Some(target) = targets
+            .values()
+            .find(|t| t["scope"] == v["scope"] && t["root"] == v["workspace"]["project"])
+        else {
+            continue;
+        };
+        let mut keep = v.clone();
+        if old_project {
+            let used:bool=h.store.lock().unwrap().db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM events WHERE session=?1 AND seq>?2 AND json_extract(body,'$.prompt') IS NOT NULL)",
+                params![sid,floor(v)],|row|row.get(0)).map_err(err)?;
+            if !used {
+                continue;
+            }
+            keep["session"] = json!(true);
+            keep["pending"] = json!(true);
+            keep["untitled"] = json!(true);
+            keep["floor"] = json!(floor(v));
+            legacy.push(sid.clone());
+        }
+        keep["target"] = target["id"].clone();
+        keep["repo"] = target["name"].clone();
+        next.insert(sid.clone(), keep);
+    }
+    for id in legacy {
+        next.get_mut(&id).unwrap()["start"] = json!(next_generation(r))
+    }
+    let mut seen = BTreeSet::new();
+    for item in a["items"].as_array().ok_or(DENY)? {
+        let sid = session_id(item, "id")?;
+        if !seen.insert(sid) {
+            return Err(DENY.into());
+        }
+        let scope = text(item, "scope")?;
+        let old = r.rooms.get(sid).cloned().unwrap_or(Value::Null);
+        // A v1 per-conversation share might use the same UID. Once a real
+        // project covers it the project/device restrictions must apply too.
+        if !old.is_null() && old["scope"].is_null() {
+            if !scope.starts_with("p:") {
+                continue;
+            }
+            next.remove(sid);
+        }
+        if scope.starts_with("b:") {
+            let start = if old["scope"] == scope && old["provider"] == item["provider"] {
+                old["start"].clone()
+            } else {
+                json!(head)
+            };
+            next.insert(
+                sid.into(),
+                json!({"scope":scope,"name":text(item,"name")?,"provider":provider(item)?,
+                "model":item["model"],"instruction":item["instruction"],"start":start}),
+            );
+            continue;
+        }
+        let Some(target) = targets
+            .get(text(item, "target")?)
+            .filter(|t| t["scope"] == scope)
+        else {
+            continue;
+        };
+        let same = old["session"] == true
+            && old["scope"] == scope
+            && old["workspace"]["project"] == target["root"]
+            && old["provider"] == item["provider"]
+            && old["parent"] == item["parent"];
+        let generation = if same {
+            old["start"].as_i64().ok_or(DENY)?
+        } else {
+            next_generation(r)
+        };
+        let mut v = session(target, sid, item, generation)?;
+        for key in [
+            "parent", "worker", "position", "prior", "name", "time", "status", "blocked",
+            "worktree", "untitled", "limited", "plan",
+        ] {
+            v[key] = item[key].clone()
+        }
+        v["workspace"]["plan"] = json!(item["plan"] == true);
+        if same {
+            for key in ["createdBy", "createKey", "floor"] {
+                v[key] = old[key].clone()
+            }
+        }
+        next.insert(sid.into(), v);
+    }
+    let total = save_history(
+        &mut h.store.lock().unwrap(),
+        &next,
+        &r.private,
+        &a["history"],
+    )?;
+    if total > 0 {
+        h.transcript_changed.notify_all()
+    }
+    if enable {
+        r.identity(h)?;
+        listen(h, r)?
+    }
+    if !r.computer || next != r.rooms || targets != r.targets {
+        let was = r.computer;
+        let rooms = std::mem::replace(&mut r.rooms, next);
+        let old = std::mem::replace(&mut r.targets, targets);
+        r.computer = true;
+        if let Err(e) = r.save(h) {
+            r.computer = was;
+            r.rooms = rooms;
+            r.targets = old;
+            return Err(e);
+        }
+    }
+    Ok(json!({"sessionSync":2,"saved":total}))
+}
+
+// Older local runs did not record their question in the event log. Keep
+// compact completed turns separately from the bounded streaming journal.
+// The app supplies only already-visible transcript fields, never a workspace.
+fn save_history(
+    store: &mut Store,
+    rooms: &BTreeMap<String, Value>,
+    private: &BTreeSet<String>,
+    data: &Value,
+) -> R<usize> {
+    let Some(groups) = data.as_array() else {
+        return Ok(0);
+    };
+    if groups.is_empty() {
+        return Ok(0);
+    }
+    let tx = store.db.transaction().map_err(err)?;
+    let mut total = 0;
+    {
+        let mut put = tx
+            .prepare(
+                "INSERT INTO session_history(session,run,body) VALUES(?1,?2,?3)
+            ON CONFLICT(session,run) DO UPDATE SET body=excluded.body,rev=excluded.rev
+            WHERE session_history.body<>excluded.body",
+            )
+            .map_err(err)?;
+        for group in groups {
+            let sid = session_id(group, "id")?;
+            if private.contains(sid)
+                || !rooms.get(sid).is_some_and(|r| {
+                    r["session"] == true
+                        && !r["parent"].as_str().is_some_and(|p| private.contains(p))
+                })
+            {
+                continue;
+            }
+            for t in group["turns"].as_array().ok_or(DENY)? {
+                let run = text(t, "run")?;
+                if !t["prompt"].is_string() && !t["text"].is_string() {
+                    continue;
+                }
+                let mut row = json!({"run":run});
+                for key in ["prompt", "text", "time", "replyTime", "error", "outcome"] {
+                    if let Some(value) = t[key].as_str() {
+                        row[key] = json!(value)
+                    }
+                }
+                total += put
+                    .execute(params![sid, run, row.to_string()])
+                    .map_err(err)?;
+            }
+        }
+    }
+    tx.commit().map_err(err)?;
+    Ok(total)
+}
+
+pub(super) fn changed(store: &Store, sid: &str, a: &Value) -> R<bool> {
+    store
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE session=?1 AND seq>?2)
+            OR EXISTS(SELECT 1 FROM session_history WHERE session=?1 AND rev>?3)",
+            params![
+                sid,
+                a["from"].as_i64().unwrap_or(0),
+                a["historyAfter"].as_i64().unwrap_or(0)
+            ],
+            |row| row.get(0),
+        )
+        .map_err(err)
+}
+
+fn display_event(body: Value) -> Option<Value> {
+    // Remote clients do not need the thread handle, file contents, command
+    // output, local review objects or the original answer to a question.
+    if body["prompt"].is_string() {
+        return Some(
+            json!({"prompt":body["prompt"],"remote":body["remote"],"provider":body["provider"],"worker":body["worker"]}),
+        );
+    }
+    if let Some(done) = body.get("done") {
+        return Some(if done["error"].is_string() {
+            json!({"done":{"error":done["error"]}})
+        } else {
+            json!({"done":{"result":{"text":done["result"]["text"]}}})
+        });
+    }
+    if body["resolved"]["id"].is_string() {
+        return Some(json!({"resolved":{"id":body["resolved"]["id"]}}));
+    }
+    for key in [
+        "delta",
+        "approval",
+        "question",
+        "progress",
+        "startupRetry",
+        "toolLookup",
+    ] {
+        if let Some(item) = body.get(key) {
+            return Some(json!({(key):item}));
+        }
+    }
+    None
+}
+
+pub(super) fn sync(store: &Store, room: &Value, sid: &str, a: &Value, device: &str) -> R<Value> {
+    let start = floor(room);
+    let mut seq = a["from"].as_i64().unwrap_or(0).max(start);
+    let is_session = room["session"] == true;
+    let compact = is_session && a["historyAfter"].is_i64();
+    let mut rev = a["historyAfter"].as_i64().unwrap_or(0);
+    let mut history = Vec::new();
+    let mut events = Vec::new();
+    let mut size = 0;
+    let mut more = false;
+    // A response is signed and JSON-encoded again before it hits the wire.
+    let budget = 900_000;
+    if compact {
+        let mut stmt = store
+            .db
+            .prepare(
+                "SELECT rev,body FROM session_history
+            WHERE session=?1 AND rev>?2 ORDER BY rev LIMIT 257",
+            )
+            .map_err(err)?;
+        let mut rows = stmt.query(params![sid, rev]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let body: String = row.get(1).map_err(err)?;
+            if history.len() == 256 || size > 0 && size + body.len() > budget {
+                more = true;
+                break;
+            }
+            size += body.len();
+            rev = row.get(0).map_err(err)?;
+            history.push(serde_json::from_str::<Value>(&body).map_err(err)?)
+        }
+    }
+    if !more {
+        // Avoid replaying every historical delta or an internal planning turn.
+        // Child runs from server-side delegation have their own public prompt.
+        let sql = if is_session {
+            "SELECT e.seq,e.run,e.body,e.at FROM events e WHERE e.session=?1 AND e.seq>?2
+              AND (?3=0 OR NOT EXISTS(SELECT 1 FROM session_history t WHERE t.session=e.session AND t.run=e.run))
+              AND EXISTS(SELECT 1 FROM events p WHERE p.run=e.run AND p.session=e.session
+                  AND p.seq>?4 AND p.seq<=e.seq AND json_type(p.body,'$.prompt')='text')
+              ORDER BY e.seq LIMIT 257"
+        } else {
+            "SELECT seq,run,body,at FROM events WHERE session=?1 AND seq>?2 AND ?3=0 AND seq>?4 ORDER BY seq LIMIT 257"
+        };
+        let mut stmt = store.db.prepare(sql).map_err(err)?;
+        let mut rows = stmt.query(params![sid, seq, compact, start]).map_err(err)?;
+        let mut n = 0;
+        while let Some(row) = rows.next().map_err(err)? {
+            let body: String = row.get(2).map_err(err)?;
+            if n >= 256 || size > 0 && size + body.len() > budget {
+                more = true;
+                break;
+            }
+            n += 1;
+            seq = row.get(0).map_err(err)?;
+            let body = serde_json::from_str::<Value>(&body).map_err(err)?;
+            let body = if is_session && device != "local" {
+                let Some(item) = display_event(body) else {
+                    continue;
+                };
+                item
+            } else {
+                body
+            };
+            size += body.to_string().len();
+            events.push(json!({"seq":seq,"run":row.get::<_,String>(1).map_err(err)?,
+                "at":row.get::<_,i64>(3).map_err(err)?,"body":body}));
+        }
+        if !more {
+            let last: i64 = store
+                .db
+                .query_row(
+                    "SELECT COALESCE(MAX(seq),0) FROM events WHERE session=?1",
+                    [sid],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            seq = seq.max(last)
+        }
+    }
+    Ok(
+        json!({"events":events,"history":history,"historyAfter":rev,"next":seq,"more":more,"start":room["start"]}),
+    )
+}
+
+// Local replay only. Track remote questions, not all deltas from every
+// conversation. The normal resume path attaches to each exact run.
+// Creation and a first turn may fall between status() and this page.
+// Deliver the local identity from the same snapshot before advancing the cursor.
+pub(super) fn replay(store: &Store, r: &Remote, a: &Value) -> R<Value> {
+    let mut page = incoming(store, a)?;
+    let mut pending = BTreeSet::new();
+    page["events"].as_array_mut().unwrap().retain(|e| {
+        let sid = e["session"].as_str().unwrap();
+        let Some(v) = r.rooms.get(sid) else {
+            return true;
+        };
+        if e["seq"].as_i64().unwrap() <= floor(v) {
+            return false;
+        }
+        if v["pending"] == true && v["session"] == true {
+            pending.insert(sid.to_owned());
+        }
+        true
+    });
+    page["pending"] = Value::Array(
+        pending
+            .iter()
+            .map(|sid| summary(r, sid, &r.rooms[sid], "local"))
+            .collect(),
+    );
+    Ok(page)
+}
+
+fn incoming(store: &Store, a: &Value) -> R<Value> {
+    let mut seq = a["from"].as_i64().unwrap_or(0);
+    let mut stmt = store
+        .db
+        .prepare(
+            "SELECT seq,session,run,at,body FROM events
+        WHERE seq>?1 AND json_extract(body,'$.remote')=1
+        AND json_type(body,'$.prompt')='text' AND json_extract(body,'$.worker') IS NULL
+        ORDER BY seq LIMIT 65",
+        )
+        .map_err(err)?;
+    let mut rows = stmt.query([seq]).map_err(err)?;
+    let mut events = Vec::new();
+    let mut more = false;
+    let mut size = 0;
+    while let Some(row) = rows.next().map_err(err)? {
+        let body: String = row.get(4).map_err(err)?;
+        if events.len() == 64 || size > 0 && size + body.len() > 900000 {
+            more = true;
+            break;
+        }
+        seq = row.get(0).map_err(err)?;
+        size += body.len();
+        events.push(
+            json!({"seq":seq,"session":row.get::<_,String>(1).map_err(err)?,
+            "run":row.get::<_,String>(2).map_err(err)?,"at":row.get::<_,i64>(3).map_err(err)?,
+            "body":serde_json::from_str::<Value>(&body).map_err(err)?}),
+        )
+    }
+    if !more {
+        seq = seq.max(store.head())
+    }
+    Ok(json!({"events":events,"more":more,"next":seq}))
+}
+
+#[cfg(test)]
+mod tests;

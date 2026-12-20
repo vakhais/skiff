@@ -6,6 +6,7 @@ const {createHash} = require('node:crypto');
 const read = name => fs.readFileSync(path.join(__dirname, name),'utf8').replace(/\r\n/g,'\n');
 const scripts = [];
 const html = read('index.html')
+  .replace('<link rel="stylesheet" href="vendor/xterm.css">',()=>'<style>'+read('vendor/xterm.css')+'</style>')
   .replace('</body>',process.argv.includes('--smoke')?'<script src="native-smoke.js"></script></body>':'</body>')
   .replace('href="sail.svg"', () => 'href="data:image/svg+xml;base64,' + Buffer.from(read('sail.svg')).toString('base64') + '"')
   .replace('<link rel="stylesheet" href="style.css">', () => '<style>\n' + read('style.css')
@@ -14,16 +15,23 @@ const html = read('index.html')
   .replace(/<script src="([^"]+)"><\/script>/g, (_,file) => {
     let code = read(file);
     if(process.argv.includes('--smoke')){
+      if(file==='live-terminal.js'&&process.env.SKIFF_TOOLS_TEST==='1')code=code.replace('||document.hidden','').replace('return {available,choose','return {viewers,available,choose');
       code=code.replace('skiff-demo-v1','skiff-smoke-v2');
       // Reset only the smoke fixture, once in the parent before data.js loads.
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST)code=read('restart-smoke.js');
-      if(file==='native-smoke.js'&&process.env.SKIFF_DAEMON_TEST)code=read(process.env.SKIFF_REMOTE_TEST?'remote-smoke.js':'daemon-smoke.js');
+      if(file==='native-smoke.js'&&process.env.SKIFF_DAEMON_TEST)code=process.env.SKIFF_REMOTE_TEST?read('session-smoke.js')+'\n'+read('remote-smoke.js'):read('daemon-smoke.js');
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_FIVE_TEST==='1')code=read('five-smoke.js');
-      if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_CHAIN_TEST==='1')code=read('chain-smoke.js');
+      if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_CHAIN_TEST==='1'){
+        if(file==='native-smoke.js')code=read('chain-smoke.js');
+        if(file==='client.js')code=code.replace('function command(kind,args){','function command(kind,args){window.measurePrompt?.(kind,args);');
+      }
+      if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_MULTI_HOST_TEST==='1')code=read('multi-host-smoke.js');
       if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_PARTIAL_TEST==='1'){
         const finish=process.env.SKIFF_PARTIAL_POINT==='finish';
         if(file==='native-smoke.js')code=read('partial-smoke.js').replace("const point='advance'","const point='"+(finish?'finish':'advance')+"'");
         if(file==='team.js'){
+          // The legacy recovery fixture injects its crash into the window-owned path.
+          code=code.replace('if(!resuming&&team.isolated&&groups.length>1){','if(false){');
           const point="lane.batch.applied=await git(lane,'advance');";
           const done="await mergeReport(lane,await git(lane,'finish'))";
           if(!code.includes(point)||!code.includes(done))throw Error('Missing partial merge checkpoint');
@@ -36,6 +44,22 @@ const html = read('index.html')
         if(file==='codex.js')code=code.replace('const onEvent=e=>{','const onEvent=e=>{window.measureTurn?.(s,e);');
       }
       if(file==='native-smoke.js'&&process.env.SKIFF_EXIT_TEST==='1')code=read('exit-smoke.js');
+      if(file==='native-smoke.js'&&process.env.SKIFF_UI_BENCH==='1')code=read('ui-bench.js');
+      if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_GIT_TEST==='1'){
+        if(file==='native-smoke.js')code=read('git-smoke.js');
+        // The SSH-launched WKWebView is occluded even in a visible fixture.
+        // Keep the Git timer running there. Git, IPC and files remain real.
+        if(file==='git.js'&&process.platform==='darwin')code=code.replace('const pauseWatch=()=>document.hidden&&!desktop.gitOut;','const pauseWatch=()=>false;');
+        // Only sample data in UI captures. Do not query account quotas.
+        if(file==='app.js')code=code.replace('recoverCodex();loadProviders();','recoverCodex();');
+      }
+      if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_CONVERSATION_TEST==='1')code=read('conversation-smoke.js');
+      if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_LAB_TEST==='1')code=read('lab-smoke.js');
+      if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_TOOLS_TEST==='1'){
+        if(file==='native-smoke.js')code=read('tools-smoke.js');
+        if(file==='app.js')code=code.replace('recoverCodex();loadProviders();','recoverCodex();');
+      }
+      if(file==='native-smoke.js'&&process.env.SKIFF_SOAK_TEST==='1')code=read('soak-smoke.js');
       if(file==='data.js'&&!process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_EXIT_TEST!=='1')code=`'use strict';
       if(window.__TAURI__.window.getCurrentWindow().label==='main'){
         for(const k of Object.keys(localStorage)){
@@ -54,7 +78,7 @@ const html = read('index.html')
     return '<script>' + code + '</script>';
   })
   .replace("script-src 'self'", 'script-src ' + scripts.join(' '))
-  .replace('</head>', () => '<!--\n' + read('LICENSE-lucide.txt') + '\nLobe Icons 1.107.0\n' + read('marks/LICENSE.txt') + '\n' + read('LICENSE-markdown-it.txt') + '\n' + read('LICENSE-highlight.txt') + '\n-->\n</head>');
+  .replace('</head>', () => '<!--\n' + read('vendor/LICENSE-xterm.txt')+'\n'+read('vendor/LICENSE-fit.txt')+'\n'+read('LICENSE-lucide.txt') + '\nLobe Icons 1.107.0\n' + read('marks/LICENSE.txt') + '\n' + read('LICENSE-markdown-it.txt') + '\n' + read('LICENSE-highlight.txt') + '\n-->\n</head>');
 if(!process.argv.includes('--smoke'))fs.writeFileSync(path.join(__dirname,'..','Skiff.html'),html);
 const dist=path.join(__dirname,'..','desktop-dist');
 fs.mkdirSync(dist,{recursive:true});

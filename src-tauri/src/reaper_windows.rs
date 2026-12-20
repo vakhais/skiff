@@ -1,4 +1,4 @@
-//! The watchdog is outside the daemon's job. Keep kernel handles for
+//! Fallback for Windows hosts refusing a daemon-wide job. Keep kernel handles for
 //! confirmed descendants so PID reuse cannot redirect cleanup.
 use std::{
     collections::{HashMap, HashSet},
@@ -130,7 +130,7 @@ pub fn watch() {
         unsafe {
             WaitForSingleObject(
                 root.as_raw_handle(),
-                if known.is_empty() { 100 } else { 20 },
+                if known.is_empty() { 1000 } else { 200 },
             );
         }
     }

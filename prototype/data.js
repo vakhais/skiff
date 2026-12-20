@@ -300,7 +300,13 @@ function changedFields(base,local,remote,path=''){
  return local
 }
 for(const key in state.keys)if(state.keys[key]==='Ctrl+Enter')state.keys[key]='';
-function save(){return exclusive(commitState)}
+// Coalesce synchronous updates waiting on the cross-window lock. Callers
+// inside an existing transaction must still commit before releasing it.
+let pendingSave;
+function save(){
+ if(writing||!navigator.locks)return commitState();
+ return pendingSave??=exclusive(()=>{pendingSave=null;commitState()})
+}
 // Only reuse the previous snapshot if no window has changed any side channel.
 let draftCache;
 const draftMap=sessions=>new Map(sessions.map(s=>[s.uid,s.draft]));
@@ -338,7 +344,8 @@ function commitState(){
    localStorage.setItem(storageKey,data)
   }
   draftCache={raw:next,drafts:draftMap(state.sessions)};
-  previous=next
+  previous=next;
+  if(typeof remoteUI!=='undefined')remoteUI.changed()
  }
  catch {if(!volatile){volatile=true;toast('브라우저 저장 공간이 부족해 현재 창에서만 유지돼요.')}}
 }

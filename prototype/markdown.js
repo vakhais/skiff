@@ -34,7 +34,7 @@ const renderReply=(()=>{
   const old=cache.get(m);
   if(old&&old.raw===raw&&!m.streaming)return old.html;
   let content;
-  try{if(raw.length<=256000)content=md.render(raw,{streaming:m.streaming})}catch{}
+  try{if(raw.length<=(m.streaming?32000:256000))content=md.render(raw,{streaming:m.streaming})}catch{}
   const html='<div class="markdown"'+(m.streaming?' data-stream':'')+'>'+(content??'<p class="plainReply">'+esc(raw)+'</p>')+'</div>';
   if(!m.streaming)cache.set(m,{raw,html});
   return html

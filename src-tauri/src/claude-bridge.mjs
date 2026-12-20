@@ -38,6 +38,7 @@ async function start(s){
  const extra=s.mode==='agent'?{
   // The user's own Claude Code settings, hooks and MCP servers apply, as in other ADEs.
   settingSources:['user','project','local'],permissionMode:s.permissionMode,canUseTool,includePartialMessages:true,
+  ...(s.skiffTools?{mcpServers:{skiff_connections:s.skiffTools}}:{}),
   ...(s.permissionMode==='bypassPermissions'?{allowDangerouslySkipPermissions:true}:{}),
   ...(s.rules?{appendSystemPrompt:s.rules}:{})}:{
   // Text only: no tools, no settings, no MCP servers.

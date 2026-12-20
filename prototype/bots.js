@@ -68,13 +68,49 @@ function runList(test){
  })||'<p class="small">아직 실행 기록이 없어요.</p>'
 }
 function routineRows(filter){
- return each(state.routines,(r,i)=>filter(r)?`<div class="setting row">
- <div class="grow"><b>${esc(r.name)}</b><small>${r.time} · ${esc(botName(r.bot))} · ${r.enabled?'활성':'중지'}</small></div>
+ return each(state.routines,(r,i)=>filter(r)?`<div class="setting row routineRow">
+ ${btn('routineEdit:'+i,'<b>'+esc(r.name)+'</b><small>'+esc(r.time)+' · '+esc(botName(r.bot))+' · '+(r.enabled?'활성':'중지')+'</small>','grow',r.name+' · 루틴 수정')}
  ${ib('runs:'+i,'History','실행 기록 · '+r.name)+ib('toggleRoutine:'+i,r.enabled?'Pause':'Play',(r.enabled?'예약 중지':'예약 재개')+' · '+r.name)+btn('runRoutine:'+i,'실행','miniBtn','실행 · '+r.name)}</div>`:'')||'<p class="small">등록된 루틴이 없어요.</p>'
 }
 function showRoutines(){
- modal('routines','전체 루틴',pane('예약 목록',routineRows(()=>true),ib('routineForm','Plus','루틴 추가'))+
+ modal('routines','전체 루틴','<p class="small">모의 실행 전용입니다. 설정한 시각에 자동으로 실행되지 않습니다.</p>'+pane('예약 목록',routineRows(()=>true),btn('routineForm',ic('Plus',13)+'루틴 추가','softBtn'))+
  pane('실행 기록',runList(()=>true)+each(state.history,x=>`<p class="small">${esc(x)}</p>`)),true)
+}
+function routineForm(id){
+ const r=state.routines[id];
+ ui.routineGlobal=ui.modal==='routines';
+ const bot=r?r.bot+1:ui.routineGlobal?0:ui.bot+1;
+ modal('routine',r?'루틴 수정':'루틴 추가',`<form id="routine" data-row="${r?id:-1}" novalidate>
+ <label>루틴 이름<input name="routineName" value="${esc(r?.name||'')}" placeholder="예: 오전 업무 확인" required></label>
+ <div class="routineFields"><div class="timeField"><label for="routineTime">실행 시각 · 24시간</label>
+ <div><input id="routineTime" name="time" inputmode="numeric" maxlength="5" placeholder="09:00" autocomplete="off" value="${esc(r?.time||'09:00')}" required>
+ <button type="button" data-clock aria-label="시와 분 선택" aria-expanded="false" class="flatIc" title="시와 분 선택">${ic('Clock3',15)}</button></div></div>
+ <label>실행 방식${select('routineBot',['독립 실행',...profiles.map(p=>p.name)],bot)}</label></div>
+ <p id="routineError" class="red" role="alert" hidden></p>
+ <p class="small">모의 루틴으로 저장됩니다. 직접 실행하면 결과를 확인할 수 있어요.</p>
+ <div class="routineActions row">${btn(ui.routineGlobal?'routines':'close','취소','softBtn end')}<button class="primary act">저장</button></div></form>`);
+ const form=$('#routine'),time=form.elements.time;
+ form.oninput=e=>{
+  e.target.removeAttribute('aria-invalid');e.target.removeAttribute('aria-describedby');
+  $('#routineError').hidden=true
+ };
+ time.onblur=()=>{const formatted=skiffMenus.timeText(time.value);if(formatted)time.value=formatted};
+ time.onfocus=()=>time.select();
+ form.elements.routineName.focus()
+}
+function storeRoutine(form){
+ const name=form.elements.routineName.value.trim(),time=skiffMenus.timeText(form.elements.time.value);
+ if(!name||!time){
+  const field=name?form.elements.time:form.elements.routineName,error=$('#routineError');
+  error.textContent=name?'00:00부터 23:59 사이의 시각을 입력하세요.':'루틴 이름을 입력하세요.';
+  error.hidden=false;field.setAttribute('aria-invalid','true');field.setAttribute('aria-describedby','routineError');field.focus();return
+ }
+ const bot=Number(form.querySelector('[data-select="routineBot"]').value)-1;
+ const r=state.routines[Number(form.dataset.row)];
+ if(r)Object.assign(r,{name,time,bot});
+ else state.routines.push({name,time,bot,enabled:true});
+ update();
+ if(ui.routineGlobal||bot!==ui.bot)showRoutines()
 }
 function botChatPanel(){
  const t=currentThread(),b=t.bot,p=profiles[b],name=botName(b),run=t.routine!=null;
@@ -97,8 +133,8 @@ function botInspector(){
  const recent=pane('최근 실행',runList(r=>r.bot===b));
  const settings=p?pane('봇 프로필',field('에이전트',models[p.model])+field('실행 호스트',hosts[p.host])+field('MCP',esc(p.mcp||'미지정'))+field('스킬',esc(p.skills||'미지정'))+btn('botEdit',ic('Settings',14)+'프로필 편집','softBtn wide'))+pane('기본 지침',esc(p.prompt||'없음'))+pane('전용 메모리',esc(p.memory||'없음')):'';
  const tasks=p?pane('최근 작업',each(threadIds(r=>r.bot===b&&r.routine!=null).slice(0,3),i=>btn('thread:'+i,`<span class="grow"><span class="row">${ic('CircleCheck',14,'good')}<b class="cut">${esc(threads[i].name)}</b><time class="end">${threads[i].time}</time></span><small>${esc(threads[i].messages[0].text)}</small></span>`,'botTask wide'))||'<p class="small">아직 완료된 작업이 없어요.</p>')+
- pane('연결된 프로젝트',each(p.projects,i=>btn('botProject:'+i,ic('Folder',14,'accent')+projects[i]+ic('ArrowUpRight',13,'end dim'),'treeItem'))||'<p class="small">연결된 프로젝트가 없어요.</p>')+
- pane('실행 환경',field('호스트',hosts[p.host])+field('에이전트',models[p.model])):'';
+ pane('연결된 예시 프로젝트',each(p.projects,i=>btn('botProject:'+i,ic('Folder',14,'accent')+projects[i]+ic('ArrowUpRight',13,'end dim'),'treeItem'))||'<p class="small">연결된 프로젝트가 없어요.</p>')+
+ pane('모의 실행 환경',field('호스트',hosts[p.host])+field('에이전트',models[p.model])):'';
  const body=ui.botPanel===0?tasks:ui.botPanel===1?routines+(t.routine!=null?pane('같은 루틴의 실행 기록',runList(r=>r.routine===t.routine)):recent):settings;
  return `<aside class="col botInfo ${ui.botDetails?'shown':''}">
  <div class="row panelTitle">${p?each(['작업','루틴','설정'],(n,i)=>btn('botPanel:'+i,n,'botTab'+selected(ui.botPanel===i))):'<h2>독립 루틴</h2>'}${ib('botDetails','X','상세 닫기','flatIc infoOpen end',13)}</div>
@@ -107,9 +143,9 @@ function botInspector(){
 function botWorkspace(){
  const p=profiles[ui.bot];
  return `<div class="desk botDesk">${rail()+botSide()}<div class="stage col">${topbar()}<div class="pair botPair">${botChatPanel()+botInspector()}</div></div></div>
- <footer class="row">${btn('projects',ic('ArrowLeft',13)+projects[cur().p]+' 작업 공간','cut')}
- <span class="row cut" style="gap:4px">${p?dot('good')+hosts[p.host]:'독립 루틴'}</span>
- ${btn('settings:3','로컬 데모','end footDemo')}</footer>`
+ <footer class="row">${btn('projects',ic('ArrowLeft',13)+esc(workspaceLabel(cur()))+' 작업 공간','cut')}
+ <span class="row cut">${p?'예시 호스트 · '+esc(hosts[p.host]):'독립 루틴'}</span>
+ ${btn('settings:3','모의 실행','end footDemo')}</footer>`
 }
 const avatarChoices=['Bot','Infinity','GitPullRequest','ScanEye','ShieldCheck','Inbox','Terminal','BookOpen'];
 function botForm(create){
@@ -121,7 +157,7 @@ function botForm(create){
  <div class="row wrap">연결된 프로젝트　${each(projects,(name,i)=>`<label class="row"><input type="checkbox" name="project" value="${i}" ${p.projects.includes(i)?'checked':''}>${name}</label>`)}</div>
  ${each([['prompt','기본 지침'],['memory','전용 메모리']],([key,label])=>`<label>${label}<textarea name="${key}" rows="2">${esc(p[key])}</textarea></label>`)}
  ${each([['mcp','MCP'],['skills','스킬']],([key,label])=>`<label>${label}<input name="${key}" value="${esc(p[key])}" placeholder="이름을 쉼표로 구분"></label>`)}
- <small>데모 설정은 이 브라우저에만 저장돼요. 비밀번호나 키는 입력하지 마세요.</small><button class="primary act">저장</button></form>`);
+ <small>${desktop.enabled?'로컬 대화는 모의 실행입니다. 컴퓨터 공유 범위에 포함한 봇의 이름과 기본 지침은 공유 대화에도 적용됩니다.':'데모 설정은 이 브라우저에만 저장됩니다.'} 비밀번호나 키는 입력하지 마세요.</small><button class="primary act">저장</button></form>`);
  $('#botProfile input').focus()
 }
 function storeBot(form,v){
@@ -151,7 +187,7 @@ function botAction(a,i){
  case 'botList':ui.botDrawer=!ui.botDrawer;ui.botDetails=false;break;
  case 'botDetails':ui.botDetails=!ui.botDetails;ui.botDrawer=false;break;
  case 'botPanel':ui.botPanel=i;break;
- case 'botProject':ui.botPage=false;ui.drawer=false;return i===cur().p?update():chooseProject(i);
+ case 'botProject':ui.botPage=false;ui.drawer=false;return !cur().provider&&i===cur().p?update():chooseProject(i);
  case 'botAdd':case 'botEdit':return botForm(a==='botAdd');
  case 'botChat':{
   const blank=threads.findIndex(t=>t.bot===ui.bot&&unusedChat(t));
@@ -165,9 +201,8 @@ function botAction(a,i){
   state.routines[i].enabled=!state.routines[i].enabled;save();
   if(ui.modal==='routines'){render();return showRoutines()}break;
  case 'runRoutine':return openThread(threads.push(runRecord(i))-1);
- case 'routineForm':
-  ui.routineGlobal=ui.modal==='routines';
-  return modal('routine','루틴 추가',`<form id="routine"><input required placeholder="루틴 이름"><input type="time" value="09:00" required>${select('routineBot',['독립 실행',...profiles.map(p=>p.name)],ui.routineGlobal?0:ui.bot+1)}<button class="primary act">저장</button></form>`);
+ case 'routineForm':return routineForm();
+ case 'routineEdit':return routineForm(i);
  }
  update()
 }

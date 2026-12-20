@@ -1,0 +1,24 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: "no"
+    environment:
+      POSTGRES_DB: skiff_lab
+      POSTGRES_USER: skiff_lab
+      POSTGRES_PASSWORD_FILE: /run/secrets/lab_password
+    secrets:
+      - lab_password
+    ports:
+      - "127.0.0.1:${LAB_PG_PORT}:5432"
+    volumes:
+      - lab_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U skiff_lab -d skiff_lab"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  lab_data:
+secrets:
+  lab_password:
+    file: ../.skiff-lab/pg-pass

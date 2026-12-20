@@ -32,9 +32,9 @@ function hostConnection(transport){
    const e=d.event;
    if(last!==null&&e.seq<=last)return;
    last=e.seq;
-   if(e.body.remote&&e.body.prompt&&typeof remoteUI!=='undefined')remoteUI.incoming(e);
+   if((e.body.catalogChanged||e.body.remote&&e.body.prompt)&&typeof remoteUI!=='undefined')remoteUI.hostEvent(e);
    if(e.body.doc&&typeof hostStore!=='undefined')hostStore.changed(e.body.doc);
-   const r=runs.get(e.run);
+   const r=runs.get(e.body.delegatedFor?.owner||e.run);
    if(!r)return;
    if(r.buffer){r.buffer.push(e);return}
    if(e.body.done)return finish(e.run,e.body.done);
@@ -73,7 +73,7 @@ function hostConnection(transport){
   return new Promise((resolve,reject)=>{
    const r={resolve,reject,onEvent,buffer:[]};
    runs.set(run,r);
-   command('resume',{session,run}).then(({events,running})=>{
+   command('resume',{session,run}).then(({events,running,waiting})=>{
     let seq=0;
     for(const e of [...events,...r.buffer]){
      if(e.seq<=seq)continue;
@@ -82,7 +82,7 @@ function hostConnection(transport){
      onEvent(e.body)
     }
     delete r.buffer;
-    if(!running)finish(run,{error:'stopped'})
+    if(!running&&!waiting)finish(run,{error:'stopped'})
    }).catch(e=>finish(run,{error:String(e)}))
   })
  }

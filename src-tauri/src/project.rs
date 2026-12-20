@@ -1,5 +1,7 @@
 //! Native capabilities: the webview never supplies a filesystem path.
 pub(crate) mod changes;
+mod manifest;
+pub(crate) mod history;
 pub(crate) mod team;
 use serde_json::{json, Value};
 use std::{
@@ -114,6 +116,54 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     temp.persist(path).map_err(|e| e.to_string())?;
     Ok(())
 }
+// Pure presentation identity. Never send the origin (it may include credentials).
+fn remote_key(raw: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let raw = raw.trim();
+    if raw.contains(['?', '#', '\\']) || raw.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let (host, path) = if raw.contains("://") {
+        let url = tauri::Url::parse(raw).ok()?;
+        if !matches!(url.scheme(), "http" | "https" | "ssh" | "git") {
+            return None;
+        }
+        let mut host = url.host_str()?.to_ascii_lowercase();
+        if let Some(port) = url.port() {
+            if !matches!((url.scheme(),port), ("ssh",22) | ("git",9418)) {
+                host.push_str(&format!(":{port}"));
+            }
+        }
+        (host, url.path().trim_start_matches('/').to_owned())
+    } else {
+        let (user_host, path) = raw.split_once(':')?;
+        let host = user_host.rsplit('@').next()?;
+        if host.len() < 2 || host.contains('/') || user_host.contains('/') || path.starts_with('/') {
+            return None;
+        }
+        (host.to_ascii_lowercase(),path.to_owned())
+    };
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    if host.is_empty() || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
+        return None;
+    }
+    Some(format!("{:x}", Sha256::digest(format!("{host}/{path}"))))
+}
+
+#[test]
+fn groups_remote_transports_without_exposing_credentials() {
+    let origin = remote_key("git@Git.Example:team/sub/api.git");
+    assert_eq!(origin.as_ref().unwrap().len(), 64);
+    assert_eq!(origin, remote_key("https://user:pass@git.example/team/sub/api/"));
+    assert_eq!(origin, remote_key("ssh://git@git.example:22/team/sub/api.git"));
+    assert_ne!(origin, remote_key("https://git.example/other/sub/api"));
+    assert_ne!(origin, remote_key("ssh://git@git.example:2222/team/sub/api.git"));
+    for path in ["file:///tmp/api", "D:/git/api", "../api", "/tmp/api"] {
+        assert_eq!(remote_key(path), None);
+    }
+}
+
 fn describe(id: &str, entry: &Entry) -> Value {
     let path = &entry.path;
     json!({"id":id,"name":path.file_name().unwrap_or_default().to_string_lossy(),"path":path.display().to_string().trim_start_matches(r"\\?\"),"level":entry.level})
@@ -129,6 +179,16 @@ pub async fn local_projects(
     #[cfg(feature = "smoke")]
     if action == "restartPhase" && std::env::var_os("SKIFF_RESTART_TEST").is_some() {
         return Ok(json!(std::env::var("SKIFF_TEST_PHASE").map_err(|_| "Missing phase")?));
+    }
+    if action == "previewManifest" {
+        let Some(file)=rfd::AsyncFileDialog::new().set_title("Skiff · skiff.project.json 선택")
+            .add_filter("Skiff 프로젝트",&["json"]).pick_file().await else {return Ok(Value::Null)};
+        return manifest::prepare(&db,file.path());
+    }
+    if action == "applyManifest" { return manifest::register(&db,id.as_deref()); }
+    #[cfg(feature = "smoke")]
+    if action == "fixtureManifest" && std::env::var_os("SKIFF_RESTART_TEST").is_some() {
+        return manifest::prepare(&db,&db.with_file_name("lab").join("skiff.project.json"));
     }
     #[cfg(feature = "smoke")]
     if action.starts_with("fixture") && (std::env::var_os("SKIFF_TREE_TEST").is_some() || ["SKIFF_AGENT_TEST", "SKIFF_TEAM_TEST"].iter().any(|key| std::env::var(key).as_deref() == Ok("1"))) {
@@ -219,13 +279,25 @@ pub async fn local_projects(
     } else {
         None
     };
+    if action == "list" {
+        let list = {
+            let _lock = STORE.lock().unwrap();
+            roots(&db)?
+        };
+        return tauri::async_runtime::spawn_blocking(move || {
+            Value::Array(list.iter().map(|(k, v)| {
+                let mut row = describe(k, v);
+                if v.level > 0 && v.path.join(".git").exists() {
+                    let origin = team::git(&v.path, &["config","--local","--no-includes","--get","remote.origin.url"]);
+                    row["repoKey"] = json!(origin.ok().and_then(|url| remote_key(&url)));
+                    row["branch"] = json!(team::git(&v.path, &["symbolic-ref","--short","HEAD"]).ok());
+                }
+                row
+            }).collect())
+        }).await.map_err(|e| e.to_string());
+    }
     let _lock = STORE.lock().unwrap();
     let mut list = roots(&db)?;
-    if action == "list" {
-        return Ok(Value::Array(
-            list.iter().map(|(k, v)| describe(k, v)).collect(),
-        ));
-    }
     let value = if let Some(paths) = pick {
         let mut result = Vec::new();
         for path in paths {

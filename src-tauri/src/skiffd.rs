@@ -15,6 +15,9 @@ mod reaper;
 #[path = "reaper_windows.rs"]
 mod reaper;
 fn main() -> Result<(), String> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--tools-stdio")) {
+        return host::tools::stdio();
+    }
     #[cfg(any(windows, target_os = "macos"))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--watch-parent")) {
         reaper::watch();

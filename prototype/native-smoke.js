@@ -57,6 +57,11 @@
     await until('return inner',()=>arrived.has('back'+n));
     click('winClose');return
    }
+   if(document.querySelectorAll('[data-tab]').length===6){
+    lifecycle.postMessage('readyAll');
+    await until('return all',()=>arrived.has('returnAll'));
+    click('dock');return
+   }
    if(document.querySelectorAll('[data-tab]').length!==1)throw Error('not isolated');
    if(n===4){
     await until('SQL transfer',()=>$('#sqlText')?.value==='SELECT 731 AS n;');
@@ -64,14 +69,25 @@
    }else if(n===3){
     await until('terminal transfer',()=>$('.terminalInput input')?.value==='echo main');
     fill($('.terminalInput input'),'echo child')
+   }else if(n===5){
+    await until('detached files',()=>$('.fileTree [data-go="localMention:README.md"]'));
+    click('localMention:README.md')
    }else if(n===1)click('commit:1');
    lifecycle.postMessage('ready'+n);
    await until('return '+n,()=>arrived.has('return'+n));
-   if(n===1)click('winClose');
+   if(n===1||n===5)click('winClose');
    else{click('dockMenu');click(n===4?'dock:left':'dock:bottom')}
   }else{
+   if(!projectHome()||!$('#history [data-go=localCreate]')||$('#draft')||inboxCount()||$('.stage').textContent.includes('Harbor'))throw Error('native landing');
+   const zoom=$('[data-go=winMax]'),rect=zoom.getBoundingClientRect();
+   if(!rect.width||!zoom.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)))throw Error('unreachable window button');
+   const priorWindow={w:innerWidth,h:innerHeight};
    click('winMax');await until('maximize',()=>document.querySelector('[data-go=winMax]').title==='이전 크기로');
-   click('winMax');await until('restore',()=>document.querySelector('[data-go=winMax]').title==='최대화');
+   click('winMax');await until('restore',()=>document.querySelector('[data-go=winMax]').title==='최대화'&&
+    Math.abs(innerWidth-priorWindow.w)<=2&&Math.abs(innerHeight-priorWindow.h)<=2);
+   click('project:0');click('leaveExample');
+   if(!projectHome()||$('#draft')||inboxCount())throw Error('leave example');
+   openSession(state.current);
    click('mode:4');
    if(document.querySelectorAll('.peerPane').length!==1||!$('#draft'))throw Error('default worker conversation');
    click('peerCount');
@@ -86,7 +102,7 @@
    click('peerCount');
    if(document.querySelectorAll('.peerPane').length!==1)throw Error('single worker');
    click('mode:5');
-   if($('.work')||!$('#draft'))throw Error('focus layout');
+   if(!$('.work')||!$('#draft')||$('[data-go="collapse"]'))throw Error('pinned focus layout');
    click('mode:3');
    if(!$('.gitPanel')||!$('.reviewCenter'))throw Error('review layout');
    click('layouts');dialog.querySelector('[data-go="mode:0"]').click();ui.repo=0;ui.commit=0;ui.db='harbor-dev';click('tool:4');
@@ -101,6 +117,27 @@
    };
    composingEnter($('#draft'));
    if(cur().draft!=='native draft')throw Error('IME composition sent a draft');
+   {
+    const key=k=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true,cancelable:true}));
+    const editor=$('#sqlText');
+    editor.focus();editor.setSelectionRange(0,6);
+    if(editor.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:innerWidth-5,clientY:innerHeight-4}))||!$('.contextMenu'))throw Error('native context menu');
+    const box=$('.contextMenu').getBoundingClientRect();
+    if(box.right>innerWidth+1||box.bottom>innerHeight+1)throw Error('native context menu overflow');
+    key('Escape');
+    if($('.contextMenu')||editor.selectionEnd!==6)throw Error('context selection lost');
+    editor.setSelectionRange(0,0);
+    click('routines');click('routineForm');
+    fill($('#routineTime'),'907');$('[data-clock]').click();
+    if($('.clockFoot output')?.textContent!=='09:07')throw Error('clock format');
+    key('ArrowDown');key('ArrowRight');key('End');
+    if($('.clockFoot output')?.textContent!=='10:59')throw Error('clock navigation');
+    key('Escape');
+    if(!dialog.open||$('.clockMenu'))throw Error('clock cancel');
+    const bot=$('#routine select');bot.focus();key(' ');
+    if(!$('.selectMenu'))throw Error('routine listbox');
+    key('Escape');closeModal()
+   }
    const original=cur(),title=original.name;
    search();composingEnter($('#query'));
    if(!dialog.open||cur()!==original)throw Error('IME search');
@@ -152,6 +189,122 @@
    lifecycle.postMessage('back4');
    await until('SQL return',()=>$('#sqlText')?.value==='SELECT 913;'&&$('.resultGrid')?.textContent.includes('913'));
    click('dbTab:0');if(!$('.resultGrid')?.textContent.includes('731'))throw Error('sibling result lost');
+   click('dockMenu');click('detachAll');
+   await until('all tools detached',()=>desktop.allOut&&arrived.has('readyAll'));
+   if(!$('.work .workBody')||$('[data-tab]')||!$('#draft'))throw Error('pinned task summary');
+   lifecycle.postMessage('returnAll');
+   await until('all tools returned',()=>!desktop.out&&document.querySelectorAll('[data-tab]').length===6);
+   // Exercise the provider workspace without starting a model or touching a repository.
+   {
+    const original=state.current,uid=crypto.randomUUID(),rid=crypto.randomUUID();
+    const root={name:'sample',id:rid,branch:'main',level:4,path:'sample'};
+    const t={...newSession('Sample',0,null,cur().p,0,root.name),uid,provider:'codex',localId:rid,draft:'draft'};
+    const w={...newSession('Docs',1,state.sessions.length,t.p,0,root.name),uid:crypto.randomUUID(),parentUid:uid,provider:'claude',localId:rid,status:'완료'};
+    t.team={phase:'done',members:[w.uid],goal:'Review'};
+    t.messages=[{me:true,text:'Review',time:'12:01'},{teamPlan:true,text:'Plan',time:'12:02'}];
+    localRoots.push(root);state.current=state.sessions.length;state.sessions.push(t,w);
+    lay().tool=0;lay().closed=true;render();
+    if(!$('.liveInspector .taskStep')||$('.sideBody .fileTree')||!$('.sessionEntry.selected .sessionExtra')||!$('.dockContext')?.textContent.includes('main'))throw Error('live layout');
+    $('.jobRow summary').click();
+    if(cur()!==t||$('#draft').value!=='draft')throw Error('worker inspection changed recipient');
+    if(!$('.jobRow[open] [data-go="session:'+(state.current+1)+'"]'))throw Error('worker link');
+    const row=$('.jobRow summary');row.focus();
+    w.status='실행 중';agentEvent(w,{}, {note:'progress'});
+    if(document.activeElement!==row||!row.isConnected||!row.textContent.includes('실행 중'))throw Error('worker focus');
+    w.status='완료';
+    const saved=t.messages;
+    // Exercise a sliding window, prepend, updates to earlier content and in-place
+    // selection through a shell refresh. The first 11 messages start offscreen.
+    t.messages=Array.from({length:91},(_,i)=>({me:true,time:'12:00',text:'row-'+i}));
+    render();
+    const retained=$$('#history article')[30];
+    if($$('#history article').length!==80||!retained.textContent.includes('row-41'))throw Error('history window');
+    const lastUser=$$('#history article').at(-1),lastRequest=t.messages.at(-1);
+    lastRequest.text='수정 <b>원문</b>';render();
+    if(!lastUser.isConnected||$('.utter',lastUser).textContent!==lastRequest.text||
+       $('.taskGoal')?.textContent!==lastRequest.text||$('.taskGoal b'))throw Error('plain edit or inspector');
+    lastRequest.sources='tools/sample.js';render();
+    if(!$('#history .sourceNames')?.textContent.includes('sample.js'))throw Error('source added');
+    delete lastRequest.sources;render();
+    if($('#history .sourceNames'))throw Error('stale source');
+    t.messages[40].text='edited';t.messages.push({text:'tail',time:'12:01'});render();
+    if(!retained.isConnected||!$('#history').textContent.includes('edited')||$('#history').textContent.includes('row-11'))throw Error('history update');
+    click('earlier');
+    if($$('#history article').length!==92||$$('#history article')[41]!==retained||!$('#history').textContent.includes('row-0'))throw Error('history prepend');
+    t.messages.at(-1).text='updated tail';render();
+    if(!$('#history').textContent.includes('updated tail')||!retained.isConnected)throw Error('history tail');
+    // Read a specific row while a different row streams. Cross-session
+    // updates must not jump the viewport or send another session's draft.
+    // WKWebView may suspend animation frames behind a locked screen.
+    // Force layout on the timer path and run the same scroll/anchor assertions.
+    const settle=()=>new Promise(done=>{
+     let frame;
+     const timer=setTimeout(()=>{
+      cancelAnimationFrame(frame);document.body.getBoundingClientRect();done()
+     },1000);
+     frame=requestAnimationFrame(()=>{frame=requestAnimationFrame(()=>{clearTimeout(timer);done()})})
+    });
+    const port=$('#history'),stream=t.messages.at(-1);
+    Object.assign(stream,{text:'',streaming:true,runId:crypto.randomUUID()});
+    render();retained.scrollIntoView({block:'start'});await settle();rememberHistory();
+    const before=readingAnchor(port);
+    if(following(port)||!before)throw Error('history did not scroll '+[port.clientHeight,port.scrollHeight,port.scrollTop,retained.isConnected,retained.getBoundingClientRect().y]);
+    Object.assign(stream,{text:'stream '.repeat(450),streamed:true});updateStream(t,stream);await settle();
+    if($('.toLatest').hidden||!$('.toLatest').textContent.includes('새 답변')||!port.textContent.includes('stream'))throw Error('unread stream');
+    state.current++;render();w.draft='worker draft';render();
+    stream.text+='more';updateStream(t,stream);
+    if($('#history').textContent.includes('stream')||$('#draft').value!=='worker draft')throw Error('cross-session update');
+    state.current--;render();await settle();
+    const after=readingAnchor($('#history'));
+    if(after?.row!==before.row||Math.abs(after.dy-before.dy)>3||$('#draft').value!=='draft')throw Error('anchor restore '+JSON.stringify([before,after]));
+    click('latest');await settle();
+    if(!following($('#history'))||!$('.toLatest').hidden)throw Error('latest');
+    delete stream.streaming;delete stream.streamed;
+    stream.log='long-tool-result '.repeat(1500);render();
+    if($('#history').textContent.includes('long-tool-result'))throw Error('eager log');
+    $('#history [data-lazy] summary').click();
+    await until('lazy log',()=>$('#history').textContent.includes('long-tool-result'));
+    const initial=t.draft;
+    liveRuns.set(t.uid,{id:stream.runId,root:rid});
+    try{
+     for(const value of ['queue A','queue B']){t.draft=value;await submitLive(t)}
+     if(t.queue.length!==2||t.draft||w.queue.length||w.draft!=='worker draft'||queueReason(t))throw Error('queue ownership');
+     changeQueue(t,'up',t.queue.at(-1));changeQueue(t,'edit',t.queue[0],'edited message');
+     const head=t.queue[0];
+     if(!queuedHead(t,head)||head.text!=='edited message')throw Error('queue rank or edit');
+     planSessions.add(uid);
+     if(queuedHead(t,head)||!queueReason(t))throw Error('queue scope');
+     planSessions.delete(uid);
+     changeQueue(t,'delete',t.queue[1]);await restoreQueued(t,head);
+     if(t.queue.length||t.draft!=='edited message')throw Error('queue restore')
+    }finally{liveRuns.delete(uid);planSessions.delete(uid);t.draft=initial;w.draft=''}
+    historyLimits.delete(t.uid);
+    t.team.phase='working';w.workerWaiting=true;
+    t.messages=[...Array.from({length:25},(_,n)=>({runId:'prev'+n,text:'change',workspaceChanges:{counts:[0,0,0],rows:[]}})),
+     {me:true,text:'Request '.repeat(30)},...Array.from({length:8},(_,n)=>({teamPlan:true,text:'plan',time:'12:0'+n}))];
+    t.team.goal=t.messages[25].text;render();
+    if(!$('.teamStrip [data-go="team:cancel"]')?.textContent.includes('팀 전체 중단 · 워커 1명'))throw Error('cancel scope');
+    if($$('.liveInspector .changeSummary').length||$$('.liveInspector .taskStep').length!==6)throw Error('history window');
+    click('inspect:goal');if($('.taskGoal.clamp'))throw Error('expand goal');
+    click('inspect:flow:older');if(!$('.taskFlow').textContent.includes('12:00'))throw Error('older flow');
+    click('inspect:changes:newer');
+    if($$('.liveInspector .changeSummary').length!==10)throw Error('lazy history');
+    click('inspect:changes:older');click('inspect:changes:older');
+    if($$('.liveInspector .changeSummary').length!==5)throw Error('oldest history');
+    click('inspect:changes:close');
+    if($('.liveInspector .changeSummary'))throw Error('collapsed history retained');
+    t.messages=saved;t.team.phase='done';t.team.goal='Review';w.workerWaiting=false;render();
+    treeOf(rid).dirs.set('',{entries:[{path:'README.md',name:'README.md'}]});
+    click('tool:5');
+    if(!$('.work .fileTree'))throw Error('files not in tool panel');
+    click('detach');
+    await until('file reference from child',()=>arrived.has('ready5')&&t.draft.includes('README.md'));
+    lifecycle.postMessage('return5');
+    await until('file docking',()=>!desktop.out&&$('.work[data-active="5"]'));
+    if(!$('#draft').value.startsWith('draft @')||w.draft)throw Error('reference destination');
+    fileTrees.delete(rid);localRoots=localRoots.filter(x=>x!==root);
+    state.current=original;state.sessions.splice(-2);lay().tool=0;render()
+   }
    // Use a legacy saved model index to catch incorrect labels without a login.
    {
     const original=state.current;
@@ -169,6 +322,45 @@
      state.current=original;state.sessions.pop()
     }
     render()
+   }
+   // Exercise the actual WebView event loop without sending any RPC to a paired host.
+   {
+    const host=localHost(),command=host.command;
+    const events=[],push=(run,body)=>events.push({seq:events.length+1,run,body});
+    push('a',{prompt:'Test',provider:'claude'});
+    push('a',{approval:{kind:'command',id:'one',command:'sample'}});
+    push('b',{prompt:'worker',worker:{label:'W1'}});
+    push('b',{question:{id:'two',questions:[{id:'q1',question:'Question?',isSecret:true}]}});
+    let failure='',answers=[];
+    host.command=async(op,args)=>{
+     if(op!=='remote'||args.id!=='sample-peer')return command(op,args);
+     if(failure)throw Error(failure);
+     if(args.request.op==='answer')answers.push(args.request);
+     return {start:1,events:events.filter(e=>e.seq>args.request.from)}
+    };
+    try{
+     await remoteUI.view({host:'Sample',peer:'sample-peer',scope:'p:sample',name:'Example',provider:'claude',id:'smoke',start:1});
+     if(!$('#peerTasks').textContent.includes('답변 대기')||!$('#peerTasks').textContent.includes('승인 대기'))throw Error('remote needs');
+     click('peer:locate:1');
+     const a=$('#peerQ1-0');fill(a,'unsent');a.setSelectionRange(2,4);
+     push('a',{resolved:{id:'one'}});push('b',{delta:'stream'});
+     await until('receive events',()=>remoteUI.current().seq===6);
+     if(document.activeElement!==a||a.value!=='unsent'||a.selectionStart!==2||$('#peerTasks').textContent.includes('승인 대기'))throw Error('remote input focus');
+     const previous=$('#peerLog article.reply');
+     push('b',{delta:'-more'});
+     await until('append delta',()=>remoteUI.current().seq===7);
+     if($('#peerLog article.reply')!==previous||!$('#peerLog').textContent.includes('stream-more')||remoteUI.current().rows.length!==2)throw Error('incremental shared conversation');
+     render();await remoteUI.current().ready;
+     if($('#peerQ1-0')?.value!=='unsent'||document.activeElement!==$('#peerQ1-0'))throw Error('remount input');
+     failure='remote_offline: test';await remoteUI.mount();
+     if(!$('#peerTasks').textContent.includes('읽기 전용')||!$('#peerLog').childElementCount||!$('#peerDraft').readOnly)throw Error('disconnect');
+     await remoteUI.action('answer:1:reply');
+     if(answers.length)throw Error('offline action');
+     failure='';await remoteUI.mount();await remoteUI.action('answer:1:reply');
+     if(answers.length!==1||answers[0].approval!=='two'||answers[0].run!=='b'||answers[0].decision.answers.q1[0]!=='unsent')throw Error('response routing');
+     failure='페어링과 공유 권한을 확인하세요.';await remoteUI.mount();
+     if($('#peerLog').childElementCount||remoteUI.current().turns||remoteUI.current().rows||remoteUI.current().pending)throw Error('revoked room');
+    }finally{remoteUI.leave();host.command=command;render()}
    }
    const mixedTest=false;
    if(mixedTest){
@@ -382,7 +574,8 @@
       check(await fixture('fixtureEdited'),'tier 3 edit');
       check(s.messages.at(-1).workspaceChanges?.rows.some(r=>r.path==='edit.txt'&&r.kind==='added'),'missing edit summary');
       check($('#history [data-fold="files-chat-'+s.run.id+'"]')?.textContent.includes('edit.txt'),'edit summary UI');
-      await until(id+' refreshed file tree',()=>$('.fileTree [data-go="localFile:edit.txt"]'));
+      click('tool:5');
+      await until(id+' refreshed file tree',()=>$('.fileTree [data-go="localMention:edit.txt"],.fileTree [data-go="localFile:edit.txt"]'));
      }catch(e){errors.push(String(e))}
      finally{await fixture('fixtureEnd')}
      if(liveRuns.size)break

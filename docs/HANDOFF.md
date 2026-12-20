@@ -4,7 +4,185 @@
 
 ## 현재 상태
 
-**2026-12-20 인계 시점** · main 기준 커밋 `b89b8d1`(2-2 후속, 2-3, 2-4 후속 시작 포함). 그 위의 2-4 통합·병합 이전은 이 작업 폴더의 미커밋 변경이다. `git status -sb`와 `git diff --stat`를 함께 확인한다. [바로 이어갈 작업](#next)으로 이동한다.
+기준 릴리스에는 Lab, Git, 호스트 도구 정책, 터미널·SSH, PostgreSQL, 대화 동기화와 재연결 복구가 포함된다. 아래의 미커밋 표시는 각 검사 당시 상태다. 다음 작업은 원격 프로젝트의 실행 호스트에서 도구 사용과 권한을 검증하는 것이다. 별도 네트워크 간 전환과 물리 덮개 검사의 마지막 단언은 미검증이다.
+
+### 잠자기와 통신 단절 후 대화 복구 · 2026-12-20 · main / bb5e9de 이후 미커밋
+
+- [원격 연결](19-remote.md#잠자기와-네트워크-검사-재현)의 절차로 Windows 실행 호스트와 맥북의 네이티브 앱을 Tailscale로 연결했다. 쓰기·승인 검사는 매번 별도 프로젝트와 임시 프로필에서 진행했다. 실사용 프로필은 기존 페어링을 그대로 두고 두 기기에서 공개 세션 2개의 발신자·본문·순서와 지난번 누락됐던 질문·답변이 일치함을 읽기 전용으로 확인했다. 맥의 실사용 창 자체를 읽은 것은 아니다.
+- **실제 덮개 검사**에서 `pmset`의 Clamshell Sleep과 깨어남 사이 약 170초, 맥 테스트 앱의 타이머 공백 169초를 확인했다. PC에서는 기존 Codex 대화의 후속 답변, 새 대화와 답변, 명령 승인 대기까지 진행했다. 타이머 재개 후 약 7.9초에 맥에서 기존 대화, 새 제목과 세션 목록, 작업 패널 승인 대기가 확인됐다. 작성 중인 초안으로 기존 대화를 이어가고 Windows에서 명령이 한 번만 실행됐음을 확인했다. 최초 검사의 SSH 연결이 끊겨 맥의 마지막 새 세션 본문 단언과 종료 코드 수집에 실패했다. 이 실행은 부분 통과로 기록한다.
+- **실제 Wi-Fi 끄기와 같은 네트워크 재접속**에서는 맥의 테스트 실행을 SSH와 분리하고 결과를 회수했다. PC에서 마지막으로 요청을 받은 시점부터 맥에서 복구를 관찰할 때까지 약 112초였다. 이 값에 Wi-Fi를 꺼 둔 시간이 포함된다. 앱 재시작·방 재선택·재페어링 없이 원래 대화 4쌍과 새 대화 1쌍, 대화 맥락, 초안, 승인과 완료, 실행 위치·횟수, 테스트 기기 권한 회수와 종료 검사를 양쪽에서 통과했다. 같은 IPv4 환경이었다.
+- [원격 호스트](../src-tauri/src/host/remote.rs)에서 WebSocket 연결을 여는 중 조기 종료를 권한 오류와 같은 경로로 처리해 대화와 임시 입력이 사라질 수 있었다. 분류 단위 테스트의 실패를 먼저 확인한 뒤 조기 종료를 일시 단절로 수정했다. 잘못된 응답, 서명·권한·범위 변경은 여전히 기존 접근을 차단한다. 일시 단절 중에는 읽기 전용으로 유지한다.
+- [테스트 실행기](../remote-test.cjs), [검사 진입점](../prototype/remote-smoke.js), [복구 시나리오](../prototype/session-smoke.js)에서 맥 결과 파일을 격리하고 종료 뒤 제거한다. `inflight`로 실제 Codex 명령의 진행·완료와 두 번째 승인 대기 중 PC에서 중단 후 미실행을 확인했다. `backlog`에서는 PC에서 처리한 승인이 다시 표시되지 않고 추가한 합성 대화 273쌍의 본문·순서와 중단 상태가 일치했다. 두 번째 단절 중 비공개로 바꾼 대화는 재접속 후 사라졌고 다시 공유해도 이전 초안은 남지 않았다.
+- Codex·Claude Code·AGY는 `roam`에서 실제 연결을 지연·종료하고 다시 허용한 뒤 두 세션의 실행 ID와 질문·답변 전체가 순서대로 일치했다. 처음에는 검사 도구가 맥의 비교값까지 숨겨 판정에 실패했다. 누락과 불일치를 구분하도록 고치고 세 공급자에서 다시 대조했다. 별도 Codex `pause`에서는 맥의 테스트 앱과 데몬을 50초 정지한 뒤 같은 대조를 통과했다. `reconnect`에서는 양쪽 데몬을 강제로 교체해도 초안과 대화가 유지됐고 재페어링 없이 대화를 이어갔다. 9개 시나리오 중 양쪽 최종 결과가 모두 확보된 것은 8개다. 물리 덮개·Wi-Fi 검사는 본문 전체 자동 대조를 추가하기 전에 진행했으며, 변경 전후의 메시지와 실행 ID, 명령 횟수로 확인했다.
+- 양쪽에서 일반 번들, `node --test prototype/*.test.cjs` 14건, `cargo test --manifest-path src-tauri/Cargo.toml --locked --offline` 116건, `./desktop.ps1 -Test`, `./desktop.ps1 -ExitTest` 2회 재실행까지 통과했다. Rust 기본 제외는 Windows 16건, macOS 18건이다. [세션 동기화 테스트](../prototype/session-sync.test.cjs)는 여러 페이지를 받다가 끊기면 마지막 성공 위치를 유지하는지, 재시도 시 해결된 승인만 지우는지를 검사한다. 일반 화면 배치나 IPC 계약 변경은 없다.
+- 사용 중인 앱은 교체하거나 종료하지 않았다. 수정이 반영된 일반 빌드는 로컬 `out/Skiff-Reconnect/`에 Windows x64와 macOS arm64 ZIP으로 준비했다. 압축 파일 및 Windows 파일 대조, macOS 임시 서명 확인을 마쳤다. 실제 연결 검사는 격리된 네이티브 빌드에서 진행했고 새 ZIP을 실사용 프로필에 설치한 상태의 검사는 남아 있다. 테스트 종료 후 양쪽에서 전용 수신 포트, 테스트 프로필·앱·데몬·에이전트·명령과 맥의 GUI 테스트 작업이 모두 사라진 것을 확인했다. 실사용 앱과 데몬은 기존 상태로 유지했다.
+- 남은 항목은 SSH에서 실행을 분리한 새 검증기로 물리 `lid`를 다시 실행해 마지막 맥 결과까지 수집하는 것, 서로 다른 Wi-Fi·핫스팟과 실제 주소 변경, 장시간 절전 후의 재접속이다. 단절 중에는 PC에서 바꾼 공유 권한을 맥이 알 수 없으며, 이미 전달한 내용은 회수할 수 없다.
+
+### 프로젝트의 기존·신규 대화 동기화 · 2026-12-20 · main / bb5e9de 이후 미커밋
+
+- 기존에는 컴퓨터 공유에 레포별로 생성한 대화가 표시되고 원래 프로젝트 세션의 질문과 공급자 연결이 누락될 수 있었다. 이제 레포는 새 대화의 실행 위치이고, 대화 목록은 호스트와 실제 세션 ID를 따른다. 기존 사용자 설정·초안·페어링은 유지한다. 홈과 프로젝트에서 같은 대화를 열고 프로젝트의 `+`에서 실행 컴퓨터와 레포, 공급자를 고른다. 봇과 로컬 작업공간 백업은 별도 범위다.
+- 실행 컴퓨터에서 공유를 허용하고 기기에 공개한 프로젝트 중 에이전트 실행이 허용된 레포가 대상이다. 다른 기기의 새 요청은 승인 요청 모드다. 실행 컴퓨터에서 선택 파일 제한, 계획 모드, 독립 워크트리와 진행 중인 팀의 범위를 존중한다. 비공개는 새 대화 체크박스, 제목 옆 아이콘 또는 세션 메뉴에서 설정한다. 메인과 하위 워커에 함께 적용된다. 다시 공유하면 비공개 기간도 포함된다. 오프라인 기기의 이미 읽은 내용은 회수할 수 없다. 초안·대기열·내부 조율용 프롬프트·첨부 원본·공급자 재개 키는 대화 동기화에서 제외한다.
+- 구현은 [세션·기기별 권한과 기록](../src-tauri/src/host/remote/sessions.rs), [호스트](../src-tauri/src/host/remote.rs), [화면과 전송](../prototype/remote.js), [기록 병합](../prototype/session-sync.js), [네이티브 창 닫기](../prototype/desktop.js) 참고. 레포별 v1 대화 중 사용한 기록만 일반 프로젝트 세션으로 편입한다. 완료 기록은 호스트의 `session_history`에 실행당 한 건, 진행 중 응답과 승인 요청은 허용된 이벤트로 전달한다. 별도 데몬으로 재시작해도 원격 수신을 다시 켠다. 목록과 첫 요청이 교차하는 경우 등록을 먼저 처리하고, 정상 종료 직전의 제목·목록·기록을 로컬 데몬에 바로 보낸다. 실행 중 메인에게 한 추가 질문은 메인 대화의 공급자 ID를 변경하지 않는다.
+- 검증과 재현 명령은 [원격 연결](19-remote.md)과 [실기기 검사](../remote-test.cjs) 참고. Windows와 macOS의 독립 테스트 프로필에서 Tailscale로 실제 Codex·Claude Code·AGY를 연결했다. 양방향의 이전 대화 기억과 복귀, 즉시 새 대화 등록, 창을 닫은 동안 두 차례 대화 후 승인 복원, 중복·동시 전송, 열린 창 자동 갱신과 초안 유지, 비공개 전환과 재공개, 기존 접근값 폐기, 양쪽 테스트 데몬 강제 종료 뒤 재연결을 확인했다.
+- Codex 추가 검사에서는 레포가 다른 하위 워커, 선택 파일 제한·계획 전환, 팀 진행 중 질문, 두 워커의 순차 실행 및 양쪽 기기에서 한 차례씩 승인, 기존 대화 호환, 프로젝트 그룹·필터, 원격 Git 접근 허용·회수를 확인했다. 합성 IME 이벤트와 브라우저 표본 1366×820, 1440×900, 1920×1080, 2560×1440 및 1080×740·1024×720(도구 너비 220px)에서 대화 배치·입력·전송 버튼을 점검했다.
+- 양쪽에서 일반 번들 생성, `node --test prototype/*.test.cjs` 13건, `cargo test --manifest-path src-tauri/Cargo.toml --locked --offline` 115건, `./desktop.ps1 -Test`와 `-ExitTest` 2회 실행 검사가 통과했다. 기본적으로 제외된 Rust 테스트는 Windows 16건, macOS 18건이다. 별도 Tailscale 실기기 검사 22개 조합은 세 공급자에 `sessions`·`watch`·`reopen`·`reconnect`, Codex에 `multi`·`room`·`project`·`groups`·`relay`·`relayback`·`git`·`tools`·`workertools`, Claude Code에 `delegate`를 실행했다. 각 검사 종료 시 양쪽 임시 기기 권한을 회수하고 데몬이 종료됐음을 확인했다.
+- 회귀 검사 중 독립 데몬 재시작 후 원격 수신 누락, 종료 직전 제목이 데몬에 미반영되는 문제를 재현하고 수정했다. 창 닫기 검사는 테스트 완료 이벤트로 강제 종료하지 않고 Tauri의 실제 닫기 동작을 사용한다. `reopen`은 실행 컴퓨터 창이 닫혀 있을 때도 첫 질문을 반영한 제목이 보이는지 검사한다. `tools`와 `workertools`는 임시 연결의 역할·호스트 범위와 연결 확인 승인을 검증했다. 외부 서버에서 실제 명령이나 SQL을 실행하는 검사는 포함하지 않았다.
+- Windows·macOS 배포본과 독립 데몬을 함께 교체했다. 양쪽 모두 이전 페어링을 유지했다. 원래 프로필에서는 요청한 과거 질문과 답변을 포함해 현재 연결할 수 있는 세션의 발신자·메시지·순서가 실행 컴퓨터의 기록과 일치함을 맥의 일반 앱 API로 확인했다. 원문과 비교값은 남기지 않는다. 실제 메시지 송수신 검사는 별도의 양쪽 네이티브 프로필에서 진행했다. macOS 실사용 창은 실행과 서명·응답을 확인했지만 접근성 권한이 없어 해당 창의 개별 텍스트를 직접 읽지는 않았다.
+- 교체 전 Windows 버전은 닫기 요청 뒤에도 남아 있어 실행·대기·승인과 저장된 초안이 없음을 확인한 후 이전 프로세스를 종료했다. 새 배포 코드로 별도 앱 식별자를 사용해 닫기 버튼을 3회 검사했다. 각 회차 정상 종료와 기록·제목 저장, 재실행 후 초안·답변 복원이 통과했다. 사용 중인 새 Windows 창을 강제로 종료해 재현하지 않았다. 이전 현상의 원인은 미확정이다.
+- 한계 및 다음 검증 항목은 실제 한글 입력기 조합, 서로 다른 네트워크 전환과 장시간 절전, 3대 이상의 동시 접속, 혼합 DPI와 다중 모니터다. 물리 기기와 무관한 샘플 및 등록 해제된 폴더의 기록은 공유하지 않는다. 강제 종료 직전 저장되지 않은 입력이나 서버에 도달하지 않은 변경까지 보장하지 않는다.
+
+### 네이티브 프로젝트 시작 화면과 macOS 창
+- 실제 세션이 선택되지 않은 네이티브 메인 창은 프로젝트 추가·컴퓨터 관리와 실제 승인함만 표시한다. 예시 대화는 대화 보관함에서 직접 열고 상단 ‘예시 닫기’로 나간다. 저장된 대화·프로젝트를 삭제하거나 마이그레이션하지 않는다.
+- macOS 메인·분리 창은 AppKit 기본 제목 막대를 쓴다. Skiff 상단 우측 확대·복원 버튼은 macOS 전체 화면일 때 종료 기능을 맡는다. 창 동작은 docs/18-macos.md 참고.
+- 번들, runs.test.cjs, Windows 네이티브 테스트 통과. macOS 네이티브 검사 중 WebKit commitLayerTree 충돌 2회 관찰. 도킹 응답 뒤 분리 창을 먼저 숨기고 180ms 후 파기하도록 조정한 뒤 3회 연속 통과. 시작 화면·예시 닫기·버튼 hit test·확대 복원·재도킹 포함. 원인 확정이나 장시간 반복 안정성 보증은 아님. 전체 화면 Space 전환과 혼합 DPI 다중 모니터 조작은 수동 재검증 필요.
+
+### 데스크톱 사용성 · 2026-12-20 · main / bb5e9de 이후 미커밋
+
+[실제 화면과 검증 절차](24-ux.md) · [공통 메뉴](../prototype/menus.js) · [현재 레포 연결](../prototype/tool-surface.js) · [네이티브 조작 검사](../tests/native/ux.cjs)
+
+- DB에서 예제로 넘어가 실제 선택이 풀리는 경로를 없앴다. 연결·설정 버전별로 편집기와 결과를 분리한다. 마지막 SQL 탭을 닫아도 DB가 유지된다. 최근 닫은 5개 탭은 같은 창에서 복원한다. 스키마, 실행한 SQL과 이전 결과를 구분하고 행·셸 출력은 미리보기 후 해당 레포의 대화 초안에 추가한다.
+- 우클릭, 선택 목록과 루틴 시각 입력을 정리했다. 프로젝트·검색·승인함·호스트·봇·설정에서 실연결과 예시가 섞이지 않도록 했다. 셸 크기 전환과 재도킹 출력 보존, 맥 첫 최대화와 복원도 수정했다. [사용자 안내](../desktop-guide.md)와 디자인 기준을 함께 갱신했다.
+- Windows WebView2에서 실제 포인터·키 입력을 주입해 63개 화면을 검사했다. 양쪽 네이티브 창·종료 후 재시작, Git·PTY·Lab PostgreSQL, 배포 데몬 통과. JS 8개 묶음과 분석기, 단독 HTML 통과. Windows의 기존 실행 파일은 수정본으로 교체했다. 열려 있는 앱은 다음 시작 때 새 UI를 사용한다. 사용 중인 앱·데몬과 Lab은 종료하지 않았다. 별도 테스트용 프로세스와 DB는 정리했다.
+- 맥에서 진단 중 WebKit 내부 비정상 종료 1회를 관측했다. 수정 후 비표시 상태의 최대화·복원 26회에서 재현되지 않았다. 후속 확인은 macOS 실사용 중 장시간 창 전환, 실제 한글 IME·시스템 클립보드와 물리 혼합 DPI다. 이번에는 새 공급자 요청·외부 SSH·원격 승인을 다시 실행하지 않았다. 실제 웹 미리보기와 마킹, 봇·루틴 예약 실행, 추가 DB 드라이버는 후속 작업이다.
+
+### Phase 5 · PostgreSQL 직접 조회와 메인·워커 · main / bb5e9de 이후 미커밋
+
+[사용법과 검증](23-phase5.md) · [실행기](../src-tauri/src/host/tools/database.rs) · [SQL 편집기](../prototype/postgres.js) · [실연결 테스트](../tests/native/database.cjs)
+
+- 호스트 소유 PostgreSQL 프로필에 조회를 별도로 허용한다. 스키마와 SELECT는 사용자와 에이전트가 같은 데몬에서 별도 트랜잭션으로 실행한다. Lab 조회 계정은 [초기화 도구](../lab/reader.mjs)로 한 번 만든다. 기존 앱은 데몬까지 버전을 맞춰야 한다.
+- Windows·macOS arm64에서 Codex, Claude Code, AGY 메인·워커 12건과 양쪽 SQL 편집기의 상위 5명 결과가 일치했다. 양쪽 Rust 106개 통과(기본 제외 16/18), JS 8개 묶음 통과. Windows desktop.ps1 -Test, 양쪽 배포용 데몬 회귀 및 Windows Lab 조회 통과. 시험용 프로세스·리스너·컨테이너·볼륨은 정리했다. 기존 앱과 사용 중인 Lab은 유지했다.
+- 첫 취소 테스트, SSH에서 맥 로그인 환경, 기존 권한 테스트와 Windows Git 완료 대기 시간 문제를 수정 또는 재검증했다. 실기기 IME, 화면 크기별 UI, 원격 재위임, macOS 배포 앱의 수동 SQL 입력은 미검증이다.
+
+### Phase 4 · 터미널과 SSH · main / bb5e9de 이후 미커밋
+
+[사용법·구현·검증과 제한](22-phase4.md) · [좁은 패널](phase4/terminal-narrow.png)
+
+- `prototype/live-terminal.js`와 `src-tauri/src/host/tools/terminal.rs`에서 직접 입력하는 PTY와 메인·워커의 독립 명령을 연결했다. 연결 권한에서 역할과 셸 명령 허용을 지정한다. SSH는 실행 PC의 OpenSSH 키와 등록된 호스트 키를 사용한다.
+- Windows·macOS에서 Codex·Claude Code·AGY 각각 메인·워커로 로컬과 격리 SSH 실행 총 24건 통과. 양쪽에서 직접 입력과 Codex 한 줄 인계도 확인했다. 맥의 최초 인계 승인 미관측은 명령 변경 후 재현되지 않았다.
+- 두 OS 각각 Rust 105개 통과, JS 8개 묶음과 분석기 통과. Windows 네이티브 테스트 및 화면 22장 확인. 테스트용 Git 창 생성 방지 후 Windows Rust 재검사에서 빈 콘솔이 남지 않았다. 양쪽 테스트 프로세스와 리스너 정리 확인.
+- 후속 검증은 실제 VPN·다중 인증 SSH, 연결 단절 시 서버 측 자식 수명, Claude Code·AGY 인계, 장시간 유휴·실제 셸 재도킹·공유 재위임이다. 별도 암호 보관 기능은 없다.
+
+### Phase 3 · 호스트 도구와 Git · main / bb5e9de 이후 미커밋
+
+[구현·검증·재현 순서](21-phase3.md) · [연결 화면](phase3/connections.png) · [권한](phase3/permissions.png) · [다음 작업](#next)
+
+- **프로젝트 도구**. 데스크톱의 **설정 → 연결 권한 → 이 PC 연결 · 에이전트 권한**에서 로컬 셸, SSH, DB, 브라우저 연결을 등록하고 레포·메인·워커·공유 범위·작업별 권한을 설정한다. [host-tools.js](../prototype/host-tools.js)와 [tools.rs](../src-tauri/src/host/tools.rs)가 같은 소유 호스트의 프로필을 사용한다. 예제 탭과 기존 사용자의 설정을 유지했다.
+- **에이전트 직접 사용**. [bridge.rs](../src-tauri/src/host/tools/bridge.rs)가 Codex·Claude Code·AGY에 실행별 MCP 도구를 제공한다. 도구 탭 없이 목록과 상태·정책을 읽고 허용된 경로 또는 TCP 응답을 확인한다. 직접 확인은 기본 차단이다. 공유 대화는 별도 허용이 필요하다. 승인·철회·버전 변경을 검사하며 로그인, 명령 실행, SQL, 페이지 제어는 후속 단계다.
+- **Git**. 로컬과 기기별 허용을 받은 원격 프로젝트의 이력, 브랜치 비교와 변경 검토를 지원한다. 외부 변경 감지, 앞뒤 페이지 이동, 편집할 수 있는 대화 참조, 실행 중·정리 후 워커 검토를 추가했다. 공유를 해제하면 조회 결과를 비우고 초안을 지킨다. [history.rs](../src-tauri/src/project/history.rs) · [git.js](../prototype/git.js) · [remote.rs](../src-tauri/src/host/remote.rs)
+- **검증**. Windows·macOS에서 Rust 각 103개 통과와 실패 0개, 기본 제외 각 16개·18개. JS 8개 묶음과 분석기, 네이티브 Git·연결 관리, 세 공급자 각각의 메인·워커 역할, Tailscale 양방향 직접 지시·워커 한 명에게 재위임·승인·결과 동기화와 Git 철회, 배포용 데몬의 설정 복원과 MCP 목록을 확인했다. Windows 네이티브·종료 검사, 실제 모니터 두 대 사이의 프로그램 이동, 격리한 WebView2 화면 34장도 확인했다.
+- **남은 검증**. macOS의 이전 Git 시간 초과는 원격 테스트 창이 숨김 상태로 남는 문제였다. 격리된 테스트에서 해결했다. 일반 앱의 맥 전경 복귀, 물리 키보드의 한글 IME, 수동 화면 간 드래그, 실제 혼합 DPI, 원격에서 여러 공급자의 워커가 도구를 동시에 호출하는 검증은 남아 있다.
+- **배포와 정리**. 로컬 산출물은 `out/Skiff-Phase3/`, `out/Skiff-Phase3.zip`, `out/Skiff-Phase3-macOS-arm64.zip`이다. 맥은 임시 서명이며 공증하지 않았다. 양쪽에서 테스트가 시작한 프로세스와 원격 리스너가 남지 않았고 기존 데몬은 유지했다. Windows 초기 원격 시험의 임시 프로필 두 개는 자동 승인 검토가 재귀 삭제를 차단해 남았다. 새 버전을 쓸 때는 기존 작업을 마친 뒤 앱과 데몬을 함께 교체한다. 현재 작업 트리에 이전 단계의 변경과 미추적 파일이 함께 있으며 커밋·푸시하지 않았다.
+
+### 이전 단계 · Skiff Lab과 Windows 1~7단계 · main / bb5e9de 이후 미커밋
+
+[사용법](../lab/README.md) · [실측과 재현](20-lab-validation.md) · [C1 실행 화면](lab/git-panel.png) · [다음 작업](#next)
+
+- **시작점**. 이전 세션의 C1, 공유 대화, 여러 호스트와 멀티 레포 오케스트레이션을 포함한 작업 트리에서 이어서 개발했다. 해당 변경과 새 파일이 함께 남아 있다. `git status -sb`와 `git ls-files --others --exclude-standard`로 확인한다. Skiff 자체는 커밋·푸시하지 않았다.
+- **독립 Lab**. 소스 루트 옆 `../skiff-lab`에 `lab.infra`, `lab.db`, `lab.api`, `lab.front`의 네 로컬 레포를 만들었다. 각각 `lab-v1`, 원격 없음, 변경 없음. 이 경로가 없는 기기는 `node lab/create.cjs`로 생성한다. 기존 환경을 덮어쓰지 않는다. 실제 사용자 프로필에는 자동 등록하지 않았다. **프로젝트 + → 구성 불러오기**에서 루트의 `skiff.project.json`을 열고 **저장 후 새 대화**를 선택한다. [manifest.rs](../src-tauri/src/project/manifest.rs)와 [projects.js](../prototype/projects.js)가 미리보기와 등록을 분리한다.
+- **웹과 DB**. React·TypeScript·Vite 및 Fastify, Docker Compose PostgreSQL 18, 로컬 전용 클러스터, 테스트 계정, CRUD, 검색, 페이지 전환, 활동 로그, 테마를 검증했다. 일반 24명·96건과 대량 1만 명·10만 건 모두 검사하고 기본 데이터를 복원했다. 종료 상태에서 `npm run lab:start`로 다시 쓴다. 내부 터미널·SSH·브라우저·DB는 예시이며 Lab 확인에는 OS 명령과 실제 Chrome, PostgreSQL을 사용했다.
+- **대화와 실행**. [timeline.js](../prototype/timeline.js), [live-queue.js](../prototype/live-queue.js), [codex.js](../prototype/codex.js), [team.js](../prototype/team.js)를 확인한다. IME 조합, 수신자와 초안 분리, 읽던 위치 복원, 원문 지연 표시, 공급자 컨텍스트, 대기열의 편집·순서·파일 선택 만료와 중단 보류를 검사했다. 시작 실패만 재시도한다. 대화나 도구 명령을 추측해 재실행하지 않는다.
+- **혼합 팀**. Codex 메인과 Claude Code 2, AGY 2, Codex 1을 실제로 실행하고, 작업 중 질문, 워커 일부 실패·중단 후 선택적 복구, 창을 닫은 상태의 병합, 정리한 세 공급자 워커의 후속 지시와 같은 대화 복원을 확인했다. 별도 Lab에서 4개 레포 중 첫 병합 직후 데몬을 종료했다. [multi.rs](../src-tauri/src/host/multi.rs)가 통합 검사를 다시 통과한 뒤 남은 레포까지 처리했다. 10개 실행별 완료 각 한 건, 보고 한 건, 작업 트리 9개 정리와 서비스 검사가 통과했다.
+- **Git**. [history.rs](../src-tauri/src/project/history.rs), [git.js](../prototype/git.js), [git-model.js](../prototype/git-model.js)를 통해 등록한 로컬 레포에서 그래프·브랜치·검색·커밋·작업 트리·diff를 읽는다. 보호 경로와 권한 제한을 적용한다. 공유 세션에서 같은 이름의 로컬 복제본을 쓰지 않는다. Git 쓰기와 원격 Git 조회를 추가하지 않았다.
+- **성능**. 250건 전체 갱신이 직전 C1 기록 8.80ms·377.2 MiB에서 3회 중앙값 1.40ms·293.3 MiB로 줄었다. 같은 PC 작업 직전 한 번은 8.40ms·345.5 MiB였다. 혼합 팀 전체 최고 1,631.08 → 1,376.20 MiB, 감시기 누적 CPU 26.28초 → 0초다. [agent.rs](../src-tauri/src/agent.rs)의 Windows Job Object와 [대체 감시기](../src-tauri/src/reaper_windows.rs)를 함께 유지한다. 초기 30분 유휴 검사와 최종 12회 부하에서 재실행 후 1,000개 메시지와 초안을 확인했다. 최종 부하 구간 최고 362.24 MiB, 30초 후 266.58 MiB였다. 별도 사용량 조회까지 포함하면 전체 최고 453.07 MiB다.
+- **검증**. JS 8개 묶음과 프로세스 분석 테스트, Rust 89개 통과·실패 0개·기본 제외 16개, 일반 번들, `./desktop.ps1 -Test`, `-Test -MeasureUI`, `./desktop.ps1 -ExitTest` 두 번의 실행, Git 분리·복귀, Lab 서비스 재생성 검사 통과. 네이티브 격리 WebView2의 네 해상도와 폭 240px에서 13개 화면 확인. Impeccable의 선택선 두 건과 선택형 배경 한 건은 C1 설정을 유지했다.
+- **릴리스**. `out/Skiff-Lab/Skiff.exe`와 `out/Skiff-Lab.zip`을 별도로 빌드했다. ZIP의 실행 파일, 데몬, DLL, 안내서가 원본과 일치한다. 배포용 데몬은 빈 레지스트리에서 단독 확인했다. 이전 배포 위치와 실행 중이던 개인 데몬은 그대로 뒀다. 새 데몬 동작을 확인할 때는 기존 작업을 마치고 앱과 데몬을 함께 교체한다.
+- **macOS 검증**. SSH로 소스만 맥북 임시 경로에 옮겨 격리 빌드했다. JS 8개 묶음과 프로세스 분석, Rust 89개 통과·실패 0개·기본 제외 18개. 네이티브 앱의 Lab 등록과 재시작 후 복원, 별도 Lab의 Docker PostgreSQL 18·웹·API·SQL·대량 데이터와 Chrome 6개 화면/4개 폭 검사를 통과했다.
+- **당시 맥 Git 미완료**. [Phase 3에서 원인을 확인하고 격리 검사 통과](21-phase3.md). 당시 [git-smoke.js](../prototype/git-smoke.js)에서 `git-panel`, `git-wide`까지 확인한 뒤 `git-review` 전에 숨긴 창 110초, 표시한 창 54초로 각각 시간 초과. Windows는 검토·분리·재도킹까지 통과했다.
+- **범위**. macOS의 공급자 실연결과 부하 측정, 물리 멀티 모니터와 혼합 DPI, 실제 IME, 기기 간 Tailscale 전송은 이번 차수에서 재검증하지 않았다. 일반 릴리스 창은 개인 레지스트리를 사용하므로 UI 검증은 격리한 네이티브 빌드로 했다. 테스트 종료 후 추적한 자식 프로세스, Lab 리스너, 실행 중인 Lab 컨테이너는 모두 0개였다. 기존 데몬과 중지된 Docker 데이터는 유지했다. 첫 시험의 일회용 WebView 프로필 폴더 한 개는 자동 승인 검토가 삭제를 차단해 남았다.
+
+아래는 이 작업에 앞선 비교 기준과 이력이다.
+
+### 대화 렌더링 및 1+5 혼합 팀 실측 · main / bb5e9de 이후 미커밋
+
+- [app.js](../prototype/app.js)와 [workspace.js](../prototype/workspace.js)는 같은 세션에서 스크롤 영역을 붙인 채 표시 범위 내 행의 HTML을 비교해 달라진 행만 교체한다. 전체 화면 갱신 시 다른 도구와 입력기는 기존 생성·복원 경로를 유지한다. [remote.js](../prototype/remote.js)는 스트림 전체를 매번 재생하는 대신 새 순번만 실행별로 반영하고, 갱신이 없는 행은 유지한다. [native-smoke.js](../prototype/native-smoke.js)에 최근 80개 이동, 이전 기록 삽입, 기존 내용 교체, 공유 답변에 델타 추가 및 입력 보존 검사를 추가했다.
+- Windows `./desktop.ps1 -Test -MeasureUI`의 [새 측정 조건](../prototype/ui-bench.js)은 아래 이전 기록과 다르다. 1360×860 격리 Tauri debug WebView2에서 마지막 메시지를 매번 변경하고 render 호출부터 레이아웃 읽기까지 측정한다. 기록마다 파일 1개 변경, 마지막 사용자 메시지 1개 추가. 전후 각 3개 새 프로필, 조건별 3회 예열 후 20회, 각 실행별 중앙값과 p95의 중앙값이다. 전용 메모리는 Skiff와 WebView2 자식 6개의 합계다. 첫 표시 시간과 GPU 페인트 시간은 포함하지 않는다.
+
+| 조건 | 갱신 중앙값(ms) | p95(ms) | 전용 메모리(MiB) |
+|---|---:|---:|---:|
+| 기록 10건 | 5.85 → 6.20 | 7.0 → 7.6 | 318.1 → 287.6 |
+| 기록 250건, 최근 80개 | 19.35 → 4.50 | 25.9 → 8.2 | 355.5 → 331.7 |
+| 기록 250건 모두 펼침 | 63.95 → 8.80 | 103.2 → 14.9 | 543.7 → 377.2 |
+
+- **실연결 재현**. Windows에서 다른 빌드와 겹치지 않게 새 PowerShell로 [./measure-team.ps1](../measure-team.ps1)을 실행한다. 실제 세 공급자 구독을 사용한다. [chain-test.cjs](../chain-test.cjs)의 `--profile` 및 [chain-smoke.js](../prototype/chain-smoke.js)에서 테스트용 데몬과 임시 Git 레포를 사용한다. Codex 메인이 지시를 받아 Claude Code 기본 모델 2명, AGY Gemini 4 Neon High 2명, Codex 1명에 분배했다. 각자 20초 로컬 타이머를 거치는 작업을 요청했다. 진행 중 메인 질문을 포함해 동시 실행 최대 6개, 6개가 겹친 시간 약 3.72초, 질문 응답 3.73초, 전체 97.56초. 호스트 9회 성공, 파일 5개 내용, 병합 1회, 워커·통합 워크트리 6개 정리 후 기본 작업 트리만 남고 Git 변경 없음, 최종 종합 확인. WebView 장기 작업 1회(62ms).
+- 프로세스 전용 메모리는 185개 표본(간격 중앙값 510ms)에서 전체 최대 1631.1 MiB, 실제 6개 CLI 동시 5개 표본 중 최대 1305.2 MiB. 전체 최고점에 WebView2 448.8, Skiff 8.5, 데몬과 감시 프로세스 5.4, Codex 52.7, Claude 362.1, AGY 308.0, 나머지 도구 445.6 MiB. 개별 그룹의 최고점은 서로 다르다. GPU 메모리와 물리 메모리 총량을 뜻하지 않는다. 테스트 전부터 실행 중인 앱과 CLI, 상시 데몬은 제외했다. 종료 후 8초 동안 추적한 테스트 프로세스의 잔류는 없었다. 측정 뒤 PID 재사용에 대비해 수집기에 시작 시각 확인을 추가했다. 해당 보완은 별도 구독 실행 없이 구문과 시각 대조만 확인했다. 임시 레포·프로필 폴더 삭제는 자동 검토에서 차단돼 남았다.
+- 검증 완료. JS 테스트 6종, 번들, `./desktop.ps1 -Test`, Windows release 빌드(`out/Skiff-C1-Render`), Chrome 예시 프로필 680×775~2560×1440 7종의 주요 영역 가로 넘침 없음. 실연결은 Windows 로컬 데몬에서 수행했다. 이후 공유 화면의 증분 갱신은 합성 원격 이벤트로 검사했다. 실기기 간 전송·macOS·실제 한글 IME·혼합 DPI·장시간 반복 부하는 미검증이다.
+- 당시 조사 과제(위 1단계에서 확인). [Windows 감시 프로세스](../src-tauri/src/reaper_windows.rs)의 누적 CPU 26.3초(데몬 본체 1.1초)와 WebView2 39.7초가 관측됐다. 짧게 실행된 하위 프로세스는 표본에서 빠질 수 있다. 강제 종료 회귀 검사와 함께 감시 주기 및 프로세스 목록 수집 비용을 따로 측정한다. 짧은 대화의 렌더링은 개선되지 않았다.
+
+### C1 작업 패널 회귀 수정 및 Windows 측정 · main / bb5e9de 이후 미커밋
+
+- [동작](09-ui-ux.md) · [공유 범위](19-remote.md) · [컴포넌트](design/COMPONENT_GUIDELINES.md). C1과 우측 고정을 유지한다. [projects.js](../prototype/projects.js), [app.js](../prototype/app.js), [remote.js](../prototype/remote.js)는 갱신 때 워커 포커스와 미제출 질문 입력을 보존한다. 질문·승인과 대상 워커를 구분하고 해당 요청으로 이동한다. [remote.rs](../src-tauri/src/host/remote.rs)에서 일시적 전송 오류를 구분한다. 오프라인에서는 마지막 동기화 내역만 읽고 권한·범위 오류가 확인되면 폐기한다. 기존 데몬은 자동 교체하지 않았다.
+- [team.js](../prototype/team.js), [workspace.js](../prototype/workspace.js), [codex.js](../prototype/codex.js), [panels.js](../prototype/panels.js), [style.css](../prototype/style.css)에서 중단 대상, 완료 수, 도구 선택 상태와 세션 대비를 개선했다. 작업 흐름 6건, 이전 변경 내역 10건 단위다. 원문이 잘릴 때만 펼치기 동작을 표시한다. 기존 사용자 데이터는 변환하지 않는다.
+- 검증은 JS 테스트 6종, `node prototype/bundle.cjs`, `./desktop.ps1 -Test`, `git diff --check` 통과. [native-smoke.js](../prototype/native-smoke.js)의 합성 원격 이벤트 시험에서 최초 오류 객체 처리 실패를 수정 후 재통과했다. 워커 갱신·전체 다시 그리기·앞선 요청 해소·응답 대상·연결 중단·재접속·권한 철회·기록 이동과 기존 도킹 및 입력 검사를 포함한다. 새 프로필 Chrome 예시 680×775, 800×530, 1360×860, 1366×820, 1440×900, 1920×1080, 2560×1440에서 주요 7개 영역의 가로 넘침 없음. Impeccable detect에서 Dusk 작업 중·대기, Paper, Slate의 이전 낮은 대비 경고가 사라졌다. 선택선·중첩 경계 경고는 남는다.
+- 재현은 Windows에서 다른 빌드와 겹치지 않게 `./desktop.ps1 -Test -MeasureUI`를 실행한다. [ui-bench.js](../prototype/ui-bench.js)는 격리된 Tauri debug smoke 앱과 WebView2 6개 프로세스에서 각 기록 수별 3회 예열 후 20회씩 갱신과 강제 레이아웃을 측정한다. 1360×860에서 수정 전후 각각 새 프로필 3회, 각 실행 중앙값의 중앙값이다. 전용 메모리는 각 단계 직후 PrivateMemorySize64 합계이며 GPU 전용 메모리·상시 데몬·외부 CLI는 포함하지 않는다. 기록은 각각 파일 1개가 변경된 합성 응답이며 이전 기록은 닫힌 상태다.
+
+| 기록 | 프로세스 전용 메모리(MiB) | 작업 패널 요소 수 | 같은 패널 갱신(ms) | 전체 render(ms) |
+|---|---:|---:|---:|---:|
+| 10건 | 324.7 → 318.1 | 113 → 12 | 1.15 → 0.30 | 10.45 → 10.90 |
+| 250건 | 500.4 → 393.6 | 2513 → 12 | 7.95 → 0.20 | 30.60 → 25.45 |
+
+- 한계와 다음 확인. 250건 전체 render의 실행별 중앙값은 변경 전 30.30~32.95ms, 이후 21.30~36.35ms로 변동이 크다. 패널 갱신은 데이터가 그대로인 반복 호출이다. 장시간 실제 스트리밍이나 릴리스 속도로 일반화하지 않는다. 상시 앱·데몬은 유지했고 테스트용 Skiff·격리 WebView2와 예시 서버는 종료했다. 다음 검증은 최신 데몬 양쪽 교체 후 실제 Tailscale 연결 중단·응답 전송, macOS, 공급자 혼합 장기 실행, 실제 IME와 혼합 DPI다.
+
+### C1 고정 작업 패널 · main / bb5e9de 이후 미커밋
+
+- [화면 기준](09-ui-ux.md) · [컴포넌트](design/COMPONENT_GUIDELINES.md). [projects.js](../prototype/projects.js), [workspace.js](../prototype/workspace.js), [codex.js](../prototype/codex.js), [style.css](../prototype/style.css)에 B형 두 줄 세션 목록·입력창과 하단 실행 정보, 대화 보관함을 적용했다. 프로젝트가 없는 대화와 예시는 삭제하지 않았다. 기존 그룹화·권한·테마·수동 너비를 유지한다.
+- [panels.js](../prototype/panels.js), [team.js](../prototype/team.js), [remote.js](../prototype/remote.js)는 현재 작업과 실제 이벤트 흐름을 표시한다. 워커 상세는 수신자를 바꾸지 않는다. 공유 대화는 동기화된 기록만 사용한다. Git·브라우저·터미널·DB의 기존 예시 범위는 그대로다.
+- [app.js](../prototype/app.js), [docking.js](../prototype/docking.js), [desktop.js](../prototype/desktop.js)는 과거 닫힘 설정을 무시하고 집중 모드에도 작업 패널을 유지한다. 760px 이하는 상하 배치다. 파일 탭은 등록 레포 기준이며 별도 창에서도 메인 창이 목록 조회와 선택을 담당한다. 선택 토큰은 전송하지 않는다. 에이전트 모드에서는 경로를 초안에 참조하고 제한 모드에서는 검증된 파일을 선택한다.
+- 확인한 범위는 JS 테스트 6종, 번들 생성, Windows 네이티브 smoke, Chrome 예시 프로필 1366×820·1440×900·1628×860·1920×1080·2560×1440, 탐색기 195px 및 390×844 프레임이다. [native-smoke.js](../prototype/native-smoke.js)에 기존 닫힘 배치, 워커 상세와 초안, 파일 탭 분리·경로 참조·재도킹, 도구 전체 분리 시 작업 요약 유지 검사를 추가했다. Windows 릴리스는 실행 중이던 빌드와 분리해 `out/Skiff-C1/Skiff.exe`와 `out/Skiff-C1.zip`에 생성했다. 테스트 전부터 실행 중이던 일반 데몬 두 개 외에 남은 Skiff 테스트 프로세스는 없었다. 합성 세션과 파일 목록을 사용하므로 실제 공급자 및 파일 조회를 검증한 것은 아니다.
+- 다음 검증은 Windows·macOS 실연결에서 권한 전환과 파일 선택, 원격 공유 승인·대화 갱신, 물리 다중 모니터와 혼합 DPI, 실제 한글 IME다. 이번 작업에서 기존 데몬은 종료하지 않았다. 아래 macOS 봇 갱신 지연은 미해결이다.
+
+### C1 프로젝트 통합 탐색기 · main / bb5e9de 이후 미커밋
+
+- [화면](09-ui-ux.md) · [표시 기준](19-remote.md) · [도구](08-workspace-tools.md). [project-groups.js](../prototype/project-groups.js)는 동일한 전체 origin 구성을 호스트 간 자동 그룹화한다. 부분 일치 추천, 컴퓨터 필터, 개별 연결 및 분리 설정을 지원한다. [project.rs](../src-tauri/src/project.rs)와 [remote.rs](../src-tauri/src/host/remote.rs)가 비교용 값을 전달한다. 기기별 기존 데몬이 실행 중이면 새 바이너리를 실행해도 이전 프로토콜을 쓸 수 있다. 양쪽 앱과 데몬을 함께 업데이트해야 한다.
+- [connections.js](../prototype/connections.js)에서 기본 저장 범위를 설치 및 등록 프로젝트로 분리했다. 예시 프로젝트 키는 유지한다. 새 도구 탭과 SQL·SSH 승인, 창 분리 복귀는 탐색기 그룹을 실행 대상으로 사용하지 않는다. SSH·터미널은 모의, SQL은 예제 SQLite다. 공유 방에서 로컬 도구로 우회하지 않는다. 원격 DB/SSH 실행, 원격 임의 세션 신설 및 개인 세션 자동 공유는 미구현이다.
+- 검증은 node prototype/project-groups.test.cjs, node prototype/tool-scope.test.cjs, 기존 JS 4종, Windows ./desktop.ps1 -Test, Windows·macOS cargo test --locked --offline (각 84 통과, Windows 16개·macOS 18개 제외). Chrome 예시 데이터에서 1366×820, 1440×900, 1920×1080, 2560×1440, 195px 탐색기 폭을 확인했다. 실제 혼합 DPI·다중 모니터는 미검증이다. Windows 일반 빌드는 기존 데몬을 유지하기 위해 ./desktop.ps1 -SideBySide로 생성했다.
+- 별도 `node remote-test.cjs claude groups` 실기기 검사에서 두 기기 모두 SSH/HTTPS origin 통합, 호스트 도구 분리, 수동 분리·재연결, 필터 전환, 기기별 제외와 권한 철회를 통과했다. 양쪽 테스트 프로세스 종료와 일반 번들 복원을 확인했다. 기존 Windows 사용자 데몬은 유지했다.
+- Windows ↔ macOS Tailscale Claude Code project 검사는 하나의 프로젝트 표시, 양방향 승인과 공유 대화 재동기화를 확인했다. 두 데몬에서 봇 응답이 저장됐지만 macOS의 봇 화면 완료 검사에서 제한 시간을 초과했다. 맥 임시 빌드의 backgroundThrottling 변경도 해결하지 못했고 원복했다. 다음 작업은 macOS 봇 화면 갱신 및 테스트 종료 지연 원인 분리다.
+
+### 2-4 원격 메인 문맥 분리 · main / bb5e9de 이후 미커밋
+
+- [remote.rs](../src-tauri/src/host/remote.rs)에서 공유 이후 동일 공급자의 메인 실행만 재개하고 후속 일반 원격 메시지에 최근 위임 요약을 제한적으로 전달한다. [범위](19-remote.md). 기존 저장소를 마이그레이션할 필요가 없다.
+- [remote-smoke.js](../prototype/remote-smoke.js)로 Windows → Tailscale → macOS(호스트 창 종료) 검증. 메인 Claude Code + Claude Code·Codex 워커, Codex 전용, AGY 전용 모두 사전에 메인에만 전달한 임의 문자열 회상, 순차 실행 12, 승인 2건, 기기 제외와 철회 통과. host:: 각 27건, Windows client/scheduler/runs/store 통과. 양쪽 일반 번들 복원, 테스트 프로세스 잔류 없음. 기존 Windows 일반 데몬은 유지했다.
+- 역방향 후속 턴과 요약 내용의 모델 회상은 실측하지 않았다. 요약 선택은 DB 단위 테스트로 확인했다. 릴리스 실행 파일에는 재빌드 후 적용된다. 패널 UI는 별도 작업으로 보류했다.
+
+### 혼합 공급자 복구 재검증 · main / bb5e9de 이후 미커밋
+
+- Windows와 macOS 각각 독립 프로필에서 `node multi-host-test.cjs codex --crash` 통과. Codex 검증·종합, Claude Code와 AGY 워커. [크래시용 과제](../prototype/multi-host-smoke.js)에서 지연 명령 실행 요구를 제외하고 실제 파일 내용과 Git 상태로 검증한다.
+- 앱 종료 후 첫 레포 반영 직후와 두 레포 반영 후 첫 정리 직후, 각각 DB 기록 전에 데몬을 강제 종료하고 테스트가 같은 프로필로 재기동했다. 부분 병합에서만 통합 테스트 1회 재실행(총 2회, 최종 종료 코드 0), HEAD 중복 변경 없음, 임시 워크트리 정리, 총 5턴, 최종 요약 및 앱 복원 확인. OS 자동 재기동과 작업 중 워커 자체의 복구는 이 테스트 범위 밖이다.
+- 양쪽 host:: 테스트 각 26개, Windows client/store/scheduler/runs JS 테스트 통과. 일반 번들 복원 및 양쪽 테스트 잔류 프로세스 없음.
+
+
+**2026-12-20 인계 시점 (Antigravity / Gemini)** · `main` 기준 커밋 `bb5e9de` 위의 미커밋 변경(기존 멀티 레포 데몬·부분 병합 복구 + 이번 세션의 호스트 공유 체크아웃 잠금·3단계 실패 전파·원격 메인 위임·실연결 검증 추가)을 보존한 상태다. 미추적 파일 `src-tauri/src/host/multi.rs`, `prototype/multi-host-smoke.js`, `multi-host-test.cjs` 포함. **로드맵 2-4(무인 오케스트레이션) 통과 기준 1~4번을 구현하고 오프라인·실연결 검증을 마쳤다.** [다음 작업](#next)을 확인한다.
+
+### 2-4 통과 기준 완료 · 호스트 잠금·부분 병합 복구·무창 5워커·원격 메인 위임 (2026-12-20)
+
+- **공유 체크아웃 잠금 호스트 이전 및 3단계+ 후속 작업**: [host.rs](../src-tauri/src/host.rs)에 프로젝트별 `checkout_locks`를 두고 `turn`·`follow`·`advance`에서 공유 체크아웃 쓰기를 호스트가 직렬화한다. `follow`는 공유 체크아웃 쓰기 잠금이 있을 때 `after: []`(무순서 독립 쓰기) 등록을 허용한다. 선행 실패·중단 또는 동기 실패로 `skipped`가 발생하면 `advance()`를 재진입해 3단계 이상 후속 작업과 대기 `finale`가 멈추지 않게 했다. `cancel`은 대기 중 `follows`도 취소·전파하고, `resume`은 `waiting` 상태를 반환해 [client.js](../prototype/client.js)·[codex.js](../prototype/codex.js)가 대기 중 워커를 조기 중단 처리하지 않게 했다. [team.js](../prototype/team.js)는 순서가 없는 공유 체크아웃 워커도 호스트 `follow`로 넘기고, 대기 중 `stopMember` 취소 시 호스트 `cancel`을 함께 보낸다.
+- **데몬 기반 멀티 레포 부분 병합 복구**: [multi.rs](../src-tauri/src/host/multi.rs)·[daemon.rs](../src-tauri/src/host/daemon.rs)·[host.rs](../src-tauri/src/host.rs)의 `recovering` → `recover_multi()` → `commit_multi(..., true)` 경로에 3개 시나리오(`after-advance`, `after-finish` 정리 전용 재테스트 생략, `drift-holds` 외부 변경 보류) Rust 단위 테스트를 추가했다.
+- **다른 PC에서의 메인 지시(원격 메인 위임)**: [remote.rs](../src-tauri/src/host/remote.rs)가 공유 프로젝트 방(`workspace.agent == true`, `tier == 2`)의 위임 의도 지시를 호스트 데몬에서 직접 계획(도구 끔, JSON 검증, 의존성 DAG 위상 정렬, 공급자·모델 환각 차단) → `tier: 2`(승인 요청)·`worktree: false`·동일 프로젝트 범위 고정 워커 순차 실행(`checkout_locks` 직렬화) → 결과 종합까지 창 없이 수행한다. 봇 방(`b:`, `workspace: null`)·제외 범위·미페어링 기기는 기존과 동일하게 차단되고 `git`·`finale`·권한 상향(`acceptForSession` 등)은 거부된다. `active_turns`의 세션당 1개 제약을 유지하면서 `delegated_active`로 자식 `worker_run`의 원격 `answer`·`cancel`을 부모 `(main_run, sid)`와 공유 시작점(`seq > start`) 범위로 검증하고, `recover_turns()`가 데몬 강제 종료 시 미종료 원격 워커도 `host_interrupted`로 닫는다. [remote.js](../prototype/remote.js)는 원격 워커 노드를 왼쪽 타임라인으로 표시하고 `sync()`가 256건 초과 이벤트를 `seq` 기준으로 끝까지 페이징하게 수정했다.
+- **실연결 검증 (별도 테스트 프로필·임시 레포, 2026-12-20)**:
+  - **1·3번 (공유 체크아웃 3단계 체인 + 무순서 독립 쓰기 무창 실행)**: Windows에서 `node chain-test.cjs claude --shared` 통과 (`claude` `haiku`). `w1` 실행 중 창 종료 → `w2(→w1)`·`w3(→w2)`·`w4(무순서 공유 잠금)`가 창 없이 완료, SQLite `events` `seq` 구간 완전 비중첩 및 `step1.txt=s1`, `step2.txt=s1+s2`, `step3.txt=s1+s2+s3`, `indep.txt=w4` 확인, 재열기 후 중복 실행 0건(`follow` 턴 3회).
+  - **2번 (멀티 레포 부분 병합 크래시 복구)**: Windows에서 `node multi-host-test.cjs claude --crash` 통과 (`claude` + `antigravity` 혼합). 첫 레포 `advance` 직후와 `finish` 정리 도중 데몬 `SIGKILL`·재시작 2회 → 적용된 두 레포 HEAD 불변(중복 병합 없음), `recoveries === 2`, `testRuns === 2`(정리 단계 재시작 시 재테스트 생략), 워크트리 4개 정리, 재열기 복원 통과.
+  - **4번-A (창 닫은 워커 5개 시나리오)**: Windows에서 `node chain-test.cjs claude --five` 통과 (`claude` `haiku` + `antigravity` `gemini-4-neon-high` 혼합). 1차에서 `w1` 실행 중·`w4` 실패·`w5` 중단 상태에서 창 종료 → 데몬이 `w1~w3` 완료 후 병합 보류. 2차 재열기에서 `w4` 수정 후 재개 직후 창 종료 → 데몬이 창 없이 `w4·w5` 완료→5개 워크트리 통합→메인 검증 1회→`main` 병합→워크트리 6개 정리 완료. 3차 재열기에서 `w1~w3` 1회·`w4~w5` 2회 실행 및 병합 보고 1건 복원 확인.
+  - **4번-B (다른 PC에서의 메인 지시)**: Windows ↔ macOS 실기기 Tailscale 구간에서 `node remote-test.cjs claude delegate` 통과 (`claude` `haiku`). Mac 창을 페어링 직후 닫은 상태에서 Windows가 Mac 공유 프로젝트에 2-워커 순차 지시 전송 → 중복 `commandId` 차단, 금지 명령(`put`/`enable`/`share`/`git`/`finale`/비공유 세션) 차단, Mac 헤드리스 데몬이 워커 1·2를 `tier: 2`로 생성, 재접속 후 워커 1 승인 카드 복원 및 워커 1·2 원격 승인 → Mac 디스크 `order === "12"`, `workers === 2`, `approvals === 2`, 기기 범위 제외 및 키 철회 확인.
+- **오프라인 회귀 검증**: Windows·macOS 양쪽에서 `bundle.cjs`, `client`/`store`/`runs`/`scheduler` JS 단위 테스트, Rust `cargo test`(Windows 82 통과·16 제외, macOS 82 통과·18 제외; 신규 4건 추가), Windows `./desktop.ps1 -Test`·`./desktop.ps1 -ExitTest` 2회, 일반 번들 복구, `git diff --check` 통과. 테스트 전후 양쪽 `skiff`/`skiffd` 프로세스와 TCP 45463 리스너 잔류 없음. 릴리스 패키지는 갱신하지 않았다.
+- **미검증 범위**:
+  - 이 세션 중 Codex CLI 구독 한도가 소진 상태(5시간 100.0%, 주간 98.0%)여서 신규 실연결 4종은 `claude`·`antigravity` 조합으로 검증했다. Codex 한도 회복 후 `chain-test.cjs codex --shared/--five`, `multi-host-test.cjs codex --crash`(3공급자 혼합), `remote-test.cjs codex delegate` 재확인 여지가 남아 있다.
+  - macOS는 오프라인 전체(JS + Rust 82건)와 원격 메인 위임의 헤드리스 호스트 역할을 실연결로 검증했다. macOS 쪽 `chain-test.cjs --shared/--five`, `multi-host-test.cjs --crash`, `desktop.ps1 -Test` 단독 재실행 및 릴리스 빌드는 이번에 생략했다.
+  - 원격 메인 위임은 현재 공유된 단일 프로젝트의 공유 체크아웃·`tier: 2`(승인 요청) 범위다. 원격에서 멀티 레포 팀 생성이나 `tier: 4` 자동 워크트리 병합은 의도적으로 열지 않았다.
+
+### 2-4 멀티 레포 무인 진행
+
+- [실행 안내](../desktop-guide.md) · [구현 및 검사](19-remote.md#멀티-레포-실행). 계획과 Git 배치 준비, 최초 테스트 명령 승인은 창에서 완료한다. 다음으로 [team.js](../prototype/team.js)가 로컬 multi 요청을 저장하고 [multi.rs](../src-tauri/src/host/multi.rs)가 의존성에 따라 워커를 시작한다. 변경 검증, 실제 통합 테스트, 레포별 적용·정리, 결과 종합까지 skiffd가 진행한다. 다시 열면 app.js와 codex.js가 창의 재분배를 막고 기존 실행과 보고를 복원한다.
+- 실연결 범위는 Windows와 macOS 각각 Codex·Claude Code·Antigravity, 임시 레포 2개, 같은 공급자 워커 2개다. 첫 워커 실행 직후 실제 창을 닫았다. 창 없이 후속 워커, 레포별 검증 2회, node probe.js의 contract passed와 종료 코드 0, 두 HEAD 파일, 최종 요약까지 확인했다. 재접속 후 실행은 총 5회 그대로였고 병합 보고 2건, 테스트·종합 각 1건과 워크트리 4개 정리를 검사했다. 첫 점검에서 요약 대화와 Git 작업 소유자 ID를 혼동한 등록 오류를 수정했다.
+- 추가 검증: Windows와 맥 모두 Claude Code --fail에서 실제 계약 검사 종료 코드 1, 두 원본 브랜치 미변경, 다시 열어 보류와 로그 복원 확인. 이어서 양쪽 성공 경로 재통과. Rust 각각 78건 통과(Windows 16건, 맥 18건 제외), JS runs·client·store·scheduler 및 Windows Native·ExitTest 2회 통과. 맥 일반 Native는 처음 두 SSH 실행에서 빌드 후 상세 오류 없이 코드 1, 별도 로그를 남긴 재실행 두 번은 Native checks passed(마지막 프로세스 코드 0). 초기 실패 원인은 미확인. 일반 번들 복구, 양쪽 PID 전후 비교에서 테스트 관련 잔류 프로세스와 TCP 45463 리스너 없음. 릴리스 패키지 갱신은 하지 않았다.
+- 주의: 최초 계획 생성과 워크트리 준비 전 종료, 실제 업무용 승인 창 조작, 사용자 입력 대기, 멀티 레포 실행 중 데몬 강제 종료 및 일부 병합 후 복구는 이 실연결 검사에 포함되지 않는다. 기존 partial smoke는 창 기반 복구 경로만 검사한다. 실연결은 별도 임시 프로필의 고정된 테스트 스크립트로 수행한다. 기기 간 원격 팀 생성은 후속이다.
+
+### 2-4 후속 등록과 검증 턴 재접속
+
+- [team.js](../prototype/team.js)와 [scheduler.js](../prototype/scheduler.js)에서 후속 실행 ID를 저장하되 데몬이 등록을 확인하기 전에는 다음 워커나 통합에 넘기지 않는다. 등록 요청은 동일 ID로 최대 3회 재시도한다. 선행 작업이 끝나면 창에서 같은 ID로 실행을 이어받을 수 있다. 통합 등록 응답이 없으면 원래 ID로 조회하고 통신 오류만으로 새 통합을 만들지 않는다. 같은 체크아웃에 순서가 없는 쓰기가 있으면 창의 잠금을 유지한다.
+- [chain-test.cjs](../chain-test.cjs)와 [chain-smoke.js](../prototype/chain-smoke.js)의 `--rejoin`은 첫 follow 거절, 저장 뒤 follow·finale 응답 유실을 앱에서 주입한다. [빌드·실행](19-remote.md#2-4-진행-상태). 임시 단일 레포·독립 워크트리에서 W1 실행 도중 실제 앱을 닫고 W2 완료 후 검증 도중 다시 열어 이어가기 지시를 보낸다. 데몬 DB의 등록 수, 실행 수, Git 파일, 검증 요청·응답 한 쌍, 병합 보고 한 건과 워크트리 세 개 정리를 검사한다.
+- 최종 검증: Windows와 macOS에서 각각 Codex·Claude Code·Antigravity로 `node chain-test.cjs <provider> --rejoin` 6개 조합 통과. Windows·맥 Native, Windows ExitTest 2회, JS scheduler·client·store·runs, 일반 번들 재생성과 git diff --check 통과. 테스트 전후 PID 비교에서 양쪽에 새로 남은 관련 프로세스와 TCP 45463 리스너 없음. 릴리스 패키지는 갱신하지 않았다.
+- 한계: 3단계 이상 의존성과 공유 체크아웃의 선후 관계는 JS 단위 검사 범위다. 실연결은 독립 워크트리 워커 2개다. 영구 단절, 등록 도중 데몬 강제 종료, 여러 레포 무인 병합, 원격 기기에서 팀 지시는 이번 실연결 범위 밖이다.
+
 
 ### 2-4 통합·병합 데몬 이전 (Claude Code, 2026-12-20)
 
@@ -14,7 +192,7 @@
 - 실연결(임시 레포·테스트 프로필): `node chain-test.cjs claude`가 Windows·macOS 모두 통과했다. w1 실행 중 앱 종료 → 창 없이 w2 시작·완료 → 검증 턴 1회 → main 병합까지 다시 열기 전에 확인했고, 다시 연 창에서 워커 재실행 없이 병합 보고 1건, 워크트리 3개 정리. 회귀: macOS `five-test.ps1` 통과(실패·중단 → 보류 → 재개 → 호스트 병합 1회, 워크트리 6개 정리). Codex 한도가 풀린 뒤 Windows `five-test.ps1`, Windows·macOS `node chain-test.cjs codex`, macOS `node chain-test.cjs antigravity`도 통과했다.
 - 실패와 수정: 첫 맥 실행은 통합 기록이 없었다. 창이 후속 워커 등록 직전에 통합을 확인해 그 워커를 놓쳤고 앱이 다음 주기 전에 닫혔다. 등록 순서를 바꾸고 테스트가 호스트 확인을 기다리게 했다. Windows Codex는 이번 작업 중 사용 한도에 도달해(w1 오류 "사용 한도에 도달했습니다") Codex 실연결과 Windows `five-test.ps1`은 다시 돌리지 못했고 chain-test에 공급자 인수를 추가해 Claude Code로 검증했다.
 - 관찰: Windows에서 호스트 단위 테스트를 병렬로 돌릴 때 테스트의 준비용 git이 간헐적으로 STATUS_CONTROL_C_EXIT(0xC000013A)로 끝났다. 코드에서 Ctrl+C를 보내는 곳은 찾지 못했다. 준비 단계만 재시도하게 했고 이후 5회 연속 통과. 배포 데몬은 콘솔이 없는 프로세스라 같은 경로는 아니지만 원인은 미확인이다.
-- 미검증: Windows AGY chain-test, 창 없는 충돌 해결, 여러 레포 팀의 창 없는 교차 테스트·병합, 창 없는 최종 종합, 검증 턴 도중 창을 열어 붙는 경로의 실연결, 다른 PC에서 메인 지시.
+- 당시 미검증(최신 검증은 상단 참조): Windows AGY chain-test, 창 없는 충돌 해결, 여러 레포 팀의 창 없는 교차 테스트·병합, 창 없는 최종 종합, 검증 턴 도중 창을 열어 붙는 경로의 실연결, 다른 PC에서 메인 지시.
 
 ### 2-4 최소 경로 · 창 없이 다음 워커 시작 (Claude Code)
 
@@ -82,21 +260,26 @@ Skiff 안에서 실연결된 공급자는 Codex(App Server), Claude Code(공식 
 <a id="next"></a>
 ### 다음 작업
 
-**추천 순서는 2-4 무인 오케스트레이션(통합·병합 이전) → 2-5 모바일 PWA다.** 새 요청이 있으면 그 범위를 우선한다.
+[앱 로드맵](10-roadmap.md)과 [도구별 요구사항](08-workspace-tools.md)에 따라 Phase 5의 남은 DB 드라이버부터 검토한다. [Lab](20-lab-validation.md)의 별도 레포를 사용한다. UI 조작과 메인·워커의 도구 호출은 한 호스트와 같은 권한 판정을 사용하고, 에이전트는 사용자 탭을 닫은 상태에서도 작업할 수 있어야 한다.
 
-1. **검증 턴 도중 창을 다시 열어 통합 대화에 붙는 경로를 실연결로 확인한다.** chain-test에 단계를 하나 더해 검증 턴 실행 중 앱을 열고 그 턴이 통합 대화에 한 번만 보이는지 본다.
-2. **여러 레포 팀과 최종 종합을 호스트로 옮긴다.** [team.js](../prototype/team.js)의 crosscheck(통합 테스트 명령, `advance`)와 synthesis를 `finale`처럼 호스트 기록으로 바꾼다. 충돌 해결은 사용자 판단이 필요할 수 있어 창에 남기되 held 상태를 원격 기기에서도 보이게 한다.
-3. **같은 레포 의존 작업(공유 체크아웃)도 호스트가 순서를 지키게 한다.** 지금은 쓰기 잠금 워커는 창에서만 분배된다.
-4. **최종 기준은 [2-4 통과 조건](19-remote.md#진행-순서)이다.** 창을 모두 닫은 상태의 워커 5개 진행과 다른 PC에서의 메인 지시. 공유 범위와 승인 모드는 유지한다.
+1. **Phase 5 DB 후속**. PostgreSQL의 외부 서버 TLS와 인증 관리, MySQL·MariaDB, 분리 창 지원을 검토한다. 변경과 DDL은 별도 정책을 적용한다.
+2. **Phase 6 브라우저**. 화면 마킹과 첨부를 보존한다. 메인·워커에는 독립된 페이지와 세션으로 이동·입력·검사·캡처를 제공한다. 사용자 로그인과 입력 제어는 명시적 인계가 필요하다.
+
+#### 이전 단계에서 남은 별도 작업
+
+1. **2-5 모바일 PWA ([설계](19-remote.md#모바일-구조-pwa로-시작-iosandroid로-옮길-수-있게), [15 모바일](15-mobile.md))**: 데몬이 내려주는 모바일 웹 클라이언트(세션 목록, 대화 보기, 기존 세션 지시·원격 메인 위임, 승인·거절·질문 답, 중단)와 HTTPS(`tailscale serve`)·WebCrypto 기기 키·푸시 요약 알림 경로를 설계·구현한다.
+2. **선택적 보강** 두 OS에서 Codex 공유 체크아웃 및 5워커 교차 검증, macOS → Windows 원격 후속 대화 검증.
+3. **릴리스 패키징**: 사용자 요청 시 Windows·macOS 일반 릴리스 빌드(`desktop.ps1`)와 배포 데몬(`out/Skiff-Daemon`) 갱신을 진행한다.
 
 **기본 회귀 검사** · 저장소 루트에서 실행한다. smoke와 릴리스 빌드는 동시에 돌리지 않는다.
 
 ~~~powershell
 node prototype/bundle.cjs
-node prototype/client.test.cjs
-node prototype/store.test.cjs
-node prototype/runs.test.cjs
-node prototype/scheduler.test.cjs
+Get-ChildItem prototype -Filter '*.test.cjs' | ForEach-Object {
+    node $_.FullName
+    if ($LASTEXITCODE) { throw $_.Name }
+}
+node tests/native/report.test.cjs
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ./desktop.ps1 -Test
 ./desktop.ps1 -ExitTest

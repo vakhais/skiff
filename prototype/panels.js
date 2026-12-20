@@ -88,7 +88,12 @@ function focusPanel(ids){
   ${lay().showNormal&&normal.length?workerList(normal):''}
  </section>`;
 
- return approvalBlock+workBlock
+ const current='<section class="inspBlock"><div class="blkHead">현재 작업</div><div class="row">'+dot(statusColor(flowState(state.current)))+'<span class="cut grow">'+esc(cur().name)+'</span><small>'+esc(flowState(state.current))+'</small></div></section>';
+ const steps=each(ids,i=>{
+  const t=state.sessions[i],st=flowState(i);
+  return inspectorStep(tag(i)+' · '+t.name,st,sessionTime(t),lastFailure(t)?'warn':st==='완료'?'ok':'')
+ });
+ return approvalBlock+current+workBlock+(steps?'<section class="inspBlock"><div class="blkHead">작업 흐름</div><ol class="taskFlow">'+steps+'</ol></section>':'')
 }
 
 const changeList=()=>each(filesForProject().slice(0,3),(i,idx)=>{
@@ -243,7 +248,7 @@ function workerTile(i){
  const name=esc(sessionTitle(i)),open=state.folds[key]??failed;
  return `<article class="tile box${current?' currentTile':''}${failed?' tileError':''}" data-worker-id="${i}">
   ${btn('detail:'+i,workerBadge(i)+'<strong class="grow cut">'+esc(t.name)+'</strong>'+flag(status),'tileBody row',sessionTitle(i)+' 상세 · '+status,current?'aria-current="true"':'')}
-  <details class="workerEvents" data-fold="${key}" ${open?'open':''}>
+  <details class="workerEvents" data-fold="${esc(key)}" ${failed?'data-auto-open':''} ${open?'open':''}>
   <summary title="${esc(latest)}" aria-label="${name} 실행 기록 · ${esc(latest)}">${ic('ChevronRight',12,'caret')}<span class="cut">${esc(latest)}</span></summary>
   <div class="eventBody">
   ${failed&&last?runLog([last.text,diagnosticText(last),last.diagnostic?.location].filter(Boolean)):runLog(events.length?events:['아직 실행 기록이 없어요.'])}
@@ -322,13 +327,16 @@ function previewPage(strokes,active=false){
   <svg viewBox="0 0 1000 1000" class="ink ${active?'drawing':''}" preserveAspectRatio="none" aria-label="펜 마킹">${shapes(strokes)}</svg></div>`
 }
 function webPanel(){
+ const live=toolSurface.live();
+ if(live&&(!cur().uid||ui.webExample!==cur().uid))return toolSurface.browser();
  return `<div class="pad">
+  ${live?'<div class="row serviceHead">'+btn('webIndex',ic('ChevronLeft',13)+'웹 연결','flatBtn')+'<small>마킹 예시</small></div>':hostTools.shortcut('browser')}
   <div class="row address">${ic('Globe',14)}<span class="cut mono">${cur().p?'dev.skiff.local/search':'dev.harbor.local/deployments'}</span>${ib('webWidth',ui.width?'Monitor':'Smartphone','미리보기 너비 전환','flatIc end',14)}</div>
   <div class="row wrap drawingBar">
   ${each([['pen','PenLine','펜'],['box','Square','사각형'],['arrow','ArrowUpRight','화살표']],([p,ico,t])=>ib('draw:'+p,ico,t,'flatIc'+selected(ui.mark&&ui.pen===p),14))}
   <input type="color" value="${ui.ink}" id="penColor" aria-label="펜 색상">
   <i class="sep"></i>${ib('undo','Undo2','실행 취소','flatIc',14)+ib('redo','Redo2','다시 실행','flatIc',14)+ib('erase','Trash2','모두 지우기','flatIc',14)}
-  ${ui.previousTool?btn('cancelMark','취소','link'):''}${btn('capture',ic('Camera',14)+'대화에 첨부','primary act end')}
+  ${ui.previousTool?btn('cancelMark','취소','link'):''}${live?'':btn('capture',ic('Camera',14)+'대화에 첨부','primary act end')}
   </div>
   <div class="${ui.width?'phone':''}">${previewPage(ui.strokes,ui.mark)}</div>
   <p class="small">${ui.mark?'표시할 곳을 드래그하세요.':'펜이나 도형을 선택해 화면에 표시하세요.'} · 데모 페이지</p>
@@ -338,23 +346,22 @@ function webPanel(){
 function toolMenu(){
  const anchor=document.activeElement?.closest?.('[data-go="toolList"]')||$$('[data-go="toolList"]').find(b=>b.offsetWidth);
  if(!anchor)return;
- const work=anchor.closest('.work'),ids=$$('[data-tab]',work).map(b=>+b.dataset.tab),active=+work.dataset.active,pop=$('#pop');
- ui.popup='tools';ui.hover=Math.max(0,ids.indexOf(active));
- pop.innerHTML='<div class="choices" role="listbox" aria-label="도구 탭">'+each(ids,i=>menuItem('tool:'+i,toolIcons[i],toolNames[i],'',i===active))+'</div>';
- const r=anchor.getBoundingClientRect(),w=Math.min(200,innerWidth-16);
- pop.style.cssText='display:block;left:'+Math.max(8,Math.min(r.right-w,innerWidth-w-8))+'px;top:'+(r.bottom+4)+'px;width:'+w+'px;max-height:'+(innerHeight-r.bottom-14)+'px';
+ const work=anchor.closest('.work'),ids=$$('[data-tab]',work).map(b=>+b.dataset.tab);
+ skiffMenus.list(anchor,ids.map(i=>({go:'tool:'+i,label:toolNames[i],icon:toolIcons[i]})),{
+  name:'도구 탭',width:190,selected:ids.indexOf(+work.dataset.active)
+ })
 }
 function toolsPanel(tabs=lay().order,active=lay().tool,side=''){
  const l=lay();
  return `<aside class="work col" data-zone="tools" data-side="${side}" data-active="${active}">
   <div class="toolHead row">
-  <div class="toolContext row">${ic('Folder',14,'accent')}<b>${esc(projects[cur().p])}</b><span class="small cut">${esc(hosts[cur().h])}</span></div>
+  <div class="toolContext row">${ic('Folder',14,'accent')}<b class="cut">${esc(workspaceLabel(cur()))}</b><span class="small cut">${esc(cur().provider?'이 PC':toolHost())}</span></div>
   <span class="grip" draggable="true" data-grip="tools" title="끌어서 패널 이동">${ic('GripVertical',13,'dim')}</span>
-  <div class="tools row">${each(tabs,i=>btn('tool:'+i,ic(toolIcons[i],13)+`<span>${toolNames[i]}</span>`,selected(active===i),toolNames[i],'draggable="'+!desktop.enabled+'" data-tab="'+i+'"'))}</div>
+  <div class="tools row">${each(tabs,i=>btn('tool:'+i,ic(toolIcons[i],13)+`<span>${toolNames[i]}</span>`,selected(active===i),toolNames[i],'aria-pressed="'+(active===i)+'" draggable="'+!desktop.enabled+'" data-tab="'+i+'"'))}</div>
   ${btn('toolList',ic('LayoutList',13),'flatIc toolList','탭 목록','aria-haspopup="listbox"')}
-  ${desktop.enabled&&!desktop.child?ib('detach','ExternalLink','현재 탭 분리 · Ctrl + Shift + D','flatIc detach',13)+ib('dockMenu','ChevronDown','탭 배치 및 창 관리','flatIc dockOptions',13):''}
+  ${desktop.enabled&&!desktop.child?(toolSurface.mainOnly(active)?'':ib('detach','ExternalLink','현재 탭 분리 · Ctrl + Shift + D','flatIc detach',13))+ib('dockMenu','ChevronDown','탭 배치 및 창 관리','flatIc dockOptions',13):''}
   ${btn('expandTool','','expandTool flatIc','도구 전체 화면')}
-  ${ib(side?'collapse:'+side:'collapse','X','패널 닫기','flatIc',13)}</div>
-  <div class="scroll workBody">${cur().localId&&active===0?projectInspector():ui.detail!==null&&active===0?workerDetail(ui.detail):[[summaryPanel,tilesPanel,summaryPanel,summaryPanel,peerPanel,compactPanel][l.mode],l.mode===3&&!ui.showHistory?reviewPanel:gitPanel,webPanel,termPanel,dbPanel,filesPanel][active]()}</div>
+  ${side&&!desktop.child&&new Set(desktop.tabs().map(sideOf)).size>1?ib('collapse:'+side,'X','이 분할을 다른 패널에 합치기','flatIc',13):''}</div>
+  <div class="scroll workBody">${cur().provider&&active===1?gitView.slot():cur().localId&&active===5?projectFiles(cur()):cur().provider&&active===0?'<div class="pad liveInspector"></div>':ui.detail!==null&&active===0?workerDetail(ui.detail):[[summaryPanel,tilesPanel,summaryPanel,summaryPanel,peerPanel,compactPanel][l.mode],l.mode===3&&!ui.showHistory?reviewPanel:gitPanel,webPanel,termPanel,dbPanel,filesPanel][active]()}</div>
  </aside>`
 }

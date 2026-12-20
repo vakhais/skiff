@@ -27,5 +27,25 @@ vm.runInNewContext(fs.readFileSync(__dirname+'/client.js','utf8'),ctx);
    assert.deepEqual(seen,[1,2]);
   }
  }
+ // A queued follow-up on the host returns waiting=true with no events yet;
+ // resume must stay open until live events and done arrive.
+ {
+  const seen=[];
+  let push;
+  const client=ctx.hostConnection({async connect(from,receive){
+   push=receive;
+   receive({welcome:{head:5}});
+   return {send({cmd}){
+    assert.equal(cmd.kind,'resume');
+    receive({reply:{id:cmd.id,result:{running:false,waiting:true,events:[]}}});
+   }}
+  }});
+  const result=client.resume('s','q',e=>seen.push(e.delta));
+  await new Promise(r=>setImmediate(r));
+  push({event:{seq:6,run:'q',body:{delta:'queued'}}});
+  push({event:{seq:7,run:'q',body:{done:{result:'done'}}}});
+  assert.equal(await result,'done');
+  assert.deepEqual(seen,['queued']);
+ }
  console.log('Client replay checks passed')
 })().catch(e=>{console.error(e);process.exitCode=1});

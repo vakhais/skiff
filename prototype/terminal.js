@@ -13,14 +13,14 @@ const terminalBuffer=n=>{
 const tabFor=server=>{
  const root=makeLeaf(server);return {root,focus:root.id}
 };
-function terminalState(p=cur().p){
+function terminalState(p=toolProject()){
  return state.terminals[p]??={tabs:[tabFor(resources(p)['서버'][0])],index:0}
 }
 function currentTab(){
  const t=terminalState();return t.tabs[t.index]
 }
 const activeLeaf=tab=>leaves(tab.root).find(n=>n.id===tab.focus)||leaves(tab.root)[0];
-const termName=n=>n.server==='local'?'로컬':n.server;
+const termName=n=>n.live?.name??(n.server==='local'?'로컬':n.server);
 function newTerminalTab(server){
  const t=terminalState();
  t.tabs.push(tabFor(server));t.index=t.tabs.length-1;
@@ -33,13 +33,15 @@ function pruneTerminals(p,id){
  }
 }
 function openTerminalPicker(){
+ if(liveTerm.available())return liveTerm.choose();
+ if(toolSurface.live())return toast('새 셸은 실행 레포가 있는 메인 창에서 열 수 있습니다.');
  modal('termPicker','새 터미널',
- menuItem('termOpen:local','SquareTerminal','로컬 터미널',hosts[cur().h]+' · 모의 셸')+
+ menuItem('termOpen:local','SquareTerminal','로컬 터미널',toolHost()+' · 모의 셸')+
  pane('SSH 연결',each(resources()['서버'],id=>{
   const r=profileOf('서버',id);
   return menuItem('termOpen:'+id,'Server',id,r.env+' · '+connInfo(r))
  })||'<p class="small">연결된 SSH 서버가 없어요.</p>',plusLink('서버'))+
- btn('links:서버',ic('Cable')+'전역 연결 가져오기 · 연결 관리','softBtn wide'))
+ btn('links:서버',ic('Cable')+'예시 SSH 연결 관리','softBtn wide'))
 }
 function termColumns(n){
  if(!n.panes)return 1;
@@ -48,8 +50,9 @@ function termColumns(n){
 }
 function termNode(n,focus){
  if(n.panes)return `<div class="termSplit ${n.axis}" style="--cols:${termColumns(n)}">${each(n.panes,x=>termNode(x,focus))}</div>`;
+ if(n.live)return liveTerm.html(n,focus);
  const b=terminalBuffer(n),isRemote=n.server!=='local';
- const initial=isRemote?'SSH · '+n.server+' · '+profileOf('서버',n.server).env:hosts[cur().h]+' · 로컬';
+ const initial=isRemote?'SSH · '+n.server+' · '+profileOf('서버',n.server).env:toolHost()+' · 로컬';
  return `<section class="termLeaf col${n.id===focus?' focused':''}" data-tid="${n.id}">
  <div class="row termTop">${dot()}<select aria-label="터미널 대상" data-terminal="${n.id}">
  ${each(['local',...resources()['서버']],id=>`<option value="${esc(id)}" ${n.server===id?'selected':''}>${id==='local'?'로컬':esc(id)}</option>`)}</select>
@@ -59,25 +62,30 @@ function termNode(n,focus){
  <form class="row terminalInput" data-shell="${n.id}"><span class="good">$</span><input autocomplete="off" spellcheck="false" value="${esc(b.draft)}" aria-label="터미널 명령" placeholder="help"><button class="icon" aria-label="명령 실행">${ic('CornerDownLeft',14)}</button></form></section>`
 }
 function terminalActions(n){
+ if(n.live)return liveTerm.actions(n);
  const id=n.server;
- if(id==='local')return `<span class="small">로컬 · ${hosts[cur().h]}</span>${btn('termClip',ic('AtSign',14)+'출력 첨부','miniBtn end')}`;
+ if(id==='local')return `<span class="small">로컬 · ${toolHost()}</span>${btn('termClip',ic('AtSign',14)+'출력 첨부','miniBtn end')}`;
  const r=profileOf('서버',id);
  return `<div class="row wrap wide">${envBadge(r)}<span class="small cut">${esc(id)}</span>${ib('perms','ShieldCheck','연결 권한 설정')}${btn('termClip',ic('AtSign',14)+'출력 첨부','miniBtn end')}</div>
  ${each(actions['서버'],(op,j)=>btn('termOp:'+j,op+' '+badge(state.perms['서버'][id][j]),'miniBtn'))}`
 }
 function termPanel(){
- const t=terminalState(),tab=currentTab();
+ if(toolSurface.live()&&!desktop.child&&!localRoot(cur()))return toolSurface.terminal();
+ const t=terminalState(),tab=currentTab(),native=liveTerm.available(),real=activeLeaf(tab).live;
+ if(toolSurface.live()&&!real&&!t.tabs.some(t=>leaves(t.root).some(n=>n.live)))return toolSurface.terminal();
  return `<div class="termPanel pad">
- <div class="row connHead"><h2>터미널</h2>${badge('모의 연결')}<span class="push grow"></span>
- ${ib('termPlus','Plus','새 터미널 탭')+ib('termSplit:across','Columns2','좌우 분할')+ib('termSplit:down','Rows2','상하 분할')+ib('links:서버','Settings2','SSH 연결 관리')}</div>
+ ${native&&!real?hostTools.shortcut('terminal'):''}
+ <div class="row connHead"><h2>터미널</h2>${badge(esc(toolHost())+(activeLeaf(tab).live?' · 직접 제어':' · 모의 연결'))}<span class="push grow"></span>
+ ${real&&!native?'<small>새 셸은 메인 창에서 열 수 있습니다.</small>':
+ ib('termPlus','Plus','새 터미널 탭')+ib('termSplit:across','Columns2','좌우 분할')+ib('termSplit:down','Rows2','상하 분할')+(native?ib('hostTools:list:terminal','Settings2','터미널 연결 관리'):real?'':ib('links:서버','Settings2','SSH 연결 관리'))}</div>
  <div class="termTabs row">${each(t.tabs,(entry,i)=>{
   const name=termName(leaves(entry.root)[0]),count=leaves(entry.root).length;
   return `<div class="row tabPair${selected(t.index===i)}">${btn('termTab:'+i,ic('SquareTerminal',14)+'<span class="cut">'+esc(name)+'</span>'+(count>1?badge(count):''),'',name+' · 탭 '+(i+1))}${innerButtons(3,i,'터미널 탭 '+(i+1),'termDrop')}</div>`
  })}${innerReturns(3)}</div>
  <div class="termCanvas">${termNode(tab.root,tab.focus)}</div>
  <div class="row wrap termOps">${terminalActions(activeLeaf(tab))}</div>
- <p class="small">모의 셸 · help로 명령 확인 · ↑ ↓ 입력 기록</p>
- ${group('termTests','로컬 테스트',runLog(cur().p?['$ cargo test search','✓ project_scope','✓ session_scope']:workerLogs[2])+btn('termRef',ic('AtSign')+'테스트 로그 참조','softBtn'))}
+ ${activeLeaf(tab).live?'':`<p class="small">모의 셸 · help로 명령 확인 · ↑ ↓ 입력 기록</p>
+ ${group('termTests','로컬 테스트',runLog(cur().p?['$ cargo test search','✓ project_scope','✓ session_scope']:workerLogs[2])+btn('termRef',ic('AtSign')+'테스트 로그 참조','softBtn'))}`}
  </div>`
 }
 function activateTerminal(id){
@@ -92,7 +100,8 @@ function activateTerminal(id){
 function focusTerminal(){
  const box=$('.termLeaf.focused');
  if(!box)return;
- $('input',box).focus({preventScroll:true});
+ if(box.querySelector('.ptyMount'))return liveTerm.focus(box.dataset.tid);
+ $('input',box)?.focus({preventScroll:true});
  box.scrollIntoView({block:'nearest',inline:'nearest'});
  $('.tabPair.selected')?.scrollIntoView({block:'nearest',inline:'nearest'})
 }
@@ -106,7 +115,7 @@ function saveOutput(n,cmd,result){
  b.log.push({cmd,result});if(b.log.length>150)b.log.shift()
 }
 function acceptTermResult(req,msg){
- const p=state.sessions[req.sid].p,t=state.terminals[p];
+ const p=toolProject(state.sessions[req.sid]),t=state.terminals[p];
  const n=t?.tabs.flatMap(tab=>leaves(tab.root)).find(x=>x.id===req.termId&&x.server===req.target);
  if(n)saveOutput(n,req.title,msg)
 }
@@ -117,13 +126,13 @@ function runTerminal(n,cmd,op){
   let result;
   if(op!==undefined&&!local)result=approveOrRun('서버',n.server,op,{termId:n.id});
   else if(cmd==='help')result='hostname  pwd  whoami  ls  echo  status  logs  clear';
-  else if(cmd==='hostname')result=local?hosts[cur().h]:n.server;
+  else if(cmd==='hostname')result=local?toolHost():n.server;
   else if(cmd==='pwd')result=(local?'/workspace/':'/srv/')+repos[cur().p][0];
   else if(cmd==='whoami')result=local?'developer':profileOf('서버',n.server).user||'developer';
   else if(cmd==='ls')result=repos[cur().p].join('   ');
   else if(cmd.startsWith('echo '))result=cmd.slice(5);
   else if(local&&cmd==='logs')result=cur().p?'검색 인덱스 정상':logLines.join('\n');
-  else if(local&&cmd==='status')result=hosts[cur().h]+' · 실행 중';
+  else if(local&&cmd==='status')result=toolHost()+' · 실행 중';
   else result='지원하지 않는 데모 명령 · help';
   saveOutput(n,cmd,result)
  }
@@ -133,21 +142,33 @@ function runTerminal(n,cmd,op){
 function termAction(a,v,i){
  const t=terminalState(),tab=currentTab(),n=activeLeaf(tab);
  switch(a){
+ case 'termLocal':return liveTerm.local();
+ case 'termLive':return liveTerm.choose();
+ case 'termQuick':return liveTerm.quick(v);
+ case 'termLaunch':return liveTerm.launch(v);
+ case 'termControl':return liveTerm.control(v);
+ case 'termGrant':return liveTerm.control(v,true);
+ case 'termReopen':return liveTerm.reopen(v);
+ case 'termCopy':return liveTerm.copy(n);
+ case 'termDraft':return liveTerm.draft(n);
  case 'termPlus':return openTerminalPicker();
  case 'termOpen':newTerminalTab(v);break;
  case 'termTab':t.index=i;break;
  case 'termSplit':{
+  if(n.live)return liveTerm.split(n,v);
   const first={...n},second=makeLeaf(n.server);
   const replace=branch=>branch===n?{axis:v,panes:[first,second]}:branch.panes?{...branch,panes:branch.panes.map(replace)}:branch;
   tab.root=replace(tab.root);tab.focus=second.id;break
  }
  case 'termClose':{
+  if(tab.root.id===v)return termAction('termDrop','',t.index);
+  liveTerm.close(leaves(tab.root).find(x=>x.id===v));
   const root=removeNode(tab.root,v);termBuffers.delete(v);
   if(root){tab.root=root;tab.focus=activeLeaf(tab).id;break}
   return termAction('termDrop','',t.index)
  }
  case 'termDrop':
-  leaves(t.tabs[i].root).forEach(x=>termBuffers.delete(x.id));t.tabs.splice(i,1);
+  leaves(t.tabs[i].root).forEach(x=>{liveTerm.close(x);termBuffers.delete(x.id)});t.tabs.splice(i,1);
   if(!t.tabs.length)t.tabs.push(tabFor('local'));
   t.index=t.index>i?t.index-1:Math.min(t.index,t.tabs.length-1);break;
  case 'termOp':return runTerminal(n,actions['서버'][i],i);

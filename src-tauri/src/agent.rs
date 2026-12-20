@@ -57,6 +57,60 @@ fn reserve(active: &mut Turns, turn: Turn) -> Result<(), String> {
 /// Request id → (run, the user's decision once given).
 static DECISIONS: LazyLock<Mutex<HashMap<String, (String, Option<Value>)>>> = LazyLock::new(Default::default);
 
+// Native tools use the same one-answer channel as the provider. The host
+// owns the immutable request and never accepts a tool payload with an answer.
+pub(crate) fn tool_active(run: &str) -> bool {
+    ACTIVE.lock().unwrap().get(run).is_some_and(|t| t.running(run))
+}
+/// Only native adapter arguments identify a requested check. In particular,
+/// never infer a connection from free text, a title or a display parameter.
+pub(crate) fn check_handle<'a>(server:&str, tool:&str, args:&'a Value) -> Option<&'a str> {
+    if server!="skiff_connections" || tool!="check_connection" || args.as_object()?.len()!=1 {
+        return None;
+    }
+    let handle=args["connection"].as_str()?;
+    let value=handle.strip_prefix('c')?.parse::<usize>().ok()?;
+    (value>0 && handle==format!("c{value}")).then_some(handle)
+}
+pub(crate) struct ToolApproval {
+    pub(crate) id: String,
+}
+impl ToolApproval {
+    pub(crate) fn open(run: &str) -> Option<Self> {
+        let active = ACTIVE.lock().unwrap();
+        if !active.get(run).is_some_and(|t| t.running(run)) { return None; }
+        let id = uuid::Uuid::new_v4().to_string();
+        DECISIONS.lock().unwrap().insert(id.clone(), (run.to_owned(), None));
+        Some(Self { id })
+    }
+    pub(crate) fn answer(&self) -> Option<bool> {
+        let decisions = DECISIONS.lock().unwrap();
+        let Some((_, slot)) = decisions.get(&self.id) else { return Some(false) };
+        slot.as_ref().map(|decision| decision == "accept")
+    }
+}
+impl Drop for ToolApproval {
+    fn drop(&mut self) {
+        DECISIONS.lock().unwrap().remove(&self.id);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_tool_run(run:&str,work:impl FnOnce()) {
+    struct TestRun(String);
+    impl Drop for TestRun {
+        fn drop(&mut self){
+            ACTIVE.lock().unwrap().remove(&self.0);
+            DECISIONS.lock().unwrap().retain(|_,(owner,_)|owner!=&self.0);
+        }
+    }
+    reserve(&mut ACTIVE.lock().unwrap(),Turn{
+        id:run.into(),session:run.into(),thread:None,root:None,stopping:false
+    }).unwrap();
+    let _guard=TestRun(run.into());
+    work()
+}
+
 /// A provider process that is killed when the turn ends, however it ends.
 /// Windows: a kill-on-close job. Elsewhere: its own process group and a
 /// watchdog that kills the group once Skiff's end of the watchdog's stdin
@@ -70,6 +124,43 @@ type Guard = Option<Child>;
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
+/// An unnamed, non-inheritable job. Assigning the daemon before it starts any
+/// work covers even descendants created before a per-turn job is attached.
+#[cfg(windows)]
+pub(crate) fn kill_job(process: std::os::windows::io::RawHandle) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::*;
+    // SAFETY: callers pass a live process handle. Only the creator owns the
+    // job handle. The limit structure outlives the synchronous call.
+    unsafe {
+        let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if raw.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let job = OwnedHandle::from_raw_handle(raw);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(job.as_raw_handle(), JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of_val(&limits) as u32) == 0
+            || AssignProcessToJobObject(job.as_raw_handle(), process) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn guard_daemon() -> bool {
+    // Keep the outer job until Windows tears down this process. The desktop
+    // is its parent, never its member. Closing a window must leave work alive.
+    static JOB: LazyLock<Guard> = LazyLock::new(|| {
+        // SAFETY: the current process pseudo-handle is always valid here.
+        kill_job(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() }).ok()
+    });
+    JOB.is_some()
+}
+
 impl Process {
     pub(crate) fn spawn(cmd: &mut Command) -> std::io::Result<Self> {
         #[cfg(unix)]
@@ -89,27 +180,9 @@ impl Process {
         }
         #[cfg(windows)]
         {
-            // Before writing any requests, put the bridge and its future children
-            // in a private kill-on-close job. Never terminate by executable name.
-            use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-            use windows_sys::Win32::System::JobObjects::*;
-            // SAFETY: job is an unnamed handle owned exactly once, child is alive,
-            // and the limits struct stays valid throughout SetInformationJobObject.
-            unsafe {
-                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                if job.is_null() {
-                    return Err(std::io::Error::last_os_error());
-                }
-                child.1 = Some(OwnedHandle::from_raw_handle(job));
-                let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                if SetInformationJobObject(job, JobObjectExtendedLimitInformation,
-                    (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                    std::mem::size_of_val(&limits) as u32) == 0
-                    || AssignProcessToJobObject(job, child.0.as_raw_handle()) == 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
+            use std::os::windows::io::AsRawHandle;
+            // Per-turn nested job still handles individual cancellation.
+            child.1 = Some(kill_job(child.0.as_raw_handle())?);
         }
         Ok(child)
     }
@@ -168,7 +241,7 @@ pub(crate) enum Mode {
     /// questions instead of changing anything. `tier` is the project step:
     /// 2 ask every time, 3 accept file changes inside the folder, 4 the
     /// provider's reviewer decides, 5 full access.
-    Agent { root: PathBuf, plan: bool, tier: u8 },
+    Agent { root: PathBuf, plan: bool, tier: u8, tools: Option<Value> },
 }
 
 /// Windows paths without the verbatim prefix, as agents report them.
@@ -388,6 +461,86 @@ pub async fn agent_models(window: tauri::WebviewWindow, provider: String) -> Res
     .await
     .map_err(|_| "에이전트 작업 오류")?
 }
+// Adapters call this only around creating the provider process, before
+// giving it a prompt or a session ID. Never replay a command or a turn
+// whose effects are unknown, even after a disconnect or a timeout.
+pub(crate) fn start_provider<T>(
+    limit: u8,
+    cancelled: &dyn Fn() -> bool,
+    event: &mut dyn FnMut(Value) -> bool,
+    mut start: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    let mut attempt = 0u8;
+    let limit = limit.min(5);
+    loop {
+        if cancelled() {
+            return Err("stopped".into());
+        }
+        #[cfg(feature = "smoke")]
+        let inject = {
+            static INJECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            limit > 0 && attempt == 0 && std::env::var_os("SKIFF_RESTART_TEST").is_some()
+                && std::env::var("SKIFF_TEST_FAIL_START").as_deref() == Ok("once")
+                && !INJECTED.swap(true, std::sync::atomic::Ordering::SeqCst)
+        };
+        #[cfg(not(feature = "smoke"))]
+        let inject = false;
+        let result = if inject { Err("test start failed".to_owned()) } else { start() };
+        match result {
+            Err(e) if attempt < limit && (inject || matches!(e.as_str(),
+                "Codex App Server 시작 실패" | "Claude 연결 시작 실패" | "Antigravity 연결 시작 실패")) =>
+            {
+                attempt += 1;
+                if !event(json!({"startupRetry":{"attempt":attempt,"limit":limit,"waiting":true}})) {
+                    return Err("stopped".into());
+                }
+                for _ in 0..(4 << (attempt-1)) {
+                    if cancelled() { return Err("stopped".into()); }
+                    #[cfg(not(test))]
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+            result => {
+                if attempt > 0 && !event(json!({"startupRetry":{"attempt":attempt,"limit":limit,"waiting":false}})) {
+                    return Err("stopped".into());
+                }
+                return result;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn startup_retries_are_bounded_and_cancellable() {
+    let mut calls = 0;
+    let mut events = Vec::new();
+    let val = start_provider(3, &|| false, &mut |e| { events.push(e); true }, || {
+        calls += 1;
+        if calls < 3 { Err("Claude 연결 시작 실패".into()) } else { Ok(42) }
+    });
+    assert_eq!(val, Ok(42));
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[2]["startupRetry"]["waiting"], false);
+    for (reason, retries, expected) in [
+        ("Codex App Server 시작 실패", 3, 4),
+        ("Antigravity 연결 시작 실패", 0, 1),
+        ("로그인이 필요합니다.", 3, 1),
+        ("Codex 연결이 끊겼습니다.", 3, 1),
+        ("stopped", 3, 1),
+    ] {
+        calls = 0;
+        let _ = start_provider::<()>(retries, &|| false, &mut |_| true, || {
+            calls += 1;
+            Err(reason.into())
+        });
+        assert_eq!(calls, expected);
+    }
+    let stopped = std::cell::Cell::new(false);
+    let r = start_provider::<()>(3, &|| stopped.get(), &mut |_| {stopped.set(true);true}, || Err("Claude 연결 시작 실패".into()));
+    assert_eq!(r, Err("stopped".into()));
+}
+
 /// One turn as a client asks for it.
 #[derive(serde::Deserialize, Clone, Debug)]
 pub struct ChatRequest {
@@ -403,6 +556,10 @@ pub struct ChatRequest {
 /// Runs one turn to its end on this thread. `send` gets each event and
 /// returns false when nobody is listening any more, which stops the turn.
 pub fn chat(db: &Path, request: ChatRequest, send: &(dyn Fn(Value) -> bool + Sync)) -> Result<Value, String> {
+    chat_with_tools(db,request,None,send)
+}
+
+pub(crate) fn chat_with_tools(db: &Path, request: ChatRequest, tools:Option<Value>, send: &(dyn Fn(Value) -> bool + Sync)) -> Result<Value, String> {
     let ChatRequest { provider, run, session, prompt, prior, workspace, model } = request;
     let p = self::provider(&provider)?;
     let model = model.unwrap_or_else(|| p.default_model.into());
@@ -419,6 +576,8 @@ pub fn chat(db: &Path, request: ChatRequest, send: &(dyn Fn(Value) -> bool + Syn
         _ => None,
     };
     let plan = workspace.as_ref().is_some_and(|w| w["plan"] == true);
+    let retries = workspace.as_ref().filter(|w| w["agent"] == true)
+        .and_then(|w| w["startupRetries"].as_u64()).unwrap_or(0).min(5) as u8;
     let context = match agent {
         Some(_) => None,
         None => workspace.map(|r| crate::project::Context::load_from(db, r)).transpose()?,
@@ -426,7 +585,7 @@ pub fn chat(db: &Path, request: ChatRequest, send: &(dyn Fn(Value) -> bool + Syn
     let editing = context.as_ref().is_some_and(|c| c.edit);
     let prompt = context.as_ref().map(|c| c.prompt(&prompt)).unwrap_or(prompt);
     let mode = match agent {
-        Some((root, tier)) => Mode::Agent { root, plan, tier },
+        Some((root, tier)) => Mode::Agent { root, plan, tier, tools },
         None if editing => Mode::Propose,
         None => Mode::Chat,
     };
@@ -476,9 +635,9 @@ pub fn chat(db: &Path, request: ChatRequest, send: &(dyn Fn(Value) -> bool + Syn
         };
         if cancelled() { return Err("stopped".into()); }
         let reply = match p.id {
-            "codex" => crate::codex::exchange_with(&model, prompt, mode, prior, cancelled, event, decide),
-            "claude" => crate::claude::exchange(&model, prompt, mode, prior, cancelled, event, decide),
-            "antigravity" => crate::antigravity::exchange(&model, prompt, mode, prior, cancelled, event, decide),
+            "codex" => crate::codex::exchange_with(&model, prompt, mode, prior, retries, cancelled, event, decide),
+            "claude" => crate::claude::exchange(&model, prompt, mode, prior, retries, cancelled, event, decide),
+            "antigravity" => crate::antigravity::exchange(&model, prompt, mode, prior, retries, cancelled, event, decide),
             _ => Err("연결되지 않은 에이전트입니다.".into()),
         };
         let summary = before.map(|(root, snapshot)| {

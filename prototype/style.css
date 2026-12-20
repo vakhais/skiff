@@ -61,7 +61,16 @@ input[type=color]{width:25px;height:25px;cursor:default}
 input[type=checkbox]{width:15px;height:15px;flex:none}
 select,dialog input:not([type=checkbox],[type=color],[type=range]),dialog textarea{padding:7px 10px;border-radius:6px;background:var(--code);border:1px solid var(--border);max-width:100%;color:var(--fg)}
 select:focus-visible,dialog input:focus-visible,dialog textarea:focus-visible{border-color:var(--accent-border)}
-select{cursor:default;padding:5px 9px}
+select{cursor:default;padding:5px 9px;text-overflow:ellipsis}
+select:not([multiple],[size]),.gitLive select:not([multiple],[size]),.termTop select:not([multiple],[size]){
+ appearance:none;padding-right:25px;
+ background-image:linear-gradient(45deg,transparent 45%,var(--fg2) 46% 62%,transparent 63%),linear-gradient(135deg,transparent 45%,var(--fg2) 46% 62%,transparent 63%);
+ background-size:5px 5px;background-repeat:no-repeat;background-position:right 13px center,right 9px center
+}
+select:not(:disabled):hover,select[data-menu-open]{border-color:var(--accent-border)}
+select:disabled{color:var(--fg3)}
+input,textarea{caret-color:var(--fg)}
+::selection{background:color-mix(in srgb,var(--tone) 38%,var(--surface));color:var(--fg)}
 option{background:var(--surface);color:var(--fg)}
 h1,h2,h3,p{margin:0}
 h2{font-size:14px;letter-spacing:-.02em}
@@ -184,7 +193,12 @@ kbd{font:10px/15px var(--mono);white-space:nowrap;background:var(--bg-elev);bord
 .liveProjects .sessionList{border-left:1px solid var(--border-strong);margin:3px 0 0 14px;padding:0 0 0 9px}
 .liveProjects .treeItem.selected{background:linear-gradient(95deg,color-mix(in srgb,var(--tone) 24%,transparent),var(--sel))}
 .liveProjects .treeItem.selected:before{left:-10px;top:4px;bottom:4px;background:var(--accent-strong)}
-.liveProjects+.section{border-top:1px solid var(--border);margin-top:10px}
+.conversationArchive{margin:0 var(--inset);border-top:1px solid var(--border);max-height:45%;overflow:auto;flex:none}
+.conversationArchive>summary{padding:12px 6px;color:var(--fg2);font-size:12px;gap:8px}
+.conversationArchive>summary .caret{order:1}
+.conversationArchive .sessionList{padding-bottom:10px}
+.conversationArchive .sessionEntry{gap:4px}
+.conversationArchive .group>summary{padding:6px 4px}
 @container (max-width:245px){.liveProjects .sessionList{margin-left:8px;padding-left:6px}.liveProjects .treeItem.selected:before{left:-7px}.projectCaret{display:none}}
 .sideBody .projectList>details{margin-top:12px}
 .sideBody .projectList>details>summary{font-size:12px;padding:6px;color:var(--fg2)}
@@ -203,6 +217,21 @@ details[open]>summary .foldCurrent{display:none}
 .projectCount{font-family:var(--mono);font-size:11px;color:var(--fg3);font-weight:400}
 .projectRow .flatIc{width:26px;height:26px}
 .sessionBranch{gap:2px}
+.sessionEntry{flex-direction:column;align-items:stretch;justify-content:center}
+.tree .sessionEntry{gap:5px;padding:8px 7px;min-height:calc(53px + var(--density))}
+.sessionTime{color:var(--fg3);font-size:11px;font-weight:400;flex:none;font-variant-numeric:tabular-nums}
+.sessionLine>.grow{min-width:0}
+.sessionExtra .sessionHost{display:flex;align-items:center}
+.sessionExtra .ic{flex:none}
+.sessionLine,.sessionExtra,.sessionHost{min-width:0;gap:5px}
+.sessionLine{width:100%;text-align:left}
+.sessionHost{font-size:11.5px;color:var(--fg2);max-width:42%;flex:none}
+.sessionExtra{font-size:11.5px;color:var(--fg3);padding-left:19px}
+.sessionEntry.selected .sessionExtra{color:var(--fg2)}
+.sessionExtra>.cut{border-left:1px solid var(--border-strong);padding-left:6px}
+
+.sessionEntry .providerMark{flex:none}
+@container(max-width:260px){.sessionExtra{padding-left:0}.sessionTime,.projectLink .projectCount{display:none}}
 .sessionBranch .treeItem{min-width:0;flex:1}
 .sessionBranch .flatBtn{gap:2px;padding:0 3px;color:var(--fg3)}
 .sessionList{padding:4px 0 0;display:flex;flex-direction:column;gap:3px}
@@ -425,8 +454,8 @@ body.wideCompare .desk:has(.comparing) .tree.shown{display:flex;position:absolut
 
 body:is([data-space="top"],[data-space="3"]) .chat .historyInner{margin:0 auto}
 body[data-purpose="5"] .chat :is(.composer,.historyInner){max-width:752px}
-body[data-purpose="5"] .chat .historyInner:has(.inlineFlow){gap:calc(8px + var(--density))}
-.chat .historyInner:has(.inlineFlow){gap:calc(12px + var(--density));padding-block:12px}
+body[data-purpose="5"] .chat .historyInner:has(.inlineFlow){--turn-gap:calc(8px + var(--density))}
+.chat .historyInner:has(.inlineFlow){--turn-gap:calc(12px + var(--density));padding-block:12px}
 .inlineFlow{font-size:11.5px;border-block:1px solid var(--border);padding:6px 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 
 .peerStack{display:grid;flex:1;min-height:0;grid-auto-rows:minmax(220px,1fr)}
@@ -445,6 +474,10 @@ body[data-purpose="5"] .chat .historyInner:has(.inlineFlow){gap:calc(8px + var(-
 
 .historyInner,.composer{max-width:780px;width:100%;margin:auto}
 .chat #history{display:flex;flex-direction:column}
+.jumpRail{height:0;position:relative;flex:none;z-index:2}
+.chat #history[hidden]+.jumpRail,.toLatest[hidden]{display:none}
+.toLatest{display:flex;align-items:center;gap:5px;position:absolute;left:50%;bottom:10px;transform:translateX(-50%);background:var(--comp-bg);border:1px solid var(--border-strong);border-radius:var(--radius);color:var(--fg);padding:5px 10px;min-height:28px;font-size:12px;white-space:nowrap}
+.toLatest:hover{background:var(--selection)}
 .chat .historyInner{flex:none;margin:auto auto 0}
 @media(min-height:780px){
  body[data-space="1"] .chat #history{flex:auto}
@@ -455,9 +488,17 @@ body[data-purpose="5"] .chat .historyInner:has(.inlineFlow){gap:calc(8px + var(-
 }
 .historyInner{
  padding:18px clamp(16px,4cqw,24px) 12px;
- display:flex;flex-direction:column;gap:calc(18px + var(--density));
+ --turn-gap:calc(18px + var(--density));display:flex;flex-direction:column;gap:var(--turn-gap);
  font-size:calc(var(--size) - 1px);line-height:1.62;word-break:keep-all;overflow-wrap:anywhere;
 }
+/* Normal flow lets a changing reply lay out independently of earlier rows.
+   Keep the centered welcome view, bots and shared conversations in flex. */
+.historyInner[data-session]:not(:has(.welcome)){display:block}
+.historyInner[data-session]>*+*{margin-block-start:var(--turn-gap)}
+/* Keep the entire conversation searchable. Skip layout and paint of distant
+   rows until the viewport approaches, then remember their actual height. */
+.historyInner[data-session]>article{content-visibility:auto;contain-intrinsic-block-size:auto 108px}
+.historyInner[data-session]>article.mine{contain-intrinsic-block-size:auto 58px}
 .mine{justify-content:flex-end;align-items:flex-start;gap:10px}
 .userBlock{max-width:80%;display:flex;flex-direction:column;align-items:flex-end}
 .utter{
@@ -630,6 +671,28 @@ summary>.end,.traceRow>.end{white-space:nowrap;flex-shrink:0}
  border-bottom:1px solid var(--border-sub);
  display:flex;align-items:center;gap:7px;font-size:11px;color:var(--fg3);
 }
+.composer .dockContext{
+ padding:6px 4px 0;gap:9px;min-height:24px;background:transparent;border:0;flex-wrap:wrap;row-gap:3px
+}
+.dockContext .dockPart,.dockContext .recvLabel{min-width:0;max-width:42%;gap:5px;font-size:11.5px}
+.dockContext .dockPart+.dockPart{border-left:1px solid var(--border-strong);padding-left:9px}
+.dockPart .ic,.dockContext .providerMark{flex:none}
+.dockContext .recvLabel{overflow-wrap:anywhere;white-space:normal}
+.dockContext.workerHead .recvLabel{max-width:100%;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.dockContext.workerHead .providerMark{margin-right:5px}
+.compHead.dockContext #delivery{white-space:normal;max-width:100%}
+.liveComposer .cPill{background:transparent;border-color:transparent;min-width:0;flex-shrink:1}
+.liveComposer .cPill:hover,.liveComposer .cPill[aria-pressed=true]{background:var(--bg-hover);border-color:var(--border)}
+.liveComposer .dockModel{max-width:40%}
+.liveComposer .providerMark{width:14px;height:14px;flex:none}
+.liveComposer #draft{min-height:62px}
+@container(max-width:540px){
+ .liveComposer .compFoot{flex-wrap:wrap;height:auto;padding-block:4px}
+ .liveComposer .compFoot .sendIcon{margin-left:auto}
+ .liveComposer .cPill{padding:0 4px}
+ .liveComposer .dockModel{max-width:38%}
+ .composer .dockContext{gap:5px}
+}
 .compHead.workerHead{background:var(--warn-bg);border-bottom-color:var(--warn-border)}
 .peerEnv{padding:3px 11px 0;color:var(--fg2);font-size:11px}
 .recvLabel{font-weight:500;color:var(--fg2);white-space:nowrap}
@@ -723,6 +786,41 @@ footer .small{font-size:11px}
 .tools button.selected::after{content:'';position:absolute;left:0;right:0;bottom:0;height:1.5px;background:var(--tone)}
 .toolHead .toolList{display:none}
 .pad{padding:12px 13px}
+.liveInspector>.section+.group{padding-top:8px;margin-top:0}
+.liveInspector>.section:first-child,.localFiles>.section:first-child{padding-top:2px}
+.liveInspector>.section>.sectionLabel,.localFiles .sectionLabel{font-size:12px;color:var(--fg);margin-bottom:8px}
+.liveInspector .taskGoal{font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.liveInspector .taskGoal.clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.liveInspector .taskGoal+.link[hidden]{display:none}
+.liveInspector .historyNav{flex-wrap:wrap;gap:6px;margin-block:5px}
+.liveInspector .historyNav button{min-height:24px}
+#peerLog .peerRequest{scroll-margin:16px}
+#peerTasks .flatBtn{max-width:100%;white-space:normal;text-align:left}
+#peerLog [inert]{opacity:.72}
+.liveInspector>.group>summary{min-height:28px;color:var(--fg2)}
+.liveInspector .jobRow summary,.commandLine{gap:7px;min-height:30px;padding:3px 2px}
+.liveInspector .jobRow .grow{text-align:left;color:var(--fg2)}
+.jobInfo{padding:4px 10px 10px 24px;font-size:12px;overflow-wrap:anywhere;line-height:1.6;color:var(--fg2)}
+.jobInfo p{user-select:text}
+.jobRow .providerMark{flex:none}
+.jobRow summary>.caret{order:1}
+.liveInspector .jobRow small,.commandLine small{flex:none;font-size:11px}
+.commandLine code{font-size:11.5px;user-select:text}
+.taskFlow{list-style:none;padding:0 0 0 19px;margin:0}
+.taskStep{position:relative;padding:0 0 12px;line-height:1.55;font-size:12.5px}
+.taskStep:not(:last-child)::before{content:"";position:absolute;top:13px;bottom:-5px;left:-13px;width:1px;background:var(--border-strong)}
+.taskStep:last-child{padding-bottom:0}
+.taskStep small{font-size:11.5px;color:var(--fg3);overflow-wrap:anywhere}
+.taskStep .end{flex:none}
+.taskStep>.stepDot{border-color:var(--tone)}
+.taskStep>.stepDot.ok{border-color:var(--ok)}
+.taskStep>.stepDot.warn{border-color:var(--warn)}
+.taskStep>.stepDot.err{border-color:var(--err)}
+.localFiles .fileNode{font-size:12.5px;min-height:27px}
+.localFiles .sourcePath{user-select:text;overflow-wrap:anywhere}
+.sharedPair .toolHead{padding-inline:14px}
+.sharedPair #peerTasks[hidden]{display:none}
+.sharedPair .work{flex-basis:min(46%,max(220px,var(--tool)))}
 
 /* Summary inspector layout with sticky 1-line terminal drawer */
 .summaryWrap{min-height:100%;display:flex;flex-direction:column}
@@ -758,6 +856,85 @@ footer .small{font-size:11px}
 }
 .termDrawer>span:not(.cut){white-space:nowrap;flex:none}
 .termDrawer .flatBtn{height:19px;font-family:var(--font),sans-serif;font-size:11px;padding:0 6px}
+
+/* Local Git. Only the panel owns the browser. Review mode reuses its
+   selection and puts the patch in the center, including when detached. */
+.gitLive{min-height:0;flex:1;overflow:hidden;container:git/inline-size;font-size:12px}
+.workBody:has(>.gitLive){display:flex;overflow:hidden;min-height:0}
+.gitLive :is(select,input){min-width:0;flex:1;height:27px;font-size:12px;border:1px solid var(--border);border-radius:4px;background-color:var(--base);padding:0 6px}
+.gitLive .gitTop select{height:25px;background-color:transparent;border-color:transparent;flex:1;font-weight:600}
+.gitLive select option{background:var(--surface);color:var(--fg)}
+.gitLive .gitTop select:hover{border-color:var(--border)}
+.gitTop,.gitHead,.gitTabs,.gitPath,.gitSearch,.gitBack,.gitWait{flex:none}
+.gitTop{height:36px;color:var(--fg2);padding:3px 8px;gap:5px;white-space:nowrap}
+.gitHost{max-width:30%}
+.gitHead{padding:1px 12px 6px;gap:6px;font-size:11px;color:var(--fg2)}
+.gitHead time{color:var(--fg3);font:10.5px var(--mono)}
+.gitTabs{gap:2px;border-bottom:1px solid var(--border);padding:0 7px;overflow-x:auto;scrollbar-width:thin}
+.gitTab{flex:none;min-height:31px;color:var(--fg3);font-weight:550;padding:0 8px;border-radius:0;box-shadow:inset 0 -2px transparent}
+.gitTab.selected{background:transparent;box-shadow:inset 0 -2px var(--tone);color:var(--fg)}
+.gitSearch{padding:9px 10px;gap:6px;border-bottom:1px solid var(--border-sub)}
+.gitSearch select{flex:none;width:100%}
+.gitSearch>.row{gap:5px}
+.gitRange{padding:4px 10px 0;color:var(--fg2);font-size:11px;gap:5px}
+.gitCompare{padding-top:4px}
+.gitCompare select{flex:1;width:auto}
+.gitWait,.gitNote{padding:10px 12px;font-size:12px;overflow-wrap:anywhere}
+.gitNote:not(.gold),.gitWait{color:var(--fg3)}
+.gitWait{padding:4px 12px}
+.gitLive>.gitNote.gold{max-height:30%;overflow:auto}
+.gitColumns{display:flex;flex:1;min-height:0;flex-direction:column;overflow:hidden}
+.gitColumns>.gitList,.gitColumns>.gitDetails,.gitColumns>.gitSelected{min-height:0;overflow:hidden;flex:1}
+.gitColumns.forReview>.gitSelected{border-top:1px solid var(--border);flex:0 0 40%}
+.gitColumns:not(.detailOpen)>.gitDetails,.gitColumns.detailOpen>.gitList{display:none}
+.gitLive .gitCommit,.gitLive .gitFile{width:100%;border-radius:0;gap:8px;text-align:left;color:var(--fg2);padding:0 10px}
+.gitLive .gitCommit{height:48px;min-height:48px}
+.gitLive .gitFile{min-height:calc(28px + var(--density));padding:4px 12px;line-height:1.5}
+.gitLive .gitCommit.selected,.gitLive .gitFile.selected{background:var(--selection);color:var(--fg)}
+.gitLive .gitCommitText{flex:1;min-width:0;gap:2px}
+.gitCommitText>span{font-size:12px;color:var(--fg);line-height:1.45}
+.gitLive small{font-size:11px;line-height:1.4;color:var(--fg3);white-space:nowrap}
+.gitLane{align-self:stretch;overflow:visible;flex:none;fill:none;stroke:var(--tone);stroke-width:1.5}
+.gitLane circle{fill:var(--surface);stroke-width:2}
+.gitLane .lane1{stroke:var(--ok)}
+.gitLane .lane2{stroke:var(--warn)}
+.gitLane .lane3{stroke:var(--fg3)}
+.gitCommit.selected .gitLane circle{fill:var(--fg)}
+.gitBack,.gitMore{margin:6px 9px}
+.gitMeta{flex:none;max-height:33%;overflow:auto;border-bottom:1px solid var(--border-sub);padding:7px 12px;background:var(--bg-elev);font-size:11.5px;user-select:text}
+.gitMeta>.row{gap:4px}
+.gitSubject{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--fg);font-size:12px;margin:5px 0}
+.gitFiles{flex:1;min-height:0;padding:4px 0}
+.gitDetails>.gitFiles{flex:0 1 auto;max-height:30%;border-bottom:1px solid var(--border)}
+.gitPath{min-height:32px;border-bottom:1px solid var(--border-sub);padding-inline:12px;gap:7px;font:11.5px var(--mono);color:var(--fg2)}
+.gitPatch{flex:1;min-height:0;background:var(--code);user-select:text;tab-size:4}
+.gitPatch>div{width:max-content;min-width:100%;padding:6px 0;font:12px/1.65 var(--mono)}
+.gitPatch pre{margin:0;padding:0 12px}
+.gitLine{white-space:pre;display:flex}
+.gitLine i{flex:none;min-width:4ch;text-align:right;margin-right:1ch;font-style:normal;color:var(--fg3);user-select:none}
+.gitLine code{font:inherit;padding:0 10px 0 4px;letter-spacing:0}
+.gitLine.add{background:color-mix(in srgb,var(--ok) 13%,transparent);color:var(--syn-add)}
+.gitLine.remove{background:color-mix(in srgb,var(--err) 12%,transparent);color:var(--syn-del)}
+.gitLine.meta{color:var(--fg3)}
+.gitLine.hunk{background:var(--bg-hover);color:var(--accent-strong)}
+.gitReview .reviewBar{border-bottom:1px solid var(--border);padding:0 10px}
+@container git (min-width:660px){
+ .gitColumns:not(.forReview,.treesOnly){display:grid;grid-template-columns:clamp(285px,36%,535px) minmax(0,1fr)}
+ .gitColumns:not(.forReview,.treesOnly)>.gitList{display:flex;border-right:1px solid var(--border)}
+ .gitColumns:not(.forReview)>.gitDetails{display:flex}
+ .gitBack{display:none}
+ .gitTop select{max-width:420px}
+ .gitTop>[data-go="vcs:refresh"]{margin-left:auto}
+}
+@container git (max-width:290px){
+ .gitTabs{padding:0 4px}
+ .gitTab{padding:0 5px;font-size:11px}
+ .gitTop,.gitHead{padding-inline:6px}
+ .gitHead time{display:none}
+ .gitPath{padding-inline:6px;gap:4px}
+ .gitPath button{padding-inline:3px}
+ .gitLine i{min-width:3ch}
+}
 
 .workerRow{margin-bottom:2px;border-radius:4px;min-height:calc(26px + var(--density))}
 .progressBox{padding:10px 12px;background:var(--surface)}
@@ -800,11 +977,59 @@ th,td{text-align:left;padding:6px;border-bottom:1px solid var(--border-sub);over
 .empty{display:flex;gap:10px;flex-direction:column;align-items:center;justify-content:center;color:var(--fg3);padding:54px 16px}
 
 /* Dialogs, Popovers, Toast */
-dialog,#pop,#notice{color:var(--fg);background:var(--surface);border:1px solid var(--border-strong);box-shadow:0 18px 60px rgba(0,0,0,.48);border-radius:calc(var(--radius) + 4px)}
+dialog,#pop,#notice{color:var(--fg);background:var(--surface);border:1px solid var(--border-strong);box-shadow:var(--shadow-comp);border-radius:calc(var(--radius) + 4px)}
 dialog{width:min(475px,95vw);max-width:96vw;max-height:86dvh;overflow:auto;padding:0}
 dialog::backdrop{background:rgba(6,8,14,.58);backdrop-filter:blur(3px)}
 dialog.wideModal{width:min(650px,95vw)}
+/* Transient menus share the app palette in both the main window and modal dialogs. */
+.skiffMenu{
+ position:fixed;inset:auto;margin:0;z-index:50;display:flex;flex-direction:column;gap:4px;
+ width:max-content;max-width:min(380px,100vw - 12px);padding:4px;overflow:auto;
+ border:1px solid var(--border-strong);border-radius:var(--rim);box-shadow:var(--shadow-comp);
+ background:var(--surface);color:var(--fg);font:inherit;overscroll-behavior:contain
+}
+.skiffMenu :is(button,div)[hidden]{display:none}
+.skiffMenu .menuRows{overflow:auto;overscroll-behavior:contain;max-height:min(320px,62vh)}
+.menuRows button{width:100%;min-height:29px;padding:5px 9px;gap:12px}
+.menuRows button:disabled{color:var(--fg3);background:transparent}
+.menuRows button[aria-selected=true]{color:var(--accent-strong);font-weight:600}
+.menuRows button small{display:block;font-size:11.5px;line-height:1.48;color:var(--fg2);margin-top:2px}
+.menuRows button:has(small){padding-block:8px;align-items:baseline}
+.menuRows button:has(small) .ic{align-self:center}
+.menuRows button.highlight,.menuRows button:enabled:hover{background:var(--sel);color:var(--fg)}
+.menuRows button:enabled:active{background:var(--accent-soft)}
+.menuRows .newGroup{margin-top:4px;border-top:1px solid var(--border)}
+.menuRows kbd{margin-left:auto;padding:0 0 0 12px;border:0;background:transparent;color:var(--fg2);font-size:11px}
+.menuRows .small{padding:8px}
+.skiffMenu .menuSearch{width:100%;padding:6px 8px;border-radius:var(--radius);background:var(--base);border:1px solid var(--border)}
+.contextMenu{min-width:min(184px,100vw - 12px)}
+.routineRow .grow{display:block;padding:4px;line-height:1.65}
+.routineRow .grow small{overflow-wrap:anywhere}
+#routine label,#routine .timeField{display:grid;gap:5px;color:var(--fg2)}
+#routine select{height:35px}
+#routine .routineFields{display:grid;gap:14px;grid-template-columns:minmax(108px,1fr) minmax(0,1.65fr)}
+#routine .timeField>div{position:relative}
+#routineTime{height:35px;padding-right:35px;font:14px var(--mono);letter-spacing:.045em}
+#routineTime[aria-invalid=true]{border-color:var(--err)}
+#routine [data-clock]{position:absolute;inset:3px 3px auto auto;width:29px;height:29px;color:var(--fg2)}
+#routine [data-clock][aria-expanded=true]{background:var(--sel);color:var(--accent-strong)}
+#routine .routineActions{border-top:1px solid var(--border);padding-top:12px}
+#routine .routineActions button{min-width:70px;justify-content:center}
+#routine p{margin:0}
+.clockMenu{width:min(206px,100vw - 12px);padding:6px}
+.clockColumns{display:flex;min-height:0;gap:6px}
+.clockPart{flex:1;display:flex;flex-direction:column;text-align:center;gap:3px}
+.clockPart>span{font-size:11.5px;color:var(--fg2)}
+.clockPart .menuRows{position:relative;scrollbar-gutter:stable both-edges;height:203px;min-height:0;scrollbar-color:auto;scrollbar-width:auto}
+.clockPart .menuRows::before,.clockPart .menuRows::after{content:"";display:block;height:var(--clock-edge,0)}
+.clockPart .menuRows::-webkit-scrollbar-button{display:none}
+.clockPart button{justify-content:center;font:13px var(--mono)}
+.clockPart button[aria-selected=true]{background:var(--sel);color:var(--fg)}
+.clockFoot{padding:6px 2px 0;border-top:1px solid var(--border)}
+.clockFoot output{font:13px var(--mono)}
+@media(max-width:370px){#routine .routineFields{grid-template-columns:minmax(0,1fr)}}
 .dialogTitle{padding:11px 16px;border-bottom:1px solid var(--border);background:var(--bar);position:sticky;top:0;z-index:1}
+.dialogNote{position:absolute;top:100%;inset-inline:0;padding:8px 16px;background:var(--surface);color:var(--fg);border-block:1px solid var(--border);font-size:12px;overflow-wrap:anywhere;pointer-events:none}
 .dialogContent{padding:15px 17px}
 .dialogContent p{margin:9px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .dialogContent form input:not([type=checkbox]){width:100%}
@@ -826,10 +1051,19 @@ dialog.wideModal{width:min(650px,95vw)}
 .menuItem:hover{background:var(--sel)}
 #pop{display:none;position:fixed;z-index:15;padding:8px;overflow:auto}
 .choices,#hits{max-height:min(42vh,390px);overflow-y:auto}
+#commands{max-height:min(50vh,420px);overflow-y:auto;overscroll-behavior:contain;margin-top:9px}
+#commands .menuItem{padding-block:8px}
+#commands .menuItem .grow{display:flex;align-items:center;justify-content:space-between;gap:6px}
+#commands .menuItem small{margin-top:0}
 .categories{gap:3px;padding-bottom:9px;margin-bottom:8px;border-bottom:1px solid var(--border)}
 .categories button{padding:4px 8px;font-size:11.5px}
 .searchField,.filters{margin-bottom:11px}
 .searchField input{flex:1}
+.filters select{flex:1;max-width:calc(50% - 29px)}
+#hits .menuItem{overflow-wrap:anywhere}
+#hits .hit{align-items:flex-start}
+#hits .hit input{margin:13px 0 0 4px}
+#searchActions:not(:empty){padding-top:10px;border-top:1px solid var(--border)}
 .hit{margin-left:6px}
 .hit button{flex:1}
 #searchActions:not(:empty){padding-top:10px;text-align:right}
@@ -897,7 +1131,28 @@ dialog.wideModal{width:min(650px,95vw)}
 .formCols label:has([name=host]){flex:2}
 .formCols select{height:36px}
 #linkForm input[readonly]{color:var(--fg3)}
-#linkForm summary{padding:8px}
+#linkForm summary,#hostConnection summary{padding:8px}
+.hostShortcut{margin:0 0 8px;justify-content:flex-start}
+.hostToolTabs,.hostActors{gap:8px;border-bottom:1px solid var(--border);padding-block:6px}
+.hostActors label,.hostActors b{display:flex;align-items:center;gap:5px}
+.hostActors b{margin-right:auto;font-weight:550}
+#hostConnection [hidden]{display:none}
+#hostConnection{gap:8px}
+#hostConnection .hostSave{position:sticky;bottom:0;background:var(--surface);padding-block:8px;border-top:1px solid var(--border)}
+#hostConnection #hostFeedback:empty{display:none}
+#hostConnection input,#hostConnection select{scroll-margin-block:58px}
+#hostConnection summary{display:flex;align-items:center;gap:5px;color:var(--fg2)}
+#hostConnection details[open]>summary svg{transform:rotate(90deg)}
+#hostConnection .formCols label{min-width:0}
+#hostConnection .formCols select{min-width:0;width:100%}
+#hostConnection #hostAddress label{display:grid;gap:5px}
+.hostRepoList{max-height:min(180px,25vh)}
+.hostRepoList .setting{min-width:0;overflow-wrap:anywhere}
+.hostPolicies{width:100%;text-align:left;border-collapse:collapse}
+.hostPolicies td,.hostPolicies th{padding:8px 4px;border-bottom:1px solid var(--border-sub);font-weight:450}
+.hostPolicies thead th{font-weight:600;color:var(--fg2)}
+#hostFeedback{overflow-wrap:anywhere}
+#hostFeedback:empty{display:none}
 .termTabs{overflow-x:auto;gap:5px;padding-bottom:8px;scrollbar-width:thin}
 .tabPair{background:var(--bg-elev);border:1px solid var(--border);border-radius:5px;gap:0;flex:none;max-width:80%}
 .tabPair>button:first-child{padding:5px 3px 5px 9px;font-size:11.5px}
@@ -909,6 +1164,16 @@ dialog.wideModal{width:min(650px,95vw)}
 .termSplit>*{flex:1 0 auto}
 .termSplit.across>*{flex-basis:0}
 .termLeaf{background:var(--code);border:1px solid var(--border);border-radius:6px;min-width:var(--pane-min);overflow:hidden}
+.termPanel:has(.liveLeaf){height:100%;min-height:280px;display:flex;flex-direction:column}
+.termPanel:has(.liveLeaf)>:not(.termCanvas){flex-shrink:0}
+.termCanvas:has(.liveLeaf){display:flex;flex:1 0 185px;max-height:none}
+.termCanvas:has(.liveLeaf)>*{flex:1}
+.liveLeaf{min-height:174px}
+.liveLeaf .ptyMount{min-height:108px;flex:1;position:relative}
+.ptySurface{position:absolute;inset:5px;overflow:hidden;text-align:left;user-select:text}
+.liveLeaf .ptyFoot{min-height:26px;padding:3px 8px;border-top:1px solid var(--border-sub);overflow-wrap:anywhere}
+.liveLeaf .ptyFoot [hidden],#commandAccess[hidden]{display:none}
+.liveLeaf .ptyFoot small{color:var(--fg2)}
 .termLeaf.focused{border-color:var(--accent-border)}
 .termLeaf:focus-within{border-color:var(--tone)}
 .termTop{padding:3px 6px 3px 9px;background:var(--bg-elev);border-bottom:1px solid var(--border-sub);gap:4px}
@@ -924,7 +1189,59 @@ dialog.wideModal{width:min(650px,95vw)}
 .termOps{padding-top:10px;gap:6px}
 .termOps .badge{font-size:11px}
 .termOps .miniBtn{font-size:11px}
+.servicePanel{padding:8px 12px 16px;max-width:800px;width:100%;margin-inline:auto;overflow-wrap:anywhere}
+.serviceHead{min-height:38px;border-bottom:1px solid var(--border);margin-bottom:6px;gap:9px}
+.serviceHead h2{font-size:13px;flex:none}
+.serviceRow{padding:8px 2px;gap:6px;border-bottom:1px solid var(--border-sub)}
+.serviceFoot{margin-top:12px;padding-top:10px;border-top:1px solid var(--border)}
+.servicePanel .menuItem{padding-inline:5px}
+.servicePanel .menuItem small{font-weight:400}
 .dbPanel .treeItem{gap:7px}
+.pgWorkspace{display:flex;flex-direction:column;min-height:100%;overflow-wrap:anywhere}
+.pgExplorer{background:var(--bar);padding:7px 12px;border-bottom:1px solid var(--border)}
+.pgHeading{min-height:28px}
+.pgTarget{text-align:left;font-size:13px;gap:6px;padding:5px 3px}
+.pgExplorer>.small{padding:3px 3px 5px;color:var(--fg2)}
+.pgReadOnly,.pgHeading>.small{flex:none}
+.pgSchemaBar{min-height:25px}
+.pgTree{margin:4px 0;max-height:clamp(96px,17vh,180px);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.pgNamespace{padding:5px 6px;color:var(--fg2);font-weight:600}
+.pgTable{gap:2px;padding-left:6px}
+.pgColumn{padding:3px 8px 3px 40px;font:12px/1.65 var(--mono);user-select:text}
+.pgColumn small{font:11px/1.45 var(--mono);text-align:right}
+.pgQuery{display:flex;flex:1;flex-direction:column;min-height:0}
+.pgTabBar{border-bottom:1px solid var(--border);padding:0 9px 0 0;min-height:34px;gap:3px}
+.pgTabs{overflow-x:auto;position:relative;gap:0;overscroll-behavior:contain}
+.pgTab{flex:none;border-right:1px solid var(--border);gap:0;padding-right:5px;min-height:33px;color:var(--fg2)}
+.pgTab>button:first-child{padding:7px 9px 7px 12px}
+.pgTab.selected{box-shadow:inset 0 -2px var(--tone);background:var(--bg-elev);color:var(--fg)}
+.pgTab:not(.selected,.pgTab:hover,:focus-within) .flatIc{opacity:.55}
+.pgEditor{padding:4px 12px 10px;border-bottom:1px solid var(--border)}
+.pgEditor #sqlText{height:clamp(120px,21vh,162px);resize:vertical;tab-size:2}
+.pgResult{padding:12px;flex:1;min-height:0}
+.pgResult>details{margin-top:7px}
+.pgResult .logs{white-space:pre-wrap;overflow-wrap:anywhere;max-height:25vh;overflow:auto}
+.pgResult .resultGrid{max-height:max(195px,38vh);overscroll-behavior:contain}
+.pgResult .resultGrid :is(th,td):last-child{width:68px;min-width:68px;white-space:nowrap}
+.pgResult .resultGrid td:last-child{background:var(--surface)}
+.pgResult .resultGrid tr:focus-within td{background:var(--sel)}
+.pgResult .resultGrid td{cursor:text}
+@container(max-width:300px){
+ .pgExplorer,.pgEditor,.pgResult{padding-inline:8px}
+ .pgEditor kbd{display:none}
+ .pgEditor button{margin-left:auto}
+}
+@container(min-width:720px){
+ .pgWorkspace{display:grid;grid-template-columns:clamp(230px,25%,330px) minmax(0,1fr)}
+ .pgExplorer{border-right:1px solid var(--border);border-bottom:0;padding:12px 14px}
+ .pgTree{max-height:calc(100dvh - 220px)}
+ .pgTabBar{padding-inline:6px 14px;min-height:38px}
+ .pgEditor,.pgResult{padding:10px 18px}
+ .pgResult .resultGrid{max-height:48vh}
+ .pgResult .resultGrid{width:fit-content;max-width:100%}
+ .pgResult .resultGrid table{width:auto;min-width:min(100%,460px)}
+ .pgResult .resultGrid :is(th,td){min-width:110px}
+}
 .schemaList{padding:6px 4px 8px 14px;border-left:1px solid var(--border);margin-left:12px;gap:4px}
 .schemaList button{max-width:100%}
 .sqlEditor{border-top:1px solid var(--border);padding-top:10px;margin-top:10px}
@@ -970,7 +1287,7 @@ dialog.wideModal{width:min(650px,95vw)}
  .toolFull .toolHead{padding-inline:16px;gap:14px}
  .toolFull .tools button{flex:none;padding-inline:10px;font-size:12px}
  .toolFull .workBody>.pad{padding-inline:20px}
- .toolFull .workBody>:is(.dbPanel,.gitPanel,.filesPanel){
+ .toolFull .workBody>:is(.dbPanel.pad,.gitPanel,.filesPanel){
   display:grid;min-height:100%;grid-template-columns:clamp(245px,23%,350px) minmax(0,1fr);
   grid-template-rows:auto 1fr;column-gap:22px;padding:0;
  }
@@ -997,7 +1314,7 @@ dialog.wideModal{width:min(650px,95vw)}
  .toolFull .toolContext{display:flex;gap:8px;max-width:28%;padding-right:16px;border-right:1px solid var(--border)}
 }
 @container (max-width:315px){
- .toolHead{padding-inline:4px;gap:1px}
+ .toolHead{padding-inline:4px;gap:2px}
  .toolHead>.grip,.toolFull .expandTool :is(kbd,span){display:none}
  .toolHead .tools{gap:2px;padding-left:0}
  .toolHead .tools button{padding:0 5px}
@@ -1059,12 +1376,12 @@ dialog .queue{max-height:55vh}
 .flowPanel .workerEvents .eventBody .logs{max-height:160px;overflow:auto}
 .tile .tileActions .link{padding:2px 0}
 .tile .tileBody:hover{background:var(--bg-hover)}
-.earlier{align-self:center}
+.earlier{display:flex;width:fit-content;margin-inline:auto;align-self:center}
 
 /* Responsive panels & containers */
 @container(max-width:545px){
  .tiles{grid-template-columns:1fr}
- .historyInner{padding:14px 13px;gap:14px}
+ .historyInner{padding:14px 13px;--turn-gap:14px}
  .sender{gap:5px}
  .reply{gap:9px}
  .codeLine{font-size:11.5px;grid-template-columns:26px 12px 1fr}
@@ -1118,9 +1435,10 @@ dialog .queue{max-height:55vh}
  .rail button{width:auto;flex:1;min-width:30px;height:28px}
  .rail button.selected::before{left:6px;right:6px;top:auto;bottom:-4px;width:auto;height:2px;border-radius:2px 2px 0 0}
  .tree.shown,.noTree .tree.shown{left:0;top:36px}
- .pair>.work,.pair>.split,.pair.showTools>.chat{display:none}
- .pair.showTools>.work{display:flex;flex:1}
- .mobileOnly{display:inline-grid}
+ .pair:not(.multiDock){flex-direction:column}
+ .pair:not(.multiDock)>.split{display:none}
+ .pair:not(.multiDock)>.work{flex-basis:32%;border-top:1px solid var(--border)}
+
  .desk .layoutbar{display:flex;min-height:32px;padding:0 8px;gap:6px;background:var(--bar);border-bottom:1px solid var(--border);align-items:center}
  .desk .layoutbar .treeOpen{display:none}
  .narrowSignals{display:flex;gap:6px;font-size:11.5px;white-space:nowrap}
@@ -1132,7 +1450,7 @@ dialog .queue{max-height:55vh}
  .webpage{padding:10px}
 }
 @media(max-height:690px){
- .historyInner{gap:12px;padding-block:12px}
+ .historyInner{--turn-gap:12px;padding-block:12px}
  .queue{max-height:85px}
 }
 @media(max-height:560px){
@@ -1167,12 +1485,8 @@ dialog .queue{max-height:55vh}
 .winButtons [data-go=winClose]:hover{background:#c42b1c;color:#fff}
 .winButtons svg{width:12px;height:12px;stroke-width:1.5}
 #nativeStrip[hidden]{display:none}
-.mac .winButtons,.mac .winButtons+.sep,.mac .sep:has(+.winButtons){display:none}
-/* macOS draws its window buttons over the top-left corner (about 76px). */
-.mac .railBrand .logoMark{visibility:hidden}
-.mac .tree .sideHead{padding-left:calc(86px - var(--rail-width))}
-.mac .noTree .appbar{padding-left:calc(86px - var(--rail-width))}
-.mac #nativeStrip{padding-left:84px}
+.mac .winButtons :is([data-go=winMin],[data-go=winClose]){display:none}
+
 #nativeStrip{height:35px;gap:10px;padding-left:14px;border-bottom:1px solid var(--border);user-select:none;background:var(--bar)}
 #nativeStrip>span{color:var(--fg3);font-size:11.5px}
 .native #app.toolFull{height:calc(100dvh - 35px)}
@@ -1202,7 +1516,7 @@ dialog .queue{max-height:55vh}
 .native .tools button{flex:0 0 auto}
 .native .tools button:only-child{justify-content:flex-start;padding-inline:10px}
 .native .tools button:only-child span{display:inline}
-.native .toolHead .dockOptions{width:20px}
+.native .toolHead :is(.dockOptions,.detach,.toolList,.expandTool){min-width:24px;min-height:24px}
 .native .work[data-side]{position:relative}
 .dragTab,.dragTab *{cursor:grabbing!important;user-select:none}
 #dockHint{position:fixed;bottom:45px;left:50%;transform:translateX(-50%);border:1px solid var(--tone);color:var(--fg);background:var(--surface);z-index:50;pointer-events:none;padding:8px 15px;border-radius:8px;box-shadow:0 8px 28px rgba(0,0,0,.45)}
@@ -1232,8 +1546,16 @@ dialog .queue{max-height:55vh}
 .native .multiDock .toolHead{min-height:33px}
 .native .multiDock .toolHead .tools button{min-height:32px}
 @container(max-width:345px){
- .native .work .toolHead .tools button{min-width:26px}
+ .native .work .toolHead .tools button{min-width:24px}
  .native .toolHead .icon[data-go=collapse]{display:none}
+}
+@container(max-width:288px){
+ .native .toolHead .detach{display:none}
+ .native .toolHead .tools{gap:0}
+ .native .toolHead .tools button:not(:only-child) span{display:none}
+ .native .toolHead .tools button:not(:only-child) .ic{display:inline}
+ .native .toolHead .tools button{padding-inline:3px}
+ .native .toolHead .tools button.selected{background:var(--sel)}
 }
 
 .native .tabPair button:first-child{cursor:default;touch-action:none}

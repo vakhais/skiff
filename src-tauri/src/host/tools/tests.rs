@@ -1,0 +1,431 @@
+use super::*;
+use crate::host::Store;
+use std::{fs, path::Path};
+use uuid::Uuid;
+
+fn host(dir: &Path) -> Arc<Host> {
+    Arc::new(
+        Host::new(
+            Store::open(&dir.join("host.db")).unwrap(),
+            dir.join("registry.json"),
+        )
+        .unwrap(),
+    )
+}
+fn register(dir: &Path, tier: u8) {
+    let root = dir.join("work");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.canonicalize().unwrap();
+    fs::write(
+        dir.join("registry.json"),
+        json!({"version":2,"projects":{"app":{"path":path,"level":tier}}}).to_string(),
+    )
+    .unwrap();
+}
+fn setup() -> (tempfile::TempDir, Arc<Host>) {
+    let dir = tempfile::tempdir().unwrap();
+    register(dir.path(), 4);
+    let h = host(dir.path());
+    (dir, h)
+}
+fn request(h: &Host) -> Value {
+    json!({"op":"save","owner":h.id,"id":Uuid::new_v4().to_string(),"revision":0,
+        "profile":{"name":"Lab API","driver":"postgres","environment":"development","address":"127.0.0.1",
+            "port":5432,"login":"lab_account","database":"lab_fixture","repos":["app"],"enabled":true,"main":true}})
+}
+fn send(h: &Arc<Host>, a: &Value) -> Result<Value> {
+    command(h, &Uuid::new_v4().to_string(), a.clone())
+}
+#[test]
+fn postgres_explicit_grants_and_revision() {
+    let (_dir, h) = setup();
+    let mut a = request(&h);
+    a["profile"]["queries"] = json!(true);
+    send(&h, &a).unwrap();
+    h.tools
+        .port
+        .store(4321, std::sync::atomic::Ordering::Release);
+    let worker = turn("worker");
+    assert!(bind(&h, &worker).is_none());
+    a["profile"]["workers"] = json!(true);
+    a["revision"] = json!(1);
+    send(&h, &a).unwrap();
+    let lease = bind(&h, &worker).unwrap();
+    a["revision"] = json!(2);
+    a["profile"]["workers"] = json!(false);
+    send(&h, &a).unwrap();
+    let req = json!({"key":lease.config()["env"]["SKIFF_LOOKUP_KEY"],"name":"query_postgres","arguments":{"connection":"c1","sql":"SELECT 1"}});
+    assert!(call(&h, &req).is_err());
+    assert!(bind(&h, &worker).is_none());
+}
+#[test]
+fn terminal_opt_in_scope_and_live_handoff() {
+    let (_dir, h) = setup();
+    let mut a = request(&h);
+    a["profile"] = json!({"name":"Lab Terminal","driver":"local","environment":"development","repos":["app"],"enabled":true,"main":true,"overrides":{"command":"auto"}});
+    send(&h, &a).unwrap();
+    h.tools
+        .port
+        .store(4321, std::sync::atomic::Ordering::Release);
+    let main = turn("main");
+    h.running.lock().unwrap().insert(main.run.clone());
+    let before = bind(&h, &main).unwrap();
+    let req = |b: &bridge::Binding| json!({"key":b.config()["env"]["SKIFF_LOOKUP_KEY"],"name":"run_command","arguments":{"connection":"c1","command":"echo Lab"}});
+    crate::agent::with_test_tool_run(&main.run, || {
+        assert!(call(&h, &req(&before)).is_err());
+        a["revision"] = json!(1);
+        a["profile"]["commands"] = json!(true);
+        send(&h, &a).unwrap();
+        assert!(call(&h, &req(&before)).is_err());
+        assert!(bind(&h, &turn("worker")).is_none());
+        let binding = bind(&h, &main).unwrap();
+        let mut op = req(&binding);
+        let response = call(&h, &op).unwrap();
+        assert_eq!(response["exitCode"], 0);
+        assert!(response["stdout"].as_str().unwrap().contains("Lab"));
+        op["arguments"]["userTerminal"] = json!(true);
+        assert!(call(&h, &op).is_err());
+        let mut t = json!({"op":"terminal","pane":Uuid::new_v4().to_string(),"action":"open","id":a["id"],"owner":h.id,"revision":2,"repo":"app","session":"s","role":"main"});
+        t["epoch"] = send(&h, &t).unwrap()["epoch"].clone();
+        t["action"] = json!("grant");
+        send(&h, &t).unwrap();
+        let c = get(&h, a["id"].as_str().unwrap(), 2).unwrap();
+        let nonce = terminal::handoff(&h, &c, "app", "s", None).unwrap();
+        assert!(terminal::handoff(&h, &c, "app", "wrong", None).is_none());
+        send(&h, &t).unwrap();
+        assert!(terminal::handoff(&h, &c, "app", "s", Some((nonce, "echo stale"))).is_none());
+        let runner = h.clone();
+        let request = op.clone();
+        let pending = std::thread::spawn(move || call(&runner, &request));
+        for _ in 0..120 {
+            let id = h
+                .store
+                .lock()
+                .unwrap()
+                .db
+                .query_row("SELECT id FROM approvals WHERE decision IS NULL", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()
+                .unwrap();
+            if let Some(id) = id {
+                answer(&h, &main.run, &id, &json!("accept")).unwrap();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20))
+        }
+        let result = pending.join().unwrap().unwrap();
+        assert_eq!(result["sent"], true);
+        assert_eq!(result["outputShared"], false);
+        assert!(call(&h, &op).is_err());
+        t["action"] = json!("close");
+        send(&h, &t).unwrap();
+    });
+}
+
+#[test]
+fn terminal_cancel_truncation_and_status() {
+    let (dir, h) = setup();
+    let mut a = request(&h);
+    a["profile"] = json!({"name":"Lab Terminal","driver":"local","environment":"development","repos":["app"],"enabled":true});
+    send(&h, &a).unwrap();
+    let c = get(&h, a["id"].as_str().unwrap(), 1).unwrap();
+    let root = dir.path().join("work");
+    let line = if cfg!(windows) {
+        "Write-Output ('x' * 30000); exit 7"
+    } else {
+        "printf '%30000s' x; exit 7"
+    };
+    let r = terminal::execute(&c, &root, line, || true).unwrap();
+    assert_eq!(r["exitCode"], 7);
+    assert_eq!(r["truncated"], true);
+    let start = std::time::Instant::now();
+    let sleep = if cfg!(windows) {
+        "Start-Sleep -Seconds 20"
+    } else {
+        "sleep 20"
+    };
+    assert!(terminal::execute(&c, &root, sleep, || start.elapsed().as_millis() < 500).is_err());
+    assert!(start.elapsed().as_secs() < 8)
+}
+#[test]
+fn profiles_are_local_versioned_and_persist_without_replay_secrets() {
+    let (dir, h) = setup();
+    let mut a = request(&h);
+    let id = field(&a, "id").unwrap().to_owned();
+    let op = Uuid::new_v4().to_string();
+    let saved = command(&h, &op, a.clone()).unwrap();
+    assert_eq!(command(&h, &op, a.clone()).unwrap(), saved);
+    assert_eq!(saved["revision"], 1);
+    assert!(send(&h, &a).is_err());
+    assert!(h.command(&op, "tools", json!({"op":"catalog"}), "guest")["error"].is_string());
+    let old = get(&h, &id, 1).unwrap().credential_ref.unwrap();
+    assert!(!catalog(&h).unwrap().to_string().contains(&old));
+    let logged: String = h
+        .store
+        .lock()
+        .unwrap()
+        .db
+        .query_row("SELECT result FROM commands WHERE id=?1", [&op], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(!logged.contains("lab_account") && !logged.contains("127.0.0.1"));
+    drop(h);
+    let h = host(dir.path());
+    assert_eq!(list(&h).unwrap().len(), 1);
+    a["revision"] = json!(1);
+    a["profile"]["name"] = json!("Lab changed");
+    send(&h, &a).unwrap();
+    assert_eq!(
+        get(&h, &id, 2).unwrap().credential_ref.as_deref(),
+        Some(old.as_str())
+    );
+    a["revision"] = json!(2);
+    a["profile"]["database"] = json!("other");
+    send(&h, &a).unwrap();
+    assert_ne!(
+        get(&h, &id, 3).unwrap().credential_ref.as_deref(),
+        Some(old.as_str())
+    );
+    a["op"] = json!("remove");
+    a["revision"] = json!(3);
+    send(&h, &a).unwrap();
+    assert_eq!(list(&h).unwrap().len(), 0);
+    a["op"] = json!("save");
+    a["revision"] = json!(0);
+    assert!(send(&h, &a).is_err())
+}
+#[test]
+fn deny_cross_host_unregistered_invalid_endpoints_and_unknown_secrets() {
+    let (_dir, h) = setup();
+    let mut a = request(&h);
+    a["owner"] = json!("another");
+    assert!(send(&h, &a).is_err());
+    for (field, value) in [
+        ("password", json!("test")),
+        ("address", json!("https://user@test/path")),
+        ("port", json!(0)),
+        ("repos", json!(["unknown"])),
+        ("credentialRef", json!("unrelated")),
+        ("overrides", json!({"command":"auto"})),
+        ("database", json!("db?password=x")),
+    ] {
+        a = request(&h);
+        a["profile"][field] = value;
+        assert!(send(&h, &a).is_err(), "{field}");
+    }
+    assert!(list(&h).unwrap().is_empty())
+}
+#[test]
+fn actor_environment_tier_plan_and_operation_stay_separate() {
+    use policy::Op::*;
+    use policy::Policy::*;
+    let (dir, h) = setup();
+    let mut a = request(&h);
+    let mut p: Profile = serde_json::from_value(a["profile"].clone()).unwrap();
+    let mut scope = Scope {
+        actor: Actor::Main,
+        repo: "app".into(),
+        plan: false,
+        tier: 4,
+    };
+    assert_eq!(p.decision(&scope, Query), Deny);
+    assert_eq!(p.decision(&scope, Schema), Deny);
+    p.queries = true;
+    assert_eq!(p.decision(&scope, Query), Auto);
+    assert_eq!(p.decision(&scope, Check), Deny);
+    p.overrides.insert(Check, Auto);
+    assert_eq!(p.decision(&scope, Check), Auto);
+    assert_eq!(p.decision(&scope, Write), Ask);
+    assert_eq!(p.decision(&scope, Command), Deny);
+    scope.actor = Actor::Worker;
+    assert_eq!(p.decision(&scope, Query), Deny);
+    p.workers = true;
+    p.environment = policy::Environment::Production;
+    assert_eq!(p.decision(&scope, Query), Ask);
+    assert_eq!(p.decision(&scope, Ddl), Deny);
+    p.overrides.insert(Write, Auto);
+    assert_eq!(p.decision(&scope, Write), Auto);
+    scope.tier = 2;
+    assert_eq!(p.decision(&scope, Check), Ask);
+    assert_eq!(p.decision(&scope, Write), Ask);
+    scope.plan = true;
+    assert_eq!(p.decision(&scope, Check), Deny);
+    assert_eq!(p.decision(&scope, Write), Deny);
+    scope.repo = "elsewhere".into();
+    assert_eq!(p.decision(&scope, Query), Deny);
+    send(&h, &a).unwrap();
+    a["op"] = json!("preview");
+    a["repo"] = json!("app");
+    a["revision"] = json!(1);
+    a["tier"] = json!(4);
+    let r = send(&h, &a).unwrap();
+    assert_eq!(r["user"][0]["policy"], "auto");
+    assert_eq!(r["worker"][0]["policy"], "deny");
+    register(dir.path(), 1);
+    assert!(send(&h, &a).is_err())
+}
+#[test]
+fn check_offline_recheck_disable_and_restart() {
+    let (dir, h) = setup();
+    let mut a = request(&h);
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    a["profile"]["port"] = json!(port);
+    send(&h, &a).unwrap();
+    a["revision"] = json!(1);
+    a["repo"] = json!("app");
+    a["op"] = json!("check");
+    assert_eq!(send(&h, &a).unwrap()["state"], "reachable");
+    drop(listener);
+    assert_eq!(send(&h, &a).unwrap()["state"], "unreachable");
+    let _again = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    assert_eq!(send(&h, &a).unwrap()["state"], "reachable");
+    drop(h);
+    let h = host(dir.path());
+    assert_eq!(
+        catalog(&h).unwrap()["profiles"][0]["health"]["state"],
+        "unknown"
+    );
+    a["op"] = json!("save");
+    a["profile"]["enabled"] = json!(false);
+    send(&h, &a).unwrap();
+    a["op"] = json!("check");
+    a["revision"] = json!(2);
+    assert!(send(&h, &a).is_err())
+}
+fn turn(role: &str) -> crate::agent::ChatRequest {
+    crate::agent::ChatRequest {
+        provider: "codex".into(),
+        model: None,
+        prior: None,
+        prompt: "test".into(),
+        run: Uuid::new_v4().to_string(),
+        session: Some("s".into()),
+        workspace: Some(
+            json!({"session":"s","agent":true,"project":"app","tier":4,"toolRole":role}),
+        ),
+    }
+}
+#[test]
+fn one_approval_per_destination_and_turn_no_probe_after_a_revision_change() {
+    let (_dir, h) = setup();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut a = request(&h);
+    a["profile"]["port"] = json!(listener.local_addr().unwrap().port());
+    a["profile"]["overrides"] = json!({"check":"ask"});
+    send(&h, &a).unwrap();
+    h.tools
+        .port
+        .store(1234, std::sync::atomic::Ordering::Release);
+    let main = turn("main");
+    h.running.lock().unwrap().insert(main.run.clone());
+    let binding = bind(&h, &main).unwrap();
+    let key = binding.config()["env"]["SKIFF_LOOKUP_KEY"].clone();
+    let check = json!({"key":key,"name":"check_connection","arguments":{"connection":"c1"}});
+    crate::agent::with_test_tool_run(&main.run, || {
+        use crate::agent::{check_handle, ToolApproval};
+        fn handle(args: &Value) -> Option<&str> {
+            check_handle("skiff_connections", "check_connection", args)
+        }
+        assert!(handle(&json!({"connection":"c1","port":1})).is_none());
+        assert!(handle(&json!({"connection":"c01"})).is_none());
+        assert_eq!(handle(&check["arguments"]), Some("c1"));
+        let approve = || {
+            let ask = ToolApproval::open(&main.run).unwrap();
+            let mut view = json!({"id":ask.id,"kind":"mcp","server":"skiff_connections","tool":"check_connection","skiffTarget":"c1"});
+            label_check(&h, "s", &main.run, &mut view);
+            assert_eq!(view["skiffCheck"], true);
+            assert!(view["description"].as_str().unwrap().contains("Lab API"));
+            assert!(!view.to_string().contains("127.0.0.1"));
+            answer(&h, &main.run, &ask.id, &json!("accept")).unwrap();
+            assert!(answer(&h, &main.run, &ask.id, &json!("accept")).is_err());
+        };
+        approve();
+        assert!(listener.accept().is_err());
+        assert_eq!(call(&h, &check).unwrap()["lastCheck"]["state"], "reachable");
+        drop(listener.accept().unwrap());
+        let runner = h.clone();
+        let request = check.clone();
+        let pending = std::thread::spawn(move || call(&runner, &request));
+        let mut prompt = None;
+        for _ in 0..100 {
+            prompt = h
+                .store
+                .lock()
+                .unwrap()
+                .db
+                .query_row("SELECT id FROM approvals WHERE decision IS NULL", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()
+                .unwrap();
+            if prompt.is_some() || pending.is_finished() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let id = prompt.expect("second probe must use a new decision");
+        a["revision"] = json!(1);
+        a["profile"]["name"] = json!("Renamed");
+        send(&h, &a).unwrap();
+        assert!(pending.join().unwrap().is_err());
+        assert!(answer(&h, &main.run, &id, &json!("accept")).is_err());
+        assert!(call(&h, &check).is_err());
+        assert!(listener.accept().is_err());
+    });
+}
+#[test]
+fn lease_follows_turn_and_actor_not_the_selected_profile_or_window() {
+    let (dir, h) = setup();
+    let mut a = request(&h);
+    send(&h, &a).unwrap();
+    h.tools
+        .port
+        .store(1234, std::sync::atomic::Ordering::Release);
+    for role in ["worker", "user", ""] {
+        assert!(bind(&h, &turn(role)).is_none())
+    }
+    let main = turn("main");
+    let binding = bind(&h, &main).unwrap();
+    let config = binding.config();
+    assert!(!config.to_string().contains(&h.token));
+    let key = config["env"]["SKIFF_LOOKUP_KEY"].clone();
+    let read = json!({"key":key,"name":"list_connections","arguments":{}});
+    assert!(call(&h, &read).is_err());
+    h.running.lock().unwrap().insert(main.run.clone());
+    let items = call(&h, &read).unwrap();
+    assert_eq!(items["connections"][0]["name"], "Lab API");
+    assert_eq!(items["connections"][0]["connection"], "c1");
+    let inspect = json!({"key":key,"name":"connection_status","arguments":{"connection":"c1"}});
+    let value = call(&h, &inspect).unwrap();
+    assert!(!value.to_string().contains("lab_account") && !value.to_string().contains("127.0.0.1"));
+    // Metadata-only profiles created before Phase 5 do not grant DB access.
+    assert_eq!(value["operations"][0]["policy"], "deny");
+    assert_eq!(value["operations"][1]["policy"], "deny");
+    assert_eq!(value["dataOperationsAvailable"], false);
+    assert!(call(&h,&json!({"key":key,"name":"query_postgres","arguments":{"connection":"c1","sql":"SELECT 1"}})).is_err());
+    assert!(call(&h,&json!({"key":key,"name":"connection_status","arguments":{"connection":"c1","actor":"user"}})).is_err());
+    assert!(call(&h, &json!({"key":key,"name":"execute","arguments":{}})).is_err());
+    a["revision"] = json!(1);
+    a["profile"]["workers"] = json!(true);
+    send(&h, &a).unwrap();
+    assert!(call(&h, &inspect).is_err());
+    assert_eq!(call(&h, &read).unwrap()["connections"], json!([]));
+    let worker = turn("worker");
+    h.running.lock().unwrap().insert(worker.run.clone());
+    let second = bind(&h, &worker).unwrap();
+    let args = json!({"key":second.config()["env"]["SKIFF_LOOKUP_KEY"],"name":"list_connections","arguments":{}});
+    drop(binding);
+    assert!(call(&h, &read).is_err());
+    assert_eq!(
+        call(&h, &args).unwrap()["connections"][0]["name"],
+        "Lab API"
+    );
+    register(dir.path(), 1);
+    assert!(call(&h, &args).is_err());
+    drop(second);
+    assert!(h.tools.leases.lock().unwrap().is_empty())
+}

@@ -22,10 +22,16 @@ function dockPanel(){
  const l=lay(),tabs=desktop.tabs();
  return toolsPanel(tabs,l.tool,sideOf(l.tool))
 }
-function dockLayout(show){
+function dockLayout(){
  const l=lay(),tabs=desktop.tabs();
  if(!tabs.includes(l.tool)&&tabs.length)l.tool=tabs[0];
- if(!show||!tabs.length)return '<div class="pair alone">'+chatPanel()+'</div>';
+ if(!tabs.length){
+  // Detached tabs still belong to their windows. Leave a task summary, not a second tool owner.
+  const summary=cur().provider?projectInspector():summaryPanel();
+  return '<div class="pair">'+chatPanel()+'<div class="split" data-split="tools"></div>'+
+   '<aside class="work col" data-active="0" data-side="right"><div class="toolHead row"><b>작업</b><span class="end"></span>'+desktop.recall()+btn('expandTool','','expandTool flatIc','작업 전체 화면')+'</div>'+
+   '<div class="scroll workBody">'+summary+'</div></aside></div>'
+ }
  const regions=desktop.child?[baseSide()]:[...new Set([l.tool,...tabs].map(sideOf))];
  const side=regions[0];
  if(regions.length===1){
@@ -70,7 +76,7 @@ function showDrop(target,id){
  const {el,side}=target;
  if(el)el.dataset.drop=target.before==null?'inside':target.after?'after':'tab';
  else if(side!=='float')$('.chat').dataset.drop=side;
- const label=side==='float'?'새 창으로 분리':sideNames[side]+(el?' 탭에 합치기':' 도킹');
+ const label=side==='float'?(toolSurface.mainOnly(id)?'메인 창 안에서 도킹 가능':'새 창으로 분리'):sideNames[side]+(el?' 탭에 합치기':' 도킹');
  const hint=document.createElement('div');hint.id='dockHint';
  hint.textContent=(toolNames[id]||'도구')+'  ·  '+label;document.body.append(hint)
 }

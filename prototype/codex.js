@@ -30,8 +30,9 @@ const providerOf=s=>agentProviders.find(p=>p.id===s?.provider)||{id:s?.provider,
 function loadProviders(){
  if(!desktop.enabled||desktop.child)return;
  window.__TAURI__.core.invoke('agent_providers').then(list=>{if(Array.isArray(list)&&list.length)agentProviders=list;
+  remoteUI.changed();
   // Usage in the status bar, one provider at a time so CLIs do not start together.
-  (async()=>{for(const p of agentProviders)if(p.ready)await checkUsage(p.id)})()}).catch(()=>{})
+  for(const p of agentProviders)if(p.ready)requestUsage(p.id)}).catch(()=>{})
 }
 // Sign-in state per provider, read from each CLI's own status command.
 // Signing in runs the CLI's own login in its own window; Skiff never sees
@@ -46,7 +47,23 @@ async function checkAuth(id){
 // Plan usage per provider, read only when the user asks (it refreshes the
 // provider's quota on its side but starts no model turn).
 const agentUsage={},usageLoading=new Set();
+// Quota checks may start a full CLI. Batch automatic checks by provider,
+// defer them during turns and keep explicit refresh immediate.
+const quotaRequests=new Set();
+let quotaTimer;
+function requestUsage(id){
+ quotaRequests.add(id);
+ quotaTimer??=setTimeout(flushUsage,750)
+}
+async function flushUsage(){
+ if(!liveRuns.size&&!usageLoading.size&&!state.sessions.some(teamBusy)){
+  const [id]=quotaRequests;
+  if(id)await checkUsage(id)
+ }
+ quotaTimer=quotaRequests.size?setTimeout(flushUsage,1500):null
+}
 async function checkUsage(id){
+ quotaRequests.delete(id);
  if(usageLoading.has(id))return;
  usageLoading.add(id);if(ui.modal==='settings'&&ui.settings===4)settings(4);
  try{agentUsage[id]={...await window.__TAURI__.core.invoke('agent_usage',{provider:id}),at:Date.now()}}catch(e){agentUsage[id]={error:String(e),at:Date.now()}}
@@ -142,28 +159,32 @@ function agentChoices(root){
    (sub?'<small>'+esc(sub)+'</small>':'')+'</div>','menuItem','',p.ready?'':'disabled')
  })
 }
-function newAgentChat(id='codex',root=null){
+function newAgentChat(id='codex',root=null,uid=crypto.randomUUID()){
  const p=agentProviders.find(x=>x.id===id);
  if(!desktop.enabled||desktop.child||!p?.ready)return;
  const s={...newSession(p.name+' · 새 대화',providerIndex(p.id),null,cur().p,0,'로컬 대화'),
-  uid:crypto.randomUUID(),provider:p.id,awaitingTitle:true};
+  uid,provider:p.id,awaitingTitle:true};
  if(root){s.localId=root.id;s.branch=root.name;s.name=root.name+' · 새 대화'}
  state.sessions.push(s);
  openSession(state.sessions.length-1);focusDraft()
 }
-// One input box: what is sent on top, controls below, as other ADEs do.
+// Keep the target visible outside the writing area, including on worker turns.
 function liveComposer(s){
- const busy=running(s)&&!teamBusy(s),asking=canAskMain(s);
- return `<div class="composer">${teamBar(s)}<div class="entry compDock">
- <div class="compHead">${agentMark(s)}<b>${esc(providerOf(s).name)} · ${s.localId?esc(s.branch):'구독'}</b>
- <span id="delivery">${asking?(running(s)?'메인 답변 중':'메인에게 질문 · 작업 변경 없음'):busy?'응답 중':s.workerInbox?.length?'워커 결과 포함':s.run?.providerSessionId?'이전 대화 이어서':'새 대화'}</span></div>
+ const busy=running(s)&&!teamBusy(s),asking=canAskMain(s),worker=s.parent!==null;
+ const root=localRoot(s),provider=providerOf(s).name;
+ const target=worker?tag(state.current)+' · '+s.name+' (직접 지시)':provider;
+ const waiting=!asking&&(liveBlocked(s)||s.queue.length);
+ const delivery=asking?(running(s)?'메인 답변 중':'메인에게 질문 · 작업 변경 없음'):waiting?'대기열에 추가':s.workerInbox?.length?'워커 결과 포함':s.run?.providerSessionId?'이전 대화 이어서':'새 대화';
+ return `<div class="composer liveComposer">${teamBar(s)}<div id="pendingQueue">${pendingQueue(s.queue)}</div><div class="entry compDock${worker?' workerMode':''}">
  ${s.localId?sourceBar(s):''}
- <textarea id="draft" rows="2" aria-label="${esc(providerOf(s).name)} 메시지" placeholder="${esc(providerOf(s).name)}에 보낼 메시지…">${esc(s.draft)}</textarea>
+ <textarea id="draft" rows="2" aria-describedby="delivery" aria-label="${esc(target)} 메시지" placeholder="${esc(worker?tag(state.current):provider)}에게 메시지 입력…">${esc(s.draft)}</textarea>
  <div class="row inputBar compFoot">${s.localId?localTools(s):''}<span class="grow"></span>
- ${s.parent===null?'':btn('parent','메인 대화 ↗','cPill')}
+ ${worker?ib('parent','CornerUpLeft','메인 대화로 돌아가기','cIc',14):''}
  ${contextGauge(s,null,'컨텍스트 사용량 미확인 · 첫 응답 뒤 표시됩니다')}
- ${btn('codexModel','<span>'+esc(modelName(s))+'</span>'+ic('ChevronDown',12),'cPill','모델 · '+modelName(s),'aria-haspopup="listbox" aria-expanded="'+(ui.popup==='model')+'"')}
- ${busy?ib('stop','Square','응답 중단','sendIcon'):(teamBusy(s)&&(!asking||running(s)))||s.workerWaiting?'':btn('send',ic('ArrowUp',15),'sendIcon','보내기 · Enter')}</div></div></div>`
+ ${btn('codexModel',agentMark(s)+'<span class="cut">'+esc(modelName(s))+'</span>'+ic('ChevronDown',12),'cPill dockModel','모델 · '+modelName(s),'aria-haspopup="listbox" aria-expanded="false"')}
+ ${busy?ib('stop','Square','응답 중단','cIc',15):''}
+ ${asking&&running(s)||s.team?.phase==='planning'?'':btn('send',ic(waiting?'ListPlus':'ArrowUp',15),'sendIcon'+(worker?' workerSend':''),target+(waiting?' 대기열에 추가':'에게 보내기')+' · Enter')}</div></div>
+ ${composerContext({recipient:agentMark(s)+esc(target),host:'이 PC',repo:root?.name||(s.localId?'등록 해제됨':''),branch:s.worktree?s.branch:root?.branch,delivery,worker})}</div>`
 }
 // Models come from each provider once per app run. Older saves kept the
 // Codex choice in codexModel.
@@ -171,32 +192,25 @@ const agentModels={};
 const modelOf=s=>s.agentModel||(s.provider==='codex'&&s.codexModel)||state.agentModels?.[s.provider]||(s.provider==='codex'&&state.codexModel)||providerOf(s).model;
 const modelName=s=>(Array.isArray(agentModels[s.provider])&&agentModels[s.provider].find(m=>m.id===modelOf(s))?.name)||modelOf(s);
 function modelMenu(s,anchor){
- const pop=$('#pop'),now=modelOf(s),codexModels=agentModels[s.provider];
- ui.popup='model';
- let body;
- if(!Array.isArray(codexModels))body='<p class="small">'+(codexModels?.error?esc(codexModels.error):'모델 목록을 불러오는 중…')+'</p>';
- else{
-  const list=codexModels.some(m=>m.id===now)?codexModels:[{id:now,name:now,description:'현재 대화의 모델'},...codexModels];
-  ui.hover=Math.max(0,list.findIndex(m=>m.id===now));
-  body='<div class="choices" role="listbox" aria-label="모델">'+each(list,m=>menuItem('codexModelSet:'+m.id,'Bot',m.name,m.description+(m.default?' · '+providerOf(s).name+' 기본':''),m.id===now))+'</div>'
+ const id=s.provider,now=modelOf(s),models=agentModels[id];
+ if(Array.isArray(models)){
+  const available=models.some(m=>m.id===now)?models:[{id:now,name:now,description:'현재 대화의 모델'},...models];
+  return skiffMenus.list(anchor,available.map(m=>({
+   go:'codexModelSet:'+m.id,icon:'Bot',label:m.name||m.id,
+   description:[m.description,m.default?providerOf(s).name+' 기본':''].filter(Boolean).join(' · ')
+  })),{name:'모델',width:340,search:available.length>9,selected:available.findIndex(m=>m.id===now)})
  }
- pop.innerHTML=body;
- const r=anchor.getBoundingClientRect(),w=Math.min(340,innerWidth-16);
- pop.style.cssText='display:block;left:'+Math.max(8,Math.min(r.right-w,innerWidth-w-8))+'px;bottom:'+(innerHeight-r.top+6)+'px;width:'+w+'px;max-height:'+(r.top-14)+'px';
- if(codexModels===undefined){
-  const id=s.provider;
-  agentModels[id]='loading';
-  window.__TAURI__.core.invoke('agent_models',{provider:id}).then(list=>{agentModels[id]=list},err=>{agentModels[id]={error:String(err)}}).finally(()=>{
-   const a=document.querySelector('[data-go="codexModel"]');
-   if(ui.popup==='model'&&a&&cur()?.provider===id)modelMenu(cur(),a);else if(cur()?.provider===id)render()
-  })
- }
+ skiffMenus.list(anchor,[{label:models?.error||'모델 목록을 불러오는 중…',disabled:true}],{name:'모델',width:300});
+ if(models!==undefined)return;
+ agentModels[id]='loading';
+ window.__TAURI__.core.invoke('agent_models',{provider:id}).then(list=>{agentModels[id]=list},err=>{agentModels[id]={error:String(err)}}).finally(()=>{
+  if(skiffMenus.isOpen(anchor)&&anchor.isConnected&&cur()?.provider===id)modelMenu(cur(),anchor)
+ })
 }
 function codexModelAction(action,id){
  const s=cur();
  if(!s?.provider||!desktop.enabled)return;
  if(action==='codexModel'){
-  if(ui.popup==='model')return closePop();
   const a=document.querySelector('[data-go="codexModel"]');
   return a&&modelMenu(s,a)
  }
@@ -205,26 +219,28 @@ function codexModelAction(action,id){
   s.agentModel=id;delete s.codexModel;(state.agentModels||={})[s.provider]=id;save();update();return focusDraft()
  }
 }
-async function sendCodex(s,assignment=null,planned=false){
+async function sendCodex(s,assignment=null,planned=false,queued=null){
  if(!desktop.enabled||desktop.child)return toast('데스크톱 메인 창에서 실행해 주세요.');
- if(assignment===null&&canAskMain(s))return askMain(s);
+ if(queued&&!queuedHead(s,queued))return;
+ if(assignment===null&&canAskMain(s))return queued?undefined:askMain(s);
  if(running(s)||s.workerWaiting||teamBusy(s))return toast('이 대화의 실행이 끝난 뒤 보내세요.');
- if(liveRuns.size>=6)return toast('동시 실행은 최대 6개입니다.');
+ if(liveRuns.size>=6)return toast('동시 실행 6개를 모두 사용 중이에요. 한 작업이 끝나면 다시 보내세요.');
  if(s.worktree&&assignment===null&&teamBusy(state.sessions[s.parent]))return toast('통합 작업이 끝나면 워커에 직접 지시할 수 있습니다.');
  if(s.worktree&&modeOf(s)<4)return toast('워크트리 대화는 기존 프로젝트의 자동 승인 또는 전체 액세스 모드를 선택하세요.');
  if(s.refs.length)return toast('텍스트만 전송할 수 있어요. 첨부를 제거하세요.');
- const prompt=assignment??s.draft.trim();
+ const prompt=assignment??queued?.text??s.draft.trim();
  if(!prompt)return focusDraft();
  if(assignment===null&&canResumeTeam(s)&&resumeIntent(prompt)){
+  if(queued)return toast('중단된 작업 재개는 초안으로 옮겨 확인하세요.');
   try{await resumeTeam(s,prompt)}catch(e){toast(String(e))}
   return
  }
  if(new TextEncoder().encode(prompt).length>64000)return toast('메시지는 64KB까지 보낼 수 있어요.');
  const files=pickedFiles.get(s.uid),agent=agentOn(s);
  if(s.localId&&(!localRoot(s)||(!files&&!agent)))return toast("이 요청에 포함할 파일을 선택하세요.");
- if(!planned&&assignment===null&&s.parent===null&&!planSessions.has(s.uid)&&(delegationIntent(prompt)||routingRoots(s).length>1))return dispatchMain(s,prompt);
+ if(!planned&&assignment===null&&s.parent===null&&!planSessions.has(s.uid)&&(delegationIntent(prompt)||routingRoots(s).length>1))return dispatchMain(s,prompt,queued);
  if(agentOn(s)&&projectBusy(s.worktree?s.uid:s.localId))return toast('같은 폴더에서 다른 에이전트가 실행 중입니다.');
- const workspace=!s.localId?null:agent?{session:s.uid,project:s.localId,agent:true,worktree:!!s.worktree,tier:modeOf(s),plan:planSessions.has(s.uid)}:
+ const workspace=!s.localId?null:agent?{session:s.uid,project:s.localId,agent:true,toolRole:s.parent===null?'main':'worker',worktree:!!s.worktree,tier:modeOf(s),plan:planSessions.has(s.uid),startupRetries:s.parent===null?0:workerRetries()}:
   {session:s.uid,project:s.localId,token:files.token,edit:modeOf(s)===1};
  const inbox=workerContext(s);
  const request=inbox+prompt;
@@ -233,18 +249,23 @@ async function sendCodex(s,assignment=null,planned=false){
  const prior=s.run?.providerSessionId||null;
  // A worker the host may already have started after its predecessors.
  const follow=assignment!==null&&s.followRun?s.followAfter:null;
- const run=beginRun(s,s.provider,prior,!!prior,follow&&s.followRun);
+ if(queued&&!claimQueued(s,queued))return;
+ const run=beginRun(s,s.provider,prior,!!prior,queued?.requestId||(follow&&s.followRun));
  liveRuns.set(s.uid,{id:run,root:agent?(s.worktree?s.uid:s.localId):null});
  nameOnFirstSend(s,prompt,[]);
  s.messages.push({text:prompt,sources:s.worktree?s.branch:!workspace?undefined:agent?(workspace.plan?"에이전트 · 계획 먼저":"에이전트 · "+permissionLevels[workspace.tier].name):(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "),me:true,runId:run,time:now()});
  // The file selection and the mode stay for the next message.
- if(assignment===null)s.draft='';
+ if(assignment===null&&!queued)s.draft='';
  const pending={text:'',startedAt:Date.now(),model:providerIndex(s.provider),time:now(),runId:run,streaming:true};
- s.run.hostTurn=true;
+ s.run.hostTurn=true;s.run.requestModel=modelOf(s);
  s.messages.push(pending);
- if(cur()===s&&assignment===null){update(true);focusDraft()}else{save();if(!dialog.open)render()}
+ if(cur()===s&&assignment===null&&!queued){update(true);focusDraft()}else{save();if(!dialog.open)render()}
  save();
- return trackHostTurn(s,pending,{provider:s.provider,session:s.uid,run,prompt:request,prior,workspace,model:modelOf(s),follow},prompt,delivered,agent)
+ return trackHostTurn(s,pending,{provider:s.provider,session:s.uid,run,prompt:request,display:prompt,prior,workspace,model:modelOf(s),follow},prompt,delivered,agent)
+}
+function measuredContext(usage,model){
+ const {used,limit}=usage;
+ if(Number.isSafeInteger(used)&&Number.isSafeInteger(limit)&&used>=0&&limit>0)return {used,limit,model}
 }
 async function trackHostTurn(s,pending,args,prompt,delivered,agent){
  const run=s.run.id;
@@ -252,11 +273,17 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent){
  try{
   const onEvent=e=>{
    if(liveRuns.get(s.uid)?.id!==run||s.run.id!==run)return;
+   if(e.startupRetry){
+    pending.startupRetry=s.run.startupRetry=e.startupRetry;
+    save();
+    if(cur()===s&&!ui.botPage&&!dialog.open)render();
+    else if(s.parentUid===cur().uid){refreshWorkerStrip();refreshInspector()}
+    return
+   }
    if(e.progress){
     const live=liveRuns.get(s.uid);
     if(!pending.streamed&&updateProgress(live,e.progress)&&cur()===s&&!ui.botPage){
-     const line=$('#history [data-stream]');
-     if(line)line.outerHTML=renderReply(pending,live.progress)
+     updateStream(s,pending,live.progress)
     }
     return
    }
@@ -265,7 +292,9 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent){
    if(e.thread){s.run.providerSessionId=e.thread;save()}
    if(e.limit){pending.limit=true;save();return}
    if(e.usage){
-    s.context={used:e.usage.used,limit:e.usage.limit};save();
+    const ctx=measuredContext(e.usage,args?.model||s.run.requestModel||modelOf(s));
+    if(!ctx)return;
+    s.context=s.run.context=ctx;save();
     const g=cur()===s&&document.querySelector('.compFoot .ctxPill');
     if(g)g.outerHTML=contextGauge(s,null);
     return
@@ -279,11 +308,7 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent){
    paintTimer=setTimeout(()=>{
     paintTimer=null;
     if(cur()!==s||liveRuns.get(s.uid)?.id!==run)return;
-    const line=document.querySelector('#history [data-stream]');
-    if(!line)return;
-    const h=$('#history'),end=h.scrollHeight-h.scrollTop-h.clientHeight<8;
-    line.outerHTML=renderReply(pending);
-    if(end)h.scrollTop=h.scrollHeight
+    updateStream(s,pending)
    },80)
   };
   const {follow,...turn}=args||{};
@@ -300,8 +325,9 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent){
   pending.text=interrupted?(partial||''):partial|| (stopped?'응답을 중단했어요.':'응답을 받지 못했어요.');
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:stopped?'stopped':'failed',text:stopped?undefined:String(err)})
  }finally{
-  clearTimeout(paintTimer);
-  if(agent)refreshFileTree(s.localId);
+  clearTimeout(paintTimer);clearTimeout(keepTimer);
+  if(agent){refreshFileTree(s.localId);gitView.refresh(s.localId)}
+  if(s.run.startupRetry)pending.startupRetry=s.run.startupRetry={...s.run.startupRetry,waiting:false};
   pending.outcome=s.run.phase;
   // A replay may finish long after the real turn. Don't count offline time as work.
   if(args)pending.elapsedMs=Math.max(0,Date.now()-pending.startedAt);
@@ -309,27 +335,37 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent){
   if(s.followRun===run){delete s.followRun;delete s.followAfter;delete s.followTask}
   if(s.parent!==null)reportWorker(s,pending,prompt);
   save();
-  checkUsage(s.provider);
-  if(!ui.botPage&&!dialog.open)render()
+  requestUsage(s.provider);
+  if(!ui.botPage&&!dialog.open)render();
+  if(pending.outcome==='completed'&&!s.batchRunning)afterLiveTurn(s);
+  else{readyQueues.delete(s);retryReadyQueues()}
  }
 }
-// The host started this worker after its predecessors while no window was
-// open (or is about to). Show that run instead of starting another.
-function attachFollow(t){
- return attachRun(t,t.followRun,t.followTask||t.assignment,()=>t.followRun)
+// The host started this worker after its predecessors (or queued it on a
+// shared-checkout lock) while no window was open. Show that run instead of
+// starting another; if the host never received it, mark it stopped.
+async function attachFollow(t){
+ const run=t.followRun;
+ const ok=await attachRun(t,run,t.followTask||t.assignment,()=>t.followRun);
+ if(!ok&&t.followRun===run&&t.workerWaiting){
+  delete t.workerWaiting;delete t.followRun;delete t.followAfter;delete t.followTask;
+  t.status='중단';save();if(!ui.botPage&&!dialog.open)render()
+ }
 }
-// Shows a run the host started for this conversation in the window.
+// Shows a run the host started (or queued) for this conversation in the window.
 async function attachRun(t,run,prompt,still=()=>run){
- const {events=[]}=await localHost().command('resume',{session:t.uid,run}).catch(()=>({}));
- if(!events.length||still()!==run||running(t)||t.run?.id===run)return;
+ const {events=[],running:live=false,waiting=false}=await localHost().command('resume',{session:t.uid,run}).catch(()=>({}));
+ if((!events.length&&!live&&!waiting)||still()!==run||running(t)||t.run?.id===run)return false;
+ delete t.workerWaiting;
  const prior=t.run?.providerSessionId||null;
  beginRun(t,t.provider,prior,!!prior,run);
  t.messages.push({text:prompt,sources:t.branch,me:true,runId:run,time:now()});
  const pending={text:'',startedAt:Date.now(),model:providerIndex(t.provider),time:now(),runId:run,streaming:true};
- t.run.hostTurn=true;t.messages.push(pending);
+ t.run.hostTurn=true;t.run.requestModel=modelOf(t);t.messages.push(pending);
  liveRuns.set(t.uid,{id:run,root:t.worktree?t.uid:t.localId});
  t.batchRunning=true;save();render();
  try{await trackHostTurn(t,pending,null,prompt,null,true)}finally{delete t.batchRunning;save();teamPaint()}
+ return true
 }
 function recoverCodex(){
  if(!desktop.enabled||desktop.child)return;
@@ -337,9 +373,14 @@ function recoverCodex(){
   // A worker's batch run that outlived the window still owes its report.
   const batch=s.batchRunning;
   delete s.batchRunning;
-  if(s.workerWaiting&&s.followRun)attachFollow(s);
+  const owner=s.parentUid?state.sessions.find(p=>p.uid===s.parentUid):s;
+  const observing=owner?.team?.multi&&!owner.team.multi.finished;
+  const question=s.team&&s.messages.findLast(m=>m.mainChat&&m.streaming&&m.runId);
+  if(question&&!running(s))streamMain(s,question);
+  if(observing&&s.workerWaiting)continue;
+  if(s.workerWaiting&&s.followRun){attachFollow(s);continue}
   if(s.workerWaiting){delete s.workerWaiting;s.status='중단'}
-  if(teamBusy(s)){s.team.phase='interrupted';s.team.error=canResumeTeam(s)?'워커 작업이 중단됐습니다. 메인에서 4단계 이상을 선택하고 “이어서 진행해줘”라고 보내세요.':'앱 종료로 분배가 중단됐습니다. 자동으로 다시 실행하지 않습니다.'}
+  if(!observing&&teamBusy(s)){s.team.phase='interrupted';s.team.error=canResumeTeam(s)?'워커 작업이 중단됐습니다. 메인에서 4단계 이상을 선택하고 “이어서 진행해줘”라고 보내세요.':'앱 종료로 분배가 중단됐습니다. 자동으로 다시 실행하지 않습니다.'}
   if(!s.provider||!s.run||!['running','retrying','waiting'].includes(s.run.phase))continue;
   const m=s.messages.findLast(m=>m.streaming&&m.runId===s.run?.id);
   if(m&&s.run.hostTurn){

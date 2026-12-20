@@ -1,0 +1,119 @@
+'use strict';
+// Live turns share the existing per-session queue store, never the demo
+// executor. A file selection token stays native/ephemeral. Only display names
+// are saved, and a changed target can never silently receive a queued prompt.
+const queuedPicks=new Map(),drainingQueues=new Set(),readyQueues=new Set();
+function queueScope(s){
+ return {
+  uid:s.uid,parent:s.parentUid||null,host:s.h,provider:s.provider,model:modelOf(s),
+  root:s.localId||null,worktree:!!s.worktree,mode:modeOf(s),plan:planSessions.has(s.uid),
+  projects:routingRoots(s).map(r=>[r.id,r.level]),
+  files:s.localId&&!agentOn(s)?pickedFiles.get(s.uid)?.files||[]:[]
+ }
+}
+const liveBlocked=s=>running(s)||s.workerWaiting||s.batchRunning||teamBusy(s)||
+ ['running','waiting','retrying'].includes(s.run?.phase)||
+ !!(s.worktree&&teamBusy(state.sessions[s.parent]||{}));
+function queueReason(s,item=s.queue[0]){
+ if(!item)return '';
+ if(item.refs?.length||!item.live||JSON.stringify(item.live)!==JSON.stringify(queueScope(s)))
+  return '수신자, 모델, 권한 또는 선택 파일이 달라 대기 중입니다.';
+ if(item.live.files.length&&(!queuedPicks.has(item.requestId)||queuedPicks.get(item.requestId)!==pickedFiles.get(s.uid)?.token))
+  return '파일 선택이 만료됐습니다. 초안으로 옮겨 다시 선택하세요.';
+ return ''
+}
+function submitLive(s){
+ if(canAskMain(s)){
+  if(running(s)||mainReplies.has(s.team))return toast('앞선 메인 답변을 기다려 주세요.');
+  return sendCodex(s)
+ }
+ if(!liveBlocked(s)&&!s.queue.length)return sendCodex(s);
+ if(s.team?.phase==='planning')return toast('작업을 나누는 중입니다. 분배가 끝나면 보낼 수 있어요.');
+ if(!desktop.enabled||desktop.child||s.refs.length)return toast('이 대화에서는 텍스트와 프로젝트 파일 경로만 보낼 수 있어요.');
+ const text=s.draft.trim();
+ if(!text)return;
+ if(new TextEncoder().encode(text).length>64000)return toast('메시지는 64KB까지 보낼 수 있어요.');
+ const live=queueScope(s),pick=pickedFiles.get(s.uid);
+ const waiting=teamBusy(s)?s.team:liveBlocked(s)?s.run:null;
+ if(s.localId&&(!localRoot(s)||(!agentOn(s)&&!pick)))return toast('실행할 레포와 파일을 먼저 선택하세요.');
+ const requestId=crypto.randomUUID(),draft=s.draft;
+ return exclusive(()=>{
+  if(!state.sessions.includes(s)||s.draft!==draft||JSON.stringify(live)!==JSON.stringify(queueScope(s)))return;
+  if(!changeQueue(s,'append',{text,refs:[],requestId,live}))return;
+  if(live.files.length)queuedPicks.set(requestId,pick.token);
+  s.draft='';save();
+  // Completion can arrive while the cross-window storage lock is busy.
+  if(waiting&&!liveBlocked(s)&&((s.run===waiting&&s.run.phase==='completed')||(s.team===waiting&&s.team.phase==='done')))afterLiveTurn(s);
+  if(!dialog.open)render();
+  if(cur()===s&&!ui.botPage&&!remoteUI.current()&&!dialog.open)focusDraft()
+ })
+}
+function queuedHead(s,item){
+ if(!item)return false;
+ const first=pendingItems(s)[0];
+ return first?.id===item.id&&first.text===item.text&&first.requestId===item.requestId&&!queueReason(s,first)
+}
+function claimQueued(s,item){
+ if(!queuedHead(s,item)||!changeQueue(s,'next',item))return false;
+ queuedPicks.delete(item.requestId);
+ return true
+}
+function restoreQueued(s,item){
+ if(!item||!item.live||!item.text||item.live.uid!==s.uid)return;
+ if(s.draft||s.refs.length)return toast('작성 중인 초안을 먼저 비워 주세요.');
+ return exclusive(()=>{
+  if(s.draft||s.refs.length||!changeQueue(s,'delete',item))return;
+  queuedPicks.delete(item.requestId);s.draft=item.text;update();
+  if(cur()===s)focusDraft()
+ })
+}
+async function drainLiveQueue(s,automatic=false){
+ if(!desktop.enabled||desktop.child||!s.provider||!state.sessions.includes(s)||drainingQueues.has(s.uid))return;
+ if(!s.queue.length||liveBlocked(s))return;
+ if(automatic&&editingQueue()){readyQueues.add(s);return}
+ if(!automatic)closeModal();
+ const drain=async()=>{
+  if(drainingQueues.has(s.uid))return;
+  readyQueues.delete(s);
+  drainingQueues.add(s.uid);
+  try{
+   // At most one drain per session across all main windows. Re-read the
+   // shared head before each turn so an edit or reorder can take effect.
+   while(!liveBlocked(s)&&state.sessions.includes(s)){
+    const item=pendingItems(s)[0];if(!item)break;
+    const reason=queueReason(s,item);
+    if(reason){if(!automatic)toast(reason);break}
+    if(liveRuns.size>=6||projectBusy(s.worktree?s.uid:s.localId)){
+     readyQueues.add(s);break
+    }
+    const previous=s.run?.id,team=s.team;
+    await sendCodex(s,null,false,item);
+    if(pendingItems(s)[0]?.id===item.id)break;
+    if(previous!==s.run?.id?s.run.phase!=='completed':s.team===team||s.team?.phase!=='done')break;
+    if(editingQueue()){if(s.queue.length)readyQueues.add(s);break}
+   }
+  }finally{
+   drainingQueues.delete(s.uid)
+  }
+ };
+ if(navigator.locks)return navigator.locks.request('skiff-live-queue-'+s.uid,{ifAvailable:true},lock=>lock&&drain());
+ return drain()
+}
+// Only a successful completion can arm automatic dispatch. A stopped or
+// failed turn keeps the queue on hold, including after opening the app.
+const editingQueue=()=>dialog.open&&['edit','queue'].includes(ui.modal);
+let queueTick;
+function retryReadyQueues(){
+ if(!readyQueues.size||queueTick||editingQueue())return;
+ queueTick=setTimeout(()=>{
+  queueTick=null;
+  for(const s of [...readyQueues]){
+   readyQueues.delete(s);
+   drainLiveQueue(s,true).catch(e=>toast(String(e)))
+  }
+ },0)
+}
+function afterLiveTurn(s){
+ if(s.queue?.length&&!drainingQueues.has(s.uid))readyQueues.add(s);
+ retryReadyQueues()
+}
