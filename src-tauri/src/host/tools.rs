@@ -40,8 +40,10 @@ pub(super) struct Runtime {
     pub(super) port: std::sync::atomic::AtomicU16,
 }
 impl Runtime {
-    pub(super) fn busy(&self)->bool {
-        self.sessions.active() || !self.queries.lock().unwrap().is_empty()
+    pub(super) fn update_blocker(&self)->Option<&'static str> {
+        if self.sessions.active(){Some("blocked_terminal")}
+        else if !self.queries.lock().unwrap().is_empty(){Some("blocked_query")}
+        else {None}
     }
 }
 struct Check {

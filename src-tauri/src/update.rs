@@ -1,5 +1,6 @@
 //! Only signed, newer builds for this platform can reach the installer.
 //! GitHub discovery carries no authority to change the publisher or the executable path.
+use crate::host::daemon::log_update;
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
@@ -202,12 +203,25 @@ fn fetch(url: &str, path: &Path, limit: u64) -> R<()> {
             &limit.to_string(),
             "--user-agent",
             "Skiff-Desktop",
+            "--write-out",
+            "%{json}",
             "-o",
         ])
         .arg(path)
         .arg(url)
-        .status();
-    if !ok.is_ok_and(|s| s.success()) || !fs::metadata(path).is_ok_and(|m| m.len() <= limit) {
+        .output();
+    // Only retain a numeric retry counter from curl, if supported.
+    if let Some(retries) = ok
+        .as_ref()
+        .ok()
+        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+        .and_then(|v| v["num_retries"].as_u64())
+        .filter(|n| *n > 0)
+    {
+        log_update("network_retry", retries as usize);
+    }
+    if !ok.is_ok_and(|s| s.status.success()) || !fs::metadata(path).is_ok_and(|m| m.len() <= limit)
+    {
         return Err(NETWORK.into());
     }
     Ok(())
@@ -252,18 +266,22 @@ fn prepare(v: String) -> R<Value> {
     let name = archive(&v)?;
     let url = format!("https://github.com/vakhais/skiff/releases/download/v{v}/{name}");
     let file = dir.join("app.zip");
+    log_update("download_signature", 0);
     fetch(&format!("{url}.sig"), &dir.join("sig"), 256)?;
+    log_update("download_zip", 0);
     fetch(&url, &file, 256 * 1024 * 1024)?;
     #[cfg(feature = "smoke")]
     let key = option_env!("SKIFF_TEST_PUBLIC").unwrap_or(PUBLIC);
     #[cfg(not(feature = "smoke"))]
     let key = PUBLIC;
+    log_update("verify_signature", 0);
     verify(
         &name,
         &fs::read(&file).map_err(|_| FAILED)?,
         &fs::read_to_string(dir.join("sig")).map_err(|_| INVALID)?,
         key,
     )?;
+    log_update("extract", 0);
     let status = if cfg!(windows) {
         system("tar.exe")
             .arg("-xf")
@@ -300,6 +318,7 @@ fn prepare(v: String) -> R<Value> {
     {
         return Err(INVALID.into());
     }
+    log_update("prepared", 0);
     *stage = Some(pending);
     Ok(json!(true))
 }
@@ -317,7 +336,13 @@ pub fn started() {
             let path = env::temp_dir().join(format!("skiff-ack-{id}"));
             if let Ok(mut f) = fs::File::create_new(path) {
                 use std::io::Write;
-                let _ = f.write_all(CURRENT.as_bytes());
+                if f.write_all(CURRENT.as_bytes()).is_ok() {
+                    log_update("restart_ack", 0)
+                } else {
+                    log_update("ack_failed", 0)
+                }
+            } else {
+                log_update("ack_failed", 0);
             }
         }
         env::remove_var("SKIFF_UPDATE_ACK");
@@ -358,8 +383,10 @@ fn install(app: tauri::AppHandle, v: String) -> R<Value> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     if app.webview_windows().len() != 1 {
+        log_update("blocked_windows", 0);
         return Err("분리한 도구 창을 먼저 도킹하세요.".into());
     }
+    log_update("daemon_stop", 0);
     crate::host::daemon::stop_for_update()?;
     // The installer must never be swept by a concurrent launch.
     if fs::remove_file(dir.path().join(LEASE)).is_err() {
@@ -367,9 +394,11 @@ fn install(app: tauri::AppHandle, v: String) -> R<Value> {
         return Err(FAILED.into());
     }
     if cmd.spawn().is_err() {
+        log_update("helper_failed", 0);
         crate::host::daemon::resume_after_failure();
         return Err(FAILED.into());
     }
+    log_update("helper_started", 0);
     let _ = staged.take().unwrap().dir.keep();
     app.exit(0);
     Ok(json!(true))
@@ -407,8 +436,17 @@ pub async fn desktop_update(
             Ok(json!(true))
         },
         "check" => check().map(|v| json!(v)),
-        "prepare" => prepare(target.ok_or(INVALID)?.to_owned()),
-        "install" => install(app, target.ok_or(INVALID)?),
+        "save"|"sync"|"save_failed"|"sync_failed"=>{
+            let code=match action.as_str(){"save"=>"save","sync"=>"sync","save_failed"=>"save_failed",_=>"sync_failed"};
+            log_update(code,0); Ok(json!(true))
+        }
+        "prepare"=>{
+            log_update("prepare",0);
+            prepare(target.ok_or(INVALID)?).inspect_err(|e|log_update(match e.as_str(){
+                INVALID=>"invalid_signature",NETWORK=>"network_failed",FAILED=>"package_failed",_=>"prepare_blocked"
+            },0))
+        }
+        "install" => install(app, target.ok_or(INVALID)?).inspect_err(|_|log_update("install_blocked",0)),
         _ => Err(INVALID.into()),
     })
     .await

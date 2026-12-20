@@ -61,7 +61,12 @@ async function main(){
   for(let i=0;i<250&&!fs.existsSync(verified);i++)await delay(200);
   const after=read(verified);
   if(!fs.existsSync(path.join(feed,'contended')))throw Error('Missing concurrent shutdown probe');
-  console.log('Verified lock contention and automatic retry');
+  const records=fs.readFileSync(path.join(base,'update.jsonl'),'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line));
+  for(const event of ['invalid_signature','blocked_approval','lock_busy','helper_started','restart_ack']){
+   if(!records.some(r=>r.event===event))throw Error('Missing event '+event)
+  }
+  if(!records.some(r=>r.event==='lock_acquired'&&r.retry>0))throw Error('Missing retry count');
+  console.log('Verified automatic retry and diagnostics',records.map(r=>r.event+':'+r.retry).join(','));
   if(after.pid===app.pid||after.version!==next||daemon===read(endpoint).pid)throw Error('Missing restart');
   await delay(1800);
   if(fs.readdirSync(path.join(base,'before')).length!==1)throw Error('Incomplete cleanup');

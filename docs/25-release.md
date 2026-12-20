@@ -31,6 +31,13 @@
 - GitHub 조회와 파일 수신은 시스템 curl이 일시 오류로 분류하는 경우에 최대 3회 재시도한다. 재시도 시작 시간은 15초로 제한한다. 서명 오류에는 재시도하지 않는다.
 - 설치 전 임시 파일에는 설치 경로와 파일 잠금이 있는 `.skiff-preparing` 표시를 둔다. 정상 종료 시 준비 파일을 버리고, 비정상 종료 시 다음 실행에서 같은 경로의 잠금이 풀린 준비 폴더만 정리한다. 도우미로 인계된 폴더, 백업, 다른 설치본, 알 수 없는 파일 및 표시가 없는 구버전 폴더는 자동 정리 대상에서 제외한다.
 
+### 0.1.5 업데이트 진단
+
+- Windows는 `%LOCALAPPDATA%\local.skiff.workspace\update.jsonl`, 맥은 `~/Library/Application Support/local.skiff.workspace/update.jsonl`에 기록한다. 앱과 데몬이 같은 파일에 기록하며 약 256KiB가 되면 다음 기록 시 비운다. 로그를 쓸 수 없어도 설치를 막지 않는다.
+- 각 줄에는 UTC 기준 Unix 밀리초, 기록한 버전과 PID, 이벤트 코드, 재시도 번호가 있다. 대화, 명령, 경로, 서버 주소, 오류 원문은 넣지 않는다. `retry: 0`은 첫 시도다. `network_retry`는 시스템 curl이 제공하는 경우에만 기록한다.
+- `prepare`에서 `prepared`까지 다운로드와 검증 상황을 보고, `save_failed`와 `sync_failed`는 저장과 동기화 문제로 구분한다. `daemon_stop` 다음 `lock_busy`는 요청 경합이다. `lock_acquired`의 retry 값으로 획득까지의 재시도 횟수를 확인한다.
+- `blocked_approval`은 승인 대기, `blocked_terminal`과 `blocked_query`는 사용 중인 도구, `blocked_path`는 설치 경로 문제다. 실행·워커·체크아웃·후속 작업·통합 단계도 각각 다른 코드로 기록한다. `helper_started` 이후 새 버전의 `restart_ack`가 있어야 시작을 확인할 수 있다. 도우미 자체가 중단되면 마지막 단계까지만 남을 수 있다.
+
 ### 배포 규칙
 
 - 최근 공개 릴리스 30개에서 `v숫자.숫자.숫자` 형식의 가장 높은 버전을 확인한다. 0.1.2부터 정식 릴리스만 확인한다. 0.1.1은 사전 릴리스도 포함한다. 해당 플랫폼에 ZIP과 같은 이름의 `.sig`가 모두 있어야 알림 대상이다. 초안과 설치 파일만 있는 버전은 건너뛴다.

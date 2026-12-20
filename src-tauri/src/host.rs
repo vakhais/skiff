@@ -18,6 +18,7 @@ use std::{
 #[cfg_attr(not(test), allow(dead_code))]
 mod ws;
 pub mod daemon;
+pub(crate) mod update_log;
 mod remote;
 mod multi;
 pub(crate) mod tools;

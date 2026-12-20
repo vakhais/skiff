@@ -36,7 +36,14 @@ const appUpdate=(()=>{
      busy='다운로드 및 서명 확인 중…';paint();await call('prepare',target);ready=true
     }
     busy='저장 후 다시 시작하는 중…';paint();
-    rememberProject();await save();if(volatile)throw Error("저장 공간을 확보한 뒤 업데이트하세요.");await Promise.all([hostStore.flush(),remoteUI.flushPending()]);
+    let phase='save';
+    const trace=code=>call(code).catch(()=>{});
+    try{
+     await trace(phase);
+     rememberProject();await save();if(volatile)throw Error("저장 공간을 확보한 뒤 업데이트하세요.");
+     phase='sync';await trace(phase);
+     await Promise.all([hostStore.flush(),remoteUI.flushPending()]);
+    }catch(e){await trace(phase+'_failed');throw e}
     await call('install',target)
    }
   }catch(e){message=String(e)}

@@ -109,15 +109,21 @@ static REGISTRY: OnceLock<PathBuf> = OnceLock::new();
 static UPDATING:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 // Only wait for concurrent requests. Check actual work once, under the guard.
 pub(super) fn update_barrier(host:&Host)->Option<std::sync::RwLockWriteGuard<'_,()>> {
-    for delay in [0, 150, 400, 900] {
+    for (retry, delay) in [0, 150, 400, 900].into_iter().enumerate() {
         if delay != 0 { std::thread::sleep(Duration::from_millis(delay)); }
         match host.maintenance.try_write() {
-            Ok(guard)=>return Some(guard),
-            Err(std::sync::TryLockError::WouldBlock)=>continue,
-            Err(_)=>break,
+            Ok(guard)=>{
+                super::update_log::record(&host.registry,"lock_acquired",retry);
+                return Some(guard)
+            }
+            Err(std::sync::TryLockError::WouldBlock)=>super::update_log::record(&host.registry,"lock_busy",retry),
+            Err(_)=>{super::update_log::record(&host.registry,"lock_poisoned",retry);break},
         }
     }
     None
+}
+pub fn log_update(event:&'static str,retry:usize){
+    if let Some(registry)=REGISTRY.get(){super::update_log::record(registry,event,retry)}
 }
 pub fn stop_for_update()->Result<(),String>{
     let path=std::env::current_exe().map_err(|e|e.to_string())?;
@@ -125,21 +131,33 @@ pub fn stop_for_update()->Result<(),String>{
     let result=send(uuid::Uuid::new_v4().to_string(),"quitForUpdate".into(),json!({"app":path}));
     if result.as_ref().is_ok_and(|v|v["stopping"]==true){return Ok(())}
     UPDATING.store(false,Ordering::SeqCst);
-    let reply=result.map_err(|_|"데몬의 종료 응답을 받지 못했습니다. 연결 상태를 확인하고 다시 시도하세요.")?;
+    let reply=result.map_err(|_|{log_update("daemon_unreachable",0);"데몬의 종료 응답을 받지 못했습니다. 연결 상태를 확인하고 다시 시도하세요."})?;
     if reply["busy"]==true{return Err("데몬 요청이 계속 처리 중입니다. 자동 재시도 3회 후 설치를 보류했습니다.".into())}
     Err("진행 중인 작업·승인·터미널을 마치고 다시 시도하세요. 다른 설치본의 데몬이 실행 중이면 먼저 종료하세요.".into())
 }
 pub fn resume_after_failure(){UPDATING.store(false,Ordering::SeqCst);let _=ensure();}
 pub(super) fn can_update(h:&Host,args:&Value)->bool{
-    let Ok(exe)=std::env::current_exe() else{return false};
-    if args["app"].as_str().and_then(|v|Path::new(v).parent())!=exe.parent(){return false}
-    if !h.running.lock().unwrap().is_empty() || !h.delegated_active.lock().unwrap().is_empty()
-        || !h.checkout_locks.lock().unwrap().is_empty() || h.tools.busy(){return false}
-    h.store.lock().unwrap().db.query_row("SELECT NOT (
-        EXISTS(SELECT 1 FROM active_turns) OR EXISTS(SELECT 1 FROM approvals WHERE decision IS NULL)
-        OR EXISTS(SELECT 1 FROM follows WHERE state='waiting')
-        OR EXISTS(SELECT 1 FROM finales WHERE state IN ('waiting','checking','integrating','merging','multi','recovering','stopping')))",
-        [],|r|r.get::<_,bool>(0)).unwrap_or(false)
+    let reason=update_state(h,args);
+    super::update_log::record(&h.registry,reason,0);
+    reason=="idle"
+}
+fn update_state(h:&Host,args:&Value)->&'static str{
+    let Ok(exe)=std::env::current_exe() else{return "blocked_path"};
+    if args["app"].as_str().and_then(|v|Path::new(v).parent())!=exe.parent(){return "blocked_path"}
+    if !h.running.lock().unwrap().is_empty(){return "blocked_run"}
+    if !h.delegated_active.lock().unwrap().is_empty(){return "blocked_worker"}
+    if !h.checkout_locks.lock().unwrap().is_empty(){return "blocked_checkout"}
+    if let Some(reason)=h.tools.update_blocker(){return reason}
+    let n=h.store.lock().unwrap().db.query_row("SELECT CASE
+        WHEN EXISTS(SELECT 1 FROM approvals WHERE decision IS NULL) THEN 1
+        WHEN EXISTS(SELECT 1 FROM active_turns) THEN 2
+        WHEN EXISTS(SELECT 1 FROM follows WHERE state='waiting') THEN 3
+        WHEN EXISTS(SELECT 1 FROM finales WHERE state IN ('waiting','checking','integrating','merging','multi','recovering','stopping')) THEN 4
+        ELSE 0 END",[],|r|r.get::<_,i64>(0));
+    match n {
+        Ok(0)=>"idle",Ok(1)=>"blocked_approval",Ok(2)=>"blocked_turn",
+        Ok(3)=>"blocked_follow",Ok(4)=>"blocked_finale",_=>"blocked_store"
+    }
 }
 fn ensure() -> Result<(), String> {
     if UPDATING.load(Ordering::SeqCst){return Err("updating".into())}
