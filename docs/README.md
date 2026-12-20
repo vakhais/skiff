@@ -2,7 +2,7 @@
 
 2026-12-20 · C1 데스크톱, 로컬 에이전트와 원격 호스트
 
-[Skiff Lab 만들기](../lab/README.md) · [실측 결과와 검증 절차](20-lab-validation.md) · [Phase 3 연결과 Git](21-phase3.md) · [Phase 4 터미널과 SSH](22-phase4.md) · [Phase 5 PostgreSQL](23-phase5.md) · [데스크톱 사용성 점검](24-ux.md)
+[Skiff Lab 만들기](../lab/README.md) · [실측 결과와 검증 절차](20-lab-validation.md) · [Phase 3 연결과 Git](21-phase3.md) · [Phase 4 터미널과 SSH](22-phase4.md) · [Phase 5 DB 연결과 SQL 조회](23-phase5.md) · [데스크톱 사용성 점검](24-ux.md)
 
 [현재 구현 및 다음 작업](HANDOFF.md) · [디자인 시스템](design/DESIGN_SYSTEM.md) · [V3 화면](v3/README.md) · [평가 이력](v3-history.md)
 
@@ -42,11 +42,11 @@ Skiff는 여러 AI 코딩 세션과 자동화 봇을 한곳에서 운영하고, 
 | [16. 여러 기기에서 같은 프로젝트 사용하기](16-project-sync.md) | 기기마다 따로 내려받은 저장소에서 어떤 설정과 지식을 공유할까? |
 | [17. 구독형 에이전트 연결과 사용량](17-agent-connections.md) | 기존 구독으로 에이전트를 연결하고 계정 한도와 작업별 토큰을 어떻게 구분할까? |
 | [18. macOS 개발과 원격 테스트](18-macos.md) | Windows PC에서 맥북을 어떻게 바로 빌드·테스트하고, macOS에 무엇이 남았을까? |
-| [19. 원격 연결 설계](19-remote.md) | 호스트 데몬, 페어링, 대화 복구, 원격 셸·SSH·PostgreSQL 권한과 실기기 검사 |
+| [19. 원격 연결 설계](19-remote.md) | 호스트 데몬, 페어링, 대화 복구, 원격 셸·SSH·DB 권한과 실기기 검사 |
 | [20. Skiff Lab과 Windows 검증 기록](20-lab-validation.md) | 별도 멀티 레포 프로젝트를 만들고 성능, 혼합 워커와 장애 복구를 어떻게 재현할까? |
 | [21. 호스트 연결과 Git 검토](21-phase3.md) | 터미널·SSH·DB·브라우저를 사용자와 에이전트가 어떻게 함께 쓰고, 어느 호스트의 변경을 조회할까? |
 | [22. 터미널과 SSH](22-phase4.md) | 직접 입력, 메인·워커의 명령 실행, 한 줄 제어 인계를 어떻게 구분할까? |
-| [23. PostgreSQL 조회](23-phase5.md) | SQL 편집기와 메인·워커에서 같은 Lab을 어떻게 조회할까? |
+| [23. DB 연결과 SQL 조회](23-phase5.md) | PostgreSQL·MySQL·MariaDB를 사용자·메인·워커에게 어떻게 허용하고 검증할까? |
 | [24. 데스크톱 사용성 점검](24-ux.md) | 시간 선택, 우클릭, 실제 연결과 대화 초안을 어떤 환경에서 확인했는가? |
 | [25. 설치와 업데이트](25-release.md) | Windows 설치 파일, Apple Silicon DMG와 GitHub 태그별 배포 |
 

@@ -269,7 +269,7 @@ const remoteUI=(()=>{
    return field(esc(name),'<input type="checkbox" data-scope="'+esc(id)+'" '+(blocked?'disabled':excluded.includes(id)?'':'checked')+'>')}).join('')+
    (device?field('Git 조회 허용<small>공유 프로젝트의 브랜치 이력과 추적 중인 파일의 변경 내용을 이 기기에 표시합니다.</small>',
     '<input id="peerGitRead" type="checkbox" '+(status.devices[device].gitRead?'checked':'')+'>')+
-    field('도구 직접 실행<small>별도로 허용한 연결에서 호스트 계정으로 셸·SSH 명령 실행과 PostgreSQL 조회를 허용합니다.</small>',
+    field('도구 직접 실행<small>별도로 허용한 연결에서 호스트 계정으로 셸·SSH 명령 실행과 DB 조회를 허용합니다.</small>',
     '<input id="peerDirectTools" type="checkbox" '+(status.devices[device].directTools?'checked':'')+'>'):'')+
    button('apply:'+(device||''),'저장','primary act')+button('home','취소'))
  }
@@ -306,14 +306,14 @@ const remoteUI=(()=>{
   try{
    const {connections}=await call({action:'list'});
    if(!valid())return;
-   const rows=connections.filter(c=>sql?c.driver==='postgres':['local','ssh'].includes(c.driver));
+   const rows=connections.filter(c=>sql?['postgres','mysql','mariadb'].includes(c.driver):['local','ssh'].includes(c.driver));
    const heading='<div class="row"><b class="cut">'+esc(r.host)+' · '+esc(r.repo||r.name)+'</b>'+button('reloadTools','새로고침','softBtn end')+'</div>';
    if(!rows.length){
     box.innerHTML=heading+'<p>이 컴퓨터에서 사용할 수 있는 연결이 없습니다. 실행 컴퓨터의 연결 설정에서 원격 직접 실행을 허용하세요.</p>';
     return
    }
    const label=c=>c.name+' · '+c.driver+' · '+c.environment;
-   box.innerHTML=heading+'<p>'+(sql?'PostgreSQL · 읽기 전용':'호스트 계정 · 명령마다 새 셸에서 실행')+'</p>'+
+   box.innerHTML=heading+'<p>'+(sql?'SQL · 읽기 전용':'호스트 계정 · 명령마다 새 셸에서 실행')+'</p>'+
     '<select aria-label="원격 연결">'+rows.map(c=>'<option>'+esc(label(c))+'</option>').join('')+'</select>'+
     '<textarea aria-label="'+(sql?'SQL':'명령')+'" rows="6" spellcheck="false" placeholder="'+(sql?'SELECT …':'명령 입력')+'"></textarea>'+
     '<div class="row"><button type="button" class="softBtn" disabled>취소</button><button type="button" class="primary act end">'+(sql?'조회':'실행')+'</button></div><div role="status"></div><div class="scroll peerOutput"></div>';

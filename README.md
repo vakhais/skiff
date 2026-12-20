@@ -30,7 +30,7 @@ Windows와 macOS 네이티브 앱에서는 Codex, Claude Code, Antigravity로 �
 
 Git 탭에서 로컬 또는 공유가 허용된 컴퓨터의 이력과 변경 파일을 읽고, 브랜치를 비교하고, 커밋이나 diff를 초안에 참조할 수 있습니다. 워커의 변경을 검토해도 대화 수신자는 유지됩니다.
 
-**설정 → 연결 권한 → 이 PC 연결 · 에이전트 권한**에서 터미널·SSH·DB·브라우저의 실행 호스트, 레포와 역할을 관리합니다. [Phase 3](docs/21-phase3.md)에서는 메인과 워커가 허용된 연결의 정책과 상태를 읽고, 승인된 경로 또는 TCP 연결을 확인할 수 있습니다. [Phase 4](docs/22-phase4.md)에서는 사용자 터미널과 SSH, 메인·워커의 독립 명령 실행과 한 줄 제어 인계를 지원합니다. [Phase 5](docs/23-phase5.md)에서는 로컬 PostgreSQL의 스키마와 SQL 조회를 지원합니다. 실제 페이지 조작은 후속 단계입니다. 기존 예시 탭과 SQLite 실습 데이터는 따로 유지됩니다.
+**설정 → 연결 권한 → 이 PC 연결 · 에이전트 권한**에서 터미널·SSH·DB·브라우저의 실행 호스트, 레포와 역할을 관리합니다. [Phase 3](docs/21-phase3.md)에서는 메인과 워커가 허용된 연결의 정책과 상태를 읽고, 승인된 경로 또는 TCP 연결을 확인할 수 있습니다. [Phase 4](docs/22-phase4.md)에서는 사용자 터미널과 SSH, 메인·워커의 독립 명령 실행과 한 줄 제어 인계를 지원합니다. [v0.2.0의 DB 패널](docs/23-phase5.md)에서는 사용자와 허용된 메인·워커가 외부 PostgreSQL, MySQL, MariaDB에 읽기 전용으로 접속합니다. TLS와 OS 자격 증명 저장소, 스키마 검색, SQL 자동완성, 결과 필터·정렬, 분리 창을 지원합니다. 기존 Lab의 로컬 PostgreSQL과 pgpass도 계속 사용할 수 있습니다. 실제 페이지 조작은 후속 단계입니다. 기존 예시 탭과 SQLite 실습 데이터는 따로 유지됩니다.
 
 네이티브 앱에서 실연결 대화를 쓰면 선택한 공급자로 요청이 전송되고 구독 사용량이 소모됩니다. 비밀 정보가 포함되지 않았는지 먼저 확인하세요.
 
@@ -64,7 +64,7 @@ node prototype/bundle.cjs
 
 ### Windows 데스크톱
 
-Node.js, Rust와 Cargo, 대상에 맞는 Windows 빌드 도구, Edge WebView2 런타임이 필요합니다. PowerShell에서 테스트와 빌드를 순서대로 실행합니다.
+Node.js, Rust와 Cargo, 대상에 맞는 Windows 빌드 도구, Edge WebView2 런타임이 필요합니다. TLS 라이브러리의 [Windows 빌드 요구 사항](https://aws.github.io/aws-lc-rs/requirements/windows.html)도 확인하세요. PowerShell에서 테스트와 빌드를 순서대로 실행합니다.
 
 ```powershell
 ./desktop.ps1 -Test

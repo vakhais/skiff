@@ -95,7 +95,7 @@ async function run(){
   const replies=io.stdout.trim().split(/\r?\n/).map(line=>JSON.parse(line));
   assert.equal(replies.length,2);
   assert.equal(replies[0].result.serverInfo.name,'skiff_connections');
-  assert.deepEqual(replies[1].result.tools.map(t=>t.name).sort(),['check_connection','connection_status','list_connections','postgres_schema','query_postgres','run_command']);
+  assert.deepEqual(replies[1].result.tools.map(t=>t.name).sort(),['check_connection','connection_status','database_schema','list_connections','postgres_schema','query_database','query_postgres','run_command']);
   console.log('Release skiffd passed: production DB, local check, restart, profile retained, health reset, MCP discovery')
  }finally{
   try{await stop()}finally{await x.cleanup()}

@@ -59,6 +59,17 @@ pub(super) enum Actor {
 }
 
 impl Driver {
+    pub(super) fn sql(self) -> bool {
+        matches!(self, Self::Postgres | Self::Mysql | Self::Mariadb)
+    }
+    pub(super) fn db_name(self) -> &'static str {
+        match self {
+            Self::Postgres => "PostgreSQL",
+            Self::Mysql => "MySQL",
+            Self::Mariadb => "MariaDB",
+            _ => "DB",
+        }
+    }
     fn kind(self) -> &'static str {
         match self {
             Self::Local => "terminal",
@@ -150,6 +161,10 @@ pub(super) struct Profile {
     pub database: String,
     #[serde(default)]
     pub login: String,
+    #[serde(default)]
+    pub tls: bool,
+    #[serde(default)]
+    pub ca_pem: String,
     pub repos: Vec<String>,
     pub enabled: bool,
     #[serde(default)]
@@ -190,7 +205,9 @@ fn label(s: &str) -> bool {
 }
 impl Profile {
     pub fn validate(&self, h: &Host) -> Result<()> {
-        if self.queries && self.driver != Driver::Postgres {
+        if self.driver.sql() {
+            database::validate_tls(self)?;
+        } else if self.queries || self.tls || !self.ca_pem.is_empty() {
             return Err(INVALID.into());
         }
         if self.shared && !self.main && !self.workers {
@@ -250,6 +267,8 @@ impl Profile {
             && self.database == p.database
             && self.login == p.login
             && self.environment == p.environment
+            && self.tls == p.tls
+            && self.ca_pem == p.ca_pem
     }
     pub fn decision(&self, scope: &Scope, op: Op) -> Policy {
         let allowed = match scope.actor {
@@ -259,7 +278,7 @@ impl Profile {
         };
         if !self.enabled
             || !allowed
-            || (self.driver == Driver::Postgres
+            || (self.driver.sql()
                 && matches!(op, Op::Schema | Op::Query)
                 && scope.actor != Actor::User
                 && !self.queries)

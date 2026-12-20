@@ -16,6 +16,7 @@ mod peer;
 pub(super) use peer::direct;
 mod policy;
 mod terminal;
+mod vault;
 #[allow(dead_code)]
 pub(crate) fn stdio() -> Result<()> {
     bridge::stdio()
@@ -40,10 +41,14 @@ pub(super) struct Runtime {
     pub(super) port: std::sync::atomic::AtomicU16,
 }
 impl Runtime {
-    pub(super) fn update_blocker(&self)->Option<&'static str> {
-        if self.sessions.active(){Some("blocked_terminal")}
-        else if !self.queries.lock().unwrap().is_empty(){Some("blocked_query")}
-        else {None}
+    pub(super) fn update_blocker(&self) -> Option<&'static str> {
+        if self.sessions.active() {
+            Some("blocked_terminal")
+        } else if !self.queries.lock().unwrap().is_empty() {
+            Some("blocked_query")
+        } else {
+            None
+        }
     }
 }
 struct Check {
@@ -136,7 +141,8 @@ fn catalog(h: &Host) -> Result<Value> {
         .iter()
         .map(|c| {
             json!({"id":c.id,"revision":c.revision,
-        "profile":c.profile,"health":health(h,c)})
+        "profile":c.profile,"health":health(h,c),"hasPassword":vault::saved(c),
+        "tlsRequired":c.profile.driver.sql() && database::tls_required(&c.profile)})
         })
         .collect::<Vec<_>>();
     Ok(json!({"owner":h.id,"profiles":entries,"drivers":policy::drivers()}))
@@ -144,7 +150,13 @@ fn catalog(h: &Host) -> Result<Value> {
 
 // Only the id and version acknowledgment is retained for reconnect retries.
 // A tombstone prevents a stale creation request from reviving a removed id.
-fn change(h: &Host, command: &str, a: &Value, remove: bool) -> Result<Value> {
+fn change(
+    h: &Host,
+    command: &str,
+    a: &Value,
+    remove: bool,
+    password: Option<&str>,
+) -> Result<Value> {
     let (id, expected) = owned(h, a)?;
     let next = if remove {
         None
@@ -152,10 +164,23 @@ fn change(h: &Host, command: &str, a: &Value, remove: bool) -> Result<Value> {
         if a["profile"].to_string().len() > 65536 {
             return Err(INVALID.into());
         }
-        let p: Profile = serde_json::from_value(a["profile"].clone()).map_err(|_| INVALID)?;
+        let mut p: Profile = serde_json::from_value(a["profile"].clone()).map_err(|_| INVALID)?;
+        // Textareas normalize CRLF. Canonicalize before comparing destinations
+        // so a name-only edit does not rotate the OS credential.
+        p.ca_pem = p.ca_pem.replace("\r\n", "\n").trim().to_owned();
+        if p.driver.sql() && (database::tls_required(&p) || !p.ca_pem.is_empty()) {
+            p.tls = true;
+        }
         p.validate(h)?;
         Some(p)
     };
+    let clear = a["clearPassword"] == true;
+    if clear && (password.is_some() || next.as_ref().is_none_or(|p| !p.driver.sql())) {
+        return Err(INVALID.into());
+    }
+    let candidate = password
+        .map(|secret| vault::Candidate::stage(h, next.as_ref().ok_or(INVALID)?, secret))
+        .transpose()?;
     let mut store = h.store.lock().unwrap();
     let tx = store.db.transaction().map_err(|_| DB_ERROR)?;
     let seen = tx
@@ -200,13 +225,16 @@ fn change(h: &Host, command: &str, a: &Value, remove: bool) -> Result<Value> {
             return Err("이 컴퓨터의 연결이 너무 많습니다.".into());
         }
     }
-    // A reserved reference for a future OS credential driver. No passwords,
-    // private keys, token strings or arbitrary keychain selectors are accepted.
     let reference = next.as_ref().filter(|p| p.credentials()).map(|p| {
-        existing
+        candidate
             .as_ref()
-            .filter(|prev| prev.profile.same_destination(p))
-            .and_then(|c| c.credential_ref.clone())
+            .map(|v| v.reference.clone())
+            .or_else(|| {
+                existing
+                    .as_ref()
+                    .filter(|prev| !clear && prev.profile.same_destination(p))
+                    .and_then(|c| c.credential_ref.clone())
+            })
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
     });
     let revision = expected + 1;
@@ -229,6 +257,16 @@ fn change(h: &Host, command: &str, a: &Value, remove: bool) -> Result<Value> {
     )
     .map_err(|_| DB_ERROR)?;
     tx.commit().map_err(|_| DB_ERROR)?;
+    drop(store);
+    if let Some(candidate) = candidate {
+        candidate.keep();
+    }
+    let mut result = result;
+    if let Some(old) = existing.filter(|v| v.credential_ref != reference) {
+        if vault::retire(h, &old).is_err() {
+            result["warning"] = json!("이전 비밀번호를 OS 저장소에서 지우지 못했습니다. 연결에서는 더 이상 사용하지 않습니다.");
+        }
+    }
     h.tools.checks.lock().unwrap().remove(&id);
     Ok(result)
 }
@@ -387,13 +425,18 @@ fn preview(h: &Host, a: &Value) -> Result<Value> {
     Ok(result)
 }
 
-pub(super) fn command(h: &Arc<Host>, id: &str, a: Value) -> Result<Value> {
+pub(super) fn command(h: &Arc<Host>, id: &str, mut a: Value) -> Result<Value> {
+    let password = match a.as_object_mut().and_then(|map| map.remove("dbPassword")) {
+        Some(Value::String(v)) if a["op"] == "save" => Some(zeroize::Zeroizing::new(v)),
+        None => None,
+        _ => return Err(INVALID.into()),
+    };
     match field(&a, "op")? {
         "catalog" => catalog(h),
         "terminal" => terminal::dispatch(h, &a),
-        "postgres" => database::dispatch(h, &a),
-        "save" => change(h, id, &a, false),
-        "remove" => change(h, id, &a, true),
+        "postgres" | "database" => database::dispatch(h, &a),
+        "save" => change(h, id, &a, false, password.as_ref().map(|v| v.as_str())),
+        "remove" => change(h, id, &a, true, None),
         "check" => probe(h, &a),
         "preview" => preview(h, &a),
         _ => Err(INVALID.into()),

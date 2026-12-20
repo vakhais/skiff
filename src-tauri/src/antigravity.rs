@@ -341,7 +341,7 @@ fn connection_tool(call:&Value)->Option<&str>{
     let raw=&call["rawInput"];
     if call["name"]!="call_mcp_tool" || raw["ServerName"]!="skiff_connections" ||
         ["CommandLine","command_line","command"].iter().any(|k|raw.get(*k).is_some()) {return None}
-    raw["ToolName"].as_str().filter(|s|matches!(*s,"list_connections"|"connection_status"|"check_connection"|"run_command"|"postgres_schema"|"query_postgres"))
+    raw["ToolName"].as_str().filter(|s|matches!(*s,"list_connections"|"connection_status"|"check_connection"|"run_command"|"postgres_schema"|"query_postgres"|"database_schema"|"query_database"))
 }
 /// What the user sees for one permission request.
 fn approval_view(call: &Value, root: &Path) -> Value {
@@ -352,7 +352,7 @@ fn approval_view(call: &Value, root: &Path) -> Value {
             json!({"name":key,"value":clip(&v.to_string(),100)}))).collect();
         return json!({"kind":"mcp","server":"skiff_connections","tool":tool,"params":params,
             "skiffTarget":crate::agent::check_handle("skiff_connections",tool,args),
-            "message":if matches!(tool,"query_postgres"|"postgres_schema"){"Skiff PostgreSQL 조회"}else if tool=="run_command"{"Skiff 터미널 명령 요청"}else if tool=="check_connection"{"등록된 연결 상태 확인"}else{"이 세션에 허용된 연결 정보 조회"},"description":reason,"destructive":tool=="run_command","openWorld":matches!(tool,"check_connection"|"run_command")})
+            "message":if matches!(tool,"query_postgres"|"postgres_schema"|"database_schema"|"query_database"){"Skiff DB 조회"}else if tool=="run_command"{"Skiff 터미널 명령 요청"}else if tool=="check_connection"{"등록된 연결 상태 확인"}else{"이 세션에 허용된 연결 정보 조회"},"description":reason,"destructive":tool=="run_command","openWorld":matches!(tool,"check_connection"|"run_command")})
     }
     match call["kind"].as_str() {
         Some("execute") => json!({"kind":"command","command":command_of(call),"cwd":"","reason":reason,"escalate":false,"network":Value::Null,"outside":false,"extra":[]}),

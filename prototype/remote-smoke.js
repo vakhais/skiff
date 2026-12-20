@@ -63,8 +63,8 @@
    s.name=name+' last edit';save();
    return window.__TAURI__.window.getCurrentWindow().close()
   }
-  const ops=['directops','liveops','workerops'].includes(mode),delegated=mode==='workertools'||mode==='workerops',toolMode=ops||mode==='tools'||delegated;
-  if(toolMode){
+  const ops=['directops','liveops','workerops','sqlops'].includes(mode),delegated=mode==='workertools'||mode==='workerops',toolMode=ops||mode==='tools'||delegated;
+  if(toolMode&&mode!=='sqlops'){
    const {owner}=await localHost().command('tools',{op:'catalog'});
    if(ops){
     for(const cfg of [{driver:'local'},...(name==='Windows'?[{driver:'ssh',address:'skiff-mac',port:22},{driver:'postgres',address:'127.0.0.1',port:55439,database:'skiff_lab',login:'skiff_lab_reader'}]:[])]){
@@ -128,6 +128,36 @@
    check(!room.gitRead,'tool grant must not enable git');
    await blocked('tools',{owner:'client',repo:root.id});
    await blocked('gitRead',{start:room.start,request:{action:'status'}});
+   if(mode==='sqlops'){
+    const direct=args=>request('projectTool',{confirmed:true,...args});
+    const {connections}=await direct({action:'list'});
+    check(connections.length===3&&connections.every(c=>c.name==='QA '+c.driver),'private DB visibility');
+    check(!connections.some(c=>['address','login','port','database','caPem','credentialRef','hasPassword'].some(k=>k in c)),'peer DB metadata');
+    await remoteUI.view(room);
+    $('[data-go="peer:tool:sql"]').click();
+    const sel='#peerToolForm ';
+    await until(()=>$(sel+'textarea'),'remote SQL editor');
+    const markers=new Set();
+    for(const driver of ['postgres','mysql','mariadb']){
+     const row=connections.find(c=>c.driver===driver);
+     const q={action:'query',connection:row.id,revision:row.revision,sql:'SELECT marker FROM qa_records WHERE id=1'};
+     const response=await direct(q);
+     check(response.tls&&response.driver===driver,'remote TLS driver');
+     markers.add(response.rows[0][0]);
+     const pick=$(sel+'select');
+     pick.selectedIndex=[...pick.options].findIndex(o=>o.textContent.includes(row.name));pick.onchange();
+     const editor=$(sel+'textarea');
+     check(!editor.value,'SQL draft crossed connections');
+     editor.value='SELECT label FROM qa_records WHERE id=11';editor.dispatchEvent(new Event('input'));
+     const run=$(sel+'button.primary');run.click();
+     check(run.textContent.includes('이번만')&&$(sel+'[role=status]').textContent.includes(row.name),'remote SQL target');
+     run.click();await until(()=>!run.disabled,'remote query');
+     check($(sel+'.peerOutput').textContent.includes('검증 11'),'remote result '+driver)
+    }
+    check(markers.size===3,'three distinct SQL endpoints');
+    remoteUI.leave();render();await log('remote PostgreSQL, MySQL and MariaDB panels passed');
+    return emit('smoke-result','passed')
+   }
    const sql="SELECT 'DB_OK' AS marker, count(*) AS total FROM skiff_lab.tasks";
    if(ops){
     const direct=args=>request('projectTool',{confirmed:true,...args});

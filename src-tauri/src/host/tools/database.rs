@@ -1,22 +1,118 @@
-//! One read-only transaction per request. No shared editor or agent connection.
+//! One bounded, read-only transaction per request. No pooled sessions and no
+//! dependency on the selected UI tab. Credentials never cross the MCP boundary.
 use super::*;
 use policy::Op;
-use postgres::{Config, NoTls};
+use rustls::{
+    pki_types::{pem::PemObject, CertificateDer},
+    RootCertStore,
+};
 use std::{
     env, fs,
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
 };
+use tokio::time::{sleep, timeout};
+use zeroize::Zeroizing;
+
+mod mysql;
+mod pg;
 pub(super) type Queries = Mutex<HashMap<String, Arc<AtomicBool>>>;
-pub(super) const SCHEMA:&str="SELECT table_schema, table_name, column_name, data_type FROM information_schema.columns WHERE table_schema NOT IN ('pg_catalog','information_schema') ORDER BY table_schema, table_name, ordinal_position";
-const NO_ACCESS: &str = "PostgreSQL 조회 권한 또는 연결 설정을 확인하세요.";
+const SCHEMA:&str="SELECT table_schema, table_name, column_name, data_type FROM information_schema.columns WHERE table_schema NOT IN ('pg_catalog','information_schema') ORDER BY table_schema, table_name, ordinal_position";
+const MYSQL_SCHEMA:&str="SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION";
+const NO_ACCESS: &str = "DB 조회 권한 또는 연결 설정을 확인하세요.";
 const CANCEL: &str = "조회가 취소되거나 권한이 변경됐습니다.";
 const SYNTAX: &str = "SELECT 또는 WITH 조회 한 문장만 실행할 수 있습니다.";
+const READ_ONLY: &str = "권한이 제한된 조회 전용 계정을 사용하세요.";
+const TIMEOUT: &str = "DB 응답 시간이 초과됐습니다.";
+const CA_ERROR: &str = "신뢰할 공개 CA 인증서만 PEM 형식으로 입력하세요.";
+const CONNECT: Duration = Duration::from_secs(5);
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_SCHEMA_OFFSET: u64 = 100_000;
+fn row_limit(actor: Actor) -> usize {
+    if actor == Actor::User {
+        200
+    } else {
+        50
+    }
+}
 
+pub(super) fn tls_required(p: &Profile) -> bool {
+    !p.address
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn use_tls(p: &Profile) -> bool {
+    p.tls || tls_required(p) || !p.ca_pem.is_empty()
+}
+
+// The daemon never resolves paths supplied in a profile. Import only public
+// certificate blocks and use a dedicated trust store when a CA was supplied.
+fn roots(p: &Profile) -> Result<RootCertStore> {
+    let mut roots = RootCertStore::empty();
+    if p.ca_pem.is_empty() {
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    } else {
+        let mut input = p.ca_pem.trim();
+        const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+        const END: &str = "-----END CERTIFICATE-----";
+        while !input.is_empty() {
+            let (_, tail) = input.split_once(END).ok_or(CA_ERROR)?;
+            let (block, _) = input.split_at(input.len() - tail.len());
+            let body = block
+                .strip_prefix(BEGIN)
+                .ok_or(CA_ERROR)?
+                .strip_suffix(END)
+                .ok_or(CA_ERROR)?;
+            if !body.bytes().all(|b| {
+                b.is_ascii_whitespace() || b.is_ascii_alphanumeric() || b"+/=".contains(&b)
+            }) {
+                return Err(CA_ERROR.into());
+            }
+            let cert = CertificateDer::from_pem_slice(block.as_bytes()).map_err(|_| CA_ERROR)?;
+            roots.add(cert).map_err(|_| CA_ERROR)?;
+            input = tail.trim_start();
+        }
+        if roots.is_empty() {
+            return Err(CA_ERROR.into());
+        }
+    }
+    Ok(roots)
+}
+pub(super) fn validate_tls(p: &Profile) -> Result<()> {
+    if p.ca_pem.len() > 32768 {
+        return Err(CA_ERROR.into());
+    }
+    if !p.ca_pem.is_empty() {
+        roots(p)?;
+    }
+    Ok(())
+}
+// Fixed SQL and a bounded integer. The same ordering and offset semantics
+// apply to the schema tree and to the agents' smaller MCP pages.
+pub(super) fn schema_page(p: &Profile, actor: Actor, args: &Value) -> Result<(String, u64)> {
+    let offset = match args.get("offset") {
+        None => 0,
+        Some(v) => v
+            .as_u64()
+            .filter(|v| *v <= MAX_SCHEMA_OFFSET)
+            .ok_or("스키마 조회 범위를 초과했습니다.")?,
+    };
+    let sql = if p.driver == Driver::Postgres {
+        SCHEMA
+    } else {
+        MYSQL_SCHEMA
+    };
+    let limit = row_limit(actor) + 1;
+    Ok((format!("{sql} LIMIT {limit} OFFSET {offset}"), offset))
+}
+fn legacy(p: &Profile) -> bool {
+    p.driver == Driver::Postgres && p.address == "127.0.0.1"
+}
 pub(super) fn available(c: &Connection, s: &Scope) -> bool {
     let p = &c.profile;
-    p.driver == Driver::Postgres
-        && p.address == "127.0.0.1"
+    p.driver.sql()
+        && (vault::saved(c) || legacy(p))
         && !p.login.is_empty()
         && !p.database.is_empty()
         && (s.actor == Actor::User || p.queries)
@@ -44,7 +140,7 @@ pub(super) fn statement(a: &Value) -> Result<&str> {
     Ok(sql)
 }
 // Exact local entries only. No wildcard fallback or credentials from the workspace.
-fn password(p: &Profile) -> Result<String> {
+fn pgpass(p: &Profile) -> Result<String> {
     let path = env::var_os("PGPASSFILE")
         .map(PathBuf::from)
         .or_else(|| {
@@ -81,66 +177,70 @@ fn password(p: &Profile) -> Result<String> {
         .map(|s| s.replace("\\:", ":").replace("\\\\", "\\"))
         .ok_or(msg.into())
 }
-fn error(e: postgres::Error) -> String {
-    let code = e.code().map(|c| c.code()).unwrap_or("connection");
-    let detail = match code {
-        "57014" => "취소 또는 시간 제한 초과",
-        "42P01" => "테이블을 찾을 수 없습니다",
-        "42703" => "열을 찾을 수 없습니다",
-        "42501" | "25006" => "읽기 권한을 확인하세요",
-        "42601" => "SQL 문법을 확인하세요",
-        _ => "연결과 쿼리를 확인하세요",
-    };
-    format!("PostgreSQL · {code} · {detail}")
+
+struct Grid {
+    names: Vec<String>,
+    rows: Vec<Vec<Option<String>>>,
+    bytes: usize,
+    limit: usize,
+    more: bool,
+    clipped: bool,
 }
-fn fetch(tx: &mut postgres::Transaction<'_>, sql: &str, limit: usize) -> Result<Value> {
-    // Parse separately with the extended protocol before embedding in the bounded projection.
-    let stmt = tx.prepare(sql).map_err(error)?;
-    let columns: Vec<_> = stmt.columns().iter().map(|c| c.name()).collect();
-    if columns.is_empty() || columns.len() > 64 || !stmt.params().is_empty() {
-        return Err(SYNTAX.into());
-    }
-    let names = (0..columns.len())
-        .map(|i| format!("v{i}"))
-        .collect::<Vec<_>>();
-    let projection = names
-        .iter()
-        .map(|n| format!("left({n}::text,1025)"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let bounded = format!(
-        "SELECT {projection} FROM (\n{sql}\n) AS skiff({}) LIMIT {}",
-        names.join(","),
-        limit + 1
-    );
-    let result = tx.query(&bounded, &[]).map_err(error)?;
-    let mut rows = Vec::new();
-    let mut bytes = 0;
-    let mut clipped = false;
-    for r in &result {
-        if rows.len() == limit {
-            break;
+impl Grid {
+    fn new(names: Vec<String>, limit: usize) -> Result<Self> {
+        if names.is_empty()
+            || names.len() > 64
+            || names.iter().map(|v| v.len()).sum::<usize>() > 8192
+        {
+            return Err(
+                "열은 1~64개까지 조회할 수 있습니다. 긴 열 이름은 별칭을 사용하세요.".into(),
+            );
         }
-        let mut row = Vec::new();
-        for i in 0..columns.len() {
-            let mut value = r.try_get::<_, Option<String>>(i).map_err(error)?;
-            if let Some(s) = value.as_mut() {
-                if let Some((idx, _)) = s.char_indices().nth(1024) {
-                    s.truncate(idx);
-                    s.push('…');
-                    clipped = true
-                }
+        Ok(Self {
+            names,
+            rows: Vec::new(),
+            bytes: 0,
+            limit,
+            more: false,
+            clipped: false,
+        })
+    }
+    fn push(&mut self, mut row: Vec<Option<String>>) -> Result<bool> {
+        for s in row.iter_mut().flatten() {
+            if let Some((idx, _)) = s.char_indices().nth(1024) {
+                s.truncate(idx);
+                s.push('…');
+                self.clipped = true;
             }
-            row.push(value)
         }
-        bytes += serde_json::to_vec(&row).map_err(|_| INVALID)?.len();
-        if bytes > 48000 {
-            break;
+        self.bytes += serde_json::to_vec(&row).map_err(|_| INVALID)?.len();
+        if self.rows.len() >= self.limit || self.bytes > 48000 {
+            if self.rows.is_empty() {
+                return Err("한 행이 조회 한도를 넘습니다. 필요한 열만 선택하세요.".into());
+            }
+            self.more = true;
+            return Ok(false);
         }
-        rows.push(row)
+        self.rows.push(row);
+        Ok(true)
     }
-    Ok(json!({"columns":columns,"rows":rows,"more":rows.len()<result.len(),"clipped":clipped}))
+    fn finish(self) -> Value {
+        json!({"columns":self.names,"rows":self.rows,"more":self.more,"clipped":self.clipped})
+    }
 }
+
+async fn revoked(current: &dyn Fn() -> bool) {
+    while current() {
+        sleep(Duration::from_millis(150)).await
+    }
+}
+async fn interrupt(current: &dyn Fn() -> bool) -> String {
+    tokio::select! {
+        _ = revoked(current) => CANCEL.into(),
+        _ = sleep(Duration::from_secs(9)) => TIMEOUT.into(),
+    }
+}
+
 pub(super) fn execute(
     h: &Host,
     c: &Connection,
@@ -150,7 +250,8 @@ pub(super) fn execute(
     cancel: Option<&AtomicBool>,
     valid: impl Fn() -> bool + Sync,
 ) -> Result<Value> {
-    if !available(c, s) || c.profile.decision(s, op) == Policy::Deny {
+    let p = &c.profile;
+    if !available(c, s) || p.decision(s, op) == Policy::Deny {
         return Err(NO_ACCESS.into());
     }
     let current = || {
@@ -161,69 +262,46 @@ pub(super) fn execute(
     if !current() {
         return Err(CANCEL.into());
     }
-    let p = &c.profile;
-    let mut db = Config::new()
-        .host("127.0.0.1")
-        .port(p.port.ok_or(NO_ACCESS)?)
-        .user(&p.login)
-        .dbname(&p.database)
-        .password(password(p)?)
-        .application_name("Skiff")
-        .connect_timeout(Duration::from_secs(3))
-        .options(
-            "-c statement_timeout=8000 -c lock_timeout=2000 -c default_transaction_read_only=on",
-        )
-        .connect(NoTls)
-        .map_err(error)?;
-    let mut tx = db
-        .build_transaction()
-        .read_only(true)
-        .start()
-        .map_err(error)?;
-    let elevated = tx
-        .query_one(
-            "SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls
-         FROM pg_catalog.pg_roles WHERE rolname=current_user",
-            &[],
-        )
-        .map_err(error)?
-        .get::<_, bool>(0);
-    if elevated {
-        return Err("권한이 제한된 조회 전용 계정을 사용하세요.".into());
-    }
+    let secret = if vault::saved(c) {
+        vault::password(h, c)?
+    } else if legacy(p) {
+        Zeroizing::new(pgpass(p)?)
+    } else {
+        return Err(NO_ACCESS.into());
+    };
     if !current() {
         return Err(CANCEL.into());
     }
-    let token = tx.cancel_token();
-    let (end, rx) = std::sync::mpsc::channel::<()>();
-    let result = std::thread::scope(|threads| {
-        threads.spawn(move || {
-            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-                rx.recv_timeout(Duration::from_millis(200))
-            {
-                if !current() {
-                    let _ = token.cancel_query(NoTls);
-                    break;
+    let limit = row_limit(s.actor);
+    // The host runs commands on blocking threads. A current-thread runtime
+    // bounds DNS, TLS, authentication and streaming as well as SQL execution.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| DB_ERROR)?;
+    let start = std::time::Instant::now();
+    let output = runtime.block_on(async {
+        timeout(Duration::from_secs(17), async {
+            match p.driver {
+                Driver::Postgres => pg::execute(p, &secret, sql, limit, &current).await,
+                Driver::Mysql | Driver::Mariadb => {
+                    mysql::execute(p, &secret, sql, limit, &current).await
                 }
+                _ => Err(INVALID.into()),
             }
-        });
-        let v = fetch(
-            &mut tx,
-            sql,
-            if s.actor == Actor::User || op == Op::Schema {
-                200
-            } else {
-                50
-            },
-        );
-        drop(end);
-        v
+        })
+        .await
+        .map_err(|_| TIMEOUT)?
     });
-    let _ = tx.rollback();
+    runtime.shutdown_timeout(Duration::from_millis(250));
     if !current() {
         return Err(CANCEL.into());
     }
-    result
+    let mut output = output?;
+    output["elapsedMs"] = json!(start.elapsed().as_millis());
+    output["driver"] = json!(p.driver);
+    output["tls"] = json!(use_tls(p));
+    Ok(output)
 }
 pub(super) fn dispatch(h: &Host, a: &Value) -> Result<Value> {
     let (id, rev) = owned(h, a)?;
@@ -246,8 +324,13 @@ pub(super) fn dispatch(h: &Host, a: &Value) -> Result<Value> {
         actor: Actor::User,
         plan: false,
     };
+    let page;
     let (op, sql) = match a["action"].as_str() {
-        Some("schema") => (Op::Schema, SCHEMA),
+        Some("schema") => {
+            page = schema_page(&c.profile, s.actor, a)?.0;
+            (Op::Schema, page.as_str())
+        }
+        Some("test") => (Op::Check, "SELECT 1"),
         Some("query") => (Op::Query, statement(a)?),
         _ => return Err(INVALID.into()),
     };
@@ -266,5 +349,19 @@ pub(super) fn dispatch(h: &Host, a: &Value) -> Result<Value> {
         check_repo(h, repo, 2).is_ok()
     });
     h.tools.queries.lock().unwrap().remove(&key);
+    if op == Op::Check && get(h, &id, rev).is_ok() {
+        h.tools.checks.lock().unwrap().insert(
+            id,
+            Check {
+                revision: rev,
+                at: now(),
+                state: if result.is_ok() {
+                    "authenticated"
+                } else {
+                    "unreachable"
+                },
+            },
+        );
+    }
     result
 }

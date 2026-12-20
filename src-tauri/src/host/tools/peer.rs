@@ -21,7 +21,7 @@ pub(in crate::host) fn direct(h: &Host, a: &Value, grant: ToolRoom) -> Result<Va
     let permitted = |c: &Connection| {
         let op = match c.profile.driver {
             Driver::Local | Driver::Ssh => Op::Command,
-            Driver::Postgres if database::available(c, &scope) => Op::Query,
+            _ if database::available(c, &scope) => Op::Query,
             _ => return false,
         };
         c.profile.peer_user && c.profile.decision(&scope, op) != Policy::Deny
@@ -49,7 +49,7 @@ pub(in crate::host) fn direct(h: &Host, a: &Value, grant: ToolRoom) -> Result<Va
         return Err(INVALID.into());
     }
     let reply = match a["action"].as_str() {
-        Some("query") if c.profile.driver == Driver::Postgres => database::execute(
+        Some("query") if c.profile.driver.sql() => database::execute(
             h,
             &c,
             &scope,

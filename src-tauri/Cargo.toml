@@ -1,7 +1,7 @@
 [package]
 default-run = "skiff"
 name = "skiff"
-version = "0.1.5"
+version = "0.2.0"
 edition = "2021"
 build = "build.rs"
 
@@ -23,12 +23,21 @@ trash = "5.4.2"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 portable-pty = "0.9"
-postgres = "0.19"
+tokio = { version = "1", features = ["rt", "net", "time", "macros"] }
+tokio-postgres = "0.7"
+tokio-postgres-rustls = { version = "0.14", features = ["aws-lc-rs"] }
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "aws-lc-rs", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
+webpki-roots = "1"
+keyring-core = "1.1"
+zeroize = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = { version = "1.1", default-features = false }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [features]

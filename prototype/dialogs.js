@@ -206,7 +206,7 @@ function settings(tab=ui.settings){
   body[3]=()=>pane('이 PC의 도구',[
    ['Git · 파일','현재 레포의 변경 내역과 파일을 확인합니다.'],
    ['터미널 · SSH','등록한 셸을 직접 열거나 에이전트에게 한 번 제어를 넘길 수 있습니다.'],
-   ['PostgreSQL','메인 창에서 읽기 전용 계정으로 스키마와 데이터를 조회합니다.'],
+   ['DB 조회','PostgreSQL·MySQL·MariaDB에서 조회 전용 계정으로 스키마와 데이터를 확인합니다.'],
    ['브라우저','등록한 주소를 복사할 수 있습니다. 페이지 마킹은 예시 화면에서 연습할 수 있습니다.']
   ].map(([name,desc])=>'<div class="setting"><b>'+name+'</b><small>'+desc+'</small></div>').join('')+
    '<p class="small">프로젝트에서 실행 레포를 선택하면 해당 연결이 도구 탭에 표시됩니다.</p>'+hostTools.shortcut('all'))+

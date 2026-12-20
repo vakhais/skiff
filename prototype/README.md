@@ -2,7 +2,7 @@
 
 ## Windows 데스크톱
 
-네이티브 앱은 독립 데몬을 통해 로컬·공유 프로젝트의 Git 조회와 역할별 연결 확인, [터미널과 SSH](../docs/22-phase4.md), [PostgreSQL 조회](../docs/23-phase5.md)를 제공한다. [Skiff Lab 생성과 등록](../lab/README.md), [네이티브 검증 절차](../docs/20-lab-validation.md)와 [도구별 실제 지원 범위](../docs/21-phase3.md)를 참고한다. 단독 HTML과 예시 프로젝트의 연결, 터미널 입력, 내장 브라우저와 SQLite 실습은 실제 호스트 연결과 분리된다.
+네이티브 앱은 독립 데몬을 통해 로컬·공유 프로젝트의 Git 조회와 역할별 연결 확인, [터미널과 SSH](../docs/22-phase4.md), [PostgreSQL·MySQL·MariaDB 조회](../docs/23-phase5.md)를 제공한다. [Skiff Lab 생성과 등록](../lab/README.md), [네이티브 검증 절차](../docs/20-lab-validation.md)와 [도구별 실제 지원 범위](../docs/21-phase3.md)를 참고한다. 단독 HTML과 예시 프로젝트의 연결, 터미널 입력, 내장 브라우저와 SQLite 실습은 실제 호스트 연결과 분리된다.
 
 [창 분리와 도킹](../desktop-guide.md)을 참고한다. 저장소 루트에서 PowerShell로 `./desktop.ps1`을 실행하면 같은 프런트엔드로 Tauri 2 릴리스와 ZIP을 빌드한다. `./desktop.ps1 -Test`는 별도 키를 사용하는 실제 창 테스트를 실행한다. 테스트와 배포 빌드는 생성 디렉터리를 공유하므로 순서대로 실행한다. Node.js, Rust, 대상에 맞는 Windows 링커와 WebView2가 필요하다. 이 PC에서는 사용자 로컬 SkiffBuild 캐시의 GNU 도구 체인을 사용한다.
 

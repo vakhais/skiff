@@ -4,6 +4,26 @@
 
 ## 현재 상태
 
+### v0.2.0 · DB 연결과 SQL 패널 · 2026-12-21
+
+**범위**  [DB 연결과 SQL 조회](23-phase5.md) 및 [패널 회귀 검사](24-ux.md)를 참고한다. Cargo·Tauri 버전은 0.2.0이다. 이전 버전에서의 교체 절차와 업데이트 로그는 [설치와 업데이트](25-release.md)에서 확인한다.
+
+- [호스트](../src-tauri/src/host/tools.rs)와 [드라이버](../src-tauri/src/host/tools/database.rs)에서 PostgreSQL, MySQL, MariaDB를 조회한다. 외부 주소에는 서버 인증서를 검증하는 TLS를 적용한다. 사설 CA의 공개 PEM을 등록할 수 있다. 드라이버·주소·포트·DB·계정·환경·TLS·CA에 묶인 [자격 증명](../src-tauri/src/host/tools/vault.rs)은 Windows 자격 증명 관리자와 macOS 키체인에서 교체·폐기한다. 기존 로컬 PostgreSQL의 pgpass 경로도 유지했다.
+- [연결 관리](../prototype/host-tools.js)에서 메인·워커와 스키마·SQL 조회를 선택한다. TCP 응답과 실제 인증 확인을 분리했다. [MCP](../src-tauri/src/host/tools/bridge.rs)는 `database_schema`와 `query_database`를 제공하고 이전 PostgreSQL 도구도 유지한다. [기기별 직접 조회](../src-tauri/src/host/tools/peer.rs)는 별도 허용이 필요하다.
+- [편집기](../prototype/postgres.js)와 [표시 함수](../prototype/sql-view.js)에서 스키마 검색·추가 페이지, 드라이버별 SELECT 작성, 자동완성, 조회 이력, 결과 필터·정렬과 원본 행 초안 첨부를 처리한다. [메인 창](../prototype/desktop.js)이 [분리 탭](../prototype/inner.js)의 요청을 현재 호스트·레포·대화·연결 버전과 대조한다. 양쪽 앱에서 분리 창의 프로젝트 왕복 시 목록 로딩을 연결 해제로 해석해 탭이 사라지는 문제를 재현하고 수정했다.
+
+**검증**
+
+- Windows와 macOS에서 `node prototype/bundle.cjs`, Node 테스트 15건씩, Rust 125건씩 통과했다. 기본 제외는 Windows 17건, macOS 19건이며 그중 `live_sql_vault_rotation_and_cleanup`은 양쪽에서 별도로 실행해 통과했다. `./desktop.ps1 -Test`와 `-ExitTest` 두 회차, 호스트 도구·터미널 회귀, 릴리스 빌드와 `tests/native/release-tools.cjs`도 양쪽에서 통과했다.
+- [임시 TLS 서버](../tests/native/sql-lab.cjs)는 PostgreSQL 18, MySQL 8.4, MariaDB 11.4로 구성했다. 두 호스트가 사설망 주소로 접속했다. [실제 데몬 검사](../tests/native/sql-matrix.cjs)에서 인증·재시작, 잘못된 암호와 신뢰하지 않는 CA, 계정 교체, 한글·NULL, 조회 제한, 쓰기/다중 문장 거절, 취소·권한 회수, 오래된 버전 및 211열 테이블의 두 번째 페이지를 검증했다. 양쪽의 이전 pgpass 명령도 통과했다. 맥의 pgpass 호환성 검사는 테스트 전용 루프백 포워딩을 썼다. Windows의 별도 구버전 Lab은 비어 있던 테스트 DB를 초기화한 후 상위 5행과 네이티브 편집기 회귀를 검증했다.
+- 릴리스 데몬에서 Codex, Claude Code, AGY를 OS별 메인·워커로 실제 호출했다. 12개 턴에서 스키마 36회, SQL 36회, 승인 36회 통과했다. 시험 코드가 지정된 세 연결과 SQL만 승인했고 서버별 임의 값과 답변 순서를 대조했다. 호스트의 실제 메인·워커 역할을 지정했으며 자동 분배 계획 생성은 이 검사에 포함하지 않았다.
+- [네이티브 패널 검사](../prototype/tools-smoke.js)에서 세 드라이버 각각 선택 실행·IME 이벤트·스키마·정렬·필터·행 첨부·탭 복원을 확인했다. 실제 SQL 분리 창, 레포 왕복 및 재도킹은 양쪽에서 검증했다. Windows WebView2의 4개 해상도, 240~440px 패널과 확장 화면, 125/150% 에뮬레이션 및 기존 메뉴·단축키 회귀도 통과했다. 새 프로필에서만 캡처했다.
+- `node remote-test.cjs codex sqlops`로 임시 앱을 Tailscale에서 양방향 페어링했다. 상대 호스트에 허용된 세 연결의 원격 UI 조회, 비공개 연결 제외, 기기 권한 회수 및 해제를 확인했다. 이 검사는 사용자 직접 실행 경로다.
+
+**종료 확인**  검사 도중 임시 중계가 한 번 종료돼 중계만 재개하고 양쪽 조회 검사를 다시 통과시켰다. 중단된 Windows 프로필의 OS 저장 항목 두 개는 테스트 데몬으로 폐기했다. 자동 검토가 임시 폴더 삭제를 차단해 해당 폴더 한 개는 로컬 빌드 캐시의 `db-020/interrupted-*`에 격리했다. 종료 시 양쪽 테스트 앱·데몬·에이전트·테스트 리스너 0개, 임시 DB 컨테이너 0개, 중계 및 DB 포트 6개 모두 닫힘을 확인했다. 기존 실사용 앱과 데몬은 유지했다.
+
+**남은 범위**  실제 사내망·운영 DB, 공개 CA를 쓰는 관리형 DB, 실물 다중 모니터와 혼합 DPI, 실기기 한글 입력기, 배포 서명 변경 후 macOS 키체인 재사용은 확인하지 않았다. 쓰기·DDL·장기 트랜잭션·MSSQL/Oracle 조회는 지원하지 않는다. 다음 단계에서는 기존 설치를 업데이트한 뒤 저장된 연결과 macOS 키체인 접근을 확인하고 [브라우저 연동](10-roadmap.md)을 진행한다.
+
 ### 0.1.5 · 업데이트 진단
 
 - [로그 위치 및 코드](25-release.md)와 `src-tauri/src/host/update_log.rs` 참조. Windows에서 append 전용 파일의 잠금이 실패해 빈 로그가 남는 문제를 읽기·쓰기 및 잠금 후 끝으로 이동하는 방식으로 수정했다.

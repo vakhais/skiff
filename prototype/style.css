@@ -1142,9 +1142,11 @@ dialog.wideModal{width:min(650px,95vw)}
 .hostToolTabs,.hostActors{gap:8px;border-bottom:1px solid var(--border);padding-block:6px}
 .hostActors label,.hostActors b{display:flex;align-items:center;gap:5px}
 .hostActors b{margin-right:auto;font-weight:550}
+#pgAccess{padding-inline-start:10px;border-inline-start:1px solid var(--border)}
+#pgAccess:has(input:disabled){color:var(--fg3)}
 #hostConnection [hidden]{display:none}
 #hostConnection{gap:8px}
-#hostConnection .hostSave{position:sticky;bottom:0;background:var(--surface);padding-block:8px;border-top:1px solid var(--border)}
+#hostConnection .hostSave{position:sticky;bottom:0;z-index:1;background:var(--surface);padding-block:8px;border-top:1px solid var(--border)}
 #hostConnection #hostFeedback:empty{display:none}
 #hostConnection input,#hostConnection select{scroll-margin-block:58px}
 #hostConnection summary{display:flex;align-items:center;gap:5px;color:var(--fg2)}
@@ -1152,6 +1154,11 @@ dialog.wideModal{width:min(650px,95vw)}
 #hostConnection .formCols label{min-width:0}
 #hostConnection .formCols select{min-width:0;width:100%}
 #hostConnection #hostAddress label{display:grid;gap:5px}
+#dbAccess{display:grid;gap:6px}
+#dbAccess .dbEncryption{display:flex;align-self:end;min-height:34px;gap:6px}
+#dbAccess small,#dbTrust p{color:var(--fg2)}
+#dbTrust textarea{font:12px/1.45 var(--mono);margin-top:6px;min-height:70px;resize:vertical}
+#dbCertFile::file-selector-button{background:var(--bg-elev);border:1px solid var(--border);color:var(--fg);border-radius:5px;padding:5px 8px;margin-right:6px}
 .hostRepoList{max-height:min(180px,25vh)}
 .hostRepoList .setting{min-width:0;overflow-wrap:anywhere}
 .hostPolicies{width:100%;text-align:left;border-collapse:collapse}
@@ -1209,24 +1216,44 @@ dialog.wideModal{width:min(650px,95vw)}
 .pgTarget{text-align:left;font-size:13px;gap:6px;padding:5px 3px}
 .pgExplorer>.small{padding:3px 3px 5px;color:var(--fg2)}
 .pgReadOnly,.pgHeading>.small{flex:none}
+.pgReadOnly{gap:4px}
+.pgExplorer>.pgAddress{padding-top:0;font:11px/1.4 var(--mono);color:var(--dim)}
+.pgSearch{min-width:0;gap:5px;padding:0 7px;background:var(--code);border:1px solid var(--border);border-radius:5px;color:var(--fg2)}
+.pgSearch:focus-within{border-color:var(--tone)}
+#pgCount{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
+.pgSearch input[type=search]{min-width:0;width:100%;border:0;outline:none;background:transparent;padding:4px 0;font-size:12px}
+.pgExplorer>.pgSearch{margin-top:6px}
 .pgSchemaBar{min-height:25px}
 .pgTree{margin:4px 0;max-height:clamp(96px,17vh,180px);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
 .pgNamespace{padding:5px 6px;color:var(--fg2);font-weight:600}
 .pgTable{gap:2px;padding-left:6px}
-.pgColumn{padding:3px 8px 3px 40px;font:12px/1.65 var(--mono);user-select:text}
+.pgColumn{font-weight:400;width:100%;text-align:left;padding:3px 8px 3px 40px;font:12px/1.65 var(--mono);user-select:text}
 .pgColumn small{font:11px/1.45 var(--mono);text-align:right}
-.pgQuery{display:flex;flex:1;flex-direction:column;min-height:0}
+.pgQuery{display:flex;flex:1;flex-direction:column;min-height:0;min-width:0}
+.pgRecall{display:grid;gap:4px;border-bottom:1px solid var(--border);width:100%;min-width:0;padding:9px 7px;text-align:left}
+.pgRecall code{font:12px/1.5 var(--mono)}
+.pgRecall small{font-size:11.5px}
 .pgTabBar{border-bottom:1px solid var(--border);padding:0 9px 0 0;min-height:34px;gap:3px}
 .pgTabs{overflow-x:auto;position:relative;gap:0;overscroll-behavior:contain}
 .pgTab{flex:none;border-right:1px solid var(--border);gap:0;padding-right:5px;min-height:33px;color:var(--fg2)}
 .pgTab>button:first-child{padding:7px 9px 7px 12px}
 .pgTab.selected{box-shadow:inset 0 -2px var(--tone);background:var(--bg-elev);color:var(--fg)}
 .pgTab:not(.selected,.pgTab:hover,:focus-within) .flatIc{opacity:.55}
-.pgEditor{padding:4px 12px 10px;border-bottom:1px solid var(--border)}
+.pgEditor{position:relative;padding:4px 12px 10px;border-bottom:1px solid var(--border)}
+.pgActions{gap:5px}
+#pgSuggest{position:absolute;z-index:5;top:calc(100% - 40px);inset-inline:12px;max-width:360px;overflow:auto;overscroll-behavior:contain;max-height:162px;padding:3px;background:var(--surface);border:1px solid var(--border);border-radius:6px;box-shadow:var(--shadow-comp)}
+#pgSuggest.above{top:auto;bottom:calc(100% - 3px)}
+#pgSuggest .treeItem{width:100%;justify-content:flex-start;gap:8px}
+#pgSuggest [aria-selected=true]{background:var(--sel);color:var(--fg)}
+#pgSuggest small{max-width:42%}
 .pgEditor #sqlText{height:clamp(120px,21vh,162px);resize:vertical;tab-size:2}
 .pgResult{padding:12px;flex:1;min-height:0}
 .pgResult>details{margin-top:7px}
 .pgResult .logs{white-space:pre-wrap;overflow-wrap:anywhere;max-height:25vh;overflow:auto}
+.pgResultBar{gap:6px;margin-top:7px}
+.pgSort{justify-content:flex-start;gap:4px;padding:0;text-align:start;width:100%;font:inherit;color:inherit}
+.pgSort .ic{color:var(--dim)}
+.pgSort:hover .ic,th:not([aria-sort=none]) .pgSort .ic{color:var(--accent-strong)}
 .pgResult .resultGrid{max-height:max(195px,38vh);overscroll-behavior:contain}
 .pgResult .resultGrid :is(th,td):last-child{width:68px;min-width:68px;white-space:nowrap}
 .pgResult .resultGrid td:last-child{background:var(--surface)}
@@ -1235,17 +1262,21 @@ dialog.wideModal{width:min(650px,95vw)}
 @container(max-width:300px){
  .pgExplorer,.pgEditor,.pgResult{padding-inline:8px}
  .pgEditor kbd{display:none}
- .pgEditor button{margin-left:auto}
+ .pgActions button:last-child{margin-left:auto}
+ .pgHost,.pgActions{gap:3px}
+ .pgReadOnly{font-size:10.5px}
+ .pgTabBar{padding-right:3px}
 }
 @container(min-width:720px){
  .pgWorkspace{display:grid;grid-template-columns:clamp(230px,25%,330px) minmax(0,1fr)}
  .pgExplorer{border-right:1px solid var(--border);border-bottom:0;padding:12px 14px}
- .pgTree{max-height:calc(100dvh - 220px)}
+ .pgTree{max-height:calc(100dvh - 282px)}
  .pgTabBar{padding-inline:6px 14px;min-height:38px}
  .pgEditor,.pgResult{padding:10px 18px}
- .pgResult .resultGrid{max-height:48vh}
- .pgResult .resultGrid{width:fit-content;max-width:100%}
- .pgResult .resultGrid table{width:auto;min-width:min(100%,460px)}
+ .pgResult .resultGrid{max-height:48vh;width:100%}
+ .pgResult .resultGrid table{width:100%}
+ .pgResult .resultGrid :is(td,th){font-size:12.5px}
+ .pgResultBar{max-width:520px}
  .pgResult .resultGrid :is(th,td){min-width:110px}
 }
 .schemaList{padding:6px 4px 8px 14px;border-left:1px solid var(--border);margin-left:12px;gap:4px}

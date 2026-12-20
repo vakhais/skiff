@@ -21,8 +21,58 @@ const desktop=(()=>{
  const owner=i=>open.has(6)?6:open.has(i)?i:null;
  const tabs=()=>lay().order.filter(i=>child?slot===6||(inner?innerKind:slot)===i:owner(i)==null);
  let ready=!child,closing=false,maximized=false,session;
- const post=(to,type,data={})=>bus.postMessage({from:slot,to,type,...data});
- const busy=id=>(id===4||id===6)&&[...databases.values()].some(db=>db.worker);
+ // Unlike workspace notifications, native query buffers only travel to
+ // the addressed application window. No new Tauri capability in a child.
+ const sqlPorts=new Map(),requests=new Map();
+ let instance;
+ function sqlPort(id){
+  if(!sqlPorts.has(id))sqlPorts.set(id,new BroadcastChannel('skiff-sql-'+instance+'-'+id));
+  return sqlPorts.get(id)
+ }
+ const post=(to,type,data={})=>{
+  const channel=type==='sql'||data.sqlFrame||data.packet?.sqlFrame?sqlPort(to):bus;
+  channel.postMessage({from:slot,to,type,...data})
+ };
+ function dbCall(args){
+  const token=crypto.randomUUID();
+  return new Promise((resolve,reject)=>{
+   const timer=setTimeout(()=>{requests.delete(token);reject(Error('메인 창에서 DB 응답을 받지 못했습니다.'))},25000);
+   requests.set(token,{timer,resolve,reject});
+   post(-1,'sql',{uid:cur().uid,token,args})
+  })
+ }
+ async function receiveSQL(m){
+  if(child){
+   if(m.from!==-1)return;
+   if(m.sync){
+    if(m.sqlFrame?.uid===cur().uid){pgPanel.receive(m.sqlFrame);displayDatabase()}
+    return
+   }
+   const job=requests.get(m.token);if(!job)return;
+   clearTimeout(job.timer);requests.delete(m.token);
+   if(m.error)job.reject(Error(m.error));else job.resolve(m.result);
+   return
+  }
+  const ticket=innerPorts.get(m.from)?.native;
+  if(!ticket&&m.from!==owner(4))return;
+  try{
+   const result=await pgPanel.proxy(m,ticket);
+   post(m.from,'sql',{token:m.token,result})
+  }catch(e){post(m.from,'sql',{token:m.token,error:String(e)})}
+ }
+ function syncSql(){
+  if(child||!ready)return;
+  const id=owner(4);
+  if(id!=null)post(id,'sql',{sync:true,sqlFrame:pgPanel.frame({metadata:true})});
+  for(const r of innerPorts.values())if(r.native?.uid===cur().uid){
+   const frame=pgPanel.frame({metadata:true});
+   if(frame){
+    frame.choices=frame.choices.filter(c=>c.ref.id===r.native.p.ref.id&&c.ref.revision===r.native.p.ref.revision);
+    post(r.id,'sql',{sync:true,sqlFrame:frame})
+   }
+  }
+ }
+ const busy=id=>(id===4||id===6)&&(pgPanel.busy()||[...databases.values()].some(db=>db.worker));
  const keys=[['detail'],['repo','commit','reviewFile','showHistory'],['width','ink','pen','mark','strokes','redo','webExample'],['server'],['db','table','dbClosed'],['file']];
  function snapshot(id){
   const active=id===6?lay().tool:id;
@@ -32,13 +82,13 @@ const desktop=(()=>{
   const packet={sid:state.current,active,view,y:panel?$('.workBody',panel).scrollTop:0,
    selection:editor&&[editor.selectionStart,editor.selectionEnd]};
   if(id===3||id===6)Object.assign(packet,{buffers:termBuffers,terminal:state.terminals});
-  if(id===4||id===6)Object.assign(packet,{views:dbViews,dbs:new Map([...databases].map(([id,{bytes,schema}])=>[id,{bytes,schema}]))});
+  if(id===4||id===6)Object.assign(packet,{sqlFrame:pgPanel.frame(),views:dbViews,dbs:new Map([...databases].map(([id,{bytes,schema}])=>[id,{bytes,schema}]))});
   return packet
  }
  function take(p){
   const copy=(dest,src)=>{dest.clear();for(const [k,v] of src)dest.set(k,v)};
   if(p.buffers){copy(termBuffers,p.buffers);state.terminals=p.terminal}
-  if(p.views){copy(dbViews,p.views);copy(databases,p.dbs)}
+  if(p.views){copy(dbViews,p.views);copy(databases,p.dbs);pgPanel.receive(p.sqlFrame)}
   if(state.current===p.sid)Object.assign(ui,p.view);
   lay().tool=p.active;lay().closed=false
  }
@@ -111,7 +161,7 @@ const desktop=(()=>{
   document.title='Skiff · '+(child?toolNames[lay().tool]:title);
   if(!child&&session!==state.current){
    session=state.current;
-   for(const id of open)post(id,'follow',{context:state,view:Object.fromEntries(viewKeys.map(k=>[k,ui[k]]))})
+   for(const id of open)post(id,'follow',{context:state,sqlFrame:id===4||id===6?pgPanel.frame():null,view:Object.fromEntries(viewKeys.map(k=>[k,ui[k]]))})
   }
   if(!child)syncFiles()
  }
@@ -154,6 +204,7 @@ const desktop=(()=>{
  }
  function receive({data:m}){
   if(m.to!==slot)return;
+  if(m.type==='sql')return receiveSQL(m);
   if(m.type==='inner')return innerTabs.receive(m);
   if(inner)return;
   if(child){
@@ -161,10 +212,11 @@ const desktop=(()=>{
     Object.assign(state,m.context);take(m.packet);ready=true;
     previous=JSON.stringify(state);render();restore(m.packet);post(-1,'ready')
    }else if(m.type==='follow'){
-    save();rememberProject();
+    save();rememberProject();pgPanel.remember();
     const terminals=state.terminals,views=state.projectViews,active=lay().tool,p=toolProject();
     Object.assign(state,m.context,{terminals,projectViews:views});
     lay().tool=active;
+    if(slot===4||slot===6)pgPanel.receive(m.sqlFrame);
     if(toolProject()!==p)Object.assign(ui,m.view,{dbClosed:false});
     Object.assign(ui,{detail:null,mark:false,strokes:[],redo:[],previousTool:null});
     closeModal();render()
@@ -240,10 +292,11 @@ const desktop=(()=>{
   modal('dockMenu',toolNames[active]+' 배치',
    (child?menuItem('dock','PanelRight','원래 위치'):toolSurface.mainOnly(active)?
     menuItem('expandTool',ui.expanded?'Minimize2':'Maximize2',ui.expanded?'작업 공간으로 돌아가기':'전체 화면으로 보기','이 연결은 메인 창에서만 사용할 수 있습니다.'):
-    menuItem('detach','ExternalLink','이 탭만 새 창으로'))+
+    menuItem('detach','ExternalLink','이 탭만 새 창으로')+
+    menuItem('expandTool',ui.expanded?'Minimize2':'Maximize2',ui.expanded?'작업 공간으로 돌아가기':'전체 화면으로 보기'))+
    each(sides,s=>menuItem('dock:'+s,'PanelsTopLeft',sideNames[s]+' 도킹'))+
    (child?'':menuItem('combine','LayoutGrid','도킹된 탭 한곳에 모으기')+
-    (open.size?menuItem('windowList','ExternalLink','분리된 창 관리'):menuItem('detachAll','ExternalLink','전체 도구를 한 창으로 분리',toolSurface.live()?'DB 조회 및 새 연결은 메인 창으로 도킹 후 사용할 수 있습니다.':''))))
+    (open.size?menuItem('windowList','ExternalLink','분리된 창 관리'):menuItem('detachAll','ExternalLink','전체 도구를 한 창으로 분리',toolSurface.live()?'연결 설정은 메인 창에서 관리합니다.':''))))
  }
  let firstZoomAt=0,zooming=false,fullscreen=false;
  const zoomTitle=()=>fullscreen?'전체 화면 종료':maximized?'이전 크기로':'최대화';
@@ -323,7 +376,9 @@ const desktop=(()=>{
   if(mac)document.body.classList.add('mac');
   document.body.insertAdjacentHTML('afterbegin','<header id="nativeStrip" class="row" data-tauri-drag-region hidden></header>');
   if(child)document.body.classList.add('childWindow');
-  bus=new BroadcastChannel('skiff-native-v3-'+await invoke('instance_id'));
+  instance=await invoke('instance_id');
+  sqlPort(slot).onmessage=receive;
+  bus=new BroadcastChannel('skiff-native-v3-'+instance);
   bus.onmessage=receive;
   setupDockDrag({child,detach,preview:point=>post(-1,'preview',{point}),drop:point=>post(-1,'drop',{point})});
   document.addEventListener('click',e=>{
@@ -359,6 +414,7 @@ const desktop=(()=>{
    });
    await api.event.listen('tools-destroyed',e=>{
     const id=+e.payload.slice(6);
+    sqlPorts.get(id)?.close();sqlPorts.delete(id);
     if(id>=100000)innerTabs.restore(id);else if(!child)returned(id)
    });
    await win.onResized(()=>{if(!zooming)refreshZoom().catch(fail)});
@@ -366,7 +422,7 @@ const desktop=(()=>{
    await refreshZoom()
   }catch(err){if(!child)render(true);fail(err)}
  }
- return {enabled:true,child,inner,get ready(){return ready},get out(){return open.size>0},get allOut(){return !tabs().length},get filesOut(){return !child&&owner(5)!=null},syncFiles,
+ return {enabled:true,child,inner,dbCall,syncSql,get ready(){return ready},get out(){return open.size>0},get allOut(){return !tabs().length},get filesOut(){return !child&&owner(5)!=null},syncFiles,
   get gitOut(){return !child&&owner(1)!=null},syncGit,gitAction(data){post(-1,'gitAction',data)},
   fileAction(action){post(-1,'fileAction',{action,uid:cur().uid})},start,controls,recall,route,redirect,tabs,sync,paint:paintDesktop,
   attach(ref){post(-1,'attach',{ref});invoke('focus_workspace').catch(fail)}}

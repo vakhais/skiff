@@ -16,8 +16,8 @@ check(['codex','claude','antigravity'].includes(provider),'unknown provider');
 // processes. Other outage cases only affect the temporary test listener.
 const physical=mode==='lid'||mode==='wifi';
 const wakeMode=physical||['roam','pause','backlog','inflight'].includes(mode);
-check(wakeMode||['','room','project','delegate','groups','git','directops','liveops','workerops','tools','workertools','sessions','reopen','relay','relayback','watch','reconnect','multi'].includes(mode),'unknown mode');
-const ops=['directops','liveops','workerops'].includes(mode);
+check(wakeMode||['','room','project','delegate','groups','git','sqlops','directops','liveops','workerops','tools','workertools','sessions','reopen','relay','relayback','watch','reconnect','multi'].includes(mode),'unknown mode');
+const ops=['directops','liveops','workerops','sqlops'].includes(mode);
 const toolMode=ops||mode==='tools'||mode==='workertools';
 const file=path.join(base,'registry.daemon.json');
 const info=()=>JSON.parse(fs.readFileSync(file));
@@ -72,7 +72,7 @@ async function run(){
  fs.writeFileSync(path.join(dir,'check.cjs'),"require('fs').appendFileSync('count','1');"+hold+"console.log('"+name+"_OK')");
  fs.writeFileSync(path.join(dir,'step1.cjs'),"require('fs').appendFileSync('order','1');console.log('"+name+"_S1')");
  fs.writeFileSync(path.join(dir,'step2.cjs'),"require('fs').appendFileSync('order','2');console.log('"+name+"_S2')");
- let mac,folder=process.argv[2],remoteDone,app,listener,contacts=0,bytes=0;
+ let mac,folder=process.argv[2],remoteDone,app,listener,contacts=0,bytes=0,cleanupSql,sqlFailure;
  const ssh=(cmd,input)=>cp.execFileSync('ssh',['skiff-mac',cmd],{input,encoding:'utf8',windowsHide:true,timeout:12000}).trim();
  try{
  if(win){
@@ -126,6 +126,8 @@ async function run(){
  const exited=launch(mode);
  const guard=()=>{if((app.exitCode!==null&&app.exitCode!==0)||app.signalCode)throw Error('native failure')};
  await wait(()=>{guard();return output.includes('listening')},'listener timeout');
+ if(mode==='sqlops')cleanupSql=await require('./tests/native/sql-peer.cjs').seed(base,info().pid,
+  win?process.env.SKIFF_DB_TEST_FILE:path.resolve('../db-qa.json'));
  const inv=await local({op:'invite'});
  check(inv.token&&inv.qr?.path,'invitation');
  // Transfer one-time invites only through private SSH pipes and a 0700 directory.
@@ -290,7 +292,7 @@ async function run(){
  check(hidden,'bot before device exclusions');
  // Keep both daemons alive until both clients have received the final turn.
  signal('done');await wait(()=>other('done'),'peer checks');
- if(toolMode&&mode!=='directops'){
+ if(toolMode&&mode!=='directops'&&mode!=='sqlops'){
   const db=new (require('node:sqlite').DatabaseSync)(path.join(base,'host-test.db'),{readOnly:true});
   try{
    const labels=db.prepare("SELECT json_extract(profile,'$.name') AS label FROM tool_connections").all();
@@ -345,6 +347,7 @@ async function run(){
  log('device revocation verified')
  }catch(e){log(e.message);try{if(win&&folder)ssh('touch '+folder+'/winabort');else if(folder)fs.writeFileSync(folder+'/macabort','1')}catch{}throw e}finally{
  if(app&&app.exitCode===null)app.kill();
+ if(cleanupSql)try{await cleanupSql()}catch(e){sqlFailure=e}
  if(listener?.listening)await new Promise(resolve=>listener.close(resolve));
  if(fs.existsSync(file)){
   const pid=info().pid;
@@ -365,6 +368,7 @@ async function run(){
   ssh('cd '+folder+' && rm -f report exit win mac win.tmp mac.tmp winabort macabort winscope macscope winchecked macchecked windone macdone winrevoked macrevoked winpassed macpassed wingitready macgitready wingitread macgitread winclosed macclosed winasked macasked winwatching macwatching && rmdir '+folder);
   check(code===0,'mac test failed')
  }
+ if(sqlFailure)throw sqlFailure
  }
 }
 run().catch(e=>{console.error(name,e.message);process.exitCode=1})

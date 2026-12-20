@@ -218,7 +218,7 @@ async function catalog({page,click,get,key,has,gone,capture}){
  assert.equal(await sql.inputValue(),'SELECT 222;')
 }
 
-async function database({page,resize,capture,widths}){
+async function database({page,resize,capture,widths,matrix=false}){
  page.setDefaultTimeout(4000);
  const errors=[];
  page.on('pageerror',err=>errors.push(err.message));
@@ -238,27 +238,35 @@ async function database({page,resize,capture,widths}){
   });
   assert.deepEqual(layout.overflow,[],JSON.stringify(layout));assert.deepEqual(layout.clipped,[],JSON.stringify(layout));
   assert.equal(await page.locator('#sqlText').inputValue(),original);
-  assert.equal(await page.locator('.resultGrid tbody tr').count(),5);
+  assert.equal(await page.locator('.resultGrid tbody tr').count(),matrix?12:5);
  };
  for(const [w,h] of widths){
-  await resize(w,h);await stable();await capture('postgres-'+w)
+  await resize(w,h);await stable();await capture((matrix?'sql-db-':'postgres-')+w)
  }
  await resize(1366,820);
  for(const width of [440,400,391,390,380,360,341,340,320,300,289,288,280,260,240]){
   await page.evaluate(width=>{lay().ratio=width/document.querySelector('.pair').getBoundingClientRect().width;sizeLayout()},width);
   await page.waitForTimeout(70);await stable()
  }
- await capture('postgres-narrow');
+ await capture(matrix?'sql-db-narrow':'postgres-narrow');
  await page.evaluate(()=>{lay().ratio=null;sizeLayout()});
- await click('expandTool');await page.waitForTimeout(180);await stable();await capture('postgres-expanded');
+ await click('expandTool');await page.waitForTimeout(180);await stable();await capture(matrix?'sql-db-expanded':'postgres-expanded');
  await key('Escape');
+ if(matrix){
+  for(const scale of [1.25,1.5]){
+   await resize(1440,900,scale);await stable();await capture('sql-db-scale-'+scale*100,scale)
+  }
+  await resize(1440,900);
+  await click('pg:history');await capture('sql-history');await key('Escape');
+  assert.deepEqual(errors,[]);return
+ }
  for(let n=0;n<7;n++)await click('pg:new');
  await page.locator('#sqlText').fill('SELECT 732;');
  await page.locator('#sqlText').click({button:'right'});await capture('postgres-context');await key('Escape');
  await key('Control+Enter');await page.locator('dialog[open] .logs').waitFor();
  assert.equal(await page.locator('dialog[open] .logs').innerText(),'SELECT 732;');
  await capture('postgres-ask');await key('Escape');
- for(let n=0;n<7;n++)await page.locator('.pgTab.selected .flatIc').click();
+ for(let n=0;n<7;n++)await page.locator('.pgTab.selected [data-go^="pg:close:"]').click();
  await stable();
  await click('pg:pick');await key('Escape');await stable();
  const edit=page.locator('#sqlText');

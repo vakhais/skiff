@@ -4,15 +4,22 @@
 const hostTools=(()=>{
  const kinds={all:'전체',terminal:'터미널',ssh:'SSH',database:'DB',browser:'브라우저'};
  const names={local:'로컬 터미널',ssh:'SSH',postgres:'PostgreSQL',mysql:'MySQL',mariadb:'MariaDB',mssql:'SQL Server',oracle:'Oracle',http:'HTTP',https:'HTTPS'};
+ const supportsSQL=id=>['postgres','mysql','mariadb'].includes(id);
  const envs={development:'개발',staging:'스테이징',production:'운영'};
  const rules={auto:'자동',ask:'승인 요청',deny:'차단'};
  const ops={check:'연결 확인',output:'출력 읽기',logs:'로그 조회',status:'상태 조회',command:'명령 실행',restart:'서비스 재시작',
   schema:'스키마 탐색',query:'데이터 조회',write:'데이터 수정',ddl:'구조 변경',inspect:'페이지 읽기',capture:'화면 캡처',navigate:'페이지 이동',interact:'클릭·입력',submit:'폼 제출'};
- const status={unknown:'확인 전',disabled:'사용 중지',checking:'확인 중',reachable:'TCP 응답',unreachable:'응답 없음',local:'경로 확인됨'};
+ const status={unknown:'확인 전',disabled:'사용 중지',checking:'확인 중',reachable:'TCP 응답',authenticated:'접속 확인됨',unreachable:'응답 없음',local:'경로 확인됨'};
  const native=()=>desktop.enabled&&!desktop.child&&!remoteUI.current();
  const shortcut=kind=>native()&&(kind==='all'||localRoot(cur()))?
   btn('hostTools:list:'+kind,ic('Cable',14)+'이 PC 연결'+(kind==='all'?' · 에이전트 권한':' 관리')+ic('ChevronRight',12,'end'),'softBtn wide hostShortcut'):'';
- const command=(op,args={})=>localHost().command('tools',{op,...args});
+ // Do not queue a password or a live request in the reconnect buffer.
+ const command=async(op,args={})=>{
+  if(!Object.hasOwn(args,'dbPassword')&&op!=='database')return localHost().command('tools',{op,...args});
+  const r=await window.__TAURI__.core.invoke('host_command',{id:crypto.randomUUID(),kind:'tools',args:{op,...args}});
+  if(r.error)throw Error(r.error);
+  return r
+ };
  const button=(op,title,cls='softBtn',extra='')=>btn('hostTools:'+op,title,cls,'',extra);
  const input=(key,label,value,attrs='')=>'<label>'+label+'<input name="'+key+'" value="'+esc(value??'')+'" '+attrs+'></label>';
  const option=(value,label,active)=>'<option value="'+esc(value)+'"'+(active?' selected':'')+'>'+esc(label)+'</option>';
@@ -41,13 +48,17 @@ const hostTools=(()=>{
  function line(row){
   const {profile:p,id,health}=row,repo=repoFor(p);
   const label=envs[p.environment],checks=health.at?new Date(health.at*1000).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit',hour12:false}):'';
-  const access=[p.main?'메인':'',p.workers?'워커':'',p.shared?'공유 프로젝트':'',p.peerUser?'원격 직접 실행':''].filter(Boolean).join('·')||'사용자만';
+  const credential=supportsSQL(p.driver)?(row.hasPassword?'OS 저장소':p.driver==='postgres'&&p.address==='127.0.0.1'?'pgpass':'비밀번호 미설정'):'';
+  const sqlLogin=credential&&p.login&&p.database&&(row.hasPassword||credential==='pgpass');
+  const actors=[p.main?'메인':'',p.workers?'워커':''].filter(Boolean).join('·');
+  const grant=credential&&actors?(p.queries?' · 스키마/SQL 허용':' · 연결 정보만'):'';
+  const access=[actors+grant,p.shared?'공유 프로젝트':'',p.peerUser?'원격 직접 실행':''].filter(Boolean).join(' · ')||'사용자만';
   const link=repo?repo.name+(p.repos.length>1?' 외 '+(p.repos.length-1)+'개':''):p.repos.length?'다른 레포 '+p.repos.length+'개':'연결된 레포 없음';
   return '<div class="setting row wrap connLine" data-host-profile="'+esc(id)+'"><div class="grow">'+
    '<div class="row wrap"><b>'+esc(p.name)+'</b>'+badge(label,p.environment==='production'?'red':p.environment==='staging'?'gold':'')+
    '<span class="small '+(health.state==='unreachable'?'gold':'')+'" data-health="'+esc(health.state)+'">'+status[health.state]+' '+esc(checks)+'</span></div>'+
-   '<small>'+esc(destination(p))+'</small><small>'+esc(link)+' · '+access+'</small></div>'+
-   (repo&&p.enabled?button('check:'+id,health.state==='unreachable'?'다시 확인':'연결 확인','miniBtn')+button('preview:'+id,'권한','miniBtn'):'')+
+   '<small>'+esc(destination(p))+(credential?' · '+(p.tls||p.caPem||row.tlsRequired?'TLS':'로컬')+' · '+credential:'')+'</small><small>'+esc(link)+' · '+access+'</small></div>'+
+   (repo&&p.enabled?(sqlLogin?button('test:'+id,'DB 접속 확인','miniBtn'):'')+button('check:'+id,p.address?'TCP 확인':'경로 확인','miniBtn')+button('preview:'+id,'권한','miniBtn'):'')+
    ib('hostTools:edit:'+id,'Pencil',p.name+' 설정')+'</div>'
  }
  function list(kind){
@@ -61,7 +72,7 @@ const hostTools=(()=>{
   const body='<div class="row wrap hostToolTabs">'+tabs+button('new',ic('Plus',14)+'연결 등록','primary act end')+'</div>'+
    (project?pane(title,each(here,line)||'<p class="small">이 프로젝트에 연결한 '+(filter==='all'?'도구':kinds[filter])+'가 없어요.</p>'):'')+
    (others.length||!project?pane(project?'그 외 연결':title,each(others,line)||'<p class="small">이 컴퓨터에 등록한 연결이 없어요.</p>'):'')+
-   '<p class="small">연결 확인은 로컬 경로나 TCP 응답만 검사합니다. 로그인, 명령 실행, 쿼리 전송, 페이지 이동은 하지 않습니다.</p>'+
+   '<p class="small">DB 접속 확인은 읽기 전용 계정으로 SELECT 1을 실행합니다. TCP 확인은 포트 응답만 검사합니다.</p>'+
    '<div id="hostFeedback" class="small" role="status"></div>';
   modal('hostTools','이 PC 연결',body,true)
  }
@@ -89,18 +100,27 @@ const hostTools=(()=>{
    '<div id="hostAddress">'+input('address','호스트 이름 또는 IP',p?.address,'maxlength="253" required')+'</div>'+
    '<div id="hostAccount" class="row formCols">'+input('login','사용자 이름 (선택)',p?.login,'maxlength="128"')+
    input('database','데이터베이스 (선택)',p?.database,'maxlength="80"')+'</div>'+
+   '<div id="dbAccess">'+
+   '<div class="row formCols"><label>비밀번호<input id="dbSecret" type="password" maxlength="1024" autocomplete="new-password" spellcheck="false"></label>'+
+   '<label class="row dbEncryption">'+toggle('tls',p?.tls)+'TLS 인증서 검증</label></div>'+
+   '<label id="dbClear" class="row">'+toggle('clearPassword',false)+'저장한 비밀번호 삭제</label>'+
+   '<small id="dbHint"></small>'+
+   '<details id="dbTrust"><summary>'+ic('ChevronRight',12)+'사설 CA 인증서 (PEM)</summary>'+
+   '<p class="small">공개 인증서만 추가하세요. 등록하면 해당 CA로만 서버 인증서를 검증합니다.</p>'+
+   '<input type="file" id="dbCertFile" aria-label="공개 CA 인증서 가져오기" accept=".pem,.crt,.cer">'+
+   '<textarea name="caPem" rows="3" maxlength="32768" spellcheck="false" aria-label="공개 CA 인증서" placeholder="-----BEGIN CERTIFICATE-----">'+esc(p?.caPem||'')+'</textarea></details></div>'+
    '<small id="connectionHint"></small>'+
    '<details open><summary>'+ic('ChevronRight',12)+'프로젝트와 레포</summary><div class="hostRepoList scroll">'+(repoList||'<p class="small">연결할 수 있는 레포가 없어요. 프로젝트에서 실행 권한을 확인하세요.</p>')+'</div>'+
    (missing.length?'<p class="gold small">등록 해제되었거나 권한이 바뀐 레포 '+missing.length+'개는 저장 시 연결에서 빠집니다.</p>':'')+'</details>'+
    field('연결 사용',toggle('enabled',p?.enabled??true))+
-   '<div class="row wrap hostActors"><b>에이전트 조회 허용</b><label>'+toggle('main',p?.main)+'메인</label><label>'+toggle('workers',p?.workers)+'워커</label></div>'+
-   '<small>다음 실행부터 연결 이름, 환경, 마지막 확인 결과와 권한을 조회합니다. 주소와 계정은 보내지 않습니다.</small>'+
+   '<div class="row wrap hostActors"><b>에이전트 접근</b><label>'+toggle('main',p?.main)+'메인</label><label>'+toggle('workers',p?.workers)+'워커</label>'+
+   '<label id="pgAccess">'+toggle('queries',p?.queries)+'스키마·SQL 조회</label></div>'+
+   '<small id="actorNote" aria-live="polite"></small>'+
    '<label class="row">'+toggle('shared',p?.shared)+'공유 프로젝트 대화에서도 허용</label>'+
    '<small id="hostToolAudience">이 프로젝트를 공유받은 기기에서도 대화에 나온 연결 정보를 볼 수 있습니다.</small>'+
    '<label class="row" id="peerAccess">'+toggle('peerUser',p?.peerUser)+'허용된 기기에서 사용자가 직접 실행</label>'+
    '<small id="peerNote">기기 설정에서도 직접 실행을 허용해야 합니다. 셸은 호스트 계정 권한으로 실행되고 DB는 읽기 전용입니다.</small>'+
-   '<div id="pgAccess"><label class="row">'+toggle('queries',p?.queries)+'에이전트 스키마·SQL 조회 허용</label>'+
-   '<small>SQL과 조회 결과가 허용한 에이전트에게 전달됩니다. 데이터와 구조는 수정할 수 없습니다.</small></div>'+
+
    '<label class="row" id="commandAccess">'+toggle('commands',p?.commands)+'에이전트 셸 명령 허용</label>'+
    '<small id="commandNote">실행 호스트의 계정 권한으로 실행합니다. 프로젝트 밖에도 영향을 줄 수 있습니다. 명령과 결과가 대화에 포함될 수 있습니다.</small>'+
    '<details><summary>'+ic('ChevronRight',12)+'작업별 권한</summary><div id="toolPolicies"></div><small>에이전트의 직접 연결 확인은 기본 차단입니다. 허용하면 등록한 대상의 TCP 응답이나 로컬 경로를 검사할 수 있습니다.</small></details>'+
@@ -108,13 +128,47 @@ const hostTools=(()=>{
    '<div class="row wrap hostSave">'+(row?button('remove:'+row.id,'연결 삭제','flatBtn red'):'')+'<span class="grow"></span>'+button('back','취소')+submit+'</div></form>';
   modal('hostTools',row?'연결 설정 · 이 PC':'연결 등록 · 이 PC',html,true);
   const f=$('#hostConnection'),el=f.elements;
-  const display=(node,show)=>{node.hidden=!show;for(const input of $$('input',node))input.disabled=!show};
+  const display=(node,show)=>{node.hidden=!show;for(const input of $$('input,textarea',node))input.disabled=!show};
+  const secret=$('#dbSecret',f);
+  const tlsOptions=()=>{
+   if(!supportsSQL(el.driver.value))return;
+   const address=el.address.value.trim(),ca=el.caPem.value.trim();
+   const loopback=address==='::1'||/^127(?:\.\d{1,3}){3}$/.test(address);
+   const forced=!!ca||!loopback;
+   el.tls.disabled=forced;
+   el.tls.checked=forced||el.tls.dataset.choice==='yes';
+   const same=row?.hasPassword&&el.driver.value===p.driver&&address===p.address&&Number(el.port.value)===p.port&&
+    el.database.value.trim()===p.database&&el.login.value.trim()===p.login&&el.environment.value===p.environment&&
+    !!p.tls===el.tls.checked&&(p.caPem||'').trim()===ca;
+   $('#dbClear').hidden=!same;
+   if(!same)el.clearPassword.checked=false;
+   if(el.clearPassword.checked)secret.value='';
+   secret.disabled=el.clearPassword.checked;
+   const legacy=el.driver.value==='postgres'&&address==='127.0.0.1';
+   secret.placeholder=same?'저장됨 · 변경할 때만 입력':legacy?'비우면 pgpass 사용':'이 컴퓨터에만 저장';
+   $('#dbHint').textContent=[
+    forced?'TLS 필수':'루프백 연결',mac?'macOS 키체인':'Windows 자격 증명 관리자',
+    row?.hasPassword&&!same?'저장하면 이전 대상의 비밀번호를 지웁니다.':legacy&&!same?'비워 두면 이 PC의 pgpass를 사용합니다.':'SQL 조회에는 사용자 이름, DB 이름과 조회 전용 비밀번호가 필요합니다.'
+   ].join(' · ')
+  };
+  el.tls.dataset.choice=p?.tls?'yes':'no';
+  el.tls.onchange=()=>{el.tls.dataset.choice=el.tls.checked?'yes':'no';tlsOptions()};
+  for(const item of [el.address,el.port,el.database,el.login,el.caPem,el.clearPassword])item.addEventListener('input',tlsOptions);
+  $('#dbCertFile').onchange=async e=>{
+   const file=e.target.files?.[0];if(!file)return;
+   e.target.value='';
+   try{
+    if(file.size>32768)throw Error();
+    const pem=(await file.text()).trim();
+    if(!/^-----BEGIN CERTIFICATE-----/.test(pem)||pem.includes('PRIVATE KEY'))throw Error();
+    el.caPem.value=pem;tlsOptions();feedback('')
+   }catch{feedback('32KB 이하의 공개 CA 인증서(PEM)를 선택하세요.')}
+  };
   const sync=reset=>{
    const spec=driver(el.driver.value);
-   const pg=spec.id==='postgres';
-   el.address.placeholder=pg?'127.0.0.1':'localhost';
-   $('#connectionHint').textContent=pg?
-    '직접 조회하려면 127.0.0.1, 사용자 이름, 데이터베이스를 지정하고 이 PC의 pgpass에 조회 전용 계정을 설정하세요.':
+   const sql=supportsSQL(spec.id);
+   el.address.placeholder=sql?'db.example.com 또는 127.0.0.1':'localhost';
+   $('#connectionHint').textContent=sql?'':
     spec.kind==='database'?'현재 이 종류는 연결 설정과 TCP 응답 확인만 지원합니다.':
     spec.kind==='terminal'?'현재 실행 레포에서 이 PC의 기본 셸을 엽니다.':'비밀번호나 개인 키는 입력하지 마세요. 이 PC에는 연결 설정만 저장합니다.';
    display($('#hostPort'),!!spec.port);display($('#hostAddress'),!!spec.port);
@@ -122,22 +176,32 @@ const hostTools=(()=>{
    display(el.database.parentElement,spec.kind==='database');
    const shell=['terminal','ssh'].includes(spec.kind);
    display($('#commandAccess'),shell);$('#commandNote').hidden=!shell;
-   display($('#pgAccess'),spec.id==='postgres');
-   display($('#peerAccess'),shell||spec.id==='postgres');$('#peerNote').hidden=!shell&&spec.id!=='postgres';
+   display($('#pgAccess'),sql);display($('#dbAccess'),sql);
+   display($('#peerAccess'),shell||sql);$('#peerNote').hidden=!shell&&!sql;
+   if(reset){secret.value='';el.caPem.value='';el.clearPassword.checked=false;el.tls.dataset.choice='no'}
    if(reset)el.peerUser.checked=false;
    if(reset)el.commands.checked=el.queries.checked=false;
    if(reset){el.port.value=spec.port||'';el.main.checked=el.workers.checked=el.shared.checked=false}
-   audience();
+   tlsOptions();audience();
    accessForm(f,reset?null:p)
   };
   const audience=()=>{
+   const sql=supportsSQL(el.driver.value);
+   const actors=[el.main.checked?'메인':'',el.workers.checked?'워커':''].filter(Boolean).join('·');
+   el.queries.disabled=!actors||!sql;
+   if(!actors)el.queries.checked=false;
+   $('#actorNote').textContent=!sql?'다음 실행부터 연결 이름, 환경, 마지막 확인 결과와 권한을 조회합니다. 주소와 계정은 보내지 않습니다.':
+    !actors?'사용자만 조회합니다. 에이전트도 사용하려면 역할을 선택하고 스키마·SQL 조회를 켜세요.':
+    el.queries.checked?actors+'에게 읽기 전용 조회를 허용합니다. 다음 실행부터 작업별 권한에 따라 SQL과 결과가 전달됩니다.':
+    actors+'에게 연결 정보만 표시합니다. SQL을 실행하려면 스키마·SQL 조회를 켜세요.';
    el.shared.disabled=!el.main.checked&&!el.workers.checked;
    if(el.shared.disabled)el.shared.checked=false;
    $('#hostToolAudience').hidden=!el.shared.checked
   };
-  el.main.onchange=el.workers.onchange=el.shared.onchange=audience;
+  el.main.onchange=el.workers.onchange=el.queries.onchange=el.shared.onchange=audience;
   el.driver.onchange=()=>sync(true);
   el.environment.onchange=()=>{
+   tlsOptions();
    const overrides=Object.fromEntries(driver(el.driver.value).operations.map(op=>[op.id,el['policy_'+op.id].value]));
    accessForm(f,{overrides})
   };
@@ -154,7 +218,7 @@ const hostTools=(()=>{
   modal('hostTools',esc(row.profile.name)+' · 작업별 권한',
    '<p class="small">이 PC / '+esc(repo.name)+' · '+envs[row.profile.environment]+(planSessions.has(cur().uid)?' · 계획 모드':'')+'</p>'+
    '<table class="hostPolicies"><thead><tr><th>작업</th><th>사용자</th><th>메인</th><th>워커</th></tr></thead><tbody>'+rows+'</tbody></table>'+
-   '<p class="small">현재 모드의 정책입니다. 터미널·SSH와 로컬 PostgreSQL 조회를 지원합니다. 데이터 수정·구조 변경과 페이지 조작은 아직 실행할 수 없습니다.</p>'+
+   '<p class="small">현재 모드의 정책입니다. 터미널·SSH와 PostgreSQL·MySQL·MariaDB 조회를 지원합니다. 데이터 수정·구조 변경과 페이지 조작은 아직 실행할 수 없습니다.</p>'+
    '<div class="row">'+button('back','목록')+button('edit:'+row.id,'설정 수정','softBtn end')+'</div>',true)
  }
  async function request(work){
@@ -168,13 +232,13 @@ const hostTools=(()=>{
  }
  async function action(op,id){
   if(!native())return;
-  if(op==='list'){
+  if(op==='list'||op==='create'){
    if(pending)return;
    catalog=null;editing=null;
    modal('hostTools','이 PC 연결','<p id="hostFeedback" role="status">연결을 읽는 중…</p>',true);
    return request(async valid=>{
     const data=await command('catalog');
-    if(valid()){catalog=data;list(id)}
+    if(valid()){catalog=data;list(id);if(op==='create')form(null)}
    })
   }
   if(!catalog||pending||ui.modal!=='hostTools')return;
@@ -195,6 +259,18 @@ const hostTools=(()=>{
     const policy=await command('preview',{...args,tier:Math.min(modeOf(cur()),repo.level),plan:planSessions.has(cur().uid)});
     if(valid())preview(row,policy,repo)
    }
+   if(op==='test'){
+    feedback('로그인과 읽기 권한을 확인하고 있어요…');
+    try{
+     const res=await command('database',{...args,action:'test',request:crypto.randomUUID()});
+     if(!valid())return;
+     row.health={state:'authenticated',at:Date.now()/1000};list(filter);
+     feedback(row.profile.name+' · '+(res.tls?'TLS · ':'')+'조회 성공 · '+res.elapsedMs+' ms')
+    }catch(e){
+     if(valid()){row.health={state:'unreachable',at:Date.now()/1000};list(filter);feedback(e)}
+    }
+    if(valid())$('[data-go="hostTools:test:'+row.id+'"]')?.focus()
+   }
    if(op==='check'){
     feedback('연결 확인 중…');
     const health=await command('check',args);
@@ -205,11 +281,11 @@ const hostTools=(()=>{
   })
  }
  async function save(op,args,valid){
-  await command(op,args);
+  const receipt=await command(op,args);
   toolSurface.invalidate();
   const data=await command('catalog');
   if(!valid())return;
-  catalog=data;list(filter);feedback(op==='remove'?'연결을 삭제했어요.':'이 PC에 저장했어요.')
+  catalog=data;list(filter);feedback(receipt.warning||(op==='remove'?'연결을 삭제했어요.':'이 PC에 저장했어요.'))
  }
  async function submit(f){
   if(!editing||!catalog||ui.modal!=='hostTools'||f!==$('#hostConnection'))return;
@@ -222,6 +298,14 @@ const hostTools=(()=>{
    if(policy)profile.overrides[op.id]=policy
   }
   const args={...target(editing),profile};
+  if(supportsSQL(profile.driver)){
+   profile.caPem=value('caPem');profile.tls=f.elements.tls.checked;
+   if(profile.caPem.includes('PRIVATE KEY'))return feedback('개인 키는 입력할 수 없습니다. 공개 CA 인증서만 입력하세요.');
+   const secret=$('#dbSecret',f);
+   if(data.has('clearPassword'))args.clearPassword=true;
+   else if(secret.value)args.dbPassword=secret.value;
+   secret.value=''
+  }
   return request(async valid=>{
    if(filter!=='all')filter=driver(profile.driver).kind;
    await save('save',args,valid)

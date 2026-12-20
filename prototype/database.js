@@ -217,7 +217,7 @@ function showSQLPolicy(){
 document.addEventListener('selectionchange',()=>{if(document.activeElement?.id==='sqlText')showSQLPolicy()});
 document.addEventListener('input',e=>{
  if(e.target.id!=='sqlText')return;
- if(e.target.dataset.pg)return pgPanel.edit(e.target);
+ if(e.target.dataset.pg)return pgPanel.edit(e.target,!!e.isComposing);
  dbView().text=e.target.value;
  showSQLPolicy()
 });

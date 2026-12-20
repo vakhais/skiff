@@ -6,8 +6,10 @@ const toolSurface=(()=>{
  const live=()=>desktop.enabled&&!!cur().provider&&!remoteUI.current();
  const repo=()=>live()&&!desktop.child&&localRoot(cur())?.level>=2?localRoot(cur()).id:null;
  // The host accepts new connections only in the workspace. Existing PTYs
- // may move between windows using their own reattachment handle.
- const mainOnly=index=>live()&&(index===4||index===2&&ui.webExample!==cur().uid||
+ // may move via a reattachment handle. SQL needs a selected live profile
+ // before detaching. An empty picker has no credentials UI in a child.
+ const mainOnly=index=>live()&&(index===2&&ui.webExample!==cur().uid||
+   index===4&&!pgPanel.hasSelection()||
    index===3&&!state.terminals[toolProject()]?.tabs.some(t=>leaves(t.root).some(n=>n.live)));
  const title={database:'데이터베이스',terminal:'터미널',browser:'브라우저'};
  const drivers={database:['postgres','mariadb','mysql','mssql','oracle'],terminal:['local','ssh'],browser:['http','https']};
@@ -15,10 +17,10 @@ const toolSurface=(()=>{
  const settings=kind=>ib('hostTools:list:'+kind,'Settings2',title[kind]+' 연결 관리','flatIc end',15);
  const heading=kind=>'<div class="row serviceHead"><h2>'+title[kind]+'</h2><span class="small cut">'+esc(localRoot(cur())?.name)+'</span>'+(repo()?settings(kind):'')+'</div>';
  function scope(data,id){
-  const items=data.profiles.filter(r=>r.profile.repos.includes(id)).map(({id:profileId,revision,profile:p})=>({
+  const items=data.profiles.filter(r=>r.profile.repos.includes(id)).map(({id:profileId,revision,profile:p,hasPassword,tlsRequired})=>({
    ref:{owner:data.owner,repo:id,id:profileId,revision},name:p.name,driver:p.driver,enabled:p.enabled,
    address:p.address,port:p.port,database:p.database,environment:p.environment,
-   hasAccount:!!p.login,
+   hasAccount:!!p.login,hasPassword,tls:!!(p.tls||p.caPem||tlsRequired),
    env:environment(p),prod:p.environment==='production',rules:p.overrides||{}
   }));
   return {id,items}
@@ -33,7 +35,8 @@ const toolSurface=(()=>{
   }
  }
  function invalidate(){
-  stamp++;cache=null;redraw()
+  stamp++;cache=null;redraw();
+  if((desktop.out||innerBusy(4))&&repo()&&!cache)read(repo())
  }
  async function read(id){
   const ticket=++stamp;
@@ -46,13 +49,19 @@ const toolSurface=(()=>{
    if(ticket!==stamp)return;
    cache={id,error:String(e)}
   }
-  if(repo()===id)redraw()
+  if(repo()===id){redraw();desktop.syncSql?.()}
  }
  function entries(kind){
   const id=repo();
   if(!id)return [];
   if(cache?.id!==id)read(id);
   return cache?.items?.filter(p=>drivers[kind].includes(p.driver))||[]
+ }
+ // An empty catalog and a catalog that is still loading have different
+ // meanings in a detached window. Only a successful read can revoke a tab.
+ function catalogState(id){
+  if(cache?.id!==id||cache.pending)return 'pending';
+  return cache.error?'error':'ready'
  }
  function panel(kind,body){
   return '<div class="servicePanel '+(kind==='database'?'dbPanel':kind==='terminal'?'termPanel':'')+'" data-service="'+kind+'">'+heading(kind)+body+'</div>'
@@ -108,5 +117,5 @@ const toolSurface=(()=>{
    s.draft=next;ui.mobileTool=false;ui.expanded=false;render();focusDraft()
   }
  }
- return {live,repo,mainOnly,entries,settings,heading,panel,unavailable,invalidate,terminal,browser,webAddress,draft}
+ return {live,repo,mainOnly,entries,catalogState,settings,heading,panel,unavailable,invalidate,terminal,browser,webAddress,draft}
 })();

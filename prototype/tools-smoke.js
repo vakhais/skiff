@@ -29,6 +29,27 @@
   await wait(()=>desktop.ready,'desktop');
   if(desktop.child){
    const tag=desktop.inner?'inner':'outer';
+   if($('.pgWorkspace')){
+    const editor=$('#sqlText');
+    check(editor?.dataset.pg&&$('.resultGrid tbody tr'),'detached editor state');
+    check(!$('#dbSecret')&&!$('[data-go^="hostTools"]'),'detached credentials');
+    const number=desktop.inner?8:9;
+    const text='SELECT label FROM qa_records WHERE id = '+number;
+    editor.value=text;editor.dispatchEvent(new Event('input',{bubbles:true}));
+    click('pg:run');await wait(()=>ui.modal==='pgAsk','detached approval');click('pg:confirm');
+    await wait(()=>$('.resultGrid tbody tr')?.cells[0]?.textContent==='검증 '+number,'detached '+tag);
+    const uid=cur().uid,tab=editor.dataset.pg;
+    windows.postMessage('sql-'+tag);
+    if(!desktop.inner){
+     await wait(()=>cur().uid!==uid&&!$('#sqlText')&&!!$('.dbPanel'),'isolated repo',18);
+     windows.postMessage('sql-away');
+     await wait(()=>cur().uid===uid&&$('#sqlText')?.dataset.pg===tab,'original SQL connection',18);
+     check($('#sqlText').value===text&&$('.resultGrid tbody tr')?.cells[0]?.textContent==='검증 9','lost result');
+     windows.postMessage('sql-returned');
+     click('dock')
+    }
+    return
+   }
    const snapshot=step=>{
     const output=terminalText(),term=liveTerm.viewers.get(currentTab().focus)?.term;
     return emit('smoke-progress',{step,tag,status:$('.ptyFoot small')?.textContent,hidden:document.hidden,
@@ -51,7 +72,7 @@
   const shots=new Set(),bus=new BroadcastChannel('skiff-git-test');
   bus.onmessage=e=>shots.add(e.data);
   const shot=async stage=>{
-   if(!['shots','ux','pg-shots'].includes(phase))return;
+   if(!['shots','ux','pg-shots','sql-shots'].includes(phase))return;
    await emit('smoke-progress',{stage});
    await wait(()=>shots.has(stage),stage,60)
   };
@@ -65,6 +86,119 @@
   if(phase==='ux'){
    await wait(()=>$('.dbPanel .serviceFoot'),'empty catalog');
    await shot('ux');
+   return emit('smoke-result','passed')
+  }
+  if(phase==='sql-matrix'||phase==='sql-shots'){
+   const data=await lookup(),profiles=data.profiles;
+   check(profiles.length===3,'test profiles');
+   const fill=(el,text)=>{
+    el.value=text;el.dispatchEvent(new Event('input',{bubbles:true}))
+   };
+   const key=(el,key,options)=>el.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true,...options}));
+   const sql='SELECT id, label, note\nFROM qa_records\nORDER BY id\nLIMIT 12';
+   const active=[];
+   await wait(()=>$('[data-go^="pg:open:"]'),'SQL picker');
+   for(const [i,row] of profiles.entries()){
+    if(i)click('pg:pick');
+    click('pg:open:'+row.id);
+    await wait(()=>$('#sqlText')?.dataset.pg,'DB editor '+i);
+    check($('.pgHost').textContent.includes('TLS')&&$('.pgHost').textContent.includes(sqlView.engines[row.profile.driver]),'identity '+i);
+    const id=$('#sqlText').dataset.pg;
+    active.push(id);
+    click('pg:schema');await wait(()=>$('.pgTable'),'schema '+i);
+    click('pg:more');await wait(()=>!$('[data-go="pg:more"]')&&!$('[data-go="pg:stopSchema"]'),'next schema page');
+    fill($('#pgFilter'),'field_210');check($('.pgColumn')?.textContent.includes('field_210'),'schema page');
+    fill($('#pgFilter'),'marker');check($('.pgColumn')?.textContent.includes('marker'),'filter column');
+    fill($('#pgFilter'),'missing');check(!$('.pgTable'),'empty filter');
+    fill($('#pgFilter'),'');click('pg:table:0');
+    click('pg:preview:0');
+    const quote=row.profile.driver==='postgres'?'"':'`';
+    check($('#sqlText').value.includes(quote+'qa_records'+quote)&&!$('.resultGrid'),'quote');
+    click('pg:close:'+$('#sqlText').dataset.pg);
+    let editor=$('#sqlText');check(editor.dataset.pg===id,'tab close');
+    editor.focus();fill(editor,'SELECT * FROM qa_');editor.setSelectionRange(editor.value.length,editor.value.length);
+    key(editor,' ',{code:'Space',ctrlKey:true});check(!!$('#pgSuggest [role=option]'),'autocomplete');
+    const list=$('#pgSuggest').getBoundingClientRect(),box=editor.getBoundingClientRect();
+    check(list.bottom<=box.top+2||list.top>=box.bottom-2,'completion covers editor');
+    key(editor,'Tab');check(editor.value.includes(quote+'qa_records'+quote),'completion');
+    fill(editor,phase==='sql-shots'?sql+';':sql+'; SELECT 0');editor.setSelectionRange(0,sql.length);
+    key(editor,'Enter',{ctrlKey:true,isComposing:true});check(!dialog.open,'IME sent query');
+    key(editor,'Enter',{ctrlKey:true});await wait(()=>ui.modal==='pgAsk','query approval');
+    check(dialog.textContent.includes(sql)&&!dialog.textContent.includes('SELECT 0'),'selected SQL');
+    click('pg:confirm');await wait(()=>$('.resultGrid tbody tr'),'grid '+i);
+    check($$('.resultGrid tbody tr').length===12&&$('.resultGrid tbody tr').cells[2].textContent==='NULL','row count');
+    click('pg:sort:0');click('pg:sort:0');
+    check($('.resultGrid tbody tr').cells[0].textContent==='12','descending numeric');
+    fill($('#pgFind'),'검증 11');
+    check($$('.resultGrid tbody tr').length===1&&$('[data-go="pg:draft:10"]'),'filtered original row index');
+    click('pg:draft:10');check(ui.modal==='toolDraft'&&dialog.textContent.includes('검증 11'),'draft row');click('close');
+    fill($('#pgFind'),'');
+    click('pg:history');click('pg:recall:0');
+    check($('#sqlText').value===sql&&!$('.resultGrid')&&!dialog.open,'safe recall');
+    const recalled=$('#sqlText').dataset.pg;
+    click('pg:close:'+recalled);click('pg:undo');check($('#sqlText').dataset.pg===recalled,'undo');
+    click('pg:tab:'+id);
+    check($$('.resultGrid tbody tr').length===12,'results restored');
+    await emit('smoke-progress',{sqlPanel:row.profile.driver,rows:12});
+   }
+   for(let i=0;i<profiles.length;i++){
+    click('pg:pick');click('pg:open:'+profiles[i].id);
+    for(const n of [4,4,3,4,5,4,0,4])click('tool:'+n);
+    check($('#sqlText')?.dataset.pg===active[i]&&$('.resultGrid tbody tr').cells[0].textContent==='12','connection state '+i)
+   }
+   check(cur().draft===initialDraft,'draft changed');
+   check(!JSON.stringify(state).includes('qa_records'),'SQL in workspace');
+   await shot('sql-db');
+   if(phase==='sql-matrix'){
+    click('tear:4:0');
+    await wait(()=>arrived.has('sql-inner')&&$('[data-go^="rejoin:"]'),'inner SQL');
+    $('[data-go^="rejoin:"]').click();
+    await wait(()=>!innerPorts.size&&$('.resultGrid tbody tr')?.cells[0]?.textContent==='검증 8','inner SQL restored');
+    check($('#sqlText')?.dataset.pg===active[2]&&$('#sqlText').value.endsWith('= 8'),'inner draft restored');
+    click('detach');
+    await wait(()=>arrived.has('sql-outer'),'outer SQL');
+    const origin=cur().uid,other=localRoots.find(r=>r.name==='lab.api');
+    check(!!other,'second SQL repo');
+    newAgentChat('codex',other);
+    await wait(()=>arrived.has('sql-away'),'switch to empty repo');
+    openSession(state.sessions.findIndex(t=>t.uid===origin));
+    await wait(()=>arrived.has('sql-returned')&&!desktop.out,'detached SQL project round trip',22);
+    click('tool:4');await wait(()=>$('.resultGrid tbody tr')?.cells[0]?.textContent==='검증 9','outer SQL restored');
+    check($('#sqlText')?.dataset.pg===active[2]&&$('#sqlText').value.endsWith('= 9'),'outer draft restored');
+    await emit('smoke-progress',{sqlWindows:'inner and outer query, repo switch, redock, selection and results'})
+   }
+   await go('hostTools:list:database');
+   for(const row of profiles){
+    click('hostTools:test:'+row.id);
+    await wait(()=>$('[data-host-profile="'+row.id+'"] [data-health="authenticated"]'),'authenticated');
+    click('hostTools:edit:'+row.id);
+    const form=$('#hostConnection');
+    check(!$('#dbSecret').value&&$('#dbSecret').placeholder.includes('저장됨'),'password reflection');
+    check(form.elements.tls.checked&&form.elements.tls.disabled,'external TLS');
+    check(form.elements.queries.checked&&form.elements.main.checked&&form.elements.workers.checked,'access');
+    fill(form.elements.login,'another');check($('#dbClear').hidden,'credentials move');
+    click('hostTools:back')
+   }
+   click('hostTools:new');
+   const form=$('#hostConnection');
+   named(form,'driver','mariadb');
+   named(form,'name','새 조회 연결');named(form,'database','example');named(form,'login','reader');
+   fill(form.elements.address,'127.0.0.1');
+   check(!form.elements.tls.disabled&&!form.elements.tls.checked,'loopback TLS optional');
+   fill(form.elements.address,'db.example.org');check(form.elements.tls.checked&&form.elements.tls.disabled,'TLS forced');
+   const secret=crypto.randomUUID();fill($('#dbSecret'),secret);
+   check(form.elements.queries.disabled,'SQL requires a role');
+   named(form,'main',true);named(form,'queries',true);named(form,'main',false);
+   check(!form.elements.queries.checked&&form.elements.queries.disabled,'removed last actor');
+   named(form,'main',true);named(form,'workers',true);named(form,'queries',true);
+   check($('#actorNote').textContent.includes('메인·워커'),'role summary');
+   await shot('sql-form');
+   await save(form);
+   const updated=await lookup(),created=updated.profiles.find(r=>r.profile.name==='새 조회 연결');
+   check(created?.hasPassword&&!JSON.stringify(updated).includes(secret)&&!JSON.stringify(state).includes(secret),'credential');
+   click('hostTools:edit:'+created.id);click('hostTools:remove:'+created.id);click('hostTools:delete:'+created.id);
+   await wait(()=>$('.hostToolTabs'),'remove credential');
+   check((await lookup()).profiles.length===3,'credential deleted');
    return emit('smoke-result','passed')
   }
   if(phase==='postgres'||phase==='pg-shots'){

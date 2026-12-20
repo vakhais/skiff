@@ -750,7 +750,7 @@ function projectInspector(goalSlot){
  const env=g?each(g.roots,r=>'<div class="row setting"><span class="grow cut" title="'+esc(r.path)+'">'+esc(r.name)+'<small class="cut">'+esc(g.roles?.[r.id]||r.path)+'</small></span><small class="fg3">'+(root===r?'실행 '+esc(permissionLevels[modeOf(s)].name)+' · ':'')+'상한 '+esc(levelName(r))+'</small></div>'):'';
  const permissions=root&&!desktop.child?group('env-'+s.uid,'실행 환경과 권한',env+pane('실행 레포','<p class="sourcePath">'+esc(root.path)+'</p>')+
   pane('선택 파일만 사용','<div class="row">'+each([0,1],n=>btn('localModeSet:'+n,permissionLevels[n].name,'softBtn'+(modeOf(s)===n?' selected':''),permissionLevels[n].note))+'</div>')+
-  pane('권한 상한 · 폴더의 모든 대화',levelPicker(root,s))+'<p class="small">Git은 이 PC의 저장소를 조회합니다. 터미널과 PostgreSQL은 이 PC의 실제 연결을 사용합니다. 브라우저와 예제 DB는 모의 환경입니다.</p>'):'';
+  pane('권한 상한 · 폴더의 모든 대화',levelPicker(root,s))+'<p class="small">Git은 이 PC의 저장소를 조회합니다. 터미널과 DB는 이 PC의 실제 연결을 사용합니다. 브라우저와 예제 DB는 모의 환경입니다.</p>'):'';
  return '<div class="pad liveInspector">'+(s.parent!==null?btn('parent','메인 대화로 돌아가기','link'):'')+
   (alert?pane('확인 필요',alert):'')+current+(jobs?pane('워커',jobs,String(ids.length)):'')+timeline+
   (files||previous?pane('변경 파일',files+previous,root?btn('mode:3','Git 검토','link accent'):''):'')+(logs?pane('실행 명령',logs,commands.length>5?'최근 5 / '+commands.length:String(commands.length)):'')+permissions+'</div>'

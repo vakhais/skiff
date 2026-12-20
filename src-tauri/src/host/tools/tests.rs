@@ -406,7 +406,11 @@ fn lease_follows_turn_and_actor_not_the_selected_profile_or_window() {
     assert_eq!(value["operations"][0]["policy"], "deny");
     assert_eq!(value["operations"][1]["policy"], "deny");
     assert_eq!(value["dataOperationsAvailable"], false);
-    assert!(call(&h,&json!({"key":key,"name":"query_postgres","arguments":{"connection":"c1","sql":"SELECT 1"}})).is_err());
+    assert!(call(
+        &h,
+        &json!({"key":key,"name":"query_postgres","arguments":{"connection":"c1","sql":"SELECT 1"}})
+    )
+    .is_err());
     assert!(call(&h,&json!({"key":key,"name":"connection_status","arguments":{"connection":"c1","actor":"user"}})).is_err());
     assert!(call(&h, &json!({"key":key,"name":"execute","arguments":{}})).is_err());
     a["revision"] = json!(1);
@@ -428,4 +432,109 @@ fn lease_follows_turn_and_actor_not_the_selected_profile_or_window() {
     assert!(call(&h, &args).is_err());
     drop(second);
     assert!(h.tools.leases.lock().unwrap().is_empty())
+}
+
+#[test]
+fn all_sql_drivers_use_explicit_agent_grants_and_bound_targets() {
+    let (_dir, h) = setup();
+    for driver in ["postgres", "mysql", "mariadb"] {
+        let mut a = request(&h);
+        a["profile"]["driver"] = json!(driver);
+        a["profile"]["name"] = json!(driver);
+        a["profile"]["address"] = json!("db.example.org");
+        a["profile"]["workers"] = json!(true);
+        a["profile"]["tls"] = json!(false);
+        send(&h, &a).unwrap();
+        let id = a["id"].as_str().unwrap().to_string();
+        let c = get(&h, &id, 1).unwrap();
+        assert!(c.profile.tls && database::tls_required(&c.profile));
+        for actor in [Actor::User, Actor::Main, Actor::Worker] {
+            let (page, offset) =
+                database::schema_page(&c.profile, actor, &json!({"offset":200})).unwrap();
+            assert_eq!(offset, 200);
+            assert!(page.ends_with(if actor == Actor::User {
+                "LIMIT 201 OFFSET 200"
+            } else {
+                "LIMIT 51 OFFSET 200"
+            }));
+            assert_eq!(
+                page.contains("TABLE_SCHEMA=DATABASE()"),
+                driver != "postgres"
+            );
+            for bad in [
+                json!(100_001),
+                json!(1.2),
+                json!(-1),
+                json!("1"),
+                json!(null),
+            ] {
+                assert!(database::schema_page(&c.profile, actor, &json!({"offset":bad})).is_err());
+            }
+        }
+        for actor in [Actor::Main, Actor::Worker] {
+            let mut scope = Scope {
+                actor,
+                repo: "app".into(),
+                tier: 4,
+                plan: false,
+            };
+            assert_eq!(c.profile.decision(&scope, policy::Op::Query), Policy::Deny);
+            let mut p = c.profile.clone();
+            p.queries = true;
+            assert_eq!(p.decision(&scope, policy::Op::Query), Policy::Auto);
+            p.environment = policy::Environment::Production;
+            assert_eq!(p.decision(&scope, policy::Op::Schema), Policy::Ask);
+            scope.tier = 1;
+            assert_eq!(p.decision(&scope, policy::Op::Query), Policy::Deny);
+            assert!(!database::available(&c, &scope));
+        }
+        a["revision"] = json!(1);
+        for pem in [
+            "not a cert",
+            "-----BEGIN PRIVATE KEY-----\ndata\n-----END PRIVATE KEY-----",
+            "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----",
+        ] {
+            a["profile"]["caPem"] = json!(pem);
+            assert!(send(&h, &a).is_err());
+        }
+        assert!(get(&h, &id, 1).is_ok());
+    }
+}
+#[test]
+#[ignore = "requires the signed-in OS user credential store"]
+fn live_sql_vault_rotation_and_cleanup() {
+    let (_dir, h) = setup();
+    let mut a = request(&h);
+    let command_id = Uuid::new_v4().to_string();
+    let id = a["id"].as_str().unwrap().to_string();
+    let password = format!("한 글-{}", Uuid::new_v4());
+    a["dbPassword"] = json!(password);
+    let saved = command(&h, &command_id, a.clone()).unwrap();
+    let first = get(&h, &id, 1).unwrap();
+    let check = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_eq!(command(&h, &command_id, a.clone()).unwrap(), saved);
+        assert!(!catalog(&h).unwrap().to_string().contains(&password));
+        assert!(vault::password(&h, &first).unwrap().as_str() == password);
+        #[cfg(windows)]
+        vault::assert_device_only(&h, &first);
+        a["revision"] = json!(1);
+        a["dbPassword"] = json!(Uuid::new_v4().to_string());
+        send(&h, &a).unwrap();
+        let second = get(&h, &id, 2).unwrap();
+        assert_ne!(first.credential_ref, second.credential_ref);
+        assert!(vault::password(&h, &first).is_err());
+        assert!(vault::password(&h, &second).is_ok());
+        a.as_object_mut().unwrap().remove("dbPassword");
+        a["revision"] = json!(2);
+        a["clearPassword"] = json!(true);
+        send(&h, &a).unwrap();
+        assert!(vault::password(&h, &second).is_err());
+        assert!(!vault::saved(&get(&h, &id, 3).unwrap()));
+    }));
+    for c in list(&h).unwrap() {
+        vault::retire(&h, &c).unwrap()
+    }
+    if let Err(e) = check {
+        std::panic::resume_unwind(e)
+    }
 }

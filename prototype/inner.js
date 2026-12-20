@@ -25,18 +25,22 @@ function queryBar(view){
 const innerBusy=kind=>[...innerPorts.values()].some(r=>r.kind===kind||kind===6);
 function setupInner({slot,post,raise,win,ready,fail}){
  const inner=slot>=100000,parent=Math.floor(slot/100000)-2;
- let local,closing=false;
+ let local,closing=false,sql=false;
  innerSend=(type,data)=>post(parent,'inner',{op:type,...data});
  function tear(kind,index,atCursor=false){
   if(inner)return;
   const p=toolProject(),t=kind===3?terminalState():null;
-  const item=t?t.tabs[index]:queryTabs()[index];
+  const real=kind===4&&toolSurface.live();
+  const native=real?pgPanel.prepare(index):null;
+  if(real&&!native)return toast(desktop.child?'먼저 DB 창을 도킹하세요.':'조회가 끝나면 탭을 분리할 수 있어요.');
+  if(native&&[...innerPorts.values()].some(r=>r.native?.tab===native.tab))return;
+  const item=t?t.tabs[index]:native?{target:native.p.name,number:native.tab.n}:queryTabs()[index];
   if(!item||[...innerPorts.values()].some(r=>r.item===item))return;
   if(kind===4&&databases.get(ui.db)?.worker)return toast('실행 후 분리하세요.');
   let id;
   do{id=(slot+2)*100000+Math.floor(Math.random()*10000)*10+kind}while(innerPorts.has(id));
   const send=(op,data)=>post(id,'inner',{op,...data});
-  innerPorts.set(id,{id,kind,item,t,index,p,sid:state.current,send});
+  innerPorts.set(id,{id,kind,item,t,index,p,sid:state.current,send,native});
   raise(id,atCursor).catch(err=>{innerPorts.delete(id);fail(err)})
  }
  function restore(id){
@@ -53,6 +57,8 @@ function setupInner({slot,post,raise,win,ready,fail}){
    }
    if(packet)for(const [key,value] of packet.buffers)termBuffers.set(key,value);
    t.index=Math.min(index,t.tabs.length);t.tabs.splice(t.index,0,tab)
+  }else if(r.native){
+   pgPanel.rejoin(r.native,packet?.sqlFrame,index)
   }else{
    delete item.away;
    const empty=r.placeholder;
@@ -68,7 +74,9 @@ function setupInner({slot,post,raise,win,ready,fail}){
  function dock(side){
   if(closing)return;
   if(!local)return disposeToolWindow(win);
+  if(sql&&pgPanel.busy())return toast('조회가 끝나면 다시 도킹할 수 있어요.');
   closing=true;
+  if(sql)return innerSend('return',{sqlFrame:pgPanel.frame(),side});
   innerSend('return',local===3?{tab:currentTab(),buffers:termBuffers,side}:{text:dbView().text,name:dbView().name,side})
  }
  function receive(m){
@@ -79,6 +87,8 @@ function setupInner({slot,post,raise,win,ready,fail}){
     if(local===3){
      state.terminals[toolProject()]={tabs:[m.item],index:0};
      for(const [k,v] of m.buffers)termBuffers.set(k,v)
+    }else if(m.sqlFrame){
+     sql=true;pgPanel.receive(m.sqlFrame)
     }else{
      ui.db=m.item.target;dbViews.set(m.item.uid,m.item)
     }
@@ -93,7 +103,8 @@ function setupInner({slot,post,raise,win,ready,fail}){
   const {item,t,kind,send}=r;
   if(m.op==='hello'){
    const buffers=t?leaves(item.root).map(n=>[n.id,terminalBuffer(n)]):[];
-   send('init',{context:{...state,current:r.sid},kind,item,buffers})
+   if(r.native&&(cur().uid!==r.native.uid||pgPanel.busy()||!r.native.p.tabs.includes(r.native.tab)))return send('dock');
+   send('init',{context:{...state,current:r.sid},kind,item,buffers,sqlFrame:r.native?pgPanel.frame({single:r.native}):null})
   }else if(m.op==='ready'){
    r.moved=true;
    if(t){
@@ -101,11 +112,12 @@ function setupInner({slot,post,raise,win,ready,fail}){
     if(i>=0)t.tabs.splice(i,1);
     if(!t.tabs.length){r.placeholder=tabFor('local');t.tabs.push(r.placeholder)}
     t.index=Math.max(0,Math.min(t.index-Number(i<t.index),t.tabs.length-1))
-   }else{item.away=m.from;if(!queryTabs(item.target,item.p).length)r.placeholder=newQuery(item.target,item.p)}
+   }else if(r.native){pgPanel.move(r.native)}
+   else{item.away=m.from;if(!queryTabs(item.target,item.p).length)r.placeholder=newQuery(item.target,item.p)}
    render()
   }else if(m.op==='return'){
    r.packet=m;send('ack')
-  }else if(m.op==='sql'&&kind===4){
+  }else if(m.op==='sql'&&kind===4&&!r.native){
    if(!m.sql?.trim()||!isLinked('DB',item.target,r.p))return send('notice',{text:'SQL과 연결을 확인하세요.'});
    if(databases.get(item.target)?.worker)return send('notice',{text:'같은 DB에서 실행 중인 쿼리가 있어요.'});
    requestSQL(item,m.sql,r.sid);publishQuery(item)
@@ -116,10 +128,11 @@ function setupInner({slot,post,raise,win,ready,fail}){
  }
  let drag,ignore=false;
  document.addEventListener('pointerdown',e=>{
-  const tab=e.target.closest('[data-go^="termTab:"],[data-go^="dbTab:"]');
+  const tab=e.target.closest('[data-go^="termTab:"],[data-go^="dbTab:"],[data-go^="pg:tab:"]');
   if(!tab||e.button!==0)return;
   const [a,i]=tab.dataset.go.split(':');
-  drag={kind:a==='termTab'?3:4,index:+i,x:e.clientX,y:e.clientY,id:e.pointerId};
+  const index=a==='pg'?[...document.querySelectorAll('.pgTab')].indexOf(tab.closest('.pgTab')):+i;
+  drag={kind:a==='termTab'?3:4,index,x:e.clientX,y:e.clientY,id:e.pointerId};
   tab.setPointerCapture(e.pointerId)
  });
  function reset(){drag=null;document.getElementById('innerHint')?.remove()}
