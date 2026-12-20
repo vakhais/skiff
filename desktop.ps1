@@ -1,4 +1,4 @@
-param([switch]$Test, [switch]$SideBySide, [switch]$ExitTest, [switch]$MeasureUI)
+param([switch]$Test, [switch]$SideBySide, [switch]$ExitTest, [switch]$MeasureUI, [switch]$Package)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $win = $IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop'
@@ -11,6 +11,13 @@ if ($win -and (Test-Path -LiteralPath "$cache\cargo\bin\cargo.exe")) {
     $env:RUSTUP_HOME = "$cache\rustup"
     $env:CARGO_TARGET_DIR = "$cache\target"
     $env:Path = "$cache\cargo\bin;$cache\mingw64\bin;$env:Path"
+}
+if ($Package) {
+    if ($Test -or $ExitTest -or $MeasureUI -or $SideBySide) { throw 'Package separately from native tests' }
+    $version = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
+    if ($version -notmatch '^\d+\.\d+\.\d+$' -or ((Get-Content src-tauri/Cargo.toml | Where-Object { $_ -match '^version\s*=' } | Select-Object -First 1) -ne ('version = "' + $version + '"'))) { throw 'Check package version' }
+    $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
+    $env:CARGO_ENCODED_RUSTFLAGS = (@($PSScriptRoot,$HOME) | ForEach-Object { "--remap-path-prefix=$_=/build" }) -join [char]31
 }
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $PSScriptRoot 'src-tauri/target' }
 # A clean WebView must use a matching host DB, including its IndexedDB sync base.
@@ -152,6 +159,7 @@ if (!$win) {
     Copy-Item -LiteralPath 'desktop-guide.md' -Destination (Join-Path $PSScriptRoot 'out')
     $zip = Join-Path $PSScriptRoot "out/Skiff-macOS-$(uname -m).zip"
     ditto -c -k --keepParent $app $zip
+    if ($Package) { & ./packaging/package.ps1 -Version $version }
     Write-Output $app
     return
 }
@@ -163,4 +171,5 @@ $loader = "$target\release\WebView2Loader.dll"
 if (Test-Path -LiteralPath $loader) { Copy-Item -LiteralPath $loader -Destination $dest }
 Copy-Item -LiteralPath 'desktop-guide.md' -Destination $dest
 Compress-Archive -LiteralPath $dest -DestinationPath "$PSScriptRoot\out\Skiff-Windows-x64.zip" -Force
+if ($Package) { & ./packaging/package.ps1 -Version $version }
 Write-Output "$dest\Skiff.exe"

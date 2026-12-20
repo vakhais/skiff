@@ -1,5 +1,9 @@
 # Skiff
 
+[GitHub Releases에서 설치 파일 다운로드](https://github.com/vakhais/skiff/releases) · [설치와 업데이트 안내](docs/25-release.md)
+
+Windows x64는 `windows-x64-setup.exe`, Apple Silicon 맥은 `macos-arm64.dmg`를 선택하세요. 첫 공개판은 미리보기 버전입니다. Windows 게시자 서명과 Apple 공증은 아직 없습니다.
+
 Skiff는 여러 AI 코딩 세션을 한 작업 공간에서 관리하기 위한 로컬 개발 환경(ADE) 프로토타입입니다. 메인 세션에서 워커에게 일을 나누고, 대화 옆에서 변경 사항과 실행 결과를 확인하는 흐름을 실험합니다.
 
 ![Skiff Lab 새 프로필에서 대화와 Git 이력을 함께 연 모습](docs/lab/git-panel.png)
