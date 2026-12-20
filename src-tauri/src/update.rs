@@ -44,7 +44,7 @@ fn latest(rows: &Value) -> R<Option<String>> {
     let mut high = version(CURRENT).ok_or(INVALID)?;
     let mut result = None;
     for row in rows.as_array().ok_or(NETWORK)? {
-        if row["draft"] == true {
+        if row["draft"] == true || row["prerelease"] == true {
             continue;
         }
         let Some(v) = row["tag_name"].as_str().and_then(|t| t.strip_prefix('v')) else {
@@ -345,6 +345,11 @@ mod tests {
         let name = archive("9.0.0").unwrap();
         let row =
             json!({"tag_name":"v9.0.0","assets":[{"name":name},{"name":format!("{name}.sig")}]});
+        let mut preview = row.clone();
+        preview["prerelease"] = json!(true);
+        let mut draft = row.clone();
+        draft["draft"] = json!(true);
+        assert_eq!(latest(&json!([preview, draft])).unwrap(), None);
         assert_eq!(latest(&json!([row])).unwrap().as_deref(), Some("9.0.0"));
         assert_eq!(
             latest(&json!([{"tag_name":"v10.0.0","assets":[]}])).unwrap(),
