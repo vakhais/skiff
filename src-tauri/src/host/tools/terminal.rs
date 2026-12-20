@@ -180,6 +180,11 @@ struct Pane {
 }
 #[derive(Default)]
 pub(super) struct Sessions(Mutex<HashMap<String, Pane>>);
+impl Sessions {
+    pub(super) fn active(&self)->bool {
+        self.0.lock().unwrap().values().any(|p|p.buf.lock().unwrap().exit.is_none())
+    }
+}
 fn size(a: &Value) -> PtySize {
     PtySize {
         rows: a["rows"].as_u64().unwrap_or(24).clamp(2, 160) as u16,

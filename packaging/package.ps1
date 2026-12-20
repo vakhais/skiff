@@ -55,6 +55,12 @@ if ($IsMacOS) {
     & $compiler /V2 "/DVERSION=$Version" "$PSScriptRoot/skiff.nsi"
     if ($LASTEXITCODE) { throw 'NSIS failed' }
 }
-$hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
-"$hash  $(Split-Path $artifact -Leaf)" | Set-Content -Encoding ascii "$artifact.sha256"
-Write-Output $artifact
+$platform = if ($IsMacOS) { 'macos-arm64' } else { 'windows-x64' }
+$source = if ($IsMacOS) { 'Skiff-macOS-arm64.zip' } else { 'Skiff-Windows-x64.zip' }
+$archive = "$dest/Skiff-$Version-$platform.zip"
+Copy-Item -LiteralPath "$root/out/$source" -Destination $archive -Force
+foreach ($file in $artifact,$archive) {
+    $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $(Split-Path $file -Leaf)" | Set-Content -Encoding ascii "$file.sha256"
+    Write-Output $file
+}

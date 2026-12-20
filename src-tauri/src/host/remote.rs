@@ -303,6 +303,10 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
             return Err(DENY.into());
         }
         let a = &request["args"];
+        // Keep idle long polls out of the update barrier.
+        let _operation=if matches!(a["op"].as_str(),Some("sync"|"list")){None}else{
+            Some(h.maintenance.try_read().map_err(|_|DENY)?)
+        };
         if a["op"] == "pair" {
             let (code, expires) = r.invite.as_ref().ok_or(DENY)?;
             if *expires <= now() || a["code"] != *code {

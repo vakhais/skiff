@@ -273,6 +273,7 @@ fn frame(seq: i64, session: &str, run: &str, body: Value) -> String {
 }
 
 pub struct Host {
+    maintenance: std::sync::RwLock<()>,
     remote: Mutex<remote::Remote>,
     catalog_changed: std::sync::Condvar,
     transcript_changed: std::sync::Condvar,
@@ -359,6 +360,7 @@ pub fn host_connect(window: tauri::WebviewWindow, from: Option<i64>, events: tau
 /// One command from the local window.
 #[tauri::command]
 pub async fn host_command(window: tauri::WebviewWindow, id: String, kind: String, args: Value) -> Result<Value, String> {
+    if kind=="quitForUpdate"{return Err("Use the desktop updater".into())}
     // A detached terminal can only reattach to a live pane by its opaque epoch.
     let terminal=window.label().strip_prefix("tools-").and_then(|s|s.parse::<u32>().ok())
         .is_some_and(|n|n==3||n==6||(n>=100000&&n%10==3))
@@ -374,6 +376,7 @@ impl Host {
     pub fn new(store: Store, registry: PathBuf) -> Result<Self, String> {
         let id = store.host_id()?;
         Ok(Host {
+            maintenance: Default::default(),
             remote: Mutex::new(remote::Remote::load(&store)?),
             catalog_changed: Default::default(),
             transcript_changed: Default::default(),

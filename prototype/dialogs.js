@@ -213,7 +213,8 @@ function settings(tab=ui.settings){
    pane('예시 데이터','<p class="small">보관함의 예시 프로젝트와 로컬 봇·루틴은 모의 실행용입니다. 실제 프로젝트 대화와 공유 대화에서는 에이전트가 작업을 실행합니다.</p>')
  }
  body.push(agentSettings);
- modal('settings','설정',`<div class="row wrap categories">${each(['테마','단축키','연결 권한',desktop.enabled?'도구 안내':'데모','에이전트'],(v,i)=>btn('settings:'+i,v,selected(tab===i),'','aria-pressed="'+(tab===i)+'"'))}</div>${body[tab]()}`,true)
+ if(desktop.enabled&&!desktop.child)body.push(appUpdate.view);
+ modal('settings','설정',`<div class="row wrap categories">${each(['테마','단축키','연결 권한',desktop.enabled?'도구 안내':'데모','에이전트',...(body.length>5?['업데이트']:[])],(v,i)=>btn('settings:'+i,v,selected(tab===i),'','aria-pressed="'+(tab===i)+'"'))}</div>${body[tab]()}`,true)
 }
 function reviewType(r){
  if(r.sid===0&&r.target==='prod-api'&&r.title==='운영 API 로그 조회')return 'scope';

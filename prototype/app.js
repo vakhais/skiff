@@ -908,6 +908,7 @@ function perform(go,locked=false){
  case 'capture':finishMark();return attach({icon:'Image',label:(s.p?'검색 현황':'배포 현황')+' · 마킹 '+ui.strokes.length+'개',strokes:structuredClone(ui.strokes)});
  case 'theme':return settings(0);
  case 'perms':return settings(2);
+ case 'upgrade':return appUpdate.action(v);
  case 'settings':ui.record='';return settings(i||0);
  case 'resetPerm':for(const r of state.profiles.filter(ownsTool))state.perms[r.kind][r.id]=environmentDefaults(r.kind,r.env);render();return settings(2);
  case 'record':ui.record=v;return settings(1);
@@ -1210,6 +1211,7 @@ const workspaceReady=(async()=>{
  desktop.start();
  if(main){
   refreshRoots().then(()=>{recoverMulti();if(localRoots.length)render();return remoteUI.restore()}).catch(e=>toast(String(e)));
+  appUpdate.start().catch(e=>console.warn(String(e)));
   hostStore.show()
  }
 })();

@@ -73,6 +73,7 @@ const html = read('index.html')
         code=code.replace('const liveTest=false','const liveTest=true');
       }
     }
+    if(file==='native-smoke.js'&&process.argv.includes('--smoke')&&process.env.SKIFF_UPDATE_TEST==='1')code=read('update-smoke.js');
     if(file==='native-smoke.js')code='workspaceReady.then(()=>{\n'+code+'\n});';
     scripts.push("'sha256-" + createHash('sha256').update(code).digest('base64') + "'");
     return '<script>' + code + '</script>';

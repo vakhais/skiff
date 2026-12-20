@@ -65,7 +65,7 @@ function rail(){
    ${nav('commands','Command','명령 팔레트 ('+displayKey(state.keys.commands)+')')}
    ${nav('theme','Palette','테마 편집')}
    ${nav(editBot?'botEdit':'host',h===1?'Laptop':'Monitor',editBot?'봇 프로필 편집':nativeProjects()?'컴퓨터 관리':'호스트'+(h!=null?' · '+hosts[h]:''))}
-   ${nav('settings','Settings','설정')}
+   ${nav('settings','Settings','설정',appUpdate.badge())}
   </div></nav>`
 }
 

@@ -106,7 +106,29 @@ pub fn start(registry: PathBuf) -> Result<(), String> {
     ensure()
 }
 static REGISTRY: OnceLock<PathBuf> = OnceLock::new();
+static UPDATING:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+pub fn stop_for_update()->Result<(),String>{
+    let path=std::env::current_exe().map_err(|e|e.to_string())?;
+    UPDATING.store(true,Ordering::SeqCst);
+    let result=send(uuid::Uuid::new_v4().to_string(),"quitForUpdate".into(),json!({"app":path}));
+    if result.is_ok_and(|v|v["stopping"]==true){return Ok(())}
+    UPDATING.store(false,Ordering::SeqCst);
+    Err("진행 중인 작업·승인·터미널을 마치고 다시 시도하세요. 다른 설치본의 데몬이 실행 중이면 먼저 종료하세요.".into())
+}
+pub fn resume_after_failure(){UPDATING.store(false,Ordering::SeqCst);let _=ensure();}
+pub(super) fn can_update(h:&Host,args:&Value)->bool{
+    let Ok(exe)=std::env::current_exe() else{return false};
+    if args["app"].as_str().and_then(|v|Path::new(v).parent())!=exe.parent(){return false}
+    if !h.running.lock().unwrap().is_empty() || !h.delegated_active.lock().unwrap().is_empty()
+        || !h.checkout_locks.lock().unwrap().is_empty() || h.tools.busy(){return false}
+    h.store.lock().unwrap().db.query_row("SELECT NOT (
+        EXISTS(SELECT 1 FROM active_turns) OR EXISTS(SELECT 1 FROM approvals WHERE decision IS NULL)
+        OR EXISTS(SELECT 1 FROM follows WHERE state='waiting')
+        OR EXISTS(SELECT 1 FROM finales WHERE state IN ('waiting','checking','integrating','merging','multi','recovering','stopping')))",
+        [],|r|r.get::<_,bool>(0)).unwrap_or(false)
+}
 fn ensure() -> Result<(), String> {
+    if UPDATING.load(Ordering::SeqCst){return Err("updating".into())}
     static START: Mutex<()> = Mutex::new(());
     let _guard = START.lock().unwrap();
     let registry = REGISTRY.get().ok_or("daemon not initialized")?;
@@ -213,4 +235,28 @@ fn graceful_shutdown(host: Arc<Host>) {
 
         std::process::exit(0);
     });
+}
+
+#[test]
+fn updates_require_idle_local_host() {
+    let tmp=tempfile::tempdir().unwrap();
+    let h=Host::new(Store::open(&tmp.path().join("test.db")).unwrap(),tmp.path().join("registry.json")).unwrap();
+    let args=json!({"app":std::env::current_exe().unwrap()});
+    let ready=||can_update(&h,&args);
+    assert!(ready());
+    assert!(!can_update(&h,&json!({"app":"another/Skiff"})));
+    h.running.lock().unwrap().insert("work".into());
+    assert!(!ready());
+    h.running.lock().unwrap().clear();
+    for statement in [
+        "INSERT INTO active_turns VALUES('r','s','c')",
+        "INSERT INTO follows VALUES('r','s','[]','{}','waiting',1)",
+        "INSERT INTO finales VALUES('f','b','[]','{}','merging',NULL,1)",
+        "INSERT INTO approvals VALUES('a','r','s',1,'{}',NULL,NULL)"
+    ] {
+        h.store.lock().unwrap().db.execute_batch(&format!("BEGIN;{statement};")).unwrap();
+        assert!(!ready());
+        h.store.lock().unwrap().db.execute_batch("ROLLBACK").unwrap();
+        assert!(ready());
+    }
 }

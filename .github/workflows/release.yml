@@ -44,4 +44,4 @@ jobs:
         run: |
           set -eu
           sha256sum -c *.sha256
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes --title "Skiff $GITHUB_REF_NAME" *.exe *.dmg *.sha256
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes --title "Skiff $GITHUB_REF_NAME" *.exe *.dmg *.zip *.sha256

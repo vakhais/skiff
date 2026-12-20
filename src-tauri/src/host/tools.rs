@@ -39,6 +39,11 @@ pub(super) struct Runtime {
     leases: Mutex<HashMap<String, bridge::Lease>>,
     pub(super) port: std::sync::atomic::AtomicU16,
 }
+impl Runtime {
+    pub(super) fn busy(&self)->bool {
+        self.sessions.active() || !self.queries.lock().unwrap().is_empty()
+    }
+}
 struct Check {
     revision: i64,
     at: i64,
