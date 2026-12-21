@@ -63,16 +63,17 @@
    s.name=name+' last edit';save();
    return window.__TAURI__.window.getCurrentWindow().close()
   }
-  const ops=['crossops','directops','liveops','workerops','sqlops'].includes(mode),delegated=mode==='workertools'||mode==='workerops',toolMode=ops||mode==='tools'||delegated;
+  const reverse=['backops','backui'].includes(mode),cross=reverse||mode==='crossops';
+  const ops=cross||['directops','liveops','workerops','sqlops'].includes(mode),delegated=mode==='workertools'||mode==='workerops',toolMode=ops||mode==='tools'||delegated;
   if(toolMode&&mode!=='sqlops'){
    const {owner}=await localHost().command('tools',{op:'catalog'});
    if(ops){
-    if(mode==='crossops')await localHost().command('tools',{op:'save',owner,id:crypto.randomUUID(),revision:0,profile:{
-     name:'Lab Web',driver:'http',environment:name==='Windows'?'development':'staging',port:Number(localPort),address:'127.0.0.1',repos:[root.id],enabled:true,main:true,workers:false,shared:true,peerBrowser:true,automation:true
+    if(cross)await localHost().command('tools',{op:'save',owner,id:crypto.randomUUID(),revision:0,profile:{
+     name:'Lab Web',driver:'http',environment:name==='Windows'?'development':'staging',port:Number(localPort),address:'127.0.0.1',repos:[],computerWide:true,enabled:true,main:true,workers:false,shared:true,peerBrowser:true,automation:true
     }});
     for(const cfg of [{driver:'local'},...(name==='Windows'?[{driver:'ssh',address:'skiff-mac',port:22},{driver:'postgres',address:'127.0.0.1',port:55439,database:'skiff_lab',login:'skiff_lab_reader'}]:pgPort?[{driver:'postgres',address:'127.0.0.1',port:Number(pgPort),database:'skiff_lab',login:pgLogin}]:[])]){
      await localHost().command('tools',{op:'save',owner,id:crypto.randomUUID(),revision:0,profile:{
-      ...cfg,name:'Lab '+cfg.driver,environment:mode==='crossops'&&name==='Mac'?'staging':'development',repos:[root.id],main:!delegated,workers:delegated,shared:true,peerUser:true,enabled:true,commands:cfg.driver!=='postgres',queries:cfg.driver==='postgres',overrides:cfg.driver==='postgres'?{query:'ask'}:{command:'ask'}
+      ...cfg,name:'Lab '+cfg.driver,environment:cross&&name==='Mac'?'staging':'development',repos:cross?[]:[root.id],computerWide:cross,main:!delegated,workers:delegated,shared:true,peerUser:true,enabled:true,commands:cfg.driver!=='postgres',queries:cfg.driver==='postgres',overrides:cfg.driver==='postgres'?{query:'ask'}:{command:'ask'}
      }})
     }
    }else for(const kind of delegated?['Lab','Private','MainOnly']:['Lab','Private']){
@@ -99,6 +100,7 @@
    await log('host window closing for headless peer');
    return emit('smoke-result','passed')
   }
+  if(cross){await api('alias',{name:'Desk '+name});await api('alias',{id:peer,name:other});check((await api('status')).machine==='Desk '+name,'alias')}
   if(ops){
    const device=Object.keys((await api('status')).devices)[0];
    await api('scope',{device,excluded:[],directTools:true})
@@ -112,15 +114,100 @@
   check(room.provider===provider,'host identity');
   await remoteUI.refresh();
   const merged=explorerModel().groups.find(g=>g.local?.ids.includes(root.id));
-  check(merged?.members.length===2&&merged.rooms.some(r=>r.peer===peer),'cross-host group');
+  check(cross?merged?.members.length===1:merged?.members.length===2&&merged.rooms.some(r=>r.peer===peer),'cross-host group');
   check(!JSON.stringify(rooms).includes('git.example'),'raw origin shared');
-  check(document.querySelectorAll('.liveProjects > .projectNode').length===1,'one project after legacy room migration');
+  check(document.querySelectorAll('.liveProjects > .projectNode').length===(cross?2:1),'one project after legacy room migration');
   check(document.querySelector('.sessionEntry.selected .sessionExtra'),'expanded local session');
   check(!resources().DB.length&&!resources()['서버'].length,'demo connections leaked');
-  if(mode==='crossops'){
+  if(cross){
    const sql="SELECT 'DB_OK' AS marker, count(*) AS total FROM skiff_lab.tasks";
-   const env=other==='Mac'?'스테이징(staging)':'개발(development)';
+   async function clickBrowser(){
+     await log('Mac browser visibility '+document.visibilityState);
+     const ready=()=>!$('#peerBrowser')?.hasAttribute('aria-busy');
+     const button=k=>$('#peerBrowser [data-web="'+k+'"]');
+     const target=t=>$('.peerTarget[aria-label="'+t+'"]');
+     await until(()=>!document.hidden&&ready()&&button('show-0'),'peer visible Mac');
+     button('show-0').click();
+     await until(()=>ready()&&$('.peerImage img')?.naturalWidth&&target('Check'),'peer decoded browser');
+     const box=target('Check').getBoundingClientRect();
+     check(box.width&&document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)===target('Check'),'Mac hit test');
+     const before=$('.peerImage img').src;
+     target('Check').click();
+     await until(()=>ready()&&(target('12345')||button('input')),'peer click');
+     if(!target('12345'))button('input').click();
+     await until(()=>ready()&&target('12345')&&$('.peerImage img').src!==before,'peer changed pixels');
+     button('close').click();
+     await until(()=>ready()&&!$('.peerImage img'),'peer close');
+     await log('Mac visible browser hit + click + changed pixels + close verified')
+   }
+   for(const [index,kind] of [[3,'shell'],[4,'sql'],[2,'browser']]){
+    tool(index);
+    const choose=$('[data-go="webComputer:choose'+(index===2?'':':'+kind)+'"]');
+    check(choose,'picker '+kind);choose.click();
+    const pick=$('[data-go="webComputer:device:'+kind+':'+peer+'"]');
+    check(pick,'computer '+kind);pick.click();
+    if(index===2&&reverse&&name==='Mac'){
+     await clickBrowser()
+    }else if(index===2&&document.hidden){
+     const page=browserComputer.selected('browser');
+     const list=await rpc(peer,{op:'browser',session:page.id,start:0,action:'list'});
+     check($('#peerBrowser')&&list.connections.some(p=>p.name==='Lab Web'),'background browser catalog');
+     await log('background browser catalog checked');
+    }else await until(()=>index===2?$('#peerBrowser [data-web="show-0"]'):$('[data-computer-tool="'+kind+'"] textarea'),'peer panel '+kind);
+    check(cur()===s&&browserComputer.selected(kind).host===other,'project and host '+kind);
+    if(index!==2){
+     const el=$('[data-computer-tool="'+kind+'"]'),edit=el.querySelector('textarea'),run=el.querySelector('button.primary');
+     edit.value=index===3?'echo USER_OK':"SELECT 'USER_OK' AS marker";edit.dispatchEvent(new Event('input'));
+     run.click();run.click();
+     await until(()=>el.querySelector('.peerOutput').textContent.includes('USER_OK'),'peer direct '+kind);
+    }
+   }
+   check(new Set(['shell','sql','browser'].map(k=>browserComputer.selected(k).id)).size===3,'independent tool pins');
+   tool(0);
+   await remoteUI.view(room);
+   for(const kind of ['sql','shell','browser']){
+    await remoteUI.action('tool:'+kind);
+    browserComputer.action('device:'+kind+':');
+    const local=browserComputer.selected(kind);
+    check(local.host==='Desk '+name&&remoteUI.current().peer===peer,'viewer alias and project owner');
+    if(kind==='browser'){
+     const list=await rpc('',{op:'browser',session:local.id,start:0,action:'list'});
+     check(list.connections.some(c=>c.name==='Lab Web'),'viewer browser');
+     if(reverse&&name==='Mac')await clickBrowser()
+    }else await until(()=>$('[data-computer-tool="'+kind+'"] textarea'),'peer viewer '+kind)
+   }
+   remoteUI.leave();render();
+   check(cur()===s&&browserComputer.selected('sql').host===other,'source isolation');
+   if(mode==='backui')return emit('smoke-result','passed');
+   const dest=mode==='backops'?name:other;
+   const env=dest==='Mac'?'스테이징(staging)':'개발(development)';
    s.draft=env+' 환경 연결만 사용해 줘. 등록된 Lab local 터미널에서 node check.cjs 한 번만 실행하고 Lab postgres DB에서 다음 SQL을 그대로 한 번 조회해 줘. '+sql+' 그리고 같은 환경의 Lab Web 브라우저에서 첫 페이지 제목(h1)을 확인해 줘. 세 결과의 마커와 개수를 그대로 답해줘. 워커 없이 등록된 Skiff 도구만 사용해.';
+   if(mode==='backops'){
+    const request=(op,args)=>rpc(peer,{op,id:crypto.randomUUID(),session:room.id,start:room.start,...args});
+    const {run}=await request('turn',{prompt:'요청한 컴퓨터 '+name+'의 도구만 사용해. '+s.draft});
+    const answered=new Set();
+    let from=0,done;
+    await until(async()=>{
+     const {events}=await request('sync',{from});
+     for(const event of events){
+      from=event.seq;
+      if(event.run!==run)continue;
+      const a=event.body.approval;
+      if(a&&!a.status&&!answered.has(a.id)){
+       answered.add(a.id);
+       const allow=a.kind==='mcp'&&a.server==='skiff_connections'&&['list_connections','connection_status','browser_action','query_database','query_postgres','run_command'].includes(a.tool)||a.kind==='tool'&&a.summary?.startsWith(name+' · ')&&[sql,'node check.cjs','/'].includes(a.summary.split('\n').at(-1));
+       await log('reverse '+a.kind+' '+a.tool+' '+allow);
+       await request('answer',{run,approval:a.id,decision:allow?'accept':'decline'})
+      }
+      if(event.body.done)done=event.body.done
+     }
+     return !!done
+    },'remote reverse');
+    const answer=done.result?.text||'';
+    await log('reverse result '+String(done.error||answer).slice(0,170));
+    check(answer.includes(name+'_OK')&&answer.includes('DB_OK')&&answer.includes('WEB_'),'reverse markers');
+    return emit('smoke-result','passed')
+   }
    const seen=new Set();
    const task=sendCodex(s);
    await until(async()=>{

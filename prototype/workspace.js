@@ -408,7 +408,7 @@ function chatPanel(){
 function footer(){
  const s=cur(),root=localRoot(s);
  if(s.provider)return `<footer class="row">
-  ${usageBar()}<span class="row cut">${ic('Monitor',12)} 이 PC</span>
+  ${usageBar()}<span class="row cut">${ic('Monitor',12)} ${esc(remoteUI.machine())}</span>
   ${root?btn('tool:1',ic('GitBranch',12)+esc(s.worktree?s.branch:root.branch||root.name),'row cut flatBtn','이 PC · Git 변경 검토'):''}
   ${teamBusy(s)?'':'<span class="small sys">'+esc(workerState(s))+'</span>'}
   ${btn('settings:3','도구 연결 안내','end footDemo','도구 안내')}

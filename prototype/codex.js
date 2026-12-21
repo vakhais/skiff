@@ -185,7 +185,7 @@ function liveComposer(s){
  ${btn('codexModel',agentMark(s)+'<span class="cut">'+esc(modelName(s))+'</span>'+ic('ChevronDown',12),'cPill dockModel','모델 · '+modelName(s),'aria-haspopup="listbox" aria-expanded="false"')}
  ${busy?ib('stop','Square','응답 중단','cIc',15):''}
  ${asking&&running(s)||s.team?.phase==='planning'?'':btn('send',ic(waiting?'ListPlus':'ArrowUp',15),'sendIcon'+(worker?' workerSend':''),target+(waiting?' 대기열에 추가':'에게 보내기')+' · Enter')}</div></div>
- ${composerContext({recipient:agentMark(s)+esc(target),host:'이 PC',repo:root?.name||(s.localId?'등록 해제됨':''),branch:s.worktree?s.branch:root?.branch,delivery,worker})}</div>`
+ ${composerContext({recipient:agentMark(s)+esc(target),host:remoteUI.machine(),repo:root?.name||(s.localId?'등록 해제됨':''),branch:s.worktree?s.branch:root?.branch,delivery,worker})}</div>`
 }
 // Models come from each provider once per app run. Older saves kept the
 // Codex choice in codexModel.

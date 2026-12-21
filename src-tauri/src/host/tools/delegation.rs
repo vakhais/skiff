@@ -1,4 +1,4 @@
-//! Only a local main turn may discover peers. A remote invocation cannot forward.
+//! Local main turns discover paired hosts. Shared turns can only call back their authenticated requester.
 use super::*;
 use crate::host::remote::{agent_peer, agent_request};
 use policy::Op;
@@ -23,9 +23,15 @@ pub(super) struct Routes {
     captures: Mutex<u8>,
 }
 impl Routes {
-    pub(super) fn new(h: &Host, w: &Value, enabled: bool) -> Self {
+    pub(super) fn new(h: &Host, w: &Value, enabled: bool, requester:Option<&str>) -> Self {
         let mut routes = Self::default();
         if enabled {
+            let peers=h.remote.lock().unwrap().peers.clone();
+            for peer in peers.into_values().filter(|p|requester.is_none_or(|key|p["pk"]==key)).take(12){
+                let request=json!({"op":"agentTool","session":format!("@computer:{}",uuid::Uuid::new_v4()),"start":0,"visit":uuid::Uuid::new_v4().to_string(),"method":"list"});
+                routes.targets.push(Target{peer,request,repo:Value::Null});
+            }
+            if requester.is_some(){return routes}
             for v in w["peerTools"].as_array().into_iter().flatten().take(12) {
                 let Ok(peer) = agent_peer(h, v["peer"].as_str().unwrap_or("")) else {
                     continue;
@@ -52,6 +58,7 @@ impl Routes {
                     .map(|t| pool.spawn(move || agent_request(h, &t.peer, t.request.clone())))
                     .collect();
                 let mut out = Vec::new();
+                let mut seen=std::collections::HashSet::new();
                 for (target, job) in jobs.into_iter().enumerate() {
                     let t = &self.targets[target];
                     let Ok(Ok(reply)) = job.join() else { continue };
@@ -59,6 +66,7 @@ impl Routes {
                         if out.len() >= LIMIT {
                             break;
                         }
+                        if !seen.insert((t.peer["id"].clone(),v["id"].clone())){continue}
                         let mut request = t.request.clone();
                         for field in ["id", "revision", "generation"] {
                             request[field] = v[field].clone()
@@ -212,11 +220,11 @@ pub(in crate::host) fn serve(h: &Arc<Host>, a: &Value, device: &str) -> Result<V
         plan: false,
     };
     let root = || {
-        crate::project::agent_root(
-            &h.registry,
+        peer::tool_root(
+            h,
             &json!({"session":session,"project":scope.repo,"agent":true,"tier":2}),
         )
-        .map(|v| v.0)
+
     };
     let path = root()?;
     let allowed = |c: &Connection| {

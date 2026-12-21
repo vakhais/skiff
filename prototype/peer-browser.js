@@ -122,7 +122,7 @@ const peerBrowser=(()=>{
    const rows=el('.peerPages');
    if(!rows)return;
    const html=section('열린 탭',data.pages,0)+section('웹 연결',data.connections,data.pages.length)||
-    '<p class="small">사용할 수 있는 웹 연결이 없습니다. '+esc(r.host)+'에서 이 레포의 웹 연결을 확인하세요.</p>';
+    '<p class="small">사용할 수 있는 웹 연결이 없습니다. '+esc(r.host)+(r.independent?'에서 기기 단위 웹 연결을 확인하세요.':'에서 이 레포의 웹 연결을 확인하세요.')+'</p>';
    if(rows.rendered!==html){
     const focus=rows.contains(document.activeElement)?document.activeElement.getAttribute('aria-label'):null;
     rows.innerHTML=html;rows.rendered=html;

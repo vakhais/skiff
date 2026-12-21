@@ -30,7 +30,7 @@ const gitView=(()=>{
   const error=!desktop.enabled?'데스크톱 앱에서 사용할 수 있습니다.':room?'':!s.localId||!localRoot(s)?'등록된 프로젝트 대화를 선택하세요.':
    modeOf(s)<2?'선택 파일 모드에서는 전체 Git 내역을 열 수 없어요.':'';
   const review=reviewing();
-  return {key:scope(s),uid,repos,id,review,error,remote:!!room,host:room?.host||'이 PC',autoWorker:!room&&(pref.focus||(!pref.id&&s.worktree?s.uid:null)),worker:pref.worker||'',choice:review?'changes':pref.choice||'log',
+  return {key:scope(s),uid,repos,id,review,error,remote:!!room,host:room?.host||remoteUI.machine(),autoWorker:!room&&(pref.focus||(!pref.id&&s.worktree?s.uid:null)),worker:pref.worker||'',choice:review?'changes':pref.choice||'log',
    from:pref.from,to:pref.to,starts:[],previous:[],
    query:pref.query||'',ref:pref.ref||'',refName:pref.refName||'',commits:[],offset:0,base:null,detail:null,selected:-1,file:-1,
    patch:null,loading:'',problem:'',page:'list',revision:++serial}

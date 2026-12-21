@@ -2,7 +2,8 @@
 // Peer conversations never replace the local project registry, drafts or tools.
 const remoteUI=(()=>{
  const api=(op,args={})=>localHost().command('remote',{op,...args});
- const rpc=(id,request)=>api(id?'rpc':'here',{id,request});
+ const rpc=(id,request)=>!id&&request.session?.startsWith('@computer:')?api('localTool',{args:request}):api(id?'rpc':'here',{id,request});
+ const machine=()=>status?.machine||(mac?'Mac':'Windows');
  const rpcId=()=>crypto.randomUUID();
  const button=(action,title,cls='softBtn')=>btn('peer:'+action,title,cls);
  const screens=new Map(),titles=new Map(),drafts=new Map(),imports=new Map(),unsent=new Map();
@@ -220,9 +221,13 @@ const remoteUI=(()=>{
   }
   for(const [peer,p] of Object.entries(st.peers)){
    if(!feeds.has(peer))feeds.set(peer,{peer,host:p.name,order:0,targets:[]});
-   feeds.get(peer).host=p.name
+   const feed=feeds.get(peer);
+   if(feed.host!==p.name){
+    feed.host=p.name;
+    for(const r of [...rooms,...feed.targets])if(r.peer===peer)r.host=p.name
+   }
   }
-  rooms=rooms.filter(r=>r.peer).concat(st.rooms.filter(r=>!r.session&&r.scope).map(r=>({...r,peer:'',host:'이 컴퓨터'})));
+  rooms=rooms.filter(r=>r.peer).concat(st.rooms.filter(r=>!r.session&&r.scope).map(r=>({...r,peer:'',host:machine()})));
   reconcile();
   if(st.sessionSync===2&&wasReady)catchUp().catch(e=>console.warn('session replay',String(e)));
   const toggle=$('.sessionPrivacy');
@@ -266,7 +271,7 @@ const remoteUI=(()=>{
   const groups=new Map();
   for(const r of rooms){
    if(!!r.scope?.startsWith('b:')!==bot||(!r.peer&&!r.scope))continue;
-   const name=r.peer?r.host:'이 컴퓨터 · 공유';
+   const name=r.peer?r.host:machine()+' · 공유';
    const key=r.peer+'/'+(r.group?r.scope:'');
    if(!groups.has(key))groups.set(key,{name:r.group?r.group+' · '+name:name,rows:[]});
    groups.get(key).rows.push(btn('peer:room:'+keyOf(r),ic(bot?'Bot':'MessageSquare',13)+'<span class="cut">'+esc(r.name)+'</span><small class="end">'+esc(r.provider)+'</small>','treeItem'+selected(active?.key===keyOf(r)),r.host+' · '+r.name))
@@ -299,12 +304,12 @@ const remoteUI=(()=>{
    if(!dialog.open||!loading.isConnected)return;
    const devices=Object.entries(st.devices).map(([id,d])=>field(esc(d.name)+' · '+esc(d.ip),button('scope:'+id,d.computer?'범위 설정':'컴퓨터 공유 허용')+button('revoke:'+id,'연결 해제'))).join('');
    const local=pane('이 컴퓨터',field(esc(st.machine)+'<small>'+(st.ip?esc(st.ip):'공유 안 함')+'</small>',
-    (st.computer?button('scope','공유 범위'):'')+(st.ip?button('disable','공유 중지'):'')+button(st.computer&&st.ip?'invite':'enable',st.computer&&st.ip?'기기 추가':'공유','primary act'))+
-    '<p class="small">연결한 기기는 기본적으로 공유 대화와 워커를 보고 실행·승인하며 Git·파일과 허용된 도구를 사용할 수 있어요. 범위 설정에서 끌 수 있습니다. 대화 우클릭으로 비공개를 설정하세요. 초안과 전송 전 대기열은 이 컴퓨터에만 남습니다.</p>'+devices+
+    button('alias','별칭')+(st.computer?button('scope','공유 범위'):'')+(st.ip?button('disable','공유 중지'):'')+button(st.computer&&st.ip?'invite':'enable',st.computer&&st.ip?'기기 추가':'공유','primary act'))+
+    '<p class="small">연결한 기기는 기본적으로 공유 대화와 워커를 보고 실행·승인하며 Git·파일과 허용된 도구를 사용할 수 있어요. 범위 설정에서 끌 수 있습니다. 대화 우클릭으로 비공개를 설정하세요. 초안과 전송 전 대기열은 이 컴퓨터에만 남습니다.</p>' +btn('hostTools:list:all',ic('Cable',13)+' 이 컴퓨터의 도구 연결','softBtn')+devices+
     st.rooms.filter(r=>!r.scope).map(r=>field(esc(r.name),button('unshare:'+r.id,'개별 공유 해제'))).join(''));
    const peers=Object.entries(st.peers).map(([id,p])=>{
     const list=rooms.filter(r=>r.peer===id);
-    return field(esc(p.name)+' · '+esc(p.ip)+'<small>'+esc(feeds.get(id)?.offline?'연결 끊김':list.filter(r=>!r.scope?.startsWith('b:')).length+'개 대화 · '+list.filter(r=>r.scope?.startsWith('b:')).length+'개 봇 · '+(feeds.get(id)?.targets.length||0)+'개 레포')+'</small>',button('forget:'+id,'목록에서 삭제'))
+    return field(esc(p.name)+' · '+esc(p.ip)+'<small>'+esc(feeds.get(id)?.offline?'연결 끊김':list.filter(r=>!r.scope?.startsWith('b:')).length+'개 대화 · '+list.filter(r=>r.scope?.startsWith('b:')).length+'개 봇 · '+(feeds.get(id)?.targets.length||0)+'개 레포')+'</small>',button('alias:'+id,'별칭')+button('forget:'+id,'목록에서 삭제'))
    }).join('')||'<p class="small">다른 컴퓨터에서 Skiff를 공유한 뒤 이곳에서 연결 코드를 입력하세요.</p>';
    modal('peers','컴퓨터',local+pane('연결한 컴퓨터','<div id="peerRooms">'+peers+'</div>',button('home','새로고침')+button('add','컴퓨터 추가','primary act'))+
     '<details><summary>'+ic('ChevronRight',13)+'예시 환경</summary>'+btn('hostSamples','예시 호스트별 대화','softBtn')+'</details>')
@@ -319,7 +324,8 @@ const remoteUI=(()=>{
  async function mountDirect(r,box){
   const sql=r.tool==='sql',start=r.start;
   const call=args=>rpc(r.peer,{op:'projectTool',session:r.id,start,...args});
-  const valid=()=>active===r&&r.start===start&&r.directTools&&!r.offline;
+  const valid=()=>(r.borrowed?box.isConnected:active===r)&&r.start===start&&r.directTools&&!r.offline;
+  if(r.borrowed)box.onclick=e=>{if(e.target.closest('[data-go="peer:reloadTools"]')){e.stopPropagation();mountDirect(r,box)}};
   box.textContent='연결 확인 중…';
   try{
    const {connections}=await call({action:'list'});
@@ -327,7 +333,7 @@ const remoteUI=(()=>{
    const rows=connections.filter(c=>sql?['postgres','mysql','mariadb'].includes(c.driver):['local','ssh'].includes(c.driver));
    const heading='<div class="row"><b class="cut">'+esc(r.host)+' · '+esc(r.repo||r.name)+'</b>'+button('reloadTools','새로고침','softBtn end')+'</div>';
    if(!rows.length){
-    box.innerHTML=heading+'<p>이 컴퓨터에서 사용할 수 있는 연결이 없습니다. 실행 컴퓨터의 연결 설정에서 원격 직접 실행을 허용하세요.</p>';
+    box.innerHTML=heading+'<p>사용할 수 있는 연결이 없습니다. '+esc(r.host)+'의 연결 설정에서 '+(r.independent?'기기 단위 사용':'레포 연결')+(r.peer?'과 원격 직접 실행':'')+'을 확인하세요.</p>';
     return
    }
    const label=c=>c.name+' · '+c.driver+' · '+c.environment;
@@ -382,6 +388,7 @@ const remoteUI=(()=>{
  const peerTabs=['tasks','git','browser','shell','sql','files'];
  function available(r,id){
   if(id==='tasks')return true;
+  if(['browser','shell','sql'].includes(id)&&r.peer&&r.scope?.startsWith('p:'))return true;
   if(id==='browser')return !!r.browserAccess;
   return !r.offline&&!!({git:r.gitRead,files:r.fileRead,shell:r.directTools,sql:r.directTools})[id]
  }
@@ -389,6 +396,9 @@ const remoteUI=(()=>{
   const current=available(r,r.tool)?r.tool:'tasks';
   const content={browser:current==='browser'&&browserComputer.selected()?browserComputer.panel():'<div id="peerBrowser" class="col" role="region" aria-label="원격 브라우저"></div>',
    files:'<div id="peerFiles" class="scroll workBody"></div>',git:current==='git'?gitView.slot():''};
+  const independent=['browser','shell','sql'].includes(current),pinned=independent&&browserComputer.selected(current);
+  if(current==='browser'&&!pinned&&!r.browserAccess||['shell','sql'].includes(current)&&!pinned&&(!r.directTools||r.offline))content[current]='<p class="pad">현재 컴퓨터에서 사용할 수 없습니다. 위에서 실행 컴퓨터를 선택하세요.</p>';
+  if(pinned&&current!=='browser')content[current]=browserComputer.panel(current);
   const order=[...new Set([...lay().order,...peerTabs.keys()])];
   const tabs=order.map(i=>{
    const id=peerTabs[i];
@@ -396,7 +406,7 @@ const remoteUI=(()=>{
    const reason=r.offline?'연결 중단':'실행 컴퓨터의 공유 범위와 대화 권한을 확인하세요.';
    return toolTab(i,'peer:tool:'+id,current===id,'',available(r,id)?'':toolNames[i]+' · '+reason)
   }).join('');
-  return '<div class="toolHead row"><div class="tools row">'+tabs+'</div>'+(current==='browser'?browserComputer.button(r.host,r.offline):toolMachine(r.host,r.offline))+
+  return '<div class="toolHead row"><div class="tools row">'+tabs+'</div>'+(independent?browserComputer.button(r.host,r.offline,current):toolMachine(r.host,r.offline))+
    (current==='browser'&&!browserComputer.selected()?'':ib('peer:wide',$('.sharedPair')?.classList.contains('peerWide')?'Minimize2':'Maximize2','도구 전체 화면 전환','flatIc',13))+'</div>'+
    (content[current]??(current==='tasks'?'':'<div id="peerToolForm" class="scroll pad"></div>'))+
    '<div id="peerTasks" class="scroll workBody pad liveInspector"'+(current!=='tasks'?' hidden':'')+'></div>'
@@ -451,7 +461,7 @@ const remoteUI=(()=>{
    r.directForms=new Map();r.directStart=r.start;
    if(!r.directTools)r.toolDrafts?.clear()
   }
-  const key=[r.tool||'tasks',!!r.gitRead,!!r.fileRead,!!r.directTools,!!r.browserAccess,r.browserGeneration,r.start,!!r.offline,r.host].join('/');
+  const key=[r.tool||'tasks',browserComputer.selected(r.tool)?.key,!!r.gitRead,!!r.fileRead,!!r.directTools,!!r.browserAccess,r.browserGeneration,r.start,!!r.offline,r.host].join('/');
   if(panel.dataset.key!==key){
    peerBrowser.unmount();
    if(r.offline||!r.browserAccess){
@@ -462,7 +472,7 @@ const remoteUI=(()=>{
    paintScreens(r);
    panel.dataset.key=key;panel.innerHTML=sharedTools(r);refreshTasks();
    if(r.tool==='files')paintPeerFiles(r);
-   if(r.tool==='browser'&&!browserComputer.selected()){
+   if(r.tool==='browser'&&r.browserAccess&&!browserComputer.selected()){
     const start=r.start;
     r.attach=data=>addScreen(r,start,data);
     peerBrowser.mount($('#peerBrowser'),r,args=>rpc(r.peer,{op:'browser',session:r.id,start,browserGeneration:r.browserGeneration,...args}))
@@ -733,6 +743,19 @@ const remoteUI=(()=>{
     if(!entry.items.length)screens.delete(r.key);
     unsent.delete(r.key);saveScreens(r,entry.items);paintScreens(r);return
    }
+   if(op==='alias'){
+    modal('alias','컴퓨터 별칭',input('machineName','표시 이름')+button('home','취소')+button('saveAlias'+(id?':'+id:''),'저장','primary act'));
+    const el=$('#machineName');el.maxLength=48;el.value=id?status.peers[id].name:machine();el.select();
+    el.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();action('saveAlias'+(id?':'+id:''))}};
+    return
+   }
+   if(op==='saveAlias'){
+    const name=$('#machineName').value.trim();
+    if(!name||Object.entries(status.peers).some(([key,p])=>key!==id&&p.name===name)||id&&machine()===name)return toast('서로 다른 컴퓨터 이름을 입력하세요.');
+    await api('alias',{id,name});
+    if(id&&active?.peer===id)active.host=name;
+    await refresh();closeModal();render();return open()
+   }
    if(op==='home')return await open();
    if(op==='privacy')return await privacy(id);
    if(op==='back'){leave();return render()}
@@ -894,5 +917,5 @@ const remoteUI=(()=>{
   await tick();
   if(status?.sessionSync===2)await catchUp()
  }
- return {changed,flushPending,hostEvent,repaintTree,makePrivate,isPrivate,privacyButton,targets,title:titleOf,rooms:()=>rooms,current:()=>active,keyOf,inline,tree,leave,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
+ return {machine,mountDirect,peers:()=>status?.peers||{},changed,flushPending,hostEvent,repaintTree,makePrivate,isPrivate,privacyButton,targets,title:titleOf,rooms:()=>rooms,current:()=>active,keyOf,inline,tree,leave,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
 })();

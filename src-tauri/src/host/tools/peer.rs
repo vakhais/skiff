@@ -3,6 +3,15 @@ use super::*;
 use crate::host::remote::ToolRoom;
 use policy::Op;
 
+pub(super) fn tool_root(h:&Host,context:&Value)->Result<std::path::PathBuf>{
+    if context["project"]!="@computer"{
+        return crate::project::agent_root(&h.registry,context).map(|v|v.0)
+    }
+    let dir=h.registry.parent().ok_or(INVALID)?.join("terminal-workspace");
+    std::fs::create_dir_all(&dir).map_err(|_|INVALID)?;
+    dir.canonicalize().map_err(|_|INVALID.into())
+}
+
 pub(in crate::host) fn direct(h: &Host, a: &Value, grant: ToolRoom) -> Result<Value> {
     let scope = Scope {
         actor: Actor::User,
@@ -24,10 +33,10 @@ pub(in crate::host) fn direct(h: &Host, a: &Value, grant: ToolRoom) -> Result<Va
             _ if database::available(c, &scope) => Op::Query,
             _ => return false,
         };
-        c.profile.peer_user && c.profile.decision(&scope, op) != Policy::Deny
+        (grant.device=="local" || c.profile.peer_user) && c.profile.decision(&scope, op) != Policy::Deny
     };
     let context = json!({"session":grant.session,"project":grant.project,"tier":2});
-    let root = crate::project::agent_root(&h.registry, &context)?.0;
+    let root = tool_root(h,&context)?;
     if a["action"] == "list" {
         let rows:Vec<_>=list(h)?.into_iter().filter(permitted).map(|c|json!({"id":c.id,"revision":c.revision,"name":c.profile.name,"driver":c.profile.driver,"environment":c.profile.environment})).collect();
         if !current() {
@@ -43,7 +52,7 @@ pub(in crate::host) fn direct(h: &Host, a: &Value, grant: ToolRoom) -> Result<Va
     let valid = || {
         current()
             && get(h, &c.id, c.revision).is_ok()
-            && crate::project::agent_root(&h.registry, &context).is_ok_and(|p| p.0 == root)
+            && tool_root(h,&context).is_ok_and(|p| p == root)
     };
     if !permitted(&c) || a["confirmed"] != true || !valid() {
         return Err(INVALID.into());

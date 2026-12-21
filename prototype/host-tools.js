@@ -10,7 +10,7 @@ const hostTools=(()=>{
  const ops={check:'연결 확인',output:'출력 읽기',logs:'로그 조회',status:'상태 조회',command:'명령 실행',restart:'서비스 재시작',
   schema:'스키마 탐색',query:'데이터 조회',write:'데이터 수정',ddl:'구조 변경',inspect:'페이지 읽기',capture:'화면 캡처',navigate:'페이지 이동',interact:'클릭·입력',submit:'제출·변경 요청'};
  const status={unknown:'확인 전',disabled:'사용 중지',checking:'확인 중',reachable:'TCP 응답',authenticated:'접속 확인됨',unreachable:'응답 없음',local:'경로 확인됨'};
- const native=()=>desktop.enabled&&!desktop.child&&!remoteUI.current();
+ const native=()=>desktop.enabled&&!desktop.child;
  const shortcut=kind=>native()&&(kind==='all'||localRoot(cur()))?
   btn('hostTools:list:'+kind,ic('Cable',14)+'이 PC 연결'+(kind==='all'?' · 에이전트 권한':' 관리')+ic('ChevronRight',12,'end'),'softBtn wide hostShortcut'):'';
  // Do not queue a password or a live request in the reconnect buffer.
@@ -53,7 +53,7 @@ const hostTools=(()=>{
   const actors=[p.main?'메인':'',p.workers?'워커':''].filter(Boolean).join('·');
   const grant=driver(p.driver).kind==='browser'&&actors?(p.automation?' · 브라우저 조작 허용':' · 연결 정보만'):credential&&actors?(p.queries?' · 스키마/SQL 허용':' · 연결 정보만'):'';
   const access=[actors+grant,p.shared?'공유 프로젝트':'',p.peerUser?'원격 직접 실행':'',p.peerBrowser?'원격 화면·조작':''].filter(Boolean).join(' · ')||'사용자만';
-  const link=repo?repo.name+(p.repos.length>1?' 외 '+(p.repos.length-1)+'개':''):p.repos.length?'다른 레포 '+p.repos.length+'개':'연결된 레포 없음';
+  const link=p.computerWide?'기기 단위':repo?repo.name+(p.repos.length>1?' 외 '+(p.repos.length-1)+'개':''):p.repos.length?'다른 레포 '+p.repos.length+'개':'연결된 레포 없음';
   return '<div class="setting row wrap connLine" data-host-profile="'+esc(id)+'"><div class="grow">'+
    '<div class="row wrap"><b>'+esc(p.name)+'</b>'+badge(label,p.environment==='production'?'red':p.environment==='staging'?'gold':'')+
    '<span class="small '+(health.state==='unreachable'?'gold':'')+'" data-health="'+esc(health.state)+'">'+status[health.state]+' '+esc(checks)+'</span></div>'+
@@ -74,7 +74,7 @@ const hostTools=(()=>{
    (others.length||!project?pane(project?'그 외 연결':title,each(others,line)||'<p class="small">이 컴퓨터에 등록한 연결이 없어요.</p>'):'')+
    '<p class="small">DB 접속 확인은 읽기 전용 계정으로 SELECT 1을 실행합니다. TCP 확인은 포트 응답만 검사합니다.</p>'+
    '<div id="hostFeedback" class="small" role="status"></div>';
-  modal('hostTools','이 PC 연결',body,true)
+  modal('hostTools',esc(remoteUI.machine())+' 연결',body,true)
  }
  function accessForm(f,profile){
   const d=driver(f.elements.driver.value),env=f.elements.environment.value;
@@ -110,14 +110,14 @@ const hostTools=(()=>{
    '<input type="file" id="dbCertFile" aria-label="공개 CA 인증서 가져오기" accept=".pem,.crt,.cer">'+
    '<textarea name="caPem" rows="3" maxlength="32768" spellcheck="false" aria-label="공개 CA 인증서" placeholder="-----BEGIN CERTIFICATE-----">'+esc(p?.caPem||'')+'</textarea></details></div>'+
    '<small id="connectionHint"></small>'+
-   '<details open><summary>'+ic('ChevronRight',12)+'프로젝트와 레포</summary><div class="hostRepoList scroll">'+(repoList||'<p class="small">연결할 수 있는 레포가 없어요. 프로젝트에서 실행 권한을 확인하세요.</p>')+'</div>'+
+   '<details open><summary>'+ic('ChevronRight',12)+'사용 범위</summary><label class="row">'+toggle('computerWide',p?.computerWide??!eligible.length)+'기기 단위로 사용</label><small>프로젝트 등록 없이 허용한 기기에서 사용합니다. 로컬 명령은 별도 작업 폴더에서 실행됩니다.</small><div class="hostRepoList scroll">'+(repoList||'<p class="small">기기 단위 사용에는 레포가 필요하지 않습니다.</p>')+'</div>'+
    (missing.length?'<p class="gold small">등록 해제되었거나 권한이 바뀐 레포 '+missing.length+'개는 저장 시 연결에서 빠집니다.</p>':'')+'</details>'+
    field('연결 사용',toggle('enabled',p?.enabled??true))+
    '<div class="row wrap hostActors"><b>에이전트 접근</b><label>'+toggle('main',p?.main)+'메인</label><label>'+toggle('workers',p?.workers)+'워커</label>'+
    '<label id="webAccess">'+toggle('automation',p?.automation)+'브라우저 조작</label>'+
    '<label id="pgAccess">'+toggle('queries',p?.queries)+'스키마·SQL 조회</label></div>'+
    '<small id="actorNote" aria-live="polite"></small>'+
-   '<label class="row">'+toggle('shared',p?.shared)+'공유 프로젝트 대화에서도 허용</label>'+
+   '<label class="row">'+toggle('shared',p?.shared)+'공유 대화·기기 간 에이전트 사용 허용</label>'+
    '<small id="hostToolAudience">이 프로젝트를 공유받은 기기에서도 대화에 나온 연결 정보를 볼 수 있습니다.</small>'+
    '<label class="row" id="peerBrowserAccess">'+toggle('peerBrowser',p?.peerBrowser??true)+'허용한 기기에서 브라우저 보기·조작</label>'+
    '<small id="peerBrowserNote">컴퓨터 공유 범위에서 기기별로 끌 수 있습니다. 새 페이지를 열 수 있으며, 에이전트 화면을 이어받으려면 브라우저 조작과 공유 프로젝트 대화도 허용하세요.</small>'+
@@ -129,7 +129,7 @@ const hostTools=(()=>{
    '<details><summary>'+ic('ChevronRight',12)+'작업별 권한</summary><div id="toolPolicies"></div><small>에이전트의 직접 연결 확인은 기본 차단입니다. 허용하면 등록한 대상의 TCP 응답이나 로컬 경로를 검사할 수 있습니다.</small></details>'+
    '<span class="red small" role="alert" id="hostFeedback"></span>'+
    '<div class="row wrap hostSave">'+(row?button('remove:'+row.id,'연결 삭제','flatBtn red'):'')+'<span class="grow"></span>'+button('back','취소')+submit+'</div></form>';
-  modal('hostTools',row?'연결 설정 · 이 PC':'연결 등록 · 이 PC',html,true);
+  modal('hostTools',(row?'연결 설정 · ':'연결 등록 · ')+esc(remoteUI.machine()),html,true);
   const f=$('#hostConnection'),el=f.elements;
   const display=(node,show)=>{node.hidden=!show;for(const input of $$('input,textarea',node))input.disabled=!show};
   const secret=$('#dbSecret',f);
@@ -248,7 +248,7 @@ const hostTools=(()=>{
   if(op==='list'||op==='create'){
    if(pending)return;
    catalog=null;editing=null;
-   modal('hostTools','이 PC 연결','<p id="hostFeedback" role="status">연결을 읽는 중…</p>',true);
+   modal('hostTools',esc(remoteUI.machine())+' 연결','<p id="hostFeedback" role="status">연결을 읽는 중…</p>',true);
    return request(async valid=>{
     const data=await command('catalog');
     if(valid()){catalog=data;list(id);if(op==='create')form(null)}
@@ -305,7 +305,7 @@ const hostTools=(()=>{
   if(!editing||!catalog||ui.modal!=='hostTools'||f!==$('#hostConnection'))return;
   const data=new FormData(f),value=k=>String(data.get(k)||'').trim();
   const profile={name:value('name'),driver:value('driver'),environment:value('environment'),address:value('address'),
-   port:Number(value('port'))||null,login:value('login'),database:value('database'),repos:data.getAll('repo'),
+   port:Number(value('port'))||null,login:value('login'),database:value('database'),repos:data.getAll('repo'),computerWide:data.has('computerWide'),
    peerBrowser:data.has('peerBrowser'),peerUser:data.has('peerUser'),commands:data.has('commands'),queries:data.has('queries'),automation:data.has('automation'),main:data.has('main'),workers:data.has('workers'),shared:data.has('shared'),enabled:data.has('enabled'),overrides:{}};
   for(const op of driver(profile.driver).operations){
    const policy=value('policy_'+op.id);

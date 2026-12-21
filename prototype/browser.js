@@ -545,45 +545,74 @@ const liveBrowser=(()=>{
 const browserComputer=(()=>{
  const pins=new Map();
  const source=()=>remoteUI.current()?.key||cur()?.uid;
- const selected=()=>pins.get(source());
+ const pinKey=kind=>JSON.stringify([source(),kind]);
+ const selected=(kind='browser')=>pins.get(pinKey(kind));
+ const titles={browser:'브라우저',shell:'터미널',sql:'DB'};
+ function devices(){
+  return [['',remoteUI.machine()],...Object.entries(remoteUI.peers()).map(([id,p])=>[id,p.name])]
+ }
  function choices(){
   const active=remoteUI.current();
   const group=explorerModel().groups.find(g=>active?g.rooms.some(r=>remoteUI.keyOf(r)===active.key):g.local?.ids.includes(cur().localId));
   return (group?.rooms||[]).filter(r=>r.peer&&r.browserAccess&&r.peer!==active?.peer&&!r.parent)
  }
  function resolve(pin){
+  if(pin.independent){
+   const entry=devices().find(([peer])=>peer===pin.peer);
+   if(entry){pin.host=entry[1];return pin}
+   return
+  }
   return choices().find(r=>remoteUI.keyOf(r)===pin.key&&r.browserGeneration===pin.generation)
  }
- function button(host,offline){
-  const pin=selected();
+ function button(host,offline,kind='browser'){
+  const pin=selected(kind);
   if(desktop.child)return toolMachine(host,offline);
-  return btn('webComputer:choose',toolMachine(pin?.host||host,pin?!resolve(pin):offline)+ic('ChevronDown',10),'browserComputer','브라우저 실행 컴퓨터 선택')
+  return btn('webComputer:choose'+(kind==='browser'?'':':'+kind),toolMachine(pin?(resolve(pin)||pin).host:host,pin?!resolve(pin):offline)+ic('ChevronDown',10),'browserComputer',titles[kind]+' 실행 컴퓨터 선택')
  }
  function action(op){
-  const pin=selected(),active=remoteUI.current(),rows=choices();
-  if(op==='choose'){
-   const name=active?.host||(mac?'이 Mac':'이 PC');
-   return modal('webComputer','브라우저 실행 컴퓨터',
-    btn('webComputer:default',ic('Monitor')+esc(name)+' · 대화 기본'+(!pin?ic('Check',13,'end'):''),'treeItem')+
+  const [cmd,kind='browser',peer='']=op.split(':');
+  const pin=selected(kind),active=remoteUI.current(),rows=kind==='browser'?choices():[];
+  if(cmd==='choose'){
+   const name=active?.host||remoteUI.machine();
+   return modal('webComputer',titles[kind]+' 실행 컴퓨터',
+    btn('webComputer:default:'+kind,ic('Monitor')+esc(name)+' · 대화 기본'+(!pin?ic('Check',13,'end'):''),'treeItem')+
+    each(devices(),([id,host])=>btn('webComputer:device:'+kind+':'+id,ic(id?'Server':'Monitor')+esc(host)+'<span class="cut small">기기 연결</span>'+(pin?.independent&&pin.peer===id?ic('Check',13,'end'):''),'treeItem'))+
     each(rows,r=>btn('webComputer:'+encodeURIComponent(remoteUI.keyOf(r)),ic('Server')+esc(r.host)+'<span class="cut small">'+esc(r.repo||r.name)+' · '+esc(r.name)+'</span>'+(pin?.key===remoteUI.keyOf(r)?ic('Check',13,'end'):''),'treeItem'))+
-    (!rows.length?'<p class="small">같은 프로젝트에서 브라우저를 공유하는 다른 컴퓨터의 대화가 여기에 표시됩니다.</p>':''))
+    btn('hostTools:list:all',ic('Cable',13)+esc(remoteUI.machine())+' 연결 관리','flatBtn'))
   }
   if(op==='chat'){
    const r=pin&&resolve(pin);
    if(!r)return toast('대화 공유 상태를 확인하세요.');
-   pins.delete(pin.key);return remoteUI.view({...r,tool:'browser'})
+   pins.delete(pinKey(kind));return remoteUI.view({...r,tool:'browser'})
   }
-  if(op==='default')pins.delete(source());
+  if(cmd==='default')pins.delete(pinKey(kind));
+  else if(cmd==='device'){
+   const entry=devices().find(([id])=>id===peer);
+   if(!entry||!titles[kind])return;
+   if(!pin?.independent||pin.peer!==peer){
+    const id='@computer:'+crypto.randomUUID();
+    pins.set(pinKey(kind),{id,key:peer+'/'+id,peer,host:entry[1],name:'기기 연결',independent:true,borrowed:true,start:0,tool:kind,directTools:true,browserAccess:true})
+   }
+  }
   else{
    const r=rows.find(x=>remoteUI.keyOf(x)===decodeURIComponent(op));
    if(!r)return toast('이 컴퓨터의 공유 상태가 바뀌었습니다.');
-   pins.set(source(),{key:remoteUI.keyOf(r),host:r.host,generation:r.browserGeneration})
+   pins.set(pinKey(kind),{key:remoteUI.keyOf(r),host:r.host,generation:r.browserGeneration})
   }
   closeModal();render();liveBrowser.syncView()
  }
- function panel(){
-  const pin=selected(),from=source(),r=resolve(pin);
-  if(!r)return '<div class="pad gold">브라우저 연결이 해제되었습니다. 실행 컴퓨터를 선택하세요.</div>';
+ function panel(kind='browser'){
+  const pin=selected(kind),from=source(),r=resolve(pin);
+  if(!r)return '<div class="pad gold">기기 연결이 해제되었습니다. 실행 컴퓨터를 선택하세요.</div>';
+  if(kind!=='browser'){
+   queueMicrotask(()=>{
+    const box=$('[data-computer-tool="'+kind+'"]');
+    if(!box||source()!==from||pin!==selected(kind)||!resolve(pin))return;
+    if(pin.form?.querySelector('textarea'))box.replaceWith(pin.form);
+    else {pin.form=box;remoteUI.mountDirect(pin,box)}
+   });
+   return '<div class="scroll pad" data-computer-tool="'+kind+'"></div>'
+  }
   const room={...r,key:pin.key,borrowed:true,attach:null};
   queueMicrotask(()=>{
    const box=$('[data-linked-web]');
@@ -593,10 +622,11 @@ const browserComputer=(()=>{
     return remoteUI.rpc(room.peer,{op:'browser',session:room.id,start:room.start,browserGeneration:room.browserGeneration,...args})
    })
   });
-  return '<div class="row pageBar"><span class="grow cut">'+esc(r.repo||r.name)+'</span>'+btn('webComputer:chat',esc(r.host)+' 대화 열기 '+ic('ArrowUpRight',12),'flatBtn')+'</div><div id="peerBrowser" data-linked-web class="col" role="region" aria-label="다른 컴퓨터의 브라우저"></div>'
+  return (r.independent?'':'<div class="row pageBar"><span class="grow cut">'+esc(r.repo||r.name)+'</span>'+btn('webComputer:chat',esc(r.host)+' 대화 열기 '+ic('ArrowUpRight',12),'flatBtn')+'</div>')+'<div id="peerBrowser" data-linked-web class="col" role="region" aria-label="다른 컴퓨터의 브라우저"></div>'
  }
  function reconcile(){
   const pin=selected();
+  for(const item of pins.values())if(item.independent&&item.peer&&!remoteUI.peers()[item.peer]){item.form=null;item.toolDrafts?.clear()}
   if(pin&&$('[data-linked-web]')&&!resolve(pin)){peerBrowser.unmount();render()}
  }
  return {selected,button,action,panel,reconcile}

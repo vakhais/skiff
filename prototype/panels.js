@@ -353,7 +353,7 @@ function toolMenu(){
  })
 }
 function toolMachine(host='',offline=false){
- const name=host||(mac?'이 Mac':'이 PC'),title='실행 컴퓨터 · '+name+(offline?' · 연결 중단':'');
+ const name=host||remoteUI.machine(),title='실행 컴퓨터 · '+name+(offline?' · 연결 중단':'');
  return '<span class="toolMachine row '+(offline?'gold':host?'accent':'')+'" title="'+esc(title)+'" aria-label="'+esc(title)+'">'+ic(offline?'Wifi':(host||!mac?'Monitor':'Laptop'),13)+'<span class="cut">'+esc(name)+'</span>'+(offline?' · 끊김':'')+'</span>'
 }
 function toolTab(i,action,on,attrs='',reason=''){
@@ -361,17 +361,17 @@ function toolTab(i,action,on,attrs='',reason=''){
   'aria-label="'+toolNames[i]+'" aria-pressed="'+on+'" '+attrs+(reason?' disabled':''))
 }
 function toolsPanel(tabs=lay().order,active=lay().tool,side=''){
- const l=lay();
+ const l=lay(),kind=({2:'browser',3:'shell',4:'sql'})[active];
  return `<aside class="work col" data-zone="tools" data-side="${side}" data-active="${active}">
   <div class="toolHead row">
   <div class="toolContext row">${ic('Folder',14,'accent')}<b class="cut">${esc(workspaceLabel(cur()))}</b><span class="small cut">${esc(cur().provider?'':toolHost())}</span></div>
   <span class="grip" draggable="true" data-grip="tools" title="끌어서 패널 이동">${ic('GripVertical',13,'dim')}</span>
   <div class="tools row">${each(tabs,i=>toolTab(i,'tool:'+i,active===i,'draggable="'+!desktop.enabled+'" data-tab="'+i+'"'))}</div>
-  ${cur().provider?(active===2?browserComputer.button():toolMachine()):''}
+  ${cur().provider?(kind?browserComputer.button('',false,kind):toolMachine()):''}
   ${btn('toolList',ic('LayoutList',13),'flatIc toolList','탭 목록','aria-haspopup="listbox"')}
   ${desktop.enabled&&!desktop.child?(toolSurface.mainOnly(active)?'':ib('detach','ExternalLink','현재 탭 분리 · Ctrl + Shift + D','flatIc detach',13))+ib('dockMenu','ChevronDown','탭 배치 및 창 관리','flatIc dockOptions',13):''}
   ${btn('expandTool','','expandTool flatIc','도구 전체 화면')}
   ${side&&!desktop.child&&new Set(desktop.tabs().map(sideOf)).size>1?ib('collapse:'+side,'X','이 분할을 다른 패널에 합치기','flatIc',13):''}</div>
-  <div class="scroll workBody">${cur().provider&&active===1?gitView.slot():cur().localId&&active===5?projectFiles(cur()):cur().provider&&active===0?'<div class="pad liveInspector"></div>':ui.detail!==null&&active===0?workerDetail(ui.detail):[[summaryPanel,tilesPanel,summaryPanel,summaryPanel,peerPanel,compactPanel][l.mode],l.mode===3&&!ui.showHistory?reviewPanel:gitPanel,webPanel,termPanel,dbPanel,filesPanel][active]()}</div>
+  <div class="scroll workBody">${cur().provider&&kind&&active!==2&&browserComputer.selected(kind)?browserComputer.panel(kind):cur().provider&&active===1?gitView.slot():cur().localId&&active===5?projectFiles(cur()):cur().provider&&active===0?'<div class="pad liveInspector"></div>':ui.detail!==null&&active===0?workerDetail(ui.detail):[[summaryPanel,tilesPanel,summaryPanel,summaryPanel,peerPanel,compactPanel][l.mode],l.mode===3&&!ui.showHistory?reviewPanel:gitPanel,webPanel,termPanel,dbPanel,filesPanel][active]()}</div>
  </aside>`
 }

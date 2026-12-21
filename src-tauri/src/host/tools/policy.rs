@@ -165,6 +165,8 @@ pub(super) struct Profile {
     pub tls: bool,
     #[serde(default)]
     pub ca_pem: String,
+    #[serde(default)]
+    pub computer_wide: bool,
     pub repos: Vec<String>,
     pub enabled: bool,
     #[serde(default)]
@@ -295,7 +297,7 @@ impl Profile {
         };
         self.enabled
             && allowed
-            && self.repos.contains(&scope.repo)
+            && (if scope.repo=="@computer" {self.computer_wide} else {self.repos.contains(&scope.repo)})
             && (scope.actor == Actor::User || scope.tier >= 2)
     }
     pub fn decision(&self, scope: &Scope, op: Op) -> Policy {

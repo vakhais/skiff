@@ -120,6 +120,13 @@ fn main() {
     if let Some(id) = test_store() {
         for w in &mut context.config_mut().app.windows {
             w.profile_identifier = Some(id);
+            // WebKit pauses painting when the isolated foreground fixture is occluded.
+            #[cfg(all(feature = "smoke", target_os = "macos"))]
+            if std::env::var("SKIFF_TEST_PHASE").is_ok_and(|p| p.contains("-backui-")) {
+                w.always_on_top = true;
+                w.visible_on_all_workspaces = true;
+                w.background_throttling = Some(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+            }
         }
     }
     // Only isolated unattended test profiles may opt out of taking focus.

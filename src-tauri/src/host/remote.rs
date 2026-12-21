@@ -113,7 +113,8 @@ pub(super) struct Remote {
     excluded: Vec<String>,
     invite: Option<(String, i64)>,
     devices: BTreeMap<String, Value>,
-    peers: BTreeMap<String, Value>,
+    alias: String,
+    pub(super) peers: BTreeMap<String, Value>,
     rooms: BTreeMap<String, Value>,
     targets: BTreeMap<String, Value>,
     private: std::collections::BTreeSet<String>,
@@ -155,6 +156,7 @@ impl Remote {
             r.excluded = serde_json::from_value(v["excluded"].clone()).unwrap_or_default();
             r.devices = serde_json::from_value(v["devices"].clone()).map_err(err)?;
             for d in r.devices.values_mut() { computer_defaults(d); }
+            r.alias = v["alias"].as_str().unwrap_or_default().to_owned();
             r.peers = serde_json::from_value(v["peers"].clone()).map_err(err)?;
             r.rooms = serde_json::from_value(v["rooms"].clone()).map_err(err)?;
             if let Some(targets)=v.get("targets"){r.targets=serde_json::from_value(targets.clone()).map_err(err)?;}
@@ -164,7 +166,7 @@ impl Remote {
         Ok(r)
     }
     fn save(&self, h: &Host) -> R<()> {
-        let data = json!({"seed":B64.encode(self.key.as_ref().ok_or(DENY)?.to_bytes()),"computer":self.computer,"excluded":self.excluded,"devices":self.devices,"peers":self.peers,"rooms":self.rooms,"targets":self.targets,"private":self.private,"generation":self.generation});
+        let data = json!({"seed":B64.encode(self.key.as_ref().ok_or(DENY)?.to_bytes()),"computer":self.computer,"excluded":self.excluded,"devices":self.devices,"alias":self.alias,"peers":self.peers,"rooms":self.rooms,"targets":self.targets,"private":self.private,"generation":self.generation});
         h.store
             .lock()
             .unwrap()
@@ -495,9 +497,27 @@ pub(super) fn local(h: &Arc<Host>, a: Value) -> R<Value> {
     let mut r = h.remote.lock().unwrap();
     let op = text(&a, "op")?;
     match op {
+        "alias" => {
+            let name=text(&a,"name")?.trim();
+            if name.is_empty() || name.chars().count()>48 || name.chars().any(char::is_control){return Err(DENY.into())}
+            r.identity(h)?;
+            if let Some(id)=a["id"].as_str(){
+                r.peers.get_mut(id).ok_or(DENY)?["name"]=json!(name);
+            }else{r.alias=name.to_owned()}
+            r.save(h)?;
+        }
+        "localTool" => {
+            let args=&a["args"];
+            let web=args["op"]=="browser";
+            if !web && args["op"]!="projectTool"{return Err(DENY.into())}
+            let mut grant=r.computer_tool(args,"local",web).ok_or(DENY)?;
+            drop(r);
+            if web {grant.device.clear();return super::tools::browser_peer(h,args,grant)}
+            return super::tools::direct(h,args,grant)
+        }
         "status" => {
             return Ok(
-                json!({"id":h.id,"ip":r.ip,"devices":r.devices,"peers":r.peers,"machine":machine(),"computer":r.computer,"excluded":r.excluded,"rooms":room_list(&r,"local"),"private":r.private,"sessionSync":2,"revision":r.revision.load(Ordering::Acquire)}),
+                json!({"id":h.id,"ip":r.ip,"devices":r.devices,"peers":r.peers,"machine":r.display_name(),"computer":r.computer,"excluded":r.excluded,"rooms":room_list(&r,"local"),"private":r.private,"sessionSync":2,"revision":r.revision.load(Ordering::Acquire)}),
             )
         }
         "scope" => {
@@ -596,7 +616,7 @@ pub(super) fn local(h: &Arc<Host>, a: Value) -> R<Value> {
             let expires = now() + 600;
             r.invite = Some((code.clone(), expires));
             let token = B64.encode(
-                json!({"machine":machine(),"ip":ip,"id":h.id,"pk":public(&key),"code":code})
+                json!({"machine":r.display_name(),"ip":ip,"id":h.id,"pk":public(&key),"code":code})
                     .to_string(),
             );
             return Ok(json!({"token":token,"expires":expires,"qr":qr(&token)?}));
@@ -746,6 +766,25 @@ impl ToolRoom {
     }
 }
 impl Remote {
+    fn display_name(&self)->String {
+        if self.alias.is_empty(){machine()}else{self.alias.clone()}
+    }
+    // Independent grants never enter rooms, file access, git or project execution.
+    fn computer_tool(&self,a:&Value,device:&str,web:bool)->Option<ToolRoom>{
+        let session=a["session"].as_str()?;
+        uuid::Uuid::parse_str(session.strip_prefix("@computer:")?).ok()?;
+        if a["start"]!=0 {return None}
+        let peer=if device=="local" {Value::Null} else {
+            let d=self.devices.get(device)?;
+            if !self.computer || self.ip.is_none() || d["computer"]!=true
+                || d[if web{"browserAccess"}else{"directTools"}]!=true {return None}
+            let generation=&d[if web{"browserGeneration"}else{"directGeneration"}];
+            if web && a.get("browserGeneration").is_some_and(|x|!x.is_null() && x!=generation){return None}
+            json!([d["ip"],generation])
+        };
+        Some(ToolRoom{session:session.into(),project:"@computer".into(),scope:String::new(),
+            device:device.into(),start:0,epoch:self.epoch,peer,worker:false})
+    }
     fn tool_room(&self, session: &str, device: &str) -> Option<ToolRoom> {
         let room = self.rooms.get(session)?;
         let ws = &room["workspace"];
@@ -768,6 +807,7 @@ impl Remote {
         })
     }
     pub(super) fn direct_room(&self,h:&Host,a:&Value,device:&str)->Option<ToolRoom>{
+        if a["session"].as_str()?.starts_with("@computer:"){return self.computer_tool(a,device,false)}
         let mut grant=self.tool_room(a["session"].as_str()?,device)?;
         let room=self.rooms.get(&grant.session)?;
         if self.private.contains(&grant.session) || room["limited"]==true || room["blocked"]==true
@@ -795,6 +835,7 @@ impl Remote {
         })
     }
     pub(super) fn browser_room(&self, h: &Host, a: &Value, device: &str) -> Option<ToolRoom> {
+        if a["session"].as_str()?.starts_with("@computer:"){return self.computer_tool(a,device,true)}
         let mut grant = self.browser_allowed(a["session"].as_str()?, device)?;
         if grant.start != a["start"].as_i64()? || !self.permits_tools_on(h, &grant) {
             return None;
@@ -1789,6 +1830,50 @@ mod tests {
         local(&h, json!({"op":"revoke","id":"peer"})).unwrap();
         drop(h);
         assert!(host(tmp.path()).remote.lock().unwrap().devices.is_empty());
+    }
+    #[test]
+    fn aliases_survive_reload_without_changing_pairing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = host(tmp.path());
+        h.remote.lock().unwrap().peers.insert("id".into(), json!({"name":"before","pk":"pinned"}));
+        local(&h,json!({"op":"alias","name":"작업실"})).unwrap();
+        local(&h,json!({"op":"alias","id":"id","name":"맥북"})).unwrap();
+        assert!(local(&h,json!({"op":"alias","name":"  "})).is_err());
+        let restored = Remote::load(&h.store.lock().unwrap()).unwrap();
+        assert_eq!(restored.display_name(), "작업실");
+        assert_eq!(restored.peers["id"], json!({"name":"맥북","pk":"pinned"}));
+    }
+    #[test]
+    fn independent_tools_need_no_project_and_never_grant_project_access() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = host(tmp.path());
+        let a = json!({"session":format!("@computer:{}",uuid::Uuid::new_v4()),"start":0,"action":"list"});
+        let lookup = || h.remote.lock().unwrap().direct_room(&h,&a,"peer");
+        {
+            let mut r = h.remote.lock().unwrap();
+            r.computer = true;
+            r.ip = Some("100.100.0.2".parse().unwrap());
+            r.devices.insert("peer".into(),json!({"computer":true,"directTools":true,"browserAccess":false,"directGeneration":1}));
+            assert!(r.browser_room(&h,&a,"peer").is_none());
+            assert!(r.tool_room(a["session"].as_str().unwrap(),"peer").is_none());
+            assert!(file_scope(&h,&r,&a,"peer").is_err());
+        }
+        let grant = lookup().unwrap();
+        let list = || super::tools::direct(&h,&a,grant.clone());
+        let mut profile = json!({"op":"save","owner":h.id,"id":uuid::Uuid::new_v4(),"revision":0,"profile":{
+            "name":"Lab CLI","driver":"local","enabled":true,"peerUser":true,
+            "environment":"development","repos":[]}});
+        let save = |p:&Value| super::tools::command(&h,&uuid::Uuid::new_v4().to_string(),p.clone()).unwrap();
+        save(&profile);
+        assert_eq!(list().unwrap()["connections"],json!([]));
+        profile["revision"] = json!(1);
+        profile["profile"]["computerWide"] = json!(true);
+        save(&profile);
+        assert_eq!(list().unwrap()["connections"].as_array().unwrap().len(),1);
+        h.remote.lock().unwrap().devices.get_mut("peer").unwrap()["directGeneration"] = json!(2);
+        assert!(list().is_err());
+        h.remote.lock().unwrap().devices.get_mut("peer").unwrap()["directTools"] = json!(false);
+        assert!(lookup().is_none());
     }
     #[test]
     fn paired_user_tools_require_both_grants_and_live_scope() {

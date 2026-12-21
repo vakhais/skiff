@@ -80,7 +80,7 @@
   click('vcs:back');
   click('expandTool');
   await until(()=>$('.gitPatch')?.clientWidth>300,'expanded');
-  ensure($('.toolContext').textContent==='Skiff Lab'&&$('.toolMachine').textContent===(mac?'이 Mac':'이 PC')&&$('.toolMachine').offsetWidth>0,'active host and project');
+  ensure($('.toolContext').textContent==='Skiff Lab'&&$('.toolMachine').textContent===remoteUI.machine()&&$('.toolMachine').offsetWidth>0,'active host and project');
   ensure(new Set($$('.gitLane').map(n=>n.getAttribute('width'))).size===1,'lane alignment');
   await shot('git-wide');
   const refs=()=>Array.from($('[data-git-select="ref"]').options);

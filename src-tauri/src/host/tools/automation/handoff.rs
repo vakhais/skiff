@@ -393,7 +393,7 @@ pub(in crate::host) fn check_capture(h: &Host, g: &ToolRoom, image: &Value) -> R
 
 fn current(h: &Host, a: &Value, g: &ToolRoom) -> bool {
     if g.local_view() {
-        return check_repo(h, &g.project, 2).is_ok();
+        return g.project=="@computer" || check_repo(h, &g.project, 2).is_ok();
     }
     h.remote
         .lock()

@@ -136,7 +136,7 @@ function explorerAction(go){
  }
  const model=explorerModel();
  if(op==='filter'){
-  const hosts=new Map([['','모든 컴퓨터'],['local','이 PC']]);
+  const hosts=new Map([['','모든 컴퓨터'],['local',remoteUI.machine()]]);
   for(const r of [...remoteUI.rooms(),...remoteUI.targets()])if(r.peer&&!r.scope?.startsWith('b:'))hosts.set(r.peer,r.host);
   return modal('hostFilter','실행 컴퓨터',each([...hosts],([id,name])=>btn('explorer:host:'+encodeURIComponent(id),ic(id&&id!=='local'?'Server':'Monitor')+esc(name)+((explorerHost||'')===id?ic('Check',14,'end'):''),'treeItem')))
  }
@@ -153,7 +153,7 @@ function explorerAction(go){
   const targets=g.targets.filter(r=>!explorerHost||explorerHost===r.peer);
   const rooms=g.rooms.filter(r=>r.peer&&!r.session&&(!explorerHost||explorerHost===r.peer));
   if(!targets.length&&!rooms.length&&g.local&&(!explorerHost||explorerHost==='local'))return projectStart(g.local);
-  const local=g.local&&(!explorerHost||explorerHost==='local')?btn('localNew:'+g.local.id,ic('Monitor')+'이 PC · 새 대화','treeItem'):'';
+  const local=g.local&&(!explorerHost||explorerHost==='local')?btn('localNew:'+g.local.id,ic('Monitor')+esc(remoteUI.machine())+' · 새 대화','treeItem'):'';
   return modal('chooseComputer',esc(g.name)+' · 실행 컴퓨터',local+
    each(targets,t=>pane(esc(t.host)+' · '+esc(t.name),each(t.choices,p=>btn('peer:create:'+t.peer+':'+t.id+':'+p,providerMark(p)+esc(providerNames[p]||p)+' · 새 대화','treeItem'))||'<small>사용 가능한 에이전트가 없어요.</small>'))+
    each(rooms,r=>btn('peer:room:'+remoteUI.keyOf(r),ic('Server')+esc(r.host)+' · '+esc(r.name)+'<small class="end">공유 대화 열기</small>','treeItem')))
@@ -166,7 +166,7 @@ function explorerAction(go){
   return '<label class="setting">'+esc(p.host+' · '+p.name)+'<select data-bind-host="'+esc(p.key)+'">'+
    option('','자동 그룹화')+option('separate','항상 분리')+
    (missing?option(rules[p.key],'기존 연결 유지'):'')+
-   each(targets,t=>option(t.key,t.name+' · '+(t.members[0].host||'이 PC')+(model.overlap(p,t)?' · 저장소 일치':'')))+'</select></label>'
+   each(targets,t=>option(t.key,t.name+' · '+(t.members[0].host||remoteUI.machine())+(model.overlap(p,t)?' · 저장소 일치':'')))+'</select></label>'
  });
  modal('projectLinks','프로젝트 표시 설정','<p class="small">탐색기에 함께 표시할 프로젝트를 선택하세요. 실행 컴퓨터와 접근 권한은 그대로 유지됩니다.</p>'+form+btn('explorer:save','저장','primary act'))
 }
@@ -185,13 +185,13 @@ function liveTreeRow(i){
  if(t.parent!==null)return btn('session:'+i,dot(statusColor(t.status))+agentMark(t)+'<span class="workerTag">'+tag(i)+'</span><span class="cut">'+esc(t.name)+'</span><small class="end">'+esc(workerState(t))+'</small>','treeItem childWorker'+selected(on),agentLabel(t)+' · '+t.name,on?'aria-current="true"':'');
  const root=localRoot(t),detail=[root?.name,root?.branch||agentLabel(t)].filter(Boolean).join(' · ');
  const hidden=remoteUI.isPrivate(t);
- return explorerRow('session:'+i,agentMark(t),t.name,'이 PC',detail+(hidden?' · 비공개':''),on,
+ return explorerRow('session:'+i,agentMark(t),t.name,remoteUI.machine(),detail+(hidden?' · 비공개':''),on,
   (hidden?ic('Lock',12,'gold'):'')+(teamBusy(t)?dot('good'):t.status==='완료'?'':dot(statusColor(t.status))),false,sessionTime(t))
 }
 function localTree(){
  if(!nativeProjects())return '';
  const model=explorerModel(),peer=remoteUI.current(),local=!projectHome()&&projectFor(cur());
- const filter=explorerHost==='local'?'이 PC':[...remoteUI.rooms(),...remoteUI.targets()].find(r=>r.peer===explorerHost)?.host;
+ const filter=explorerHost==='local'?remoteUI.machine():[...remoteUI.rooms(),...remoteUI.targets()].find(r=>r.peer===explorerHost)?.host;
  const rows=each(model.groups,g=>{
   const localHere=g.local&&(!explorerHost||explorerHost==='local');
   const chats=localHere?state.sessions.map((s,i)=>g.local.ids.includes(s.localId)&&s.parent===null?i:-1).filter(i=>i>=0):[];
@@ -201,7 +201,7 @@ function localTree(){
   const key=encodeURIComponent(g.key),expanded=!explorerFolds.get(g.key);
   const suggest=g.members.some(model.suggested);
   const hasPeers=g.members.some(p=>p.peer);
-  const row=r=>explorerRow('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider),remoteUI.title(r),r.peer?r.host:'이 PC',
+  const row=r=>explorerRow('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider),remoteUI.title(r),r.peer?r.host:remoteUI.machine(),
     [r.repo||r.name,providerNames[r.provider]||r.provider].join(' · '),peer?.key===remoteUI.keyOf(r),
     r.status&&r.status!=='완료'?dot(statusColor(r.status)):'',!!r.peer,r.time);
   const branch=r=>{

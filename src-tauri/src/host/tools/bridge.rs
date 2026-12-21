@@ -196,7 +196,7 @@ fn attach(
             (c.id, c.revision)
         })
         .collect();
-    let routes = Arc::new(delegation::Routes::new(h,w,room.is_none() && scope.actor==Actor::Main && !scope.plan));
+    let routes = Arc::new(delegation::Routes::new(h,w,scope.actor==Actor::Main && !scope.plan, room.map(|r|r.device.as_str())));
     let has_routes=routes.enabled();
     if profiles.is_empty() && !has_routes {
         return None;

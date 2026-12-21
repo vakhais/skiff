@@ -4,6 +4,15 @@
 
 ## 현재 상태
 
+### v0.3.3 · 기기별 도구와 별칭
+
+- [연결 방법](19-remote.md). 프로젝트·에이전트·Git·파일은 원래 호스트에 남긴다. 브라우저/터미널/DB는 대화별로 각각 컴퓨터 선택. 기기 연결은 레포 없는 호스트도 제공 가능하다. 기존 연결은 사용 범위에서 기기 단위로 사용을 직접 켠다. 기기 이름은 컴퓨터 메뉴의 별칭으로 바꾼다. 기존 페어링, 기기 권한, 에이전트별 정책은 유지한다.
+- prototype/browser.js, remote.js, panels.js, host-tools.js 및 src-tauri/src/host/remote.rs, tools/{policy,bridge,delegation,peer}.rs 참조. 기기 선택은 메모리에서만 유지한다. 단발 명령의 시작 폴더는 terminal-workspace이며 셸은 호스트 사용자 권한으로 동작한다. DB는 읽기 전용. 별도 기기 브라우저 화면을 다른 호스트의 대화에 자동 전송하지 않는다.
+- Windows ↔ macOS Tailscale 네이티브 격리 프로필에서 서로 다른 Git 원격과 레포가 지정되지 않은 연결로 remote-test.cjs crossops 양방향 통과. Codex, Claude Code, Antigravity 각각 환경으로 컴퓨터를 선택했고 실행 기록·명령 횟수·Lab PostgreSQL 조회·임시 웹 h1의 난수 일치 확인. Mac Claude는 마커를 반환했으나 h1 태그 확인에는 유보를 표시했다. 셸 및 SQL 패널 직접 실행, Codex 검사에서 상대 프로젝트를 열고 현재 컴퓨터 도구 목록으로 전환·복귀 확인. 첫 Mac 숨김 창의 브라우저 렌더 대기는 시간 초과하여 숨김 상태에서는 실제 목록 RPC로 검사하도록 바꾸고 재검증했다.
+- Windows 번들, runs.test.cjs, desktop.ps1 -Test, skiffd 원격 단위 테스트 15개 통과. Chrome 헤더 1366×820~2560×1440, 패널 240~600px 긴 별칭 오버플로 없음. 임시 Mac 조회 계정 제거, 테스트 Lab 중지, 양쪽 테스트 프로세스 잔류 없음.
+- 추가 검증 완료. REMOTE 시험 빌드로 remote-test.cjs의 backops를 Codex·Claude Code·AGY 각각 실행했다. Windows에서 Mac 프로젝트에 지시하고 Windows의 도구를 쓰는 방향과 그 역방향 총 6건에서 원격 승인·응답, 호스트의 실행 기록, 요청 기기의 명령 1회, Lab PostgreSQL 조회, 웹 난수를 대조했다. 서로 다른 Git 저장소를 사용했다.
+- Mac 전경 WebView에서 Windows 브라우저를 열고 클릭·결과 표시·닫기를 세 공급자 검사마다 자동화했다. backui는 Mac 자체 브라우저까지 추가로 확인했다. 첫 backui에서 창 가림으로 화면 대기가 멈춰 해당 검사 전용 Mac 창을 앞에 표시하고 재검사했다. 물리 마우스 수동 검사와 실사용 설치본 업그레이드는 미검증이다. 설치 앱과 실사용 연결은 유지했다.
+
 ### v0.3.2 · 정식 배포 및 실사용 업데이트 완료
 
 - [GitHub 정식 릴리스](https://github.com/vakhais/skiff/releases/tag/v0.3.2) · 태그 커밋 `eec2502`. 양쪽 네이티브 기본 검사 및 JS 17개 통과. Windows 설치 파일은 압축을 풀어 ZIP과 비교했다. Mac은 DMG에서 복사한 앱과 ZIP의 내용 및 코드 서명을 검증했다. Windows·Mac용 업데이트 서명과 체크섬을 확인하고 공개 파일 10개를 다시 받아 원본과 대조했다.
