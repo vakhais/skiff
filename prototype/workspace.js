@@ -237,6 +237,7 @@ function message(m,j){
   <div class="row sender">${agentMark(s,m)}${turnSender(s,m)}${s.parent!==null?`<span class="mono gold" style="font-size:11px">${tag(id)}</span>`:''}<time>${m.time}</time>${ib('copyMsg:'+j,'Copy','답변 복사','flatIc end copy',12)}</div>
   ${renderReply(m,liveRuns.get(s.uid)?.progress)}
   ${s.run?.interrupted&&m.runId===s.run.id&&m.outcome==='stopped'?'<div class="traceRow gold">데몬이 종료돼 작업이 중단됐어요. 이미 실행된 명령이 있을 수 있어요.'+btn('recoverTurn:'+s.run.id,'이어서 작업할 초안 작성','softBtn end')+'</div>':''}
+  ${refs?`<div class="refList">${refs}</div>`:''}
   ${sourceButtons(m)}${agentActivity(m)}${changeSummary(m)}${m.limit?handoffButtons(s,j):''}
   ${stepList.length?`<div class="steps">${stepList.join('')}</div>`:''}
  </div></article>`
@@ -249,6 +250,7 @@ function queueItems(queue){
  ${reason?'<div class="gold small">'+esc(reason)+'</div>':''}
  ${each(queue,(q,j)=>`<div class="row queueRow"><span class="qNum">${j+1}</span>
  <span class="cut grow" title="${esc(q.text||q.refs?.[0]?.label||'')}">${esc(q.text||q.refs?.[0]?.label||'')}</span>
+ ${q.live?each(q.refs||[],(r,k)=>r.browserImage?ib('queueImage:'+j+':'+k,'Image',r.label+' · 대기열 첨부 보기','flatIc',12):''):''}
  ${q.live?.files?.length?'<span class="small muted" title="'+esc(q.live.files.join(', '))+'">파일 '+q.live.files.length+'</span>':''}
  ${live&&q.live?ib('restoreQueued:'+j,'CornerUpLeft','초안으로 옮기기','flatIc',12):''}
  ${j?ib('up:'+j,'ArrowUp','위로 이동','flatIc',12):''}

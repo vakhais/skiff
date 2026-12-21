@@ -287,6 +287,7 @@ fn permission_mode(plan: bool, tier: u8) -> &'static str {
 pub(crate) fn exchange(
     model: &str,
     prompt: String,
+    images: &[String],
     mode: Mode,
     prior: Option<String>,
     startup_retries: u8,
@@ -297,7 +298,7 @@ pub(crate) fn exchange(
     let (dir, start) = match &mode {
         Mode::Agent { root, plan, tier, .. } => (
             root.clone(),
-            json!({"mode":"agent","permissionMode":permission_mode(*plan, *tier),"rules":AGENT_RULES}),
+            json!({"mode":"agent","permissionMode":permission_mode(*plan, *tier),"rules":mode.instructions(AGENT_RULES)}),
         ),
         Mode::Propose => (scratch()?, json!({"mode":"chat","schema":crate::project::schema(),"rules":CHAT_RULES})),
         Mode::Chat => (scratch()?, json!({"mode":"chat","rules":CHAT_RULES})),
@@ -307,7 +308,7 @@ pub(crate) fn exchange(
     if let Mode::Agent{tools:Some(server),..}=&mode {
         start["skiffTools"]=server.clone();
     }
-    start["prompt"] = json!(prompt);
+    start["prompt"] = crate::agent::prompt_content(crate::agent::ImageFormat::Claude, &prompt, images);
     start["cwd"] = json!(plain(&dir));
     start["claude"] = json!(claude_path()?);
     start["model"] = json!(model);
@@ -495,7 +496,7 @@ mod tests {
     }
     fn turn(mode: Mode, prompt: &str, answer: &str) -> (Result<String, String>, Vec<Value>) {
         let seen = std::cell::RefCell::new(vec![]);
-        let reply = exchange("haiku", prompt.into(), mode, None, 0, || false, |v| {
+        let reply = exchange("haiku", prompt.into(), &[], mode, None, 0, || false, |v| {
             seen.borrow_mut().push(v);
             true
         }, |id| {

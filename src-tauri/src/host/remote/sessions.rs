@@ -223,6 +223,10 @@ pub(super) fn summary(r: &Remote, id: &str, v: &Value, device: &str) -> Value {
         "start":v["start"],"gitRead":git_allowed(r,v,device),"directTools":r.devices.get(device).is_some_and(|d|d["directTools"]==true) && r.tool_room(id,device).is_some_and(|g|!g.worker) && v["plan"]!=true && v["worktree"]!=true && v["limited"]!=true && v["blocked"]!=true});
     if v["session"] == true {
         item["start"] = json!(access(r, v, device));
+        item["browserAccess"] = json!(r.browser_allowed(id, device).is_some());
+        if item["browserAccess"] == true {
+            item["browserGeneration"] = r.devices[device]["browserGeneration"].clone();
+        }
         for key in [
             "session", "target", "repo", "parent", "worker", "position", "worktree", "blocked",
             "status", "time", "untitled", "limited", "plan",

@@ -1,6 +1,6 @@
 'use strict';
 // Only explicit, new conversations use the local subscription. Never forward
-// project history, attachments, or demo queue entries to a provider.
+// project history, unrelated attachments, or demo queue entries to a provider.
 const liveRuns=new Map();
 // Only the active run owns this transient status. Never replace saved reply text.
 function updateProgress(live,update){
@@ -177,6 +177,7 @@ function liveComposer(s){
  const delivery=asking?(running(s)?'메인 답변 중':'메인에게 질문 · 작업 변경 없음'):waiting?'대기열에 추가':s.workerInbox?.length?'워커 결과 포함':s.run?.providerSessionId?'이전 대화 이어서':'새 대화';
  return `<div class="composer liveComposer">${teamBar(s)}<div id="pendingQueue">${pendingQueue(s.queue)}</div><div class="entry compDock${worker?' workerMode':''}">
  ${s.localId?sourceBar(s):''}
+ ${s.refs.length?'<div class="refList">'+each(s.refs,refHtml)+'</div>':''}
  <textarea id="draft" rows="2" aria-describedby="delivery" aria-label="${esc(target)} 메시지" placeholder="${esc(worker?tag(state.current):provider)}에게 메시지 입력…">${esc(s.draft)}</textarea>
  <div class="row inputBar compFoot">${s.localId?localTools(s):''}<span class="grow"></span>
  ${worker?ib('parent','CornerUpLeft','메인 대화로 돌아가기','cIc',14):''}
@@ -227,10 +228,12 @@ async function sendCodex(s,assignment=null,planned=false,queued=null){
  if(liveRuns.size>=6)return toast('동시 실행 6개를 모두 사용 중이에요. 한 작업이 끝나면 다시 보내세요.');
  if(s.worktree&&assignment===null&&teamBusy(state.sessions[s.parent]))return toast('통합 작업이 끝나면 워커에 직접 지시할 수 있습니다.');
  if(s.worktree&&modeOf(s)<4)return toast('워크트리 대화는 기존 프로젝트의 자동 승인 또는 전체 액세스 모드를 선택하세요.');
- if(s.refs.length)return toast('텍스트만 전송할 수 있어요. 첨부를 제거하세요.');
- const prompt=assignment??queued?.text??s.draft.trim();
+ const refs=assignment===null?turnRefs(s,queued):[];
+ if(!validTurnRefs(s,refs))return toast('첨부한 화면과 실행 레포, 수신자를 확인하세요.');
+ const prompt=assignment??queued?.text??turnText(s);
  if(!prompt)return focusDraft();
  if(assignment===null&&canResumeTeam(s)&&resumeIntent(prompt)){
+  if(refs.length)return toast('작업을 재개한 뒤 화면을 별도로 보내 주세요.');
   if(queued)return toast('중단된 작업 재개는 초안으로 옮겨 확인하세요.');
   try{await resumeTeam(s,prompt)}catch(e){toast(String(e))}
   return
@@ -253,15 +256,15 @@ async function sendCodex(s,assignment=null,planned=false,queued=null){
  const run=beginRun(s,s.provider,prior,!!prior,queued?.requestId||(follow&&s.followRun));
  liveRuns.set(s.uid,{id:run,root:agent?(s.worktree?s.uid:s.localId):null});
  nameOnFirstSend(s,prompt,[]);
- s.messages.push({text:prompt,sources:s.worktree?s.branch:!workspace?undefined:agent?(workspace.plan?"에이전트 · 계획 먼저":"에이전트 · "+permissionLevels[workspace.tier].name):(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "),me:true,runId:run,time:now()});
+ s.messages.push({text:prompt,refs,sources:s.worktree?s.branch:!workspace?undefined:agent?(workspace.plan?"에이전트 · 계획 먼저":"에이전트 · "+permissionLevels[workspace.tier].name):(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "),me:true,runId:run,time:now()});
  // The file selection and the mode stay for the next message.
- if(assignment===null&&!queued)s.draft='';
+ if(assignment===null&&!queued){s.draft='';s.refs=[]}
  const pending={text:'',startedAt:Date.now(),model:providerIndex(s.provider),time:now(),runId:run,streaming:true};
  s.run.hostTurn=true;s.run.requestModel=modelOf(s);
  s.messages.push(pending);
  if(cur()===s&&assignment===null&&!queued){update(true);focusDraft()}else{save();if(!dialog.open)render()}
  save();
- return trackHostTurn(s,pending,{provider:s.provider,session:s.uid,run,prompt:request,display:prompt,prior,workspace,model:modelOf(s),follow},prompt,delivered,agent)
+ return trackHostTurn(s,pending,{provider:s.provider,session:s.uid,run,prompt:request,display:prompt,prior,workspace,model:modelOf(s),follow,...imagePayload(refs)},prompt,delivered,agent)
 }
 function measuredContext(usage,model){
  const {used,limit}=usage;
@@ -298,6 +301,13 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent){
     const g=cur()===s&&document.querySelector('.compFoot .ctxPill');
     if(g)g.outerHTML=contextGauge(s,null);
     return
+   }
+   if(e.browserStep||e.browserSnapshot){
+    const ref=e.browserSnapshot;
+    if(ref?.session===s.uid&&ref.repo===s.localId&&ref.browserImage&&
+       !pending.refs?.some(r=>r.browserImage===ref.browserImage))(pending.refs??=[]).push(ref);
+    if(e.browserStep)(pending.activity??=[]).push({browserStep:e.browserStep});
+    return showActivity(s,pending)
    }
    if(e.approval||e.question||e.resolved||e.command||e.fileChange||e.mcp||e.note||e.review)return agentEvent(s,pending,e);
    if(!e.delta)return;

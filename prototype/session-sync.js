@@ -79,11 +79,12 @@ function projectSessionRows(room,history,events){
 // cannot consume part of a turn twice. A short page can also be byte-limited.
 async function syncSession(room,read){
  const events=[],history=[],version=room.version;
- let seq=room.seq||0,rev=room.historyAfter||0;
+ let seq=room.seq||0,rev=room.historyAfter||0,browserWaiting=false;
  for(let page=0;page<40;page++){
   const data=await read({op:'sync',session:room.id,start:room.start,from:seq,...(room.session?{historyAfter:rev}:{})});
   if(room.version!==version)throw Error('공유 권한을 다시 확인하세요.');
   if(data.start!==room.start)throw Error('공유 범위가 바뀌었어요. 다시 열어 주세요.');
+  browserWaiting=data.browserWaiting===true;
   const prev=seq,old=rev;
   history.push(...(data.history||[]));
   rev=data.historyAfter??rev;
@@ -93,6 +94,7 @@ async function syncSession(room,read){
  }
  const rows=projectSessionRows(room,history,events);
  room.seq=seq;room.historyAfter=rev;
+ if(room.browserAccess)room.browserWaiting=browserWaiting;
  return rows
 }
 

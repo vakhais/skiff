@@ -47,15 +47,27 @@ function hostConnection(transport){
   runs.delete(run);
   return done.error===undefined?r.resolve(done.result):r.reject(done.error)
  }
- function closed(){link=null;ready=null;reconnect()}
+ // Browser RPCs refer to a live frame and control seat. They are not
+ // journaled commands. Even a lost reply must not requeue the gesture.
+ const peerPage=cmd=>cmd.kind==='tools'&&cmd.args?.op==='pageView'||cmd.kind==='remote'&&cmd.args?.op==='rpc'&&cmd.args.request?.op==='browser';
+ const lost='remote_offline: 브라우저 연결이 끊겼습니다. 화면을 다시 확인하세요.';
+ function dropFrames(){
+  for(const [id,w] of waiting)if(peerPage(w.frame.cmd)){
+   waiting.delete(id);w.reject(lost)
+  }
+ }
+ function closed(){link=null;ready=null;dropFrames();reconnect()}
  function open(){
   return ready??=transport.connect(last,receive,closed).then(l=>{
    link=l;retry=0;
    for(const w of waiting.values())link.send(w.frame);
-  },e=>{ready=null;throw e})
+  },e=>{ready=null;dropFrames();throw e})
  }
  function command(kind,args){
   const id=crypto.randomUUID(),frame={cmd:{id,kind,args}};
+  if(!link&&peerPage(frame.cmd)&&!['list','frame'].includes((args.request||args).action)){
+   open().catch(reconnect);return Promise.reject(lost)
+  }
   return new Promise((resolve,reject)=>{
    waiting.set(id,{frame,resolve,reject});
    if(link)link.send(frame);

@@ -1,0 +1,86 @@
+'use strict';
+// Device-only storage. Never mirrored into workspace JSON or peer events.
+// Compound keys keep each editor independent. Store the immutable bitmap
+// once and use structured clone for the shared stroke arrays in undo/redo.
+const browserDrafts=(()=>{
+ let opening,warned=false;
+ function warn(){
+  if(!warned){warned=true;toast('화면 초안을 이 기기에 저장하거나 복원하지 못했어요. 저장 공간을 확인하세요.')}
+ }
+ function db(){
+  return opening??=new Promise((resolve,reject)=>{
+   const q=indexedDB.open('skiff-browser-drafts',1);
+   q.onupgradeneeded=()=>q.result.createObjectStore('data');
+   q.onsuccess=()=>resolve(q.result);
+   q.onerror=()=>reject(q.error)
+  })
+ }
+ async function tx(write,fn){
+  try{
+   const d=await db();
+   return await new Promise((resolve,reject)=>{
+    const t=d.transaction('data',write?'readwrite':'readonly');
+    t.onabort=()=>reject(t.error);
+    const read=fn(t.objectStore('data'));
+    t.oncomplete=()=>resolve(read?.())
+   })
+  }catch(e){opening=null;warn();return null}
+ }
+ const range=scope=>IDBKeyRange.bound([scope],[scope,[]]);
+ function get(scope,id){
+  return tx(false,o=>{
+   const input=o.get([scope,id]),edits=o.get([scope,id,'edits']);
+   return ()=>input.result&&{...input.result,...edits.result}
+  })
+ }
+ const remove=(scope,id)=>tx(true,o=>{
+  o.delete([scope,id]);o.delete([scope,id,'edits'])
+ });
+ const clear=scope=>tx(true,o=>{o.delete(range(scope))});
+ function prune(peer,keep){
+  const prefix='peer/'+peer+'/';
+  return tx(true,o=>{
+   const q=o.openKeyCursor(IDBKeyRange.bound([prefix],[prefix+'\uffff']));
+   q.onsuccess=()=>{
+    const c=q.result;if(!c)return;
+    if(!keep.has(c.key[0]))o.delete(c.key);
+    c.continue()
+   }
+  })
+ }
+ const keys=scope=>tx(false,o=>{
+  const q=o.getAllKeys(range(scope));
+  return ()=>q.result.filter(a=>a.length===2).map(a=>a[1])
+ });
+ function edits({strokes,history,redo,pen,ink,zoom}){
+  return {strokes,history,redo,pen,ink,zoom}
+ }
+ function track(scope,id,m,meta){
+  const key=[scope,id,'edits'];
+  if(meta){
+   const source={...meta,bitmap:m.bitmap,viewport:m.viewport,targets:m.targets,time:Date.now()};
+   tx(true,o=>{o.put(source,[scope,id]);o.put(edits(m),key)})
+  }
+  m.changed=()=>{const snapshot=edits(m);tx(true,o=>{o.put(snapshot,key)})}
+ }
+ async function decode(scope,id,row){
+  const m=await browserCanvas.frame(row.bitmap.data,null,row.viewport,row.bitmap.mime);
+  Object.assign(m,edits(row),{targets:row.targets});
+  track(scope,id,m);
+  return m
+ }
+ function compose(scope,items,text,pending,finish=false){
+  return tx(true,o=>{
+   if(items){
+    if(items.length)o.put({items},[scope,'images']);
+    else o.delete([scope,'images'])
+   }
+   if(text||pending)o.put({text,pending},[scope,'text']);
+   else o.delete([scope,'text']);
+   if(finish){o.delete([scope,'mark']);o.delete([scope,'mark','edits'])}
+  })
+ }
+ const remote=r=>'peer/'+r.key+'/'+(r.browserGeneration??'legacy');
+ return {get,keys,remove,clear,prune,track,decode,compose,remote,
+  allows:(rows,d)=>rows.some(c=>c.connection===d.connection&&c.revision===d.revision&&c.capture!=='deny')}
+})();

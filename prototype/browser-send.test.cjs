@@ -1,0 +1,80 @@
+'use strict';
+// Drive the real composer, routing, queue and host-client hand-off. Replace
+// the transport, not the dispatcher. No CLI, subscription or network needed.
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const assert=require('node:assert/strict'),crypto=require('node:crypto');
+const {sessionHistory}=require('./session-sync.js');
+const roots=['front','api'].map(id=>({id,name:id,level:4}));
+function setup(provider,main,multi=false){
+ const s={uid:crypto.randomUUID(),provider,agentModel:'test',localId:'front',parent:main?null:0,
+  messages:[],draft:'표시한 화면을 확인해 줘.',refs:[],queue:[]};
+ const image=()=>({browserImage:crypto.randomUUID(),session:s.uid,repo:s.localId,icon:'Image',label:'Lab · 마킹 1개'});
+ const first=image();s.refs=[first];
+ const sent=[],notices=[];
+ const host={turn:async args=>{sent.push(args);return {text:args.workspace?'checked':'[]',changes:[]}}};
+ const noop=()=>{};
+ const env=vm.createContext({
+  state:{sessions:[s]},desktop:{enabled:true},dialog:{},ui:{},crypto,TextEncoder,Date,
+  planSessions:new Set(),pickedFiles:new Map(),permissionLevels:{4:{name:'auto'}},cur:()=>s,
+  localRoot:()=>roots[0],projectFor:()=>({roots:multi?roots:[roots[0]]}),now:()=>'',modeOf:()=>4,
+  agentOn:()=>true,nameOnFirstSend:noop,localHost:()=>host,toast:v=>notices.push(v),
+  save:noop,render:noop,focusDraft:noop,update:noop,beginRun:()=>{s.run={id:crypto.randomUUID()};return s.run.id},
+  pendingItems:t=>t.queue,changeQueue:(t,op)=>{assert.equal(op,'next');t.queue.shift();return true},
+  setTimeout,clearTimeout,document:{addEventListener:noop}
+ });
+ for(const file of ['codex','scheduler','team','live-queue']){
+  vm.runInContext(fs.readFileSync(path.join(__dirname,file+'.js'),'utf8'),env)
+ }
+ env.teamPaint=noop;
+ env.trackHostTurn=async(t,pending,args)=>{const res=await host.turn(args);pending.text=res.text;pending.streaming=false};
+ return {env,s,host,first,image,sent,notices}
+}
+(async()=>{
+ for(const provider of ['codex','claude','antigravity']){
+  for(const main of [false,true]){
+   const {env,s,first,sent}=setup(provider,main,main);
+   await env.submitLive(s);
+   assert.equal(sent.length,main?2:1,s.team?.error);
+   for(const request of sent){
+    assert.equal(request.session,s.uid);
+    assert.equal(request.provider,provider);
+    assert.equal(request.browserRepo,s.localId);
+    assert.deepEqual([...request.browserImages],[first.browserImage]);
+    assert.ok(!request.prompt.includes(first.browserImage))
+   }
+   assert.equal(sent.at(-1).workspace.toolRole,main?'main':'worker');
+   assert.equal(s.messages[0].refs[0].browserImage,first.browserImage);
+   assert.equal(s.refs.length,0);assert.equal(s.draft,'');
+   assert.ok(!JSON.stringify(sessionHistory(s.messages)).includes(first.browserImage))
+  }
+ }
+ {
+  const {env,s,first,sent,image}=setup('claude',true,true);
+  const item={id:'1',requestId:'2',refs:[first],text:'대기열 메시지',live:env.queueScope(s)};
+  const second=image();s.refs=[second];s.queue.push(item);
+  await env.sendCodex(s,null,false,item);
+  assert.equal(s.refs[0],second);assert.equal(s.draft,'표시한 화면을 확인해 줘.');
+  assert.equal(s.queue.length,0);assert.equal(sent.length,2);
+  for(const request of sent)assert.deepEqual([...request.browserImages],[first.browserImage])
+ }
+ {
+  const {env,s,host,sent,image,first}=setup('codex',true,true);
+  host.turn=async args=>{sent.push(args);s.refs=[image()];return {text:'[]'}};
+  await env.sendCodex(s);
+  assert.equal(sent.length,1);assert.equal(s.team.phase,'failed');
+  assert.notEqual(s.refs[0].browserImage,first.browserImage);assert.equal(s.messages.length,0)
+ }
+ {
+  const {env,s,first,sent}=setup('codex',false);
+  await env.sendCodex(s,'새 워커 작업');
+  assert.equal(s.refs[0],first);
+  assert.equal(sent[0].browserImages,undefined);
+  assert.equal(s.messages[0].refs.length,0)
+ }
+ {
+  const {env,s,sent,notices}=setup('codex',false);
+  s.refs[0].session='other';await env.sendCodex(s);
+  assert.equal(sent.length,0);assert.equal(notices.length,1);assert.equal(s.refs.length,1)
+ }
+ console.log('Browser attachment routing checks passed')
+})().catch(e=>{console.error(e);process.exitCode=1});

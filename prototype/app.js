@@ -142,6 +142,9 @@ function sizeLayout(){
  const desired={3:'clamp(360px,26vw,500px)',4:'clamp(390px,34vw,640px)',5:'clamp(246px,18vw,310px)'}[l.mode];
  const auto=l.vertical?'min(210px,45%)':desired?'min(48%,'+desired+')':'min(44%,clamp(326px,'+width+','+max+'px))';
  css.setProperty('--compare-width',l.compareRatio==null?'66%':l.compareRatio*100+'%');
+ // A remote browser needs a wider default than an inspector. A saved
+ // splitter position takes precedence and is never changed by opening a page.
+ css.setProperty('--peer-web',l.ratio==null?'min(58%,100% - 400px,1140px)':'var(--tool)');
  css.setProperty('--tree',l.tree===238&&!l.treeManual?'clamp(250px,18.4vw,326px)':l.tree+'px');css.setProperty('--tool',l.ratio==null?auto:l.ratio*100+'%');
 }
 const peerPositions=new Map();
@@ -430,6 +433,7 @@ function attach(ref){
 }
 const getRef=(type,id)=>references().find(r=>r.type===type&&String(r.id)===String(id));
 function viewRef(r){
+ if(r?.browserImage)return liveBrowser.preview(r);
  const preview=r.strokes?previewPage(r.strokes):r.image?`<img class="imagePreview" src="${r.image}" alt="첨부">`:`<p>${esc(r.text||r.sub)}</p>`;
  modal('preview',esc(r.label),preview+(r.type==='세션'?btn('session:'+r.id,'세션 열기','softBtn'):''))
 }
@@ -598,6 +602,7 @@ function perform(go,locked=false){
    (s.run.providerSessionId?'':'\n이전 요청: '+prompt);
   update(true);focusDraft();return
  }
+ if(go.startsWith('page:'))return liveBrowser.action(...go.split(':').slice(1));
  if(go.startsWith('vcs:'))return gitView.act(...go.split(':').slice(1));
  if(go.startsWith('pg:'))return pgPanel.action(...go.split(':').slice(1));
  if(go.startsWith('hostTools:'))return hostTools.action(...go.split(':').slice(1));
@@ -882,7 +887,7 @@ function perform(go,locked=false){
   return exclusive(()=>{
    if(changeQueue(s,a,item)){
     if(a==='next')execute(item,'Queue',state.sessions.indexOf(s));
-    if(a==='delete')queuedPicks.delete(item.requestId)
+    if(a==='delete'){queuedPicks.delete(item.requestId);liveBrowser.discard(item.refs)}
    }
    update(a==='next')
   })
@@ -918,11 +923,12 @@ function perform(go,locked=false){
  case 'mention':focusDraft();{const el=$('#draft');ui.at=el.selectionStart;ui.atEnd=el.selectionEnd}return showMention();
  case 'type':showMention(ui.query,i);return $('#draft').focus();
  case 'choose':s.draft=s.draft.slice(0,ui.at)+s.draft.slice(ui.atEnd);return attach(ui.results[i]);
- case 'unref':s.refs.splice(i,1);break;
+ case 'unref':liveBrowser.discard(s.refs.splice(i,1));break;
  case 'refPreview':return viewRef(s.refs[i]);
+ case 'queueImage':return liveBrowser.preview(q[i]?.refs?.[b]);
  case 'viewRef':return viewRef(s.messages[i].refs[b]);
  case 'webWidth':ui.width=!ui.width;break;
- case 'mark':if(toolSurface.live())ui.webExample=s.uid;ui.previousTool??={tool:l.tool,closed:l.closed};ui.mark=true;ui.pen='pen';return tool(2);
+ case 'mark':if(toolSurface.live())return liveBrowser.action('mark');ui.previousTool??={tool:l.tool,closed:l.closed};ui.mark=true;ui.pen='pen';return tool(2);
  case 'cancelMark':finishMark();ui.mobileTool=false;return update();
  case 'showQueue':return modal('queue','대기열',queueItems(q));
  case 'draw':ui.mark=!(ui.pen===v&&ui.mark);ui.pen=v;break;
@@ -1035,7 +1041,7 @@ document.addEventListener('submit',e=>{
   const s=cur(),m=ui.editing,text=$('#editQueue textarea').value.trim();
   if(!text&&!m.refs?.length)return;
   if(m.live&&new TextEncoder().encode(text).length>64000)return toast('메시지는 64KB까지 보낼 수 있어요.');
-  return exclusive(()=>{if(changeQueue(s,'edit',m,text))update()})
+  return exclusive(()=>{if(changeQueue(s,'edit',m,text||(m.live&&m.refs?.length?imageOnlyPrompt:'')))update()})
  }
  case 'saveLayout':if(t){state.saved.push({name:t,layout:structuredClone(lay())});save();layoutModal()}break;
  case 'saveTheme':if(t){state.custom.push({name:t,values:{...state.theme}});save();settings(0)}break;

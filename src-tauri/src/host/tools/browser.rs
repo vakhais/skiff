@@ -1,0 +1,181 @@
+//! Local preview authority and user-approved, conversation-scoped images.
+//! No application data or Tauri command bridge is exposed to the page.
+use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use policy::Op;
+
+const MAX_BYTES: usize = 1024 * 1024;
+const IMAGE_ERROR: &str = "대화의 화면 첨부를 확인할 수 없습니다.";
+const DENIED: &str = "이 연결의 웹 탐색 또는 직접 조작 권한을 확인하세요.";
+
+pub(super) fn origin(profile: &Profile) -> Result<String> {
+    let scheme = match profile.driver {
+        Driver::Http => "http",
+        Driver::Https => "https",
+        _ => return Err(INVALID.into()),
+    };
+    let address = if profile.address.contains(':') {
+        format!("[{}]", profile.address)
+    } else {
+        profile.address.clone()
+    };
+    Ok(format!(
+        "{scheme}://{address}:{}",
+        profile.port.ok_or(INVALID)?
+    ))
+}
+
+fn access(h: &Host, a: &Value) -> Result<Value> {
+    let (id, revision) = owned(h, a)?;
+    let c = get(h, &id, revision)?;
+    let repo = field(a, "repo")?;
+    check_repo(h, repo, 2)?;
+    let scope = Scope {
+        repo: repo.into(),
+        actor: Actor::User,
+        tier: 2,
+        plan: false,
+    };
+    let profile = &c.profile;
+    // A live, interactive user surface can submit forms. We cannot reliably
+    // separate JS-driven submits from clicks inside arbitrary applications.
+    let mut ask = false;
+    for op in [Op::Inspect, Op::Navigate, Op::Interact, Op::Submit] {
+        match profile.decision(&scope, op) {
+            Policy::Deny => return Err(DENIED.into()),
+            Policy::Ask => ask = true,
+            Policy::Auto => (),
+        }
+    }
+    Ok(json!({"origin":origin(profile)?,"ask":ask,
+        "capture":profile.decision(&scope, Op::Capture)}))
+}
+
+fn read(h: &Host, id: &str, session: &str, repo: &str) -> Result<String> {
+    let data: Vec<u8> = h
+        .store
+        .lock()
+        .unwrap()
+        .db
+        .query_row(
+            "SELECT jpeg FROM browser_images WHERE id=?1 AND session=?2 AND repo=?3",
+            params![id, session, repo],
+            |r| r.get(0),
+        )
+        .map_err(|_| IMAGE_ERROR)?;
+    Ok(STANDARD.encode(data))
+}
+
+pub(super) fn dispatch(h: &Host, a: &Value) -> Result<Value> {
+    let action = field(a, "action")?;
+    if action == "access" {
+        return access(h, a);
+    }
+    let session = field(a, "session")?;
+    let repo = field(a, "repo")?;
+    if action == "image" {
+        return Ok(json!({"jpeg": read(h, field(a,"image")?, session, repo)?}));
+    }
+    if action == "discard" {
+        let id = field(a, "image")?;
+        // Never break a sent message, another draft or a saved recovery copy.
+        let removed = h
+            .store
+            .lock()
+            .unwrap()
+            .db
+            .execute(
+                "DELETE FROM browser_images WHERE id=?1 AND session=?2 AND repo=?3
+             AND NOT EXISTS(SELECT 1 FROM docs WHERE instr(value, ?1)>0)",
+                params![id, session, repo],
+            )
+            .map_err(|_| IMAGE_ERROR)?;
+        return Ok(json!({"removed":removed==1}));
+    }
+    if action != "attach" {
+        return Err(INVALID.into());
+    }
+    let policy = access(h, a)?;
+    if policy["capture"] == "deny" || (policy["capture"] == "ask" && a["confirmed"] != true) {
+        return Err("화면 캡처 권한이 필요합니다.".into());
+    }
+    let encoded = a["jpeg"]
+        .as_str()
+        .filter(|s| s.len() <= MAX_BYTES.div_ceil(3) * 4)
+        .ok_or(IMAGE_ERROR)?;
+    Ok(json!({"image":save_image(h, session, repo, encoded)?}))
+}
+
+pub(super) fn save_image(h: &Host, session: &str, repo: &str, encoded: &str) -> Result<String> {
+    let data = jpeg_bytes(encoded)?;
+    store_jpeg(h, session, repo, data)
+}
+
+pub(in crate::host) fn inline_images(items: &Value) -> Result<Vec<String>> {
+    let rows = items
+        .as_array()
+        .filter(|rows| (1..=4).contains(&rows.len()))
+        .ok_or(IMAGE_ERROR)?;
+    rows.iter()
+        .map(|item| {
+            let s = item["jpeg"].as_str().ok_or(INVALID)?;
+            jpeg_bytes(s)?;
+            Ok(s.to_owned())
+        })
+        .collect()
+}
+
+fn jpeg_bytes(encoded: &str) -> Result<Vec<u8>> {
+    if encoded.len() > MAX_BYTES.div_ceil(3) * 4 {
+        return Err(IMAGE_ERROR.into());
+    }
+    let data = STANDARD.decode(encoded).map_err(|_| IMAGE_ERROR)?;
+    if data.len() > MAX_BYTES
+        || !data.starts_with(&[0xff, 0xd8, 0xff])
+        || !data.ends_with(&[0xff, 0xd9])
+    {
+        return Err(IMAGE_ERROR.into());
+    }
+    Ok(data)
+}
+fn store_jpeg(h: &Host, session: &str, repo: &str, data: Vec<u8>) -> Result<String> {
+    // Only user attachments and explicitly requested agent captures are saved.
+    // Never put pixels, cookies or navigation URLs in document snapshots.
+    let image = uuid::Uuid::new_v4().to_string();
+    let store = h.store.lock().unwrap();
+    store.db.execute_batch("CREATE TABLE IF NOT EXISTS browser_images(
+       id TEXT PRIMARY KEY,session TEXT NOT NULL,repo TEXT NOT NULL,jpeg BLOB NOT NULL,created INTEGER NOT NULL
+    )").map_err(|_| DB_ERROR)?;
+    store
+        .db
+        .execute(
+            "INSERT INTO browser_images VALUES(?1,?2,?3,?4,?5)",
+            params![image, session, repo, data, now()],
+        )
+        .map_err(|_| DB_ERROR)?;
+    Ok(image)
+}
+
+/// A local turn may resolve only attachments belonging to its own recipient.
+/// Side questions and delegation planning use that session in chat-only mode.
+pub(in crate::host) fn turn_images(h: &Host, a: &Value) -> Result<Vec<String>> {
+    let Some(images) = a.get("browserImages") else {
+        return Ok(vec![]);
+    };
+    let ids = images
+        .as_array()
+        .filter(|v| !v.is_empty() && v.len() <= 4)
+        .ok_or(IMAGE_ERROR)?;
+    let session = field(a, "session")?;
+    let repo = field(a, "browserRepo")?;
+    if a["remote"] == true
+        || (!a["workspace"].is_null()
+            && (a["workspace"]["project"] != repo || a["workspace"]["session"] != session))
+    {
+        return Err(IMAGE_ERROR.into());
+    }
+    check_repo(h, repo, 2)?;
+    ids.iter()
+        .map(|id| read(h, id.as_str().ok_or(IMAGE_ERROR)?, session, repo))
+        .collect()
+}

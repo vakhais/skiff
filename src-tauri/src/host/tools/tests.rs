@@ -22,7 +22,7 @@ fn register(dir: &Path, tier: u8) {
     )
     .unwrap();
 }
-fn setup() -> (tempfile::TempDir, Arc<Host>) {
+pub(super) fn setup() -> (tempfile::TempDir, Arc<Host>) {
     let dir = tempfile::tempdir().unwrap();
     register(dir.path(), 4);
     let h = host(dir.path());
@@ -33,9 +33,73 @@ fn request(h: &Host) -> Value {
         "profile":{"name":"Lab API","driver":"postgres","environment":"development","address":"127.0.0.1",
             "port":5432,"login":"lab_account","database":"lab_fixture","repos":["app"],"enabled":true,"main":true}})
 }
-fn send(h: &Arc<Host>, a: &Value) -> Result<Value> {
+pub(super) fn send(h: &Arc<Host>, a: &Value) -> Result<Value> {
     command(h, &Uuid::new_v4().to_string(), a.clone())
 }
+#[test]
+fn preview_stills_are_local_and_bound_to_the_recipient() {
+    let (dir, h) = setup();
+    let profile = json!({"name":"Lab Web","driver":"http","address":"127.0.0.1","port":5179,
+        "environment":"development","enabled":true,"repos":["app"],"overrides":{"capture":"ask"}});
+    let mut save = json!({"op":"save","owner":h.id,"id":Uuid::new_v4().to_string(),
+        "revision":0,"profile":profile});
+    send(&h, &save).unwrap();
+    let mut a = json!({"op":"browser","action":"access","owner":h.id,"id":save["id"],
+        "revision":1,"repo":"app","session":"one"});
+    let access = send(&h, &a).unwrap();
+    assert_eq!(access["origin"], "http://127.0.0.1:5179");
+    assert_eq!(access["ask"], true);
+    assert_eq!(access["capture"], "ask");
+    assert!(h.command(&Uuid::new_v4().to_string(), "tools", a.clone(), "other").get("error").is_some());
+    a["action"] = json!("attach");
+    a["jpeg"] = json!("/9j//9k=");
+    assert!(send(&h, &a).is_err());
+    a["confirmed"] = json!(true);
+    let id = send(&h, &a).unwrap()["image"].clone();
+    a["jpeg"] = json!("not an image");
+    assert!(send(&h, &a).is_err());
+    a["jpeg"] = json!("A".repeat(1400000));
+    assert!(send(&h, &a).is_err());
+    let turn = json!({"session":"one","browserRepo":"app","browserImages":[id],
+        "workspace":{"project":"app","session":"one"}});
+    assert_eq!(turn_images(&h, &turn).unwrap(), ["/9j//9k="]);
+    for (key, value) in [
+        ("session", json!("two")),
+        ("remote", json!(true)),
+        ("browserRepo", json!("other")),
+        ("workspace", json!({"project":"other","session":"one"})),
+        ("browserImages", json!([id,id,id,id,id])),
+    ] {
+        let mut other = turn.clone();
+        other[key] = value;
+        assert!(turn_images(&h, &other).is_err());
+    }
+    let mut request = json!({"op":"browser","action":"image","repo":"app","session":"two","image":id});
+    assert!(send(&h, &request).is_err());
+    request["session"] = json!("one");
+    assert_eq!(send(&h, &request).unwrap()["jpeg"], "/9j//9k=");
+    request["action"] = json!("discard");
+    h.store.lock().unwrap().put("draft", id.as_str(), "local").unwrap();
+    assert_eq!(send(&h, &request).unwrap()["removed"], false);
+    h.store.lock().unwrap().put("draft", None, "local").unwrap();
+    assert_eq!(send(&h, &request).unwrap()["removed"], true);
+    assert!(turn_images(&h, &turn).is_err());
+    a["action"] = json!("access");
+    save["revision"] = json!(1);
+    save["profile"]["environment"] = json!("production");
+    send(&h, &save).unwrap();
+    assert!(send(&h, &a).is_err());
+    a["revision"] = json!(2);
+    assert!(send(&h, &a).is_err()); // production submit blocked
+    save["revision"] = json!(2);
+    save["profile"]["environment"] = json!("development");
+    send(&h, &save).unwrap();
+    a["revision"] = json!(3);
+    assert!(send(&h, &a).is_ok());
+    register(dir.path(), 1);
+    assert!(send(&h, &a).is_err());
+}
+
 #[test]
 fn postgres_explicit_grants_and_revision() {
     let (_dir, h) = setup();
@@ -295,7 +359,7 @@ fn check_offline_recheck_disable_and_restart() {
     a["revision"] = json!(2);
     assert!(send(&h, &a).is_err())
 }
-fn turn(role: &str) -> crate::agent::ChatRequest {
+pub(super) fn turn(role: &str) -> crate::agent::ChatRequest {
     crate::agent::ChatRequest {
         provider: "codex".into(),
         model: None,

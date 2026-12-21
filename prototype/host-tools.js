@@ -8,7 +8,7 @@ const hostTools=(()=>{
  const envs={development:'개발',staging:'스테이징',production:'운영'};
  const rules={auto:'자동',ask:'승인 요청',deny:'차단'};
  const ops={check:'연결 확인',output:'출력 읽기',logs:'로그 조회',status:'상태 조회',command:'명령 실행',restart:'서비스 재시작',
-  schema:'스키마 탐색',query:'데이터 조회',write:'데이터 수정',ddl:'구조 변경',inspect:'페이지 읽기',capture:'화면 캡처',navigate:'페이지 이동',interact:'클릭·입력',submit:'폼 제출'};
+  schema:'스키마 탐색',query:'데이터 조회',write:'데이터 수정',ddl:'구조 변경',inspect:'페이지 읽기',capture:'화면 캡처',navigate:'페이지 이동',interact:'클릭·입력',submit:'제출·변경 요청'};
  const status={unknown:'확인 전',disabled:'사용 중지',checking:'확인 중',reachable:'TCP 응답',authenticated:'접속 확인됨',unreachable:'응답 없음',local:'경로 확인됨'};
  const native=()=>desktop.enabled&&!desktop.child&&!remoteUI.current();
  const shortcut=kind=>native()&&(kind==='all'||localRoot(cur()))?
@@ -51,8 +51,8 @@ const hostTools=(()=>{
   const credential=supportsSQL(p.driver)?(row.hasPassword?'OS 저장소':p.driver==='postgres'&&p.address==='127.0.0.1'?'pgpass':'비밀번호 미설정'):'';
   const sqlLogin=credential&&p.login&&p.database&&(row.hasPassword||credential==='pgpass');
   const actors=[p.main?'메인':'',p.workers?'워커':''].filter(Boolean).join('·');
-  const grant=credential&&actors?(p.queries?' · 스키마/SQL 허용':' · 연결 정보만'):'';
-  const access=[actors+grant,p.shared?'공유 프로젝트':'',p.peerUser?'원격 직접 실행':''].filter(Boolean).join(' · ')||'사용자만';
+  const grant=driver(p.driver).kind==='browser'&&actors?(p.automation?' · 브라우저 조작 허용':' · 연결 정보만'):credential&&actors?(p.queries?' · 스키마/SQL 허용':' · 연결 정보만'):'';
+  const access=[actors+grant,p.shared?'공유 프로젝트':'',p.peerUser?'원격 직접 실행':'',p.peerBrowser?'원격 화면·조작':''].filter(Boolean).join(' · ')||'사용자만';
   const link=repo?repo.name+(p.repos.length>1?' 외 '+(p.repos.length-1)+'개':''):p.repos.length?'다른 레포 '+p.repos.length+'개':'연결된 레포 없음';
   return '<div class="setting row wrap connLine" data-host-profile="'+esc(id)+'"><div class="grow">'+
    '<div class="row wrap"><b>'+esc(p.name)+'</b>'+badge(label,p.environment==='production'?'red':p.environment==='staging'?'gold':'')+
@@ -114,10 +114,13 @@ const hostTools=(()=>{
    (missing.length?'<p class="gold small">등록 해제되었거나 권한이 바뀐 레포 '+missing.length+'개는 저장 시 연결에서 빠집니다.</p>':'')+'</details>'+
    field('연결 사용',toggle('enabled',p?.enabled??true))+
    '<div class="row wrap hostActors"><b>에이전트 접근</b><label>'+toggle('main',p?.main)+'메인</label><label>'+toggle('workers',p?.workers)+'워커</label>'+
+   '<label id="webAccess">'+toggle('automation',p?.automation)+'브라우저 조작</label>'+
    '<label id="pgAccess">'+toggle('queries',p?.queries)+'스키마·SQL 조회</label></div>'+
    '<small id="actorNote" aria-live="polite"></small>'+
    '<label class="row">'+toggle('shared',p?.shared)+'공유 프로젝트 대화에서도 허용</label>'+
    '<small id="hostToolAudience">이 프로젝트를 공유받은 기기에서도 대화에 나온 연결 정보를 볼 수 있습니다.</small>'+
+   '<label class="row" id="peerBrowserAccess">'+toggle('peerBrowser',p?.peerBrowser)+'허용한 기기에서 브라우저 보기·조작</label>'+
+   '<small id="peerBrowserNote">컴퓨터 공유 범위에서 기기별로 허용하세요. 새 페이지를 열 수 있으며, 에이전트 화면을 이어받으려면 브라우저 조작과 공유 프로젝트 대화도 허용하세요.</small>'+
    '<label class="row" id="peerAccess">'+toggle('peerUser',p?.peerUser)+'허용된 기기에서 사용자가 직접 실행</label>'+
    '<small id="peerNote">기기 설정에서도 직접 실행을 허용해야 합니다. 셸은 호스트 계정 권한으로 실행되고 DB는 읽기 전용입니다.</small>'+
 
@@ -176,11 +179,14 @@ const hostTools=(()=>{
    display(el.database.parentElement,spec.kind==='database');
    const shell=['terminal','ssh'].includes(spec.kind);
    display($('#commandAccess'),shell);$('#commandNote').hidden=!shell;
+   display($('#webAccess'),spec.kind==='browser');
+   display($('#peerBrowserAccess'),spec.kind==='browser');$('#peerBrowserNote').hidden=spec.kind!=='browser';
+   if(reset||spec.kind!=='browser')el.peerBrowser.checked=false;
    display($('#pgAccess'),sql);display($('#dbAccess'),sql);
    display($('#peerAccess'),shell||sql);$('#peerNote').hidden=!shell&&!sql;
    if(reset){secret.value='';el.caPem.value='';el.clearPassword.checked=false;el.tls.dataset.choice='no'}
    if(reset)el.peerUser.checked=false;
-   if(reset)el.commands.checked=el.queries.checked=false;
+   if(reset)el.commands.checked=el.queries.checked=el.automation.checked=false;
    if(reset){el.port.value=spec.port||'';el.main.checked=el.workers.checked=el.shared.checked=false}
    tlsOptions();audience();
    accessForm(f,reset?null:p)
@@ -188,9 +194,16 @@ const hostTools=(()=>{
   const audience=()=>{
    const sql=supportsSQL(el.driver.value);
    const actors=[el.main.checked?'메인':'',el.workers.checked?'워커':''].filter(Boolean).join('·');
+   const web=driver(el.driver.value).kind==='browser';
+   el.automation.disabled=!actors||!web;
+   if(!actors||!web)el.automation.checked=false;
    el.queries.disabled=!actors||!sql;
    if(!actors)el.queries.checked=false;
-   $('#actorNote').textContent=!sql?'다음 실행부터 연결 이름, 환경, 마지막 확인 결과와 권한을 조회합니다. 주소와 계정은 보내지 않습니다.':
+   $('#actorNote').textContent=web?
+    !actors?'사용자만 열 수 있어요. 역할을 선택하고 브라우저 조작을 켜면 각 작업이 별도 페이지를 엽니다.':
+    el.automation.checked?actors+' 작업마다 별도 페이지를 엽니다. 화면의 글과 요청한 캡처가 에이전트에게 전달됩니다. 클릭·입력과 제출은 작업별 권한을 따릅니다.':
+    actors+'에게 연결 정보만 표시합니다. 페이지를 열려면 브라우저 조작을 켜세요.':
+    !sql?'다음 실행부터 연결 이름, 환경, 마지막 확인 결과와 권한을 조회합니다. 주소와 계정은 보내지 않습니다.':
     !actors?'사용자만 조회합니다. 에이전트도 사용하려면 역할을 선택하고 스키마·SQL 조회를 켜세요.':
     el.queries.checked?actors+'에게 읽기 전용 조회를 허용합니다. 다음 실행부터 작업별 권한에 따라 SQL과 결과가 전달됩니다.':
     actors+'에게 연결 정보만 표시합니다. SQL을 실행하려면 스키마·SQL 조회를 켜세요.';
@@ -198,7 +211,7 @@ const hostTools=(()=>{
    if(el.shared.disabled)el.shared.checked=false;
    $('#hostToolAudience').hidden=!el.shared.checked
   };
-  el.main.onchange=el.workers.onchange=el.queries.onchange=el.shared.onchange=audience;
+  el.main.onchange=el.workers.onchange=el.queries.onchange=el.automation.onchange=el.shared.onchange=audience;
   el.driver.onchange=()=>sync(true);
   el.environment.onchange=()=>{
    tlsOptions();
@@ -218,7 +231,7 @@ const hostTools=(()=>{
   modal('hostTools',esc(row.profile.name)+' · 작업별 권한',
    '<p class="small">이 PC / '+esc(repo.name)+' · '+envs[row.profile.environment]+(planSessions.has(cur().uid)?' · 계획 모드':'')+'</p>'+
    '<table class="hostPolicies"><thead><tr><th>작업</th><th>사용자</th><th>메인</th><th>워커</th></tr></thead><tbody>'+rows+'</tbody></table>'+
-   '<p class="small">현재 모드의 정책입니다. 터미널·SSH와 PostgreSQL·MySQL·MariaDB 조회를 지원합니다. 데이터 수정·구조 변경과 페이지 조작은 아직 실행할 수 없습니다.</p>'+
+   '<p class="small">현재 모드의 정책입니다. 터미널·SSH, 읽기 전용 DB 조회와 독립 브라우저를 지원합니다. 브라우저는 페이지 읽기와 이동이 모두 허용돼야 열 수 있습니다. DB 쓰기와 파일 업로드는 지원하지 않습니다.</p>'+
    '<div class="row">'+button('back','목록')+button('edit:'+row.id,'설정 수정','softBtn end')+'</div>',true)
  }
  async function request(work){
@@ -284,6 +297,7 @@ const hostTools=(()=>{
   const receipt=await command(op,args);
   toolSurface.invalidate();
   const data=await command('catalog');
+  liveBrowser.checkCatalog(data);
   if(!valid())return;
   catalog=data;list(filter);feedback(receipt.warning||(op==='remove'?'연결을 삭제했어요.':'이 PC에 저장했어요.'))
  }
@@ -292,7 +306,7 @@ const hostTools=(()=>{
   const data=new FormData(f),value=k=>String(data.get(k)||'').trim();
   const profile={name:value('name'),driver:value('driver'),environment:value('environment'),address:value('address'),
    port:Number(value('port'))||null,login:value('login'),database:value('database'),repos:data.getAll('repo'),
-   peerUser:data.has('peerUser'),commands:data.has('commands'),queries:data.has('queries'),main:data.has('main'),workers:data.has('workers'),shared:data.has('shared'),enabled:data.has('enabled'),overrides:{}};
+   peerBrowser:data.has('peerBrowser'),peerUser:data.has('peerUser'),commands:data.has('commands'),queries:data.has('queries'),automation:data.has('automation'),main:data.has('main'),workers:data.has('workers'),shared:data.has('shared'),enabled:data.has('enabled'),overrides:{}};
   for(const op of driver(profile.driver).operations){
    const policy=value('policy_'+op.id);
    if(policy)profile.overrides[op.id]=policy

@@ -1,0 +1,437 @@
+//! A context owns one DevTools connection. Its event loop keeps handling
+//! network policy while the model thinks or the desktop is disconnected.
+//! Only fixed commands below can be issued, never model-supplied scripts.
+use super::*;
+use tungstenite::Message;
+
+const SCRIPT: &str = include_str!("page.js");
+const READY: Duration = Duration::from_secs(9);
+struct Page {
+    _engine: Arc<engine::Browser>,
+    socket: engine::Socket,
+    stop: Arc<AtomicBool>,
+    origin: Url,
+    context: String,
+    session: String,
+    seq: u64,
+    world: Option<(String, u64)>,
+    activity: Instant,
+    submit: Option<Instant>,
+    sent: bool,
+    navigate: bool,
+    blocked: Option<&'static str>,
+    errors: u32,
+}
+
+pub(super) fn serve(
+    engine: Arc<Mutex<Weak<engine::Browser>>>,
+    origin: Url,
+    stop: Arc<AtomicBool>,
+    rx: mpsc::Receiver<Job>,
+) {
+    let Ok(first) = rx.recv() else { return };
+    let mut page = match Page::start(&engine, origin, stop) {
+        Ok(p) => p,
+        Err(error) => {
+            let _ = first.reply.send(Err(error));
+            return;
+        }
+    };
+    let mut next = Some(first);
+    while !page.stop.load(Ordering::Acquire) {
+        if let Some(job) = next.take() {
+            page.sent = false;
+            let result = page.perform(&job.action).map_err(|err| {
+                // Do not suggest another submission after forwarding the first
+                // write even if the site requested a second or didn't settle.
+                if page.sent {
+                    SENT.to_string()
+                } else {
+                    err
+                }
+            });
+            page.submit = None;
+            page.navigate = false;
+            if job.reply.send(result).is_err() {
+                break;
+            }
+        }
+        match rx.try_recv() {
+            Ok(job) => next = Some(job),
+            Err(mpsc::TryRecvError::Disconnected) => break,
+            Err(mpsc::TryRecvError::Empty) => {
+                if page.pump(0).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    // disposeOnDetach also covers broken connections and aborted startup.
+    let _ = page.send(
+        "Target.disposeBrowserContext",
+        json!({"browserContextId":page.context}),
+    );
+    let _ = page.socket.close(None);
+}
+
+impl Page {
+    fn start(
+        cache: &Mutex<Weak<engine::Browser>>,
+        origin: Url,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Self> {
+        let engine = engine::Browser::acquire(cache, &stop)?;
+        let socket = engine.connect()?;
+        let mut p = Self {
+            _engine: engine,
+            socket,
+            stop,
+            origin,
+            context: String::new(),
+            session: String::new(),
+            seq: 0,
+            world: None,
+            activity: Instant::now(),
+            submit: None,
+            sent: false,
+            navigate: false,
+            blocked: None,
+            errors: 0,
+        };
+        let ctx = p.rpc(
+            "Target.createBrowserContext",
+            json!({"disposeOnDetach":true}),
+        )?;
+        p.context = ctx["browserContextId"].as_str().ok_or(GONE)?.to_string();
+        p.rpc(
+            "Browser.setDownloadBehavior",
+            json!({"browserContextId":p.context,"behavior":"deny"}),
+        )?;
+        p.rpc(
+            "Browser.grantPermissions",
+            json!({"browserContextId":p.context,"permissions":[]}),
+        )?;
+        let created = p.rpc(
+            "Target.createTarget",
+            json!({"url":"about:blank","browserContextId":p.context}),
+        )?;
+        let attached = p.rpc(
+            "Target.attachToTarget",
+            json!({"targetId":created["targetId"],"flatten":true}),
+        )?;
+        p.session = attached["sessionId"].as_str().ok_or(GONE)?.to_string();
+        for method in ["Page.enable", "Runtime.enable", "Network.enable"] {
+            p.rpc(method, json!({}))?;
+        }
+        p.rpc(
+            "Page.setInterceptFileChooserDialog",
+            json!({"enabled":true}),
+        )?;
+        p.rpc("Network.setBypassServiceWorker", json!({"bypass":true}))?;
+        p.rpc(
+            "Network.setBlockedURLs",
+            json!({"urls":["file:*","ftp:*","ws:*","wss:*"]}),
+        )?;
+        p.rpc("Fetch.enable",json!({"patterns":[{"urlPattern":"*","requestStage":"Request"}],"handleAuthRequests":true}))?;
+        Ok(p)
+    }
+
+    fn send(&mut self, method: &str, params: Value) -> Result<u64> {
+        self.seq += 1;
+        let mut request = json!({"id":self.seq,"method":method,"params":params});
+        if !method.starts_with("Target.") && !method.starts_with("Browser.") {
+            request["sessionId"] = json!(self.session)
+        }
+        self.socket
+            .send(Message::text(request.to_string()))
+            .map_err(|_| GONE)?;
+        Ok(self.seq)
+    }
+
+    fn rpc(&mut self, method: &str, params: Value) -> Result<Value> {
+        if self.stop.load(Ordering::Acquire) {
+            return Err(GONE.into());
+        }
+        let id = self.send(method, params)?;
+        let until = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < until {
+            if let Some(result) = self.pump(id)? {
+                return Ok(result);
+            }
+        }
+        Err(TIMEOUT.into())
+    }
+
+    fn pump(&mut self, id: u64) -> Result<Option<Value>> {
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+        if self.stop.load(Ordering::Acquire) {
+            return Err(GONE.into());
+        }
+        let data = match self.socket.read() {
+            Ok(Message::Text(s)) => s,
+            Ok(Message::Close(_)) => return Err(GONE.into()),
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), WouldBlock | TimedOut) => {
+                return Ok(None)
+            }
+            Err(_) => return Err(GONE.into()),
+            _ => return Ok(None),
+        };
+        let mut msg: Value = serde_json::from_slice(data.as_bytes()).map_err(|_| GONE)?;
+        if id != 0 && msg["id"] == id {
+            // Protocol errors can contain target text or URLs. Do not echo them.
+            if !msg["error"].is_null() {
+                #[cfg(test)]
+                eprintln!("browser rpc failed {} {:?}", id, msg["error"]["code"]);
+                return Err(GONE.into());
+            }
+            return Ok(Some(msg["result"].take()));
+        }
+        if msg["sessionId"] != self.session {
+            return Ok(None);
+        }
+        let p = &msg["params"];
+        match msg["method"].as_str().unwrap_or("") {
+            "Fetch.requestPaused" => self.request(p)?,
+            "Fetch.authRequired" => {
+                self.send("Fetch.continueWithAuth",json!({"requestId":p["requestId"],"authChallengeResponse":{"response":"CancelAuth"}}))?;
+            }
+            "Page.javascriptDialogOpening" => {
+                self.send("Page.handleJavaScriptDialog", json!({"accept":false}))?;
+            }
+            "Runtime.exceptionThrown" => self.errors = self.errors.saturating_add(1),
+            "Runtime.consoleAPICalled" if p["type"] == "error" => {
+                self.errors = self.errors.saturating_add(1)
+            }
+            "Runtime.executionContextsCleared" => self.world = None,
+            "Page.frameNavigated" if p["frame"]["parentId"].is_null() => {
+                self.world = None;
+                let s = p["frame"]["url"].as_str().unwrap_or("");
+                if s != "about:blank" && !within(&self.origin, s) {
+                    return Err(OUTSIDE.into());
+                }
+            }
+            "Page.loadEventFired" | "Network.loadingFinished" => self.activity = Instant::now(),
+            "Inspector.detached" | "Inspector.targetCrashed" => return Err(GONE.into()),
+            _ => (),
+        }
+        Ok(None)
+    }
+
+    fn request(&mut self, p: &Value) -> Result<()> {
+        let request = &p["request"];
+        let url = request["url"].as_str().unwrap_or("");
+        let method = request["method"].as_str().unwrap_or("");
+        let doc = p["resourceType"] == "Document";
+        // The browser follows redirects as fresh requests. Check every hop
+        // against the registered origin, including a form or SPA submission.
+        let read = matches!(method, "GET" | "HEAD" | "OPTIONS");
+        let destination = within(&self.origin, url);
+        let mutation = matches!(method, "POST" | "PUT" | "PATCH" | "DELETE");
+        let allow = destination
+            && (!doc || self.navigate)
+            && (read
+                || mutation
+                    && self
+                        .submit
+                        .take()
+                        .is_some_and(|deadline| deadline >= Instant::now()));
+        if allow {
+            self.activity = Instant::now();
+            self.sent |= mutation;
+            self.send("Fetch.continueRequest", json!({"requestId":p["requestId"]}))?;
+        } else {
+            if doc || !read {
+                self.blocked = Some(if !destination {
+                    OUTSIDE
+                } else if !read {
+                    SUBMIT
+                } else {
+                    DENIED
+                });
+            }
+            self.send(
+                "Fetch.failRequest",
+                json!({"requestId":p["requestId"],"errorReason":"BlockedByClient"}),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn top(&mut self) -> Result<(String, String)> {
+        let tree = self.rpc("Page.getFrameTree", json!({}))?;
+        let frame = &tree["frameTree"]["frame"];
+        let url = frame["url"].as_str().ok_or(GONE)?;
+        if !within(&self.origin, url) {
+            return Err(OUTSIDE.into());
+        }
+        Ok((
+            frame["id"].as_str().ok_or(GONE)?.to_owned(),
+            frame["loaderId"].as_str().ok_or(GONE)?.to_owned(),
+        ))
+    }
+
+    fn evaluate(&mut self, args: Value) -> Result<Value> {
+        let (frame, loader) = self.top()?;
+        let id = match self.world.as_ref().filter(|(key, _)| key == &loader) {
+            Some((_, id)) => *id,
+            None => {
+                let result = self.rpc(
+                    "Page.createIsolatedWorld",
+                    json!({"frameId":frame,"worldName":"skiff-controls"}),
+                )?;
+                let id = result["executionContextId"].as_u64().ok_or(GONE)?;
+                self.world = Some((loader, id));
+                id
+            }
+        };
+        // A page restart, another actor or a fresh observation must not
+        // accidentally accept an older ref at the same screen position.
+        let generation = if args["action"] == "read" {
+            uuid::Uuid::new_v4().simple().to_string()[..10].to_owned()
+        } else {
+            String::new()
+        };
+        let mut data = self.rpc(
+            "Runtime.callFunctionOn",
+            json!({"functionDeclaration":SCRIPT,
+            "executionContextId":id,"returnByValue":true,
+            "arguments":[{"value":args},{"value":generation}]}),
+        )?;
+        let value = data["result"]["value"].take();
+        match value["error"].as_str() {
+            Some("outside") => Err(OUTSIDE.into()),
+            Some("submit") => Err(SUBMIT.into()),
+            Some("bad") => Err(BAD.into()),
+            Some(_) => Err(CHANGED.into()),
+            None if value.is_object() => Ok(value),
+            _ => Err(CHANGED.into()),
+        }
+    }
+
+    fn settle(&mut self) -> Result<()> {
+        let start = Instant::now();
+        // Include debounced filters. Continuous analytics/HMR traffic must
+        // not keep a ready UI from producing a bounded observation.
+        loop {
+            if let Some(reason) = self.blocked.take() {
+                return Err(reason.into());
+            }
+            if start.elapsed() > READY {
+                return Err(TIMEOUT.into());
+            }
+            if start.elapsed() >= Duration::from_millis(350)
+                && (self.activity.elapsed() > Duration::from_millis(180)
+                    || start.elapsed() > Duration::from_secs(2))
+                && self.evaluate(json!({"action":"ready"}))?["ready"] == true
+            {
+                return Ok(());
+            }
+            self.pump(0)?;
+        }
+    }
+
+    fn read(&mut self) -> Result<Value> {
+        let mut v = self.evaluate(json!({"action":"read"}))?;
+        v["consoleErrors"] = json!(self.errors);
+        Ok(v)
+    }
+
+    fn capture(&mut self) -> Result<Value> {
+        let before = self.top()?;
+        // Capture includes the non-overlay scrollbar on Windows. The CDP
+        // visual viewport excludes it, innerWidth/innerHeight include it.
+        let view = self.evaluate(json!({"action":"viewport"}))?;
+        for quality in [82, 58, 35] {
+            let mut image = self.rpc(
+                "Page.captureScreenshot",
+                json!({"format":"jpeg","quality":quality,"captureBeyondViewport":false}),
+            )?;
+            if self.top()? != before {
+                return Err(CHANGED.into());
+            }
+            let data = image["data"].take();
+            if data
+                .as_str()
+                .is_some_and(|s| s.len() <= 1398100 && s.starts_with("/9j/"))
+            {
+                return Ok(json!({"jpeg":data,"width":view["width"],"height":view["height"]}));
+            }
+        }
+        Err("캡처 크기를 줄인 뒤 다시 요청하세요.".into())
+    }
+
+    fn perform(&mut self, action: &Action) -> Result<Value> {
+        self.blocked = None;
+        match action {
+            Action::Open {
+                path,
+                width,
+                height,
+            } => {
+                let url = self.origin.join(path).map_err(|_| BAD)?;
+                if !within(&self.origin, url.as_str()) {
+                    return Err(OUTSIDE.into());
+                }
+                self.navigate = true;
+                self.rpc("Emulation.setDeviceMetricsOverride",json!({"width":width.unwrap_or(1280),"height":height.unwrap_or(800),"deviceScaleFactor":1,"mobile":false}))?;
+                let result = self.rpc("Page.navigate", json!({"url":url.as_str()}))?;
+                if let Some(e) = self.blocked.take() {
+                    return Err(e.into());
+                }
+                if result["errorText"].is_string() {
+                    return Err("페이지에 연결할 수 없습니다.".into());
+                }
+                self.settle()?;
+            }
+            Action::Inspect {} => (),
+            Action::Capture {} => return self.capture(),
+            Action::Frame { interactive } => {
+                let document = if *interactive {
+                    Some(self.top()?)
+                } else {
+                    None
+                };
+                let mut result = self.capture()?;
+                if let Some(before) = document {
+                    let mut v = self.evaluate(json!({"action":"read","peer":true}))?;
+                    if self.top()? != before {
+                        return Err(CHANGED.into());
+                    }
+                    result["protectedInput"] = v["protectedInput"].take();
+                    result["controls"] = v["controls"].take();
+                }
+                return Ok(result);
+            }
+            Action::Attach {} | Action::Handoff { .. } => return Err(BAD.into()),
+            Action::Wait { value } => {
+                let start = Instant::now();
+                loop {
+                    let mut data = self.read()?;
+                    let matched = data["text"].as_str().is_some_and(|t| t.contains(value))
+                        || data["controls"].as_array().is_some_and(|rows| {
+                            rows.iter()
+                                .any(|r| r["label"].as_str().is_some_and(|t| t.contains(value)))
+                        });
+                    if matched || start.elapsed() >= Duration::from_secs(5) {
+                        data["matched"] = json!(matched);
+                        return Ok(data);
+                    }
+                    let pause = Instant::now();
+                    while pause.elapsed() < Duration::from_millis(160) {
+                        self.pump(0)?;
+                    }
+                }
+            }
+            Action::Close {} => return Err(GONE.into()),
+            _ => {
+                self.navigate = matches!(action, Action::Click { .. } | Action::Submit { .. });
+                if matches!(action, Action::Submit { .. }) {
+                    self.submit = Some(Instant::now() + Duration::from_secs(2))
+                }
+                self.evaluate(serde_json::to_value(action).map_err(|_| BAD)?)?;
+                self.settle()?;
+            }
+        }
+        self.read()
+    }
+}

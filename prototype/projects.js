@@ -21,6 +21,7 @@ const localRoot=s=>localRoots.find(r=>r.id===s.localId);
 async function refreshRoots(){
  if(!desktop.enabled||desktop.child)return;
  localRoots=await sourceApi('local_projects',{action:'list',id:null});
+ liveBrowser.checkRoots(localRoots);
  remoteUI.changed()
 }
 const nativeProjects=()=>desktop.enabled&&!desktop.child;
@@ -344,6 +345,7 @@ function localTools(s){
  if(!root)return '';
  const n=modeOf(s),name=permissionLevels[n].name,picked=pickedFiles.get(s.uid);
  return (agentOn(s)?ib('localPick','Paperclip','파일 선택 · 메시지에 경로 참조','cIc',15)+ib('tool:5','AtSign','파일 탭에서 메시지에 경로 참조','cIc',15):ib('localPick','Paperclip',picked?'파일 다시 선택 · 탐색기 트리에서도 선택 · 최대 8개':'파일 선택 · 탐색기 트리에서도 선택 · 최대 8개','flatIc',15))+
+  (agentOn(s)&&!desktop.child?ib('mark','PenLine','브라우저 화면 마킹 · 이 대화에 첨부','cIc',15):'')+
   // The higher-risk modes keep the warning color.
   btn('localModes',ic(modeIcons[n],12)+'<span>'+esc(name)+'</span>'+ic('ChevronDown',12),'cPill'+(n===5?' gold':''),'이 대화의 실행 모드 · '+name+' · 폴더 상한 '+levelName(root),'aria-haspopup="listbox" aria-expanded="false"')+
   (agentOn(s)?btn('localPlan',ic('ListChecks',12)+'<span>계획 먼저</span>','cPill'+(planSessions.has(s.uid)?' gold':''),'계획 먼저 · 에이전트가 질문하고 계획만 세웁니다. 파일을 바꾸지 않습니다.','aria-pressed="'+planSessions.has(s.uid)+'"'):'')
@@ -377,7 +379,7 @@ function agentActivity(m){
  if(!list.length)return '';
  const asks=new Map(list.filter(a=>a.kind&&a.item).map(a=>[a.item,a]));
  const results=new Set(list.filter(a=>!a.kind).map(a=>a.id));
- const rows=[],count={명령:0,파일:0,MCP:0,도구:0,권한:0,질문:0,검토:0};
+ const rows=[],count={브라우저:0,명령:0,파일:0,MCP:0,도구:0,권한:0,질문:0,검토:0};
  // Every answered approval that was not granted, merged into a result row or not.
  const granted=a=>a.status==='승인함'||a.status==='자동 승인';
  const refused=list.filter(a=>a.kind&&a.status&&!granted(a)&&a.status!=='응답 전달 중');
@@ -406,7 +408,16 @@ function agentActivity(m){
    const path=a.kind==='permissions'?(a.lines||[]).join(', '):a.kind==='tool'?a.tool+' · '+(a.summary||''):a.kind==='mcp'?a.server+' · '+a.tool:a.kind==='command'?a.command:(a.changes||[]).map(c=>c.path).join(', ');
    rows.push(row(granted(a)?'ok':'warn',a.id,a.kind==='permissions'?'권한':a.kind==='tool'?'도구':a.kind==='mcp'?'MCP':a.kind==='command'?'명령':'파일 변경',path,a.status||'',approvalFlags(a)+decided(a)));continue
   }
+  if(a.browserStep){
+   const b=a.browserStep;
+   const end=b.matched===false?'표시 시간 초과':b.matched===true?'표시 확인':b.width&&b.height?b.width+'×'+b.height:'';
+   count.브라우저++;
+   rows.push(row(b.matched===false?'warn':'ok',null,'브라우저',b.label+' · '+b.operation+(b.consoleErrors?' · 콘솔 오류 '+b.consoleErrors+'건':''),end));continue
+  }
   if(a.tool){
+   // A successful host observation is more useful than a second generic
+   // MCP row. Keep errors and separate provider authorization details.
+   if(a.server==='skiff_connections'&&a.tool==='browser_action'&&a.status==='completed'&&!ask&&count.브라우저)continue;
    count.MCP++;
    rows.push(row(a.status==='completed'?'ok':'err',a.id,'MCP',a.server+' · '+a.tool,a.status==='completed'?'완료':'실패',
     decided(ask)+(ask?.params?.length?each(ask.params,x=>'<div>'+esc(x.name)+' '+esc(x.value)+'</div>'):'')+(a.error?'<div class="red">'+esc(a.error)+'</div>':'')));continue

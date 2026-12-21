@@ -175,10 +175,18 @@ pub(super) struct Profile {
     pub commands: bool,
     #[serde(default)]
     pub queries: bool,
+    // Existing browser grants cover catalog metadata only. Agent page access
+    // is an independent opt-in, just like shell commands and SQL queries.
+    #[serde(default)]
+    pub automation: bool,
     #[serde(default)]
     pub shared: bool,
     #[serde(default)]
     pub peer_user: bool,
+    // Viewer and control handoff are never implied by an existing agent,
+    // database or terminal grant.
+    #[serde(default)]
+    pub peer_browser: bool,
     #[serde(default)]
     pub overrides: BTreeMap<Op, Policy>,
 }
@@ -205,6 +213,12 @@ fn label(s: &str) -> bool {
 }
 impl Profile {
     pub fn validate(&self, h: &Host) -> Result<()> {
+        if self.peer_browser && !self.web() {
+            return Err(INVALID.into());
+        }
+        if self.automation && (!self.web() || !(self.main || self.workers)) {
+            return Err(INVALID.into());
+        }
         if self.driver.sql() {
             database::validate_tls(self)?;
         } else if self.queries || self.tls || !self.ca_pem.is_empty() {
@@ -270,22 +284,29 @@ impl Profile {
             && self.tls == p.tls
             && self.ca_pem == p.ca_pem
     }
-    pub fn decision(&self, scope: &Scope, op: Op) -> Policy {
+    pub fn web(&self) -> bool {
+        matches!(self.driver, Driver::Http | Driver::Https)
+    }
+    pub fn visible(&self, scope: &Scope) -> bool {
         let allowed = match scope.actor {
             Actor::Main => self.main,
             Actor::Worker => self.workers,
             Actor::User => true,
         };
-        if !self.enabled
-            || !allowed
+        self.enabled
+            && allowed
+            && self.repos.contains(&scope.repo)
+            && (scope.actor == Actor::User || scope.tier >= 2)
+    }
+    pub fn decision(&self, scope: &Scope, op: Op) -> Policy {
+        if !self.visible(scope)
+            || (self.web() && op != Op::Check && scope.actor != Actor::User && !self.automation)
             || (self.driver.sql()
                 && matches!(op, Op::Schema | Op::Query)
                 && scope.actor != Actor::User
                 && !self.queries)
             || (op == Op::Command && scope.actor != Actor::User && !self.commands)
-            || !self.repos.contains(&scope.repo)
             || !self.driver.ops().contains(&op)
-            || (scope.actor != Actor::User && scope.tier < 2)
             || (scope.plan && !op.read())
         {
             return Policy::Deny;

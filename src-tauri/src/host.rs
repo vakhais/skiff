@@ -488,6 +488,9 @@ impl Host {
                 Err(e)=>json!({"error":e.to_string()})
             }
         }
+        if kind == "turn" && args.get("browserImages").is_some() && device != "local" {
+            return json!({"error":"화면 첨부는 이 컴퓨터에서만 사용할 수 있습니다."});
+        }
         let seen = self.store.lock().unwrap().begin(id, kind, device);
         match seen {
             Ok(Seen::Done(reply)) => return reply,
@@ -843,6 +846,19 @@ impl Host {
         let display=args["display"].as_str().map(str::to_owned);
         let side=args["side"]==true;
         let lock = checkout_lock(&args);
+        let resolved=if let Some(data)=args.get("peerScreens"){
+            if remote && room.as_ref().is_some_and(|g|g.device!="local" && args["session"]==g.session && args["workspace"]["project"]==g.project){
+                serde_json::from_value::<Vec<String>>(data.clone()).map_err(|_|"화면 첨부를 확인하세요.".to_owned())
+            }else{Err("원격 화면 권한을 확인하세요.".to_owned())}
+        }else{tools::turn_images(self,&args)};
+        let images = match resolved {
+            Ok(images) => images,
+            Err(e) => {
+                let reply = json!({"error":e});
+                let _ = self.store.lock().unwrap().finish(id, &reply);
+                return reply;
+            }
+        };
         let request: ChatRequest = match serde_json::from_value(args) {
             Ok(r) => r,
             Err(_) => {
@@ -899,7 +915,7 @@ impl Host {
                 let tools=if shared {
                     tools::bind_shared(&host,&request,room.as_ref(),None)
                 } else {tools::bind(&host,&request)};
-                agent::chat_with_tools(&host.registry, request, tools.as_ref().map(|v|v.config()), &|v| {
+                agent::chat_with_images(&host.registry, request, tools.as_ref().map(|v|v.config()), &images, &|v| {
                     host.publish(&session, &run, v);
                     true
                 })

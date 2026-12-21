@@ -10,7 +10,11 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+mod automation;
 mod bridge;
+mod browser;
+pub(super) use automation::handoff::{browser_peer,check_capture};
+pub(super) use browser::{turn_images,inline_images};
 mod database;
 mod peer;
 pub(super) use peer::direct;
@@ -21,7 +25,7 @@ mod vault;
 pub(crate) fn stdio() -> Result<()> {
     bridge::stdio()
 }
-pub(super) use bridge::{answer, bind, bind_shared, call, label_check};
+pub(super) use bridge::{answer, bind, bind_shared, browser_waiting, call, label_check};
 use policy::{Actor, Driver, Policy, Profile};
 #[cfg(test)]
 mod tests;
@@ -35,6 +39,7 @@ const LIMIT: usize = 256;
 #[derive(Default)]
 pub(super) struct Runtime {
     sessions: terminal::Sessions,
+    browsers: automation::Pool,
     queries: database::Queries,
     checks: Mutex<HashMap<String, Check>>,
     leases: Mutex<HashMap<String, bridge::Lease>>,
@@ -42,7 +47,9 @@ pub(super) struct Runtime {
 }
 impl Runtime {
     pub(super) fn update_blocker(&self) -> Option<&'static str> {
-        if self.sessions.active() {
+        if self.browsers.active() {
+            Some("blocked_browser")
+        } else if self.sessions.active() {
             Some("blocked_terminal")
         } else if !self.queries.lock().unwrap().is_empty() {
             Some("blocked_query")
@@ -267,6 +274,7 @@ fn change(
             result["warning"] = json!("이전 비밀번호를 OS 저장소에서 지우지 못했습니다. 연결에서는 더 이상 사용하지 않습니다.");
         }
     }
+    h.tools.browsers.revoke(&id, expected);
     h.tools.checks.lock().unwrap().remove(&id);
     Ok(result)
 }
@@ -398,7 +406,7 @@ fn describe(h: &Host, scope: &Scope, c: &Connection) -> Result<Value> {
     Ok(
         json!({"owner":h.id,"id":c.id,"revision":c.revision,"name":c.profile.name,
             "driver":c.profile.driver,"environment":c.profile.environment,"health":health(h,c),
-        "operations":ops,"dataOperationsAvailable":c.profile.decision(scope,policy::Op::Command)!=Policy::Deny || database::available(c,scope),"check_connection":c.profile.decision(scope,policy::Op::Check)}),
+        "operations":ops,"dataOperationsAvailable":c.profile.decision(scope,policy::Op::Command)!=Policy::Deny || database::available(c,scope) || automation::available(c,scope),"check_connection":c.profile.decision(scope,policy::Op::Check)}),
     )
 }
 
@@ -434,6 +442,13 @@ pub(super) fn command(h: &Arc<Host>, id: &str, mut a: Value) -> Result<Value> {
     match field(&a, "op")? {
         "catalog" => catalog(h),
         "terminal" => terminal::dispatch(h, &a),
+        "browser" => browser::dispatch(h, &a),
+        "pageView" => {
+            let repo = field(&a, "repo")?;
+            check_repo(h, repo, 2)?;
+            let grant = super::remote::ToolRoom::local_page(field(&a, "session")?.into(), repo.into());
+            browser_peer(h, &a, grant)
+        }
         "postgres" | "database" => database::dispatch(h, &a),
         "save" => change(h, id, &a, false, password.as_ref().map(|v| v.as_str())),
         "remove" => change(h, id, &a, true, None),

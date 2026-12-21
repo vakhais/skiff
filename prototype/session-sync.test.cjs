@@ -4,6 +4,19 @@ const assert=require('node:assert/strict');
 const {sessionHistory,sessionCursor,projectSessionRows,syncSession}=require('./session-sync.js');
 const session=()=>({session:true,id:'first',start:66,provider:'codex'});
 const event=(seq,body,run='a')=>({seq,run,body});
+test('handoff request is an authorized live hint, never transcript data',async()=>{
+ const r={...session(),browserAccess:true};
+ const read=async()=>({start:r.start,events:[],browserWaiting:true});
+ assert.deepEqual(await syncSession(r,read),[]);
+ assert.equal(r.browserWaiting,true);
+ await assert.rejects(()=>syncSession(r,async()=>({start:r.start+1,events:[]})));
+ assert.equal(r.browserWaiting,true);
+ await syncSession(r,async()=>({start:r.start,events:[]}));
+ assert.equal(r.browserWaiting,false);
+ const other=session();
+ await syncSession(other,read);
+ assert.equal(other.browserWaiting,undefined)
+});
 const pair=(id,prompt='질문',text='대답')=>[
  {runId:id,me:true,text:prompt,time:'15:00',sources:'private'},
  {runId:id,text,time:'15:01',outcome:'completed',activity:[{raw:'private'}],workspaceChanges:{patch:'private'},usage:'private'}

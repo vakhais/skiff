@@ -341,7 +341,7 @@ fn connection_tool(call:&Value)->Option<&str>{
     let raw=&call["rawInput"];
     if call["name"]!="call_mcp_tool" || raw["ServerName"]!="skiff_connections" ||
         ["CommandLine","command_line","command"].iter().any(|k|raw.get(*k).is_some()) {return None}
-    raw["ToolName"].as_str().filter(|s|matches!(*s,"list_connections"|"connection_status"|"check_connection"|"run_command"|"postgres_schema"|"query_postgres"|"database_schema"|"query_database"))
+    raw["ToolName"].as_str().filter(|s|matches!(*s,"list_connections"|"connection_status"|"check_connection"|"run_command"|"postgres_schema"|"query_postgres"|"database_schema"|"query_database"|"browser_action"))
 }
 /// What the user sees for one permission request.
 fn approval_view(call: &Value, root: &Path) -> Value {
@@ -352,7 +352,7 @@ fn approval_view(call: &Value, root: &Path) -> Value {
             json!({"name":key,"value":clip(&v.to_string(),100)}))).collect();
         return json!({"kind":"mcp","server":"skiff_connections","tool":tool,"params":params,
             "skiffTarget":crate::agent::check_handle("skiff_connections",tool,args),
-            "message":if matches!(tool,"query_postgres"|"postgres_schema"|"database_schema"|"query_database"){"Skiff DB 조회"}else if tool=="run_command"{"Skiff 터미널 명령 요청"}else if tool=="check_connection"{"등록된 연결 상태 확인"}else{"이 세션에 허용된 연결 정보 조회"},"description":reason,"destructive":tool=="run_command","openWorld":matches!(tool,"check_connection"|"run_command")})
+            "message":if tool=="browser_action"{"Skiff 브라우저 작업"}else if matches!(tool,"query_postgres"|"postgres_schema"|"database_schema"|"query_database"){"Skiff DB 조회"}else if tool=="run_command"{"Skiff 터미널 명령 요청"}else if tool=="check_connection"{"등록된 연결 상태 확인"}else{"이 세션에 허용된 연결 정보 조회"},"description":reason,"destructive":matches!(tool,"run_command"|"browser_action"),"openWorld":matches!(tool,"check_connection"|"run_command"|"browser_action")})
     }
     match call["kind"].as_str() {
         Some("execute") => json!({"kind":"command","command":command_of(call),"cwd":"","reason":reason,"escalate":false,"network":Value::Null,"outside":false,"extra":[]}),
@@ -505,6 +505,7 @@ fn session_mode(plan: bool, tier: u8) -> &'static str {
 pub(crate) fn exchange(
     model: &str,
     prompt: String,
+    images: &[String],
     mode: Mode,
     prior: Option<String>,
     startup_retries: u8,
@@ -514,7 +515,7 @@ pub(crate) fn exchange(
 ) -> Result<String, String> {
     let proposal = matches!(mode, Mode::Propose);
     let (dir, root, session_mode, rules, allow_all) = match &mode {
-        Mode::Agent { root, plan, tier, .. } => (root.clone(), Some(root.clone()), session_mode(*plan, *tier), AGENT_RULES.to_owned(), *tier == 5 && !plan),
+        Mode::Agent { root, plan, tier, .. } => (root.clone(), Some(root.clone()), session_mode(*plan, *tier), mode.instructions(AGENT_RULES), *tier == 5 && !plan),
         Mode::Propose => (
             scratch()?,
             None,
@@ -547,7 +548,8 @@ pub(crate) fn exchange(
         rpc.call("session/set_model", json!({"sessionId":sid,"modelId":model}), 60)?;
     }
     let text_in = if appended { prompt } else { format!("{rules}\n\n{prompt}") };
-    let prompt_id = rpc.request("session/prompt", json!({"sessionId":sid,"prompt":[{"type":"text","text":text_in}]}))?;
+    let content = crate::agent::prompt_content(crate::agent::ImageFormat::Acp, &text_in, images);
+    let prompt_id = rpc.request("session/prompt", json!({"sessionId":sid,"prompt":content}))?;
     let begun = Instant::now();
     let mut last = Instant::now();
     let mut text = String::new();
@@ -758,7 +760,7 @@ mod tests {
 
     fn turn(mode: Mode, prompt: &str, answer: &str) -> (Result<String, String>, Vec<Value>) {
         let seen = std::cell::RefCell::new(vec![]);
-        let reply = exchange("gemini-4-neon-low", prompt.into(), mode, None, 0, || false, |v| {
+        let reply = exchange("gemini-4-neon-low", prompt.into(), &[], mode, None, 0, || false, |v| {
             seen.borrow_mut().push(v);
             true
         }, |id| {
@@ -846,7 +848,7 @@ mod tests {
                 };
                 let mut sid = None;
                 let mut asked = false;
-                let result = exchange("gemini-4-neon-high", prompt, Mode::Agent {tools: None, root:root.clone(),plan,tier}, prior.clone(), 0,
+                let result = exchange("gemini-4-neon-high", prompt, &[], Mode::Agent {tools: None, root:root.clone(),plan,tier}, prior.clone(), 0,
                     || false, |v| { asked |= v["approval"]["kind"]=="fileChange"; if let Some(id)=v["thread"].as_str(){sid=Some(id.to_owned())} true }, |_|Some(json!("decline")));
                 println!("tier={tier} plan={plan} asked={asked} auto={}",std::fs::read_to_string(&file).unwrap().trim()=="AUTO");
                 let reply=result.unwrap();

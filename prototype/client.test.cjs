@@ -4,6 +4,29 @@ const ctx={crypto:require('node:crypto'),setTimeout,clearTimeout};
 vm.runInNewContext(fs.readFileSync(__dirname+'/client.js','utf8'),ctx);
 (async()=>{
  const body=n=>({seq:n,run:'r',body:{delta:n}});
+ // A reconnect can replay a durable command but not a page operation,
+ // including a release, an open with an unknown outcome or a form submit.
+ {
+  const sent=[];let disconnect,n=0;
+  const client=ctx.hostConnection({async connect(from,receive,closed){
+   disconnect=closed;const transport=++n;
+   receive({welcome:{head:1}});
+   return {send({cmd}){
+    sent.push([transport,cmd.args.request?.action||cmd.kind]);
+    if(transport===2)receive({reply:{id:cmd.id,result:{ok:true}}})
+   }}
+  }});
+  const web=action=>client.command('remote',{op:'rpc',request:{op:'browser',action}});
+  await client.open();
+  const durable=client.command('status',{});
+  const pending=['open','take','input','release','frame'].map(name=>assert.rejects(web(name),e=>String(e).startsWith('remote_offline:')));
+  pending.push(assert.rejects(client.command('tools',{op:'pageView',action:'input',input:{action:'fill',value:'test-only'}}),e=>String(e).startsWith('remote_offline:')));
+  disconnect();
+  const offline=assert.rejects(web('input'),e=>String(e).startsWith('remote_offline:'));
+  await Promise.all([...pending,offline,durable,client.open()]);
+  assert.deepEqual(sent.filter(([t])=>t===2),[[2,'status']]);
+  assert.equal((await web('frame')).ok,true)
+ }
  for(const running of [true,false]){
   const seen=[];
   let push;

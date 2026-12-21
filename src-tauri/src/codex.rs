@@ -311,7 +311,7 @@ pub(crate) fn exchange(
     event: impl FnMut(Value) -> bool,
     decide: impl FnMut(&str) -> Option<Value>,
 ) -> Result<String, String> {
-    exchange_with(DEFAULT_MODEL, prompt, mode, prior, 0, cancelled, event, decide)
+    exchange_with(DEFAULT_MODEL, prompt, &[], mode, prior, 0, cancelled, event, decide)
 }
 /// Starts Codex App Server over stdio in `dir`, reading its lines on a thread.
 fn server(dir: &Path, extra: &[&str]) -> Result<(Process, std::process::ChildStdin, mpsc::Receiver<String>), String> {
@@ -326,6 +326,7 @@ fn server(dir: &Path, extra: &[&str]) -> Result<(Process, std::process::ChildStd
 pub(crate) fn exchange_with(
     model: &str,
     prompt: String,
+    images: &[String],
     mode: Mode,
     prior: Option<String>,
     startup_retries: u8,
@@ -544,7 +545,15 @@ pub(crate) fn exchange_with(
             Some(3) => {
                 let mut config = json!({});
                 if let Mode::Agent{tools:Some(server),..}=&mode {
-                    config["mcp_servers"]["skiff_connections"]=server.clone();
+                    let mut entry=server.clone();
+                    if mode.has_browser() {
+                        // This per-turn server starts under a fresh identity.
+                        // Wait for it before presenting the first tool catalog.
+                        // A consent + queued page can exceed 60 seconds.
+                        entry["required"]=json!(true);
+                        entry["tool_timeout_sec"]=json!(120);
+                    }
+                    config["mcp_servers"]["skiff_connections"]=entry;
                 }
                 let servers = r["config"]["mcp_servers"].as_object().filter(|_| agent.is_none());
                 if let Some(servers) = servers {
@@ -559,7 +568,7 @@ pub(crate) fn exchange_with(
                         "sandbox":if tier >= 5 {"danger-full-access"} else {"workspace-write"},
                         "approvalPolicy":match tier {4 => "on-request", 5 => "never", _ => "untrusted"},
                         "approvalsReviewer":if tier == 4 {"auto_review"} else {"user"},
-                        "config":config,"developerInstructions":AGENT_RULES}),
+                        "config":config,"developerInstructions":mode.instructions(AGENT_RULES)}),
                     None => json!({"cwd":dir,"model":model,"sandbox":"read-only","approvalPolicy":"never","config":config,
                         "developerInstructions":"Text chat only. Do not use tools, access files, or execute commands."}),
                 };
@@ -576,7 +585,8 @@ pub(crate) fn exchange_with(
                 if !event(json!({"thread":thread})) {
                     return Err("stopped".into());
                 }
-                let mut params = json!({"threadId":thread,"input":[{"type":"text","text":prompt}]});
+                let blocks = crate::agent::prompt_content(crate::agent::ImageFormat::Codex, &prompt, images);
+                let mut params = json!({"threadId":thread,"input":blocks});
                 match &mode {
                     Mode::Propose => params["outputSchema"] = crate::project::schema(),
                     // Only the project folder is writable: not TEMP, not the network.
@@ -865,7 +875,7 @@ fn live_chat() {
     assert!(!list.is_empty() && list.iter().filter(|m| m["default"] == true).count() == 1);
     // A model picked from the list answers too.
     let pick = list.iter().find(|m| m["default"] == true).unwrap()["id"].as_str().unwrap().to_owned();
-    let other = exchange_with(&pick, "Reply only SKIFF_MODEL".into(), Mode::Chat, None, 0, || false, |_| true, |_| None).unwrap();
+    let other = exchange_with(&pick, "Reply only SKIFF_MODEL".into(), &[], Mode::Chat, None, 0, || false, |_| true, |_| None).unwrap();
     assert!(other.contains("SKIFF_MODEL"), "{pick}: {other}");
     let next = exchange(
         "Repeat your last answer exactly.".into(),

@@ -21,6 +21,7 @@ const toolSurface=(()=>{
    ref:{owner:data.owner,repo:id,id:profileId,revision},name:p.name,driver:p.driver,enabled:p.enabled,
    address:p.address,port:p.port,database:p.database,environment:p.environment,
    hasAccount:!!p.login,hasPassword,tls:!!(p.tls||p.caPem||tlsRequired),
+   actors:p.automation&&p.enabled?[p.main?'메인':'',p.workers?'워커':''].filter(Boolean).join('·'):'',
    env:environment(p),prod:p.environment==='production',rules:p.overrides||{}
   }));
   return {id,items}
@@ -44,7 +45,8 @@ const toolSurface=(()=>{
   try{
    const data=await localHost().command('tools',{op:'catalog'});
    if(ticket!==stamp)return;
-   cache=scope(data,id)
+   cache=scope(data,id);
+   liveBrowser.checkSources(id,cache.items)
   }catch(e){
    if(ticket!==stamp)return;
    cache={id,error:String(e)}
@@ -75,15 +77,7 @@ const toolSurface=(()=>{
  }
  function browser(){
   const rows=entries('browser');
-  return unavailable('browser')||panel('browser',
-   (each(rows,p=>{
-    const address=p.driver+'://'+(p.address.includes(':')?'['+p.address+']':p.address)+':'+p.port;
-    return '<div class="serviceRow row"><div class="grow"><b>'+esc(p.name)+'</b> · '+esc(p.enabled?p.env:'사용 중지')+
-     '<small class="sourcePath">'+esc(address)+'</small></div>'+ib('webAddress:'+p.ref.id,'Copy','주소 복사')+'</div>'
-   })||'<p>이 레포에 등록된 웹 주소가 없습니다.</p>')+
-   '<p class="small">등록한 주소를 복사해 외부 브라우저에서 열 수 있습니다. 실제 페이지 미리보기는 아직 지원하지 않습니다.</p>'+
-   btn('hostTools:list:browser',ic('Globe',14)+'웹 연결 관리','softBtn')+
-   '<div class="serviceFoot">'+btn('webExample',ic('PenLine',14)+'예시 페이지에서 마킹 연습','flatBtn')+'</div>')
+  return unavailable('browser')||liveBrowser.panel(rows)
  }
  function webAddress(id){
   const p=entries('browser').find(r=>r.ref.id===id);

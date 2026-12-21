@@ -56,5 +56,21 @@ async function enqueue(text){
  s.mode=4;scope.exclusive=async fn=>{s.run.phase='completed';return fn()};
  await enqueue('completed during lock');await tick();
  assert.equal(sent.at(-1),'completed during lock');assert.equal(s.queue.length,0);
+ scope.exclusive=fn=>fn();
+ const ref={browserImage:randomUUID(),session:s.uid,repo:s.localId};
+ s.refs=[ref];await enqueue('marked');
+ assert.equal(s.refs.length,0);
+ assert.equal(s.queue[0].refs[0].browserImage,ref.browserImage);
+ const request=scope.imagePayload(s.queue[0].refs);
+ assert.equal(request.browserRepo,s.localId);assert.equal(request.browserImages[0],ref.browserImage);
+ assert.ok(scope.validTurnRefs(s,s.queue[0].refs));
+ assert.ok(!scope.validTurnRefs(s,[{...ref,repo:'other'}]));
+ assert.ok(!scope.validTurnRefs(s,[{...ref,session:'other'}]));
+ assert.ok(!scope.validTurnRefs(s,Array(5).fill(ref)));
+ const stale=JSON.parse(JSON.stringify(s.queue[0]));
+ s.queue[0].refs[0].browserImage=randomUUID();
+ assert.equal(scope.queuedHead(s,stale),false);
+ s.draft='';await scope.restoreQueued(s,s.queue[0]);
+ assert.equal(s.refs.length,1);assert.equal(s.draft,'marked');
  console.log('Live queue checks passed')
 })().catch(e=>{console.error(e);process.exitCode=1});

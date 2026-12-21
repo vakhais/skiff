@@ -1,0 +1,525 @@
+'use strict';
+// Private, on-demand native pages. The workspace owns only IDs for explicitly
+// attached stills. Navigation state and unfinished marks live in this window.
+const liveBrowser=(()=>{
+ const tabs=new Map(),selectedTab=new Map();
+ const key=()=>cur()?.uid?cur().uid+'|'+toolSurface.repo():'';
+ const current=()=>tabs.size?tabs.get(selectedTab.get(key())):null;
+ const valid=t=>!!t&&tabs.get(t.id)===t&&t.key===key()&&toolSurface.live();
+ const active=t=>valid(t)&&current()===t&&!!viewport(t);
+ const viewport=t=>t&&document.querySelector('[data-page-id="'+t.id+'"]');
+ const origin=p=>p.driver+'://'+(p.address.includes(':')?'['+p.address+']':p.address)+':'+p.port;
+ const tools=data=>localHost().command('tools',{op:'browser',...data});
+ const native=(t,action,opts={})=>window.__TAURI__.core.invoke('browser_view',{
+  request:{action,source:t.source,tab:t.id,...opts}
+ });
+ const control=(action,icon,title,off=false,on=false)=>btn('page:'+action,ic(icon,14),'icon flatIc'+selected(on),title,
+  (off?'disabled ':'')+(action.startsWith('pen:')?'aria-pressed="'+on+'"':''));
+ const same=(p,ref)=>p.enabled&&p.ref.id===ref.id&&p.ref.revision===ref.revision&&p.ref.owner===ref.owner;
+ function picker(rows,inline=false){
+  const choices=each(rows,p=>`<div class="serviceRow pageConnection row">
+   <div class="grow"><b>${esc(p.name)}</b> · ${esc(p.enabled?p.env:'사용 중지')}
+    <small class="sourcePath" title="${esc(origin(p))}">${esc(origin(p))}</small>
+    ${p.actors?'<small>'+esc(p.actors)+'</small>':''}</div>
+   <div class="row pageConnectionActions">${ib('webAddress:'+p.ref.id,'Copy','주소 복사','flatIc',14)}
+   ${control('import:'+p.ref.id,'Camera','Chrome · Edge에서 기존 탭 가져오기',!p.enabled||p.rules.capture==='deny')}
+   ${btn('page:open:'+p.ref.id,'열기','softBtn',p.name+' 열기',p.enabled?'':'disabled')}</div></div>`);
+  const content=(choices||'<p>실행 레포에 웹 주소를 등록하면 여기서 바로 열 수 있어요.</p>')+
+   '<div class="serviceFoot row wrap">'+btn('hostTools:list:browser',ic('Globe',14)+'웹 연결 관리','softBtn')+
+   btn('webExample','예시 페이지','flatBtn')+'</div>';
+  return inline?'<div class="servicePanel">'+content+'</div>':toolSurface.panel('browser',content)
+ }
+ function drawing(m,recipient=cur().name){
+  const tools=[['pen','PenLine','펜'],['box','Square','사각형'],['arrow','ArrowUpRight','화살표'],['element','MousePointer2','요소 선택'],['erase','Eraser','마킹 하나 지우기']];
+  return `<div class="row wrap pageBar pageDraw" role="group" aria-label="화면 마킹">
+   ${each(tools,([id,icon,label])=>control('pen:'+id,icon,label,m.saving||id==='element'&&!m.targets.length,id===m.pen))}
+   <input type="color" value="${esc(m.ink)}" aria-label="표시 색상" data-page-ink>
+   ${control('undo','Undo2','실행 취소',!m.history.length)+control('redo','Redo2','다시 실행',!m.redo.length)+control('clear','Trash2','모두 지우기',!m.strokes.length)}
+   <div class="row end">${btn('page:cancel','취소','flatBtn','화면 마킹 취소',m.saving?'disabled':'')}
+    ${btn('page:attach',ic('Paperclip',13)+(m.saving?'추가 중':'대화에 첨부'),'primary act',recipient+' 초안에 첨부',m.saving?'disabled':'')}</div></div>`
+ }
+ function zoomBar(m){
+  return control('smaller','Minus','축소',!m.zoom)+
+   btn('page:fit',m.zoom?m.zoom*100+'%':'맞춤','pageZoom','화면에 맞춤')+
+   control('larger','Plus','확대',m.zoom>=4)
+ }
+ function zoom(t,op){
+  const m=t.mark,box=viewport(t).querySelector('.markFrame'),c=box.querySelector('canvas');
+  const center=()=>[box.scrollLeft+box.clientWidth/2,box.scrollTop+box.clientHeight/2];
+  const [x,y]=center(),xr=x/box.scrollWidth,yr=y/box.scrollHeight;
+  m.zoom=op==='larger'?Math.min(4,(m.zoom||.5)*2):op==='smaller'&&m.zoom>1?m.zoom/2:0;
+  m.changed?.();
+  box.classList.toggle('zoomed',!!m.zoom);
+  c.style.width=m.zoom?m.viewport[0]*m.zoom+'px':'';
+  box.scrollLeft=box.scrollWidth*xr-box.clientWidth/2;
+  box.scrollTop=box.scrollHeight*yr-box.clientHeight/2;
+  viewport(t).parentNode.querySelector('.pageZoomBar').innerHTML=zoomBar(m)
+ }
+ // Live pages use the same tab strip as WebViews. Keep receipts window-local.
+ function remember(t){
+  browserDrafts.track('local/'+t.key,t.id,t.mark,{connection:t.source.id,revision:t.source.revision,owner:t.source.owner})
+ }
+ function forget(t){
+  browserDrafts.remove('local/'+t.key,t.id);t.mark=null
+ }
+ // Recover stills only, never a login or navigation. A live managed tab
+ // restores in its original panel. Expired pages remain editable as stills.
+ async function recover(k,rows,ticket){
+  const scope='local/'+k,valid=()=>monitor===ticket&&key()===k&&toolSurface.live();
+  const keys=await browserDrafts.keys(scope);
+  if(!valid()||!keys?.length)return;
+  const managed=keys.some(id=>id.startsWith('live-'));
+  const session=cur().uid,repo=toolSurface.repo();
+  const catalog=managed?await localHost().command('tools',{op:'pageView',action:'list',session,repo}):null;
+  let newest,added=false;
+  for(const id of keys){
+   if(!valid())return;
+   if(tabs.has(id)||id===selectedTab.get(k))continue;
+   const row=await browserDrafts.get(scope,id);
+   if(!row||!valid())continue;
+   const p=rows.find(p=>p.enabled&&p.ref.id===row.connection&&p.ref.revision===row.revision);
+   if(!p||p.rules.capture==='deny'||row.owner&&row.owner!==p.ref.owner){
+    browserDrafts.remove(scope,id);continue
+   }
+   const live=id.startsWith('live-');
+   if(live&&!browserDrafts.allows(catalog.connections,row)){browserDrafts.remove(scope,id);continue}
+   if(!live||!catalog.pages.some(page=>page.page===row.page)){
+    const policy=live?{capture:'auto'}:await tools({...p.ref,action:'access'});
+    if(policy.capture==='deny'){browserDrafts.remove(scope,id);continue}
+    const mark=await browserDrafts.decode(scope,id,row);
+    if(!valid())return;
+    tabs.set(id,{id,key:k,session,name:p.name+' · 마킹',env:p.env,prod:p.prod,source:p.ref,policy,external:true,live,mark});
+    added=true
+   }
+   if(!newest||row.time>newest.time)newest={id,time:row.time}
+  }
+  if(!valid())return;
+  if(newest&&!selectedTab.has(k)){selectedTab.set(k,newest.id);added=true}
+  if(added){watch();redraw()}
+ }
+ let monitor=0;
+ function watchTabs(k,session,repo,tab,ticket){
+  const rpc=data=>localHost().command('tools',{op:'pageView',session,repo,...data});
+  queueMicrotask(async()=>{
+   const strip=document.querySelector('[data-live-tabs]');
+   const valid=()=>strip?.isConnected&&monitor===ticket&&key()===k&&toolSurface.live();
+   if(!valid())return;
+   const box=strip.closest('.pagePanel').querySelector('#peerBrowser');
+   if(tab&&box){
+    const closed=()=>{if(valid()){selectedTab.delete(k);redraw()}};
+    peerBrowser.mount(box,{key:k,start:0,local:true,tab,host:'이 PC',name:'이 PC',browserAccess:true,closed,
+     recipient:cur().name,attach:async data=>{
+      const s=cur();
+      if(!valid()||!agentOn(s)||canAskMain(s))throw Error('첨부할 작업 대화를 확인하세요.');
+      if(s.refs.length>=4)throw Error('화면은 최대 4개까지 첨부할 수 있어요.');
+      const {image}=await rpc({action:'attach',connection:data.connection,revision:data.revision,jpeg:data.jpeg,confirmed:true});
+      const ref={browserImage:image,session,repo,icon:'Image',viewport:data.viewport,label:data.label};
+      if(!valid()||s!==cur()||s.refs.length>=4||canAskMain(s)){discard([ref]);throw Error('대화가 바뀌어 첨부를 취소했어요.')}
+      s.refs.push(ref);
+      queueMicrotask(()=>{if(cur()===s){ui.mobileTool=false;ui.expanded=false;update();focusDraft()}})
+     }},rpc)
+   }
+   async function refreshTabs(){
+    if(!valid())return;
+    if(!document.hidden)try{
+     const {pages}=await rpc({action:'list'});
+     if(!valid())return;
+     const html=each(pages,p=>'<div class="row pageTab'+selected(p.page===tab)+'">'+
+      btn('page:live:'+p.page,ic('Globe',13)+'<span class="cut">'+esc(p.name)+(p.offered?' · 입력 대기':'')+'</span>',
+       'grow',p.name+' · 이 PC','aria-pressed="'+(tab===p.page)+'"')+'</div>');
+     if(strip.rendered!==html){strip.innerHTML=html;strip.rendered=html}
+    }catch{if(valid())strip.replaceChildren();strip.rendered=null}
+    if(valid())setTimeout(refreshTabs,1600)
+   }
+   refreshTabs()
+  })
+ }
+ function panel(rows){
+  const pages=[...tabs.values()].filter(t=>t.key===key()&&!t.closed);
+  const t=current(),id=t?.id;
+  const activeId=selectedTab.get(key()),tab=!t&&activeId?.startsWith('live-')?activeId.slice(5):null;
+  const ticket=++monitor;
+  if(toolSurface.repo()&&toolSurface.catalogState?.(toolSurface.repo())==='ready')
+   recover(key(),rows,ticket).catch(e=>{if(ticket===monitor)toast(String(e))});
+  if(!pages.length&&!rows.some(p=>p.actors)&&!tab)return picker(rows);
+  if(toolSurface.repo())watchTabs(key(),cur().uid,toolSurface.repo(),tab,ticket);
+  const strip=`<div class="row pageTabStrip"><div class="row pageTabs grow"><div style="display:contents" data-live-tabs></div>${each(pages,p=>`<div class="row pageTab${selected(p===t)}">
+    ${btn('page:select:'+p.id,ic(p.mark?'PenLine':'Globe',13)+'<span class="cut">'+esc(p.name)+'</span>','grow',p.name,'aria-pressed="'+(p===t)+'"')}
+    ${control('close:'+p.id,'X',p.name+' 탭 닫기')}</div>`)}</div>
+    ${control('list','Plus','새 브라우저 탭')+toolSurface.settings('browser')}</div>`;
+  if(tab)return '<div class="pagePanel col" data-service="browser">'+strip+'<div id="peerBrowser" class="col" role="region" aria-label="브라우저"></div></div>';
+  if(!t)return '<div class="pagePanel col" data-service="browser">'+strip+'<div class="scroll">'+picker(rows,true)+'</div></div>';
+  const buttons=control('back','ChevronLeft','뒤로',!t.back)+control('forward','ChevronRight','앞으로',!t.forward)+control('reload','RefreshCw','새로고침');
+  return `<div class="pagePanel col" data-service="browser">
+    ${strip}
+    ${t.mark?drawing(t.mark):`<div class="row pageBar">
+     ${buttons}
+     <input type="text" class="grow" data-page-url placeholder="경로 입력" spellcheck="false" autocomplete="off" aria-label="등록한 주소 내에서 이동" value="${esc(t.edit??t.url)}">
+     ${control('capture','PenLine','현재 화면 마킹',!t.ready||t.loading||t.busy||t.policy.capture==='deny')}
+    </div>`}
+    <div class="pageView" data-page-id="${id}">${t.mark?'<div class="markFrame'+(t.mark.zoom?' zoomed':'')+'"><canvas tabindex="0" aria-label="마킹할 화면"'+(t.mark.zoom?' style="width:'+t.mark.viewport[0]*t.mark.zoom+'px"':'')+'></canvas></div>':'<span class="small">페이지 여는 중…</span>'}</div>
+    <div class="row pageStatus small"><span class="cut${t.prod?' gold':''}">${esc(t.env)} · 이 PC</span>
+     <span data-page-status class="end cut" role="status">${esc(status(t))}</span>
+     ${t.mark?'<div role="group" aria-label="화면 배율" class="row pageZoomBar">'+zoomBar(t.mark)+'</div>':''}</div>
+   </div>`
+ }
+ function status(t){
+  return t.mark?(t.mark.strokes.length?'마킹 '+t.mark.strokes.length+'개':'화면에 드래그해 표시하세요'):t.busy?'캡처 중…':t.loading?'로드 중…':t.policy.capture==='deny'?'캡처 제한':''
+ }
+ function redraw(){
+  const el=$('[data-service="browser"]');
+  if(el&&toolSurface.live())el.outerHTML=webPanel();
+  schedule()
+ }
+ function refresh(t,info){
+  if(info){
+   if(info.url)t.url=info.url;
+   for(const k of ['back','forward','loading'])if(typeof info[k]==='boolean')t[k]=info[k]
+  }
+  if(!active(t))return;
+  const el=viewport(t).parentNode;
+  const off={back:!t.back,forward:!t.forward,capture:!t.ready||t.loading||t.busy||t.policy.capture==='deny',
+   undo:!t.mark?.history.length,redo:!t.mark?.redo.length,clear:!t.mark?.strokes.length};
+  for(const [name,value] of Object.entries(off)){
+   const b=el.querySelector('[data-go="page:'+name+'"]');
+   if(b)b.disabled=!!value
+  }
+  const input=el.querySelector('[data-page-url]');
+  if(input&&t.edit==null&&input!==document.activeElement)input.value=t.url;
+  const line=el.querySelector('[data-page-status]');
+  if(line.textContent!==status(t))line.textContent=status(t)
+ }
+ function close(t){
+  if(!t||t.closed)return;
+  t.closed=true;tabs.delete(t.id);
+  if(selectedTab.get(t.key)===t.id){
+   const next=[...tabs.values()].reverse().find(p=>p.key===t.key);
+   if(next)selectedTab.set(t.key,next.id);else selectedTab.delete(t.key)
+  }
+  if(t.mark)forget(t);
+  if(t.ready)native(t,'close').catch(()=>{});
+  if(!tabs.size){clearInterval(tick);tick=null}
+ }
+ function checkSources(repo,profiles){
+  for(const t of tabs.values())if(t.source.repo===repo&&!profiles.some(p=>same(p,t.source)))close(t)
+ }
+ function checkCatalog(catalog){
+  for(const t of tabs.values()){
+   if(catalog.owner!==t.source.owner||!catalog.profiles.some(p=>p.id===t.source.id&&
+    p.revision===t.source.revision&&p.profile.enabled&&p.profile.repos.includes(t.source.repo)))close(t)
+  }
+ }
+ function checkRoots(roots){
+  for(const t of tabs.values())if(!roots.some(r=>r.id===t.source.repo&&r.level>=2))close(t)
+ }
+ function bounds(el){
+  const r=el.getBoundingClientRect(),d=window.devicePixelRatio||1;
+  const x=Math.ceil(r.left*d),y=Math.ceil(r.top*d);
+  if(r.width<20||r.height<20||r.left<0||r.top<0||r.right>innerWidth+1||r.bottom>innerHeight+1)return;
+  return [x,y,Math.floor(r.right*d)-x,Math.floor(r.bottom*d)-y]
+ }
+ let shown,stamp,dirty=false,busy=false,observed,tick,polling=false,started=false;
+ const resize=new ResizeObserver(()=>schedule());
+ // The native child sits above HTML. Never leave it above an overlay, another
+ // session, a different pane, or a frozen snapshot. Serialize show/hide/resize
+ // so a slow authorization reply cannot bring a previous tab back on top.
+ async function sync(){
+  if(busy)return;
+  busy=true;
+  try{
+   while(dirty){
+    dirty=false;
+    for(const t of tabs.values())if(!state.sessions.some(s=>s.uid===t.session&&s.localId===t.source.repo))close(t);
+    const t=current(),el=active(t)?viewport(t):null;
+    if(observed!==el){
+     resize.disconnect();observed=el;
+     if(el){
+      resize.observe(el);
+      el.parentNode.querySelector('.pageTab.selected')?.scrollIntoView({block:'nearest',inline:'nearest'});
+      if(t.mark)browserCanvas.mount(el.querySelector('canvas'),t.mark,()=>refresh(t))
+     }
+    }
+    const obscured=dialog.open||ui.popup||$('.skiffMenu')||document.body.classList.contains('dragTab')||document.hidden;
+    const rect=el&&t.ready&&!t.mark&&!obscured&&bounds(el);
+    if(shown&&(!rect||shown!==t)){
+     const prev=shown;shown=null;stamp=null;
+     if(!prev.closed)await native(prev,'hide').catch(()=>{});
+     dirty=true;continue
+    }
+    if(!rect||stamp===rect.join(','))continue;
+    try{
+     const info=await native(t,shown?'resize':'show',{bounds:rect});
+     if(t.closed)continue;
+     stamp=rect.join(',');shown=t;refresh(t,info)
+    }catch(e){
+     close(t);redraw();toast(String(e))
+    }
+   }
+  }finally{busy=false}
+ }
+ function schedule(){
+  if(!dirty){dirty=true;queueMicrotask(sync)}
+ }
+ function watch(){
+  if(!started){
+   started=true;
+   const observer=new MutationObserver(()=>{if(tabs.size||shown||observed)schedule()});
+   observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open','hidden','style','class']});
+   window.addEventListener('resize',schedule);
+   window.addEventListener('scroll',schedule,true);
+   document.addEventListener('visibilitychange',schedule);
+   window.__TAURI__.event.listen('preview-state',({payload:p})=>{
+    const t=tabs.get(p.tab);if(!t)return;
+    if(p.blocked&&active(t))toast('등록된 웹 연결 안에서만 이동할 수 있어요.');
+    refresh(t,p)
+   }).catch(()=>{})
+  }
+  // SPA pushState and native back/forward may change the address without a
+  // load event. Poll only one visible view, without rerendering the toolbar.
+  tick??=setInterval(async()=>{
+   const t=shown;
+   if(!active(t)||t.mark||polling)return;
+   polling=true;
+   try{refresh(t,await native(t,'status'))}catch(e){close(t);redraw();toast(String(e))}
+   finally{polling=false}
+  },1250)
+ }
+ function ask(title,desc,button,apply){
+  confirmChoice(title,desc,button,()=>{closeModal();apply().catch(e=>toast(String(e)))})
+ }
+ async function open(id,nativeOnly=false){
+  const p=toolSurface.entries('browser').find(p=>p.ref.id===id&&p.enabled);
+  if(!p||!cur().uid)return;
+  const session=cur().uid,owner=key();
+  const sharedView=!nativeOnly&&p.actors&&p.rules.capture!=='deny'&&p.rules.inspect!=='deny';
+  const grant=sharedView?{origin:origin(p),ask:false}:await tools({...p.ref,action:'access'});
+  const fresh=()=>owner===key()&&toolSurface.entries('browser').some(a=>same(a,p.ref))&&!!$('[data-service="browser"]');
+  if(!fresh()||dialog.open)return;
+  const launch=async()=>{
+   if(!fresh())return;
+   if(sharedView){
+    const repo=p.ref.repo,send=data=>localHost().command('tools',{op:'pageView',session,repo,...data});
+    const {pages,connections}=await send({action:'list'});
+    if(!fresh())return;
+    const existing=pages.find(v=>v.connection===id&&v.actor==='user');
+    if(existing){selectedTab.set(owner,'live-'+existing.page);return redraw()}
+    const conn=connections.find(v=>v.connection===id&&v.revision===p.ref.revision);
+    if(conn){
+     const start=async()=>{
+      if(!fresh())return;
+      const v=await send({action:'open',connection:id,revision:conn.revision,confirmed:true});
+      if(!fresh()){await send({action:'close',connection:id,revision:conn.revision,page:v.page,control:v.control,confirmed:true});return}
+      peerBrowser.opened(owner,{...conn,...v});
+      selectedTab.set(owner,'live-'+v.page);redraw()
+     };
+     if(conn.navigate==='deny')throw Error('페이지 이동이 제한된 연결입니다.');
+     if(conn.navigate==='ask'&&!grant.ask)return ask('웹 연결 열기',p.name+' · 이 PC · '+p.env+' · '+grant.origin,'열기',start);
+     return start()
+    }
+    throw Error('웹 연결의 조회 및 캡처 권한을 확인하세요.')
+   }
+   const t={id:crypto.randomUUID(),key:owner,session,name:p.name,env:p.env,prod:p.prod,source:p.ref,
+    url:grant.origin,policy:grant,ready:false,loading:true};
+   tabs.set(t.id,t);selectedTab.set(owner,t.id);watch();redraw();
+   try{
+    const rect=bounds(viewport(t));
+    if(!rect)throw Error('브라우저 패널을 넓힌 뒤 다시 시도하세요.');
+    const info=await native(t,'open',{bounds:rect,confirmed:grant.ask,url:grant.origin});
+    if(t.closed){await native(t,'close');return}
+    t.ready=true;refresh(t,info);schedule()
+   }catch(e){close(t);redraw();throw e}
+  };
+  if(grant.ask)return ask('웹 연결 열기',p.name+' · 이 PC · '+p.env+' · '+grant.origin+
+   ' 에서 이 탭을 닫을 때까지 직접 이동, 클릭, 입력, 양식 제출을 허용합니다.','이 탭에서 허용',launch);
+  return launch()
+ }
+ // User-selected, one-shot import. It never creates a native preview or
+ // remembers the browser port, URL, title, or debugger target in the session.
+ async function importTab(id){
+  const p=toolSurface.entries('browser').find(p=>p.ref.id===id&&p.enabled);
+  if(!p||!cur().uid)return;
+  const t={id:crypto.randomUUID(),session:cur().uid,key:key(),name:p.name+' · 외부 탭',
+   env:p.env,prod:p.prod,source:p.ref,external:true};
+  t.policy=await tools({...p.ref,action:'access'});
+  if(key()!==t.key||dialog.open)return;
+  if(t.policy.capture==='deny')throw Error('이 연결은 캡처가 제한되어 있어요.');
+  modal('browserImport','Chrome · Edge 탭 가져오기',
+   '<p>'+esc(p.name+' · 이 PC · '+p.env+' · '+t.policy.origin)+'</p>'+
+   '<p>별도 개발용 브라우저에서 직접 허용한 로컬 디버깅 포트를 입력하세요. 등록한 주소와 일치하는 탭만 표시합니다.</p>'+
+   '<form class="row" id="externalPages"><label class="grow row">127.0.0.1 <input type="number" class="text grow" required min="1025" max="65535" placeholder="포트" aria-label="로컬 개발용 브라우저 포트"></label><button class="softBtn" type="submit">탭 목록 확인</button></form>'+
+   '<div id="externalTargets" aria-live="polite"></div>'+
+   '<p class="small">선택한 탭의 현재 화면 한 장만 가져옵니다. 이 탭에서 직접 클릭하거나 입력할 수는 없습니다.</p>');
+  const form=$('#externalPages'),field=form.querySelector('input'),results=$('#externalTargets');
+  const fresh=()=>form.isConnected&&dialog.open&&t.key===key()&&toolSurface.entries('browser').some(a=>same(a,t.source));
+  field.focus();field.oninput=()=>results.replaceChildren();
+  form.onsubmit=async e=>{
+   e.preventDefault();e.stopPropagation();
+   if(!fresh()||!form.reportValidity())return;
+   const port=field.valueAsNumber;
+   results.textContent='확인 중…';field.disabled=form.querySelector('button').disabled=true;
+   try{
+    const {pages}=await native(t,'tabList',{port,confirmed:true});
+    if(!fresh())return;
+    results.innerHTML=each(pages,(page,i)=>'<button type="button" class="menuItem">'+ic('Globe',16)+'<span class="grow cut">'+esc(page.title||p.name)+' · '+(i+1)+'</span><span>이 탭 캡처</span></button>')||'<p>해당 주소에서 열린 탭이 없어요.</p>';
+    [...results.querySelectorAll('button')].forEach((b,i)=>{
+     b.onclick=async()=>{
+      if(!fresh()||field.valueAsNumber!==port||field.disabled)return;
+      results.textContent='캡처 중…';field.disabled=form.querySelector('button').disabled=true;
+      try{
+       const frame=await native(t,'tabCapture',{port,target:pages[i].id,confirmed:true});
+       if(!fresh())return;
+       t.mark=await browserCanvas.frame(frame.png,null,[Math.round(frame.width),Math.round(frame.height)]);
+       if(!fresh())return;
+       if(tabs.size>=8)throw Error('열린 탭을 닫은 뒤 다시 시도하세요.');
+       remember(t);tabs.set(t.id,t);selectedTab.set(t.key,t.id);closeModal();watch();redraw()
+      }catch(e){results.textContent=String(e)}
+      finally{field.disabled=form.querySelector('button').disabled=false}
+     }
+    })
+   }catch(e){results.textContent=String(e)}
+   finally{field.disabled=form.querySelector('button').disabled=false}
+  }
+ }
+ async function capture(t){
+  if(!active(t)||t.busy||t.mark)return;
+  if(!t.ready||t.loading)return toast('페이지가 열린 뒤 다시 시도하세요.');
+  if(t.policy.capture==='deny')return toast('이 연결은 캡처가 제한되어 있어요.');
+  const take=async()=>{
+   if(!active(t)||t.busy||t.mark)return;
+   t.busy=true;refresh(t);
+   try{
+    // Dismissing a permission dialog schedules a re-show of the native page.
+    if(shown!==t){schedule();await visible(t)}
+    const frame=viewport(t).getBoundingClientRect();
+    const {png,positions}=await native(t,'capture',{confirmed:t.policy.capture==='ask'});
+    const mark=await browserCanvas.frame(png,positions,[Math.round(frame.width),Math.round(frame.height)]);
+    if(active(t)){t.mark=mark;remember(t);redraw()}
+   }finally{t.busy=false;refresh(t)}
+  };
+  if(t.policy.capture==='ask')return ask('화면 캡처',t.name+' · '+t.env+' · '+t.policy.origin+'의 현재 화면을 마킹합니다. 마킹 초안은 이 기기에 저장합니다.','캡처',take);
+  return take()
+ }
+ async function visible(t){
+  const until=Date.now()+4000;
+  while(shown!==t&&active(t)&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,25));
+  if(!active(t)||shown!==t)throw Error('브라우저 화면이 보일 때 다시 시도하세요.')
+ }
+ async function attach(t){
+  const m=t.mark,s=cur();
+  if(!m||m.saving)return;
+  if(!agentOn(s)||canAskMain(s))return toast('이 화면은 에이전트 작업 대화에 첨부할 수 있어요. 진행 중 질문에는 텍스트만 보낼 수 있습니다.');
+  if(s.refs.length>=4)return toast('한 메시지에 화면을 4개까지 첨부할 수 있어요.');
+  const recipient=()=>active(t)&&s===cur()&&t.mark===m&&agentOn(s)&&s.refs.length<4;
+  m.saving=true;redraw();
+  try{
+   const jpeg=browserCanvas.jpeg(m);
+   const {image}=t.live?await localHost().command('tools',{op:'pageView',session:s.uid,repo:t.source.repo,
+    action:'attach',connection:t.source.id,revision:t.source.revision,jpeg,confirmed:true}):
+    await tools({...t.source,action:'attach',session:s.uid,jpeg,confirmed:t.policy.capture==='ask'});
+   if(!recipient()){
+    discard([{browserImage:image,session:s.uid,repo:t.source.repo}]);
+    return toast('화면이나 수신자가 바뀌어 첨부를 취소했어요.')
+   }
+   s.refs.push({browserImage:image,session:s.uid,repo:t.source.repo,icon:'Image',
+    viewport:m.viewport,label:t.name+' · '+(m.strokes.length?'마킹 '+m.strokes.length+'개':'화면 캡처')});
+   forget(t);if(t.external)close(t);
+   ui.mobileTool=false;ui.expanded=false;update();focusDraft()
+  }finally{m.saving=false;if(t.mark===m&&active(t))redraw()}
+ }
+ function discard(refs){
+  const images=refs?.filter(r=>r?.browserImage);
+  if(!images?.length||!desktop.enabled||desktop.child)return;
+  // Remove only explicitly discarded, unreferenced composites after the
+  // document/queue write. The host checks its own saved copies too.
+  setTimeout(async()=>{
+   try{
+    await save();await hostStore.flush();
+    for(const r of images)await tools({action:'discard',session:r.session,repo:r.repo,image:r.browserImage})
+   }catch{ /* A retained copy is safer than dropping an unsynced image. */ }
+  },0)
+ }
+ async function preview(r){
+  const s=cur();
+  if(!r||r.session!==s.uid||!toolSurface.live())return toast('원래 대화에서 열어 주세요.');
+  try{
+   const {jpeg}=await tools({action:'image',session:s.uid,repo:r.repo,image:r.browserImage});
+   if(s===cur()&&!dialog.open&&toolSurface.live())modal('preview',esc(r.label),
+    '<img class="imagePreview browserPreview" src="data:image/jpeg;base64,'+jpeg+'" alt="'+esc(r.label)+'">'+
+    (r.viewport?'<small class="muted">캡처한 화면 · '+esc(r.viewport.join(' × '))+'</small>':''),true)
+  }catch(e){toast(String(e))}
+ }
+ async function command(op,arg){
+  const t=current();
+  if(op==='live'){selectedTab.set(key(),'live-'+arg);return redraw()}
+  if(op==='list'){selectedTab.set(key(),'');return redraw()}
+  if(op==='open'||op==='preview')return open(arg,op==='preview');
+  if(op==='import')return importTab(arg);
+  if(op==='select'||op==='close'){
+   const page=tabs.get(arg);if(!valid(page))return;
+   if(op==='select')selectedTab.set(key(),arg);
+   else if(page.mark)return ask('탭 닫기','대화에 첨부하지 않은 마킹이 사라집니다.','닫기',async()=>{close(page);redraw()});
+   else close(page);
+   return redraw()
+  }
+  if(op==='mark'){
+   ui.webExample=null;
+   const pen=$('#peerBrowser [data-web="mark"]');
+   if(pen)return pen.click();
+   if(!active(t))tool(2);
+   if(t&&!t.mark)return capture(t);
+   return
+  }
+  if(!active(t))return;
+  if(t.mark){
+   if(t.mark.saving)return;
+   if(op==='attach')return attach(t);
+   if(['smaller','larger','fit'].includes(op))return zoom(t,op);
+   if(op==='cancel'){forget(t);if(t.external)close(t);return redraw()}
+   browserCanvas.change(t.mark,op,arg);
+   if(op==='pen'){
+    for(const b of viewport(t).parentNode.querySelectorAll('[data-go^="page:pen:"]')){
+     const pressed=b.dataset.go==='page:pen:'+t.mark.pen;
+     b.classList.toggle('selected',pressed);b.setAttribute('aria-pressed',String(pressed))
+    }
+    return
+   }
+   browserCanvas.paint(viewport(t).querySelector('canvas'),t.mark);refresh(t);
+   return
+  }
+  if(op==='capture')return capture(t);
+  if(!['navigate','reload','back','forward'].includes(op))return;
+  let opts={};
+  if(op==='navigate'){
+   let u;
+   try{u=new URL(arg.trim(),t.url)}catch{throw Error('이동할 경로를 확인하세요.')}
+   if(u.username||u.password||u.origin!==new URL(t.policy.origin).origin)throw Error('등록된 주소 안에서만 이동할 수 있어요.');
+   opts.url=u.href
+  }
+  delete t.edit;
+  refresh(t,await native(t,op,opts))
+ }
+ const action=(...args)=>command(...args).catch(e=>toast(String(e)));
+ dialog.addEventListener('close',()=>{
+  if(!dialog.open&&dialog.querySelector('.browserPreview'))dialog.replaceChildren()
+ });
+ document.addEventListener('input',e=>{
+  const t=current();
+  if(!t||!e.target.closest('.pagePanel'))return;
+  if(e.target.hasAttribute('data-page-url'))t.edit=e.target.value;
+  if(e.target.hasAttribute('data-page-ink')&&t.mark){t.mark.ink=ui.ink=e.target.value;t.mark.changed?.()}
+ });
+ document.addEventListener('keydown',e=>{
+  if(e.isComposing||e.keyCode===229||dialog.open)return;
+  const t=current();if(!active(t))return;
+  if(e.target.matches('[data-page-url]')&&['Enter','Escape'].includes(e.key)){
+   e.preventDefault();e.stopPropagation();
+   if(e.key==='Enter')action('navigate',e.target.value);
+   else{delete t.edit;e.target.value=t.url}
+   e.target.blur()
+  }
+  if(t.mark&&e.target.closest('.pagePanel')&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='z'){
+   e.preventDefault();e.stopPropagation();action(e.shiftKey?'redo':'undo')
+  }
+ },true);
+ return {panel,drawing,action,preview,discard,checkSources,checkCatalog,checkRoots}
+})();

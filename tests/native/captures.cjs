@@ -8,7 +8,7 @@ const widths=[[1366,820],[1440,900],[1920,1080],[2560,1440]];
 // The test owns an isolated WebView2 directory and ephemeral port. Never
 // attach to a running user's browser or expose the inspector to the network.
 async function captureNative(dir,mode,postgres){
- const matrix=mode==='sql-matrix',ux=mode==='ux',tools=ux||mode==='tools';
+ const preview=mode==='browser',matrix=mode==='sql-matrix',ux=mode==='ux',tools=preview||ux||mode==='tools';
  fs.mkdirSync(dir,{recursive:true});
  const run=postgres?.fixture||fixture();
  let browser,job,child;
@@ -20,8 +20,12 @@ async function captureNative(dir,mode,postgres){
   }
   const extra={SKIFF_TEST_BACKGROUND:'1',WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-address=127.0.0.1 --remote-debugging-port=0 --disable-background-timer-throttling'};
   const stages=[];
+  if(preview){
+   extra.SKIFF_BROWSER_PORT=process.env.SKIFF_BROWSER_PORT||'5179';
+   delete extra.SKIFF_TEST_BACKGROUND
+  }
   if(postgres?.pass)extra.PGPASSFILE=postgres.pass;
-  const app=job=run.phase(matrix?'sql-shots':postgres?'pg-shots':ux?'ux':'shots',{onApp:app=>child=app,extra,timeout:140000,progress:e=>stages.push(e)});
+  const app=job=run.phase(preview?extra.SKIFF_BROWSER_PORT+'@shots':matrix?'sql-shots':postgres?'pg-shots':ux?'ux':'shots',{onApp:app=>child=app,extra,timeout:140000,progress:e=>stages.push(e)});
   app.catch(()=>{});
   const testPort=path.join(run.base,'webview','EBWebView','DevToolsActivePort');
   for(let i=0;i<100&&!fs.existsSync(testPort);i++)await sleep(150);
@@ -46,7 +50,10 @@ async function captureNative(dir,mode,postgres){
   const capture=async(name,scale=1)=>{
    const dims=await page.evaluate(()=>{
     const visible=node=>node.clientWidth>0;
-    const issues=[...document.querySelectorAll('.liveLeaf,.ptyFoot,.gitLive,.gitTop,.gitColumns,.gitTabs,.gitList,.gitSearch,.gitDetails,.gitSelected,.gitPath,.gitCommit,.gitFile,.compFoot,.liveComposer,.appbar,.hostShortcut,.hostPolicies,.hostToolTabs,#hostConnection,.dialogContent,.connLine,.pgWorkspace,.pgResultBar,.pgQuery,.pgSearch,.pgEditor,.pgGrid,.pgHeading')].filter(n=>visible(n)&&n.scrollWidth>n.clientWidth+2).map(n=>n.className+' '+n.scrollWidth+' > '+n.clientWidth);
+    const issues=[...document.querySelectorAll('.liveLeaf,.ptyFoot,.gitLive,.gitTop,.gitColumns,.gitTabs,.gitList,.gitSearch,.gitDetails,.gitSelected,.gitPath,.gitCommit,.gitFile,.compFoot,.liveComposer,.appbar,.hostShortcut,.hostPolicies,.hostToolTabs,#hostConnection,.dialogContent,.connLine,.pgWorkspace,.pgResultBar,.pgQuery,.pgSearch,.pgEditor,.pgGrid,.pgHeading,.pagePanel,.serviceRow,.pageBar,.pageTabStrip,.pageStatus,.pageView,.refList')].filter(n=>visible(n)&&n.scrollWidth>n.clientWidth+2).map(n=>n.className+' '+n.scrollWidth+' > '+n.clientWidth);
+    const address=document.querySelector('.pageConnection .sourcePath');
+    if(address&&address.title?.startsWith('http://127.0.0.1:')&&address.getBoundingClientRect().height>24)
+     issues.push('Lab address wrapped');
     const pane=document.querySelector('.gitLive[data-git-slot=panel],.work:has(.hostShortcut,.liveLeaf,[data-service])');
     const submit=document.querySelector('#hostConnection [type=submit]');
     if(submit){
@@ -65,6 +72,40 @@ async function captureNative(dir,mode,postgres){
    if(name.endsWith('-narrow'))assert.equal(dims.panel,240);
    assert.deepEqual(dims.issues,[],name+' horizontal overflow');
   };
+  if(preview){
+   for(const stage of ['browser-access','browser-list','browser-mark','browser-composer','browser-draft','browser-split']){
+    for(let i=0;i<300&&!stages.some(e=>e.stage===stage);i++)await sleep(100);
+    assert.ok(stages.some(e=>e.stage===stage),'Missing '+stage+' checkpoint');
+    if(stage==='browser-mark'){
+     // Drive WebView2 through real input events as well as the deterministic
+     // cross-platform canvas checks. A stroke must survive a pointer leaving
+     // the original hit box and be reversible from the keyboard.
+     const canvas=page.locator('.markFrame canvas');
+     const bounds=await canvas.boundingBox();
+     assert.ok(bounds&&bounds.width>50&&bounds.height>50,'no mark target');
+     await page.locator('[data-go="page:pen:pen"]').click();
+     await page.mouse.move(bounds.x+15,bounds.y+15);
+     await page.mouse.down();
+     await page.mouse.move(bounds.x+80,bounds.y+bounds.height+12,{steps:14});
+     await page.mouse.up();
+     assert.match(await page.locator('[data-page-status]').innerText(),/4/);
+     await page.keyboard.press('Control+z');
+     assert.match(await page.locator('[data-page-status]').innerText(),/3/);
+     console.log('WebView pointer capture and keyboard undo passed')
+    }
+    for(const [w,h] of widths){await resize(w,h);await capture(stage+'-'+w)}
+    await resize(1366,820);
+    await page.evaluate(()=>{lay().ratio=240/document.querySelector('.pair').getBoundingClientRect().width;sizeLayout()});
+    await sleep(220);await capture(stage+'-narrow');
+    await page.evaluate(()=>{lay().ratio=null;sizeLayout()});
+    await resize(1440,900,1.25);await capture(stage+'-scale125',1.25);
+    await resize(1440,900,1.5);await capture(stage+'-scale150',1.5);
+    await session.send('Emulation.clearDeviceMetricsOverride');
+    await sleep(200);
+    await page.evaluate(stage=>{const bus=new BroadcastChannel('skiff-browser-shots');bus.postMessage(stage);bus.close()},stage)
+   }
+   return await app
+  }
   if(matrix){
    for(const stage of ['sql-db','sql-form']){
     for(let i=0;i<240&&!stages.some(e=>e.stage===stage);i++)await sleep(100);

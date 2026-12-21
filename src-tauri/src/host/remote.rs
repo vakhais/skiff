@@ -360,6 +360,12 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
                 return Err(DENY.into());
             }
         }
+        if a["op"] == "browser" {
+            let grant = r.browser_room(&h, a, client).ok_or(DENY)?;
+            // Screenshot RPCs are ephemeral. Do not journal or broadcast them.
+            drop(r);
+            return super::tools::browser_peer(&h, a, grant);
+        }
         if a["op"] == "projectTool" {
             let grant=r.direct_room(&h,a,client).ok_or(DENY)?;
             drop(r);
@@ -421,6 +427,9 @@ fn call(peer: &Value, key: SigningKey, args: Value) -> R<Value> {
             json!({"type":"skiff-request-v1","host":id,"challenge":challenge,"args":args}),
         ),
     )?;
+    if args["op"]=="browser" {
+        ws.get_mut().set_read_timeout(Some(Duration::from_secs(32))).map_err(err)?;
+    }
     if args["op"]=="projectTool" {
         ws.get_mut().set_read_timeout(Some(Duration::from_secs(70))).map_err(err)?;
     }
@@ -457,6 +466,14 @@ pub(super) fn local(h: &Arc<Host>, a: Value) -> R<Value> {
         "scope" => {
             let items: Vec<String> = serde_json::from_value(a["excluded"].clone()).map_err(err)?;
             sessions::change_scope(&mut r, a["device"].as_str(), items, a["gitRead"].as_bool())?;
+            if let (Some(id), Some(allow)) = (a["device"].as_str(), a["browserAccess"].as_bool()) {
+                let generation = r.generation;
+                let d = r.devices.get_mut(id).ok_or(DENY)?;
+                if d["browserAccess"].as_bool().unwrap_or(false) != allow {
+                    d["browserAccess"] = json!(allow);
+                    d["browserGeneration"] = json!(generation);
+                }
+            }
             if let (Some(id),Some(grant))=(a["device"].as_str(),a["directTools"].as_bool()){
                 let generation=r.generation;
                 let d=r.devices.get_mut(id).ok_or(DENY)?;
@@ -678,6 +695,15 @@ pub(super) struct ToolRoom {
     peer: Value,
     pub(super) worker: bool,
 }
+impl ToolRoom {
+    pub(super) fn local_page(session: String, project: String) -> Self {
+        Self { session, project, scope:String::new(), device:String::new(), start:0, epoch:0, peer:Value::Null, worker:false }
+    }
+    pub(super) fn page_start(&self) -> i64 { self.start }
+    pub(super) fn local_view(&self) -> bool {
+        self.device.is_empty() && self.peer.is_null()
+    }
+}
 impl Remote {
     fn tool_room(&self, session: &str, device: &str) -> Option<ToolRoom> {
         let room = self.rooms.get(session)?;
@@ -708,6 +734,35 @@ impl Remote {
             || room["plan"]==true || room["workspace"]["plan"]==true || room["worktree"]==true
             || !self.permits_tools_on(h,&grant){return None}
         grant.peer=json!([grant.peer,self.devices.get(device)?["directGeneration"]]);
+        Some(grant)
+    }
+    fn browser_allowed(&self, session: &str, device: &str) -> Option<ToolRoom> {
+        let grant = self.tool_room(session, device)?;
+        let room = self.rooms.get(session)?;
+        let client = self.devices.get(device)?;
+        if client["browserAccess"] != true || room["session"] != true
+            || self.private.contains(session) || room["limited"] == true || room["blocked"] == true
+            || room["plan"] == true || room["workspace"]["plan"] == true || room["worktree"] == true
+        {
+            return None;
+        }
+        Some(grant)
+    }
+    pub(super) fn has_browser_viewer(&self, session: &str, project: &str) -> bool {
+        self.devices.keys().any(|id| {
+            self.browser_allowed(session, id).is_some_and(|g| g.project == project)
+        })
+    }
+    pub(super) fn browser_room(&self, h: &Host, a: &Value, device: &str) -> Option<ToolRoom> {
+        let mut grant = self.browser_allowed(a["session"].as_str()?, device)?;
+        if grant.start != a["start"].as_i64()? || !self.permits_tools_on(h, &grant) {
+            return None;
+        }
+        let generation = &self.devices.get(device)?["browserGeneration"];
+        if a.get("browserGeneration").is_some_and(|v| v != generation) {
+            return None;
+        }
+        grant.peer = json!([grant.peer, generation]);
         Some(grant)
     }
     pub(super) fn permits_tools(&self, room: &ToolRoom) -> bool {
@@ -811,10 +866,21 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
     if a.get("start").is_some() && a["start"] != start {
         return Err("공유 범위가 변경됐습니다.".into());
     }
+    let images=if let Some(items)=a.get("screens"){
+        if op!="turn" || device=="local" {return Err(DENY.into())}
+        let grant=r.browser_room(h,a,device).ok_or(DENY)?;
+        let values=super::tools::inline_images(items)?;
+        for item in items.as_array().ok_or(DENY)? {super::tools::check_capture(h,&grant,item)?;}
+        values
+    }else{Vec::new()};
     let store = h.store.lock().unwrap();
     if op == "sync" {
         let mut result=sessions::sync(&store,room,sid,a,device)?;
+        drop(store);
         result["start"]=json!(start);
+        if let Some(grant) = r.browser_allowed(sid,device) {
+            result["browserWaiting"]=json!(super::tools::browser_waiting(h,&grant));
+        }
         return Ok(result);
     }
     let id = text(a, "id")?;
@@ -837,7 +903,7 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
         }
         return Ok(json!({"repeated":true}));
     }
-    let args = match op {
+    let mut args = match op {
         "turn" => {
             let prompt = text(a, "prompt")?;
             if prompt.len() > 64000 {
@@ -859,7 +925,7 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
                 let prompt = prompt.to_owned();
                 let prior = prior.or_else(|| room["prior"].as_str().map(str::to_owned));
                 drop(store);
-                return delegate_turn(h, id, sid, room, prompt, prior, device, r.tool_room(sid,device));
+                return delegate_turn(h, id, sid, room, prompt, prior, device, r.tool_room(sid,device),images);
             }
             let mut message = match room["instruction"].as_str() {
                 Some(i) if !i.is_empty() => format!("{i}\n\n{prompt}"),
@@ -924,6 +990,7 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
         _ => return Err(DENY.into()),
     };
     drop(store);
+    if !images.is_empty(){args["peerScreens"]=Value::from(images);}
     let tools = if op == "turn" { r.tool_room(sid,device) } else { None };
     Ok(h.command_in_room(id, op, args, device, tools))
 }
@@ -1276,6 +1343,7 @@ fn delegate_turn(
     prior: Option<String>,
     device: &str,
     room_tools: Option<ToolRoom>,
+    images: Vec<String>,
 ) -> R<Value> {
     let provider = text(&room, "provider")?.to_owned();
     let model = room["model"].as_str().map(str::to_owned);
@@ -1348,7 +1416,7 @@ fn delegate_turn(
             workspace: None,
             model: model.clone(),
         };
-        let plan_res = agent::chat(&host.registry, plan_req, &|_| !is_cancelled());
+        let plan_res = agent::chat_with_images(&host.registry, plan_req, None,&images,&|_| !is_cancelled());
         host.delegated_active
             .lock()
             .unwrap()
@@ -1382,7 +1450,7 @@ fn delegate_turn(
                             model: model.clone(),
                         };
                         let tools = super::tools::bind_shared(&host, &direct_req, room_tools.as_ref(), None);
-                        let res = agent::chat_with_tools(&host.registry, direct_req, tools.as_ref().map(|t| t.config()), &|v| {
+                        let res = agent::chat_with_images(&host.registry, direct_req, tools.as_ref().map(|t| t.config()), &images,&|v| {
                             host.publish(&session, &run_id, v);
                             !is_cancelled()
                         });
@@ -1591,9 +1659,12 @@ fn delegate_turn(
 }
 
 #[cfg(test)]
+mod browser_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    fn host(path: &Path) -> Arc<Host> {
+    pub(super) fn host(path: &Path) -> Arc<Host> {
         let store = Store::open(&path.join("test.db")).unwrap();
         Arc::new(Host::new(store, path.join("registry.json")).unwrap())
     }

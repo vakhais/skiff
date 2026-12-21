@@ -3,6 +3,23 @@
 // executor. A file selection token stays native/ephemeral. Only display names
 // are saved, and a changed target can never silently receive a queued prompt.
 const queuedPicks=new Map(),drainingQueues=new Set(),readyQueues=new Set();
+// A browser composite lives in the local host store. Drafts, queue entries
+// and message history contain the scoped reference only, never image bytes.
+function turnRefs(s,queued=null){
+ return (queued?queued.refs||[]:s.refs).map(r=>({...r}))
+}
+function validTurnRefs(s,refs){
+ return Array.isArray(refs)&&refs.length<=4&&refs.every(r=>r?.browserImage&&
+  r.session===s.uid&&!!s.localId&&r.repo===s.localId&&agentOn(s))
+}
+function sameRefs(a,b){
+ return JSON.stringify(a||[])===JSON.stringify(b||[])
+}
+function imagePayload(refs){
+ return refs.length?{browserImages:refs.map(r=>r.browserImage),browserRepo:refs[0].repo}:{}
+}
+const imageOnlyPrompt='첨부한 화면을 확인해 주세요.';
+const turnText=s=>s.draft.trim()||(s.refs.length?imageOnlyPrompt:'');
 function queueScope(s){
  return {
   uid:s.uid,parent:s.parentUid||null,host:s.h,provider:s.provider,model:modelOf(s),
@@ -16,7 +33,7 @@ const liveBlocked=s=>running(s)||s.workerWaiting||s.batchRunning||teamBusy(s)||
  !!(s.worktree&&teamBusy(state.sessions[s.parent]||{}));
 function queueReason(s,item=s.queue[0]){
  if(!item)return '';
- if(item.refs?.length||!item.live||JSON.stringify(item.live)!==JSON.stringify(queueScope(s)))
+ if(!validTurnRefs(s,item.refs||[])||!item.live||JSON.stringify(item.live)!==JSON.stringify(queueScope(s)))
   return '수신자, 모델, 권한 또는 선택 파일이 달라 대기 중입니다.';
  if(item.live.files.length&&(!queuedPicks.has(item.requestId)||queuedPicks.get(item.requestId)!==pickedFiles.get(s.uid)?.token))
   return '파일 선택이 만료됐습니다. 초안으로 옮겨 다시 선택하세요.';
@@ -29,8 +46,9 @@ function submitLive(s){
  }
  if(!liveBlocked(s)&&!s.queue.length)return sendCodex(s);
  if(s.team?.phase==='planning')return toast('작업을 나누는 중입니다. 분배가 끝나면 보낼 수 있어요.');
- if(!desktop.enabled||desktop.child||s.refs.length)return toast('이 대화에서는 텍스트와 프로젝트 파일 경로만 보낼 수 있어요.');
- const text=s.draft.trim();
+ const refs=turnRefs(s);
+ if(!desktop.enabled||desktop.child||!validTurnRefs(s,refs))return toast('첨부한 화면과 실행 레포, 수신자를 확인하세요.');
+ const text=turnText(s);
  if(!text)return;
  if(new TextEncoder().encode(text).length>64000)return toast('메시지는 64KB까지 보낼 수 있어요.');
  const live=queueScope(s),pick=pickedFiles.get(s.uid);
@@ -38,10 +56,10 @@ function submitLive(s){
  if(s.localId&&(!localRoot(s)||(!agentOn(s)&&!pick)))return toast('실행할 레포와 파일을 먼저 선택하세요.');
  const requestId=crypto.randomUUID(),draft=s.draft;
  return exclusive(()=>{
-  if(!state.sessions.includes(s)||s.draft!==draft||JSON.stringify(live)!==JSON.stringify(queueScope(s)))return;
-  if(!changeQueue(s,'append',{text,refs:[],requestId,live}))return;
+  if(!state.sessions.includes(s)||s.draft!==draft||!sameRefs(refs,s.refs)||JSON.stringify(live)!==JSON.stringify(queueScope(s)))return;
+  if(!changeQueue(s,'append',{text,refs,requestId,live}))return;
   if(live.files.length)queuedPicks.set(requestId,pick.token);
-  s.draft='';save();
+  s.draft='';s.refs=[];save();
   // Completion can arrive while the cross-window storage lock is busy.
   if(waiting&&!liveBlocked(s)&&((s.run===waiting&&s.run.phase==='completed')||(s.team===waiting&&s.team.phase==='done')))afterLiveTurn(s);
   if(!dialog.open)render();
@@ -51,7 +69,7 @@ function submitLive(s){
 function queuedHead(s,item){
  if(!item)return false;
  const first=pendingItems(s)[0];
- return first?.id===item.id&&first.text===item.text&&first.requestId===item.requestId&&!queueReason(s,first)
+ return first?.id===item.id&&first.text===item.text&&first.requestId===item.requestId&&sameRefs(first.refs,item.refs)&&!queueReason(s,first)
 }
 function claimQueued(s,item){
  if(!queuedHead(s,item)||!changeQueue(s,'next',item))return false;
@@ -63,7 +81,7 @@ function restoreQueued(s,item){
  if(s.draft||s.refs.length)return toast('작성 중인 초안을 먼저 비워 주세요.');
  return exclusive(()=>{
   if(s.draft||s.refs.length||!changeQueue(s,'delete',item))return;
-  queuedPicks.delete(item.requestId);s.draft=item.text;update();
+  queuedPicks.delete(item.requestId);s.draft=item.text;s.refs=turnRefs(s,item);update();
   if(cur()===s)focusDraft()
  })
 }

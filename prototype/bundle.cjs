@@ -61,6 +61,18 @@ const html = read('index.html')
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_CONVERSATION_TEST==='1')code=read('conversation-smoke.js');
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_SESSION_RESUME_TEST==='1')code=read('session-resume-smoke.js');
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_LAB_TEST==='1')code=read('lab-smoke.js');
+      if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_PEER_BROWSER_TEST==='1'){
+        if(file==='native-smoke.js')code=read('peer-browser-smoke.js');
+        // The isolated background test viewer can be hidden or locked on either OS.
+        if(file==='peer-browser.js')code=code.replace('const hidden=()=>document.hidden;','const hidden=()=>false;');
+        if(file==='app.js')code=code.replace('recoverCodex();loadProviders();','recoverCodex();');
+      }
+      if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_BROWSER_TEST==='1'){
+        if(file==='native-smoke.js')code=read('browser-smoke.js');
+        // Run the isolated test while the Mac screen is locked, like xterm.
+        if(file==='browser.js'&&process.platform==='darwin')code=code.replace('||document.hidden','');
+        if(file==='app.js')code=code.replace('recoverCodex();loadProviders();','recoverCodex();');
+      }
       if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_TOOLS_TEST==='1'){
         if(file==='native-smoke.js')code=read('tools-smoke.js');
         if(file==='app.js')code=code.replace('recoverCodex();loadProviders();','recoverCodex();');
