@@ -119,10 +119,10 @@ const hostTools=(()=>{
    '<small id="actorNote" aria-live="polite"></small>'+
    '<label class="row">'+toggle('shared',p?.shared)+'공유 프로젝트 대화에서도 허용</label>'+
    '<small id="hostToolAudience">이 프로젝트를 공유받은 기기에서도 대화에 나온 연결 정보를 볼 수 있습니다.</small>'+
-   '<label class="row" id="peerBrowserAccess">'+toggle('peerBrowser',p?.peerBrowser)+'허용한 기기에서 브라우저 보기·조작</label>'+
-   '<small id="peerBrowserNote">컴퓨터 공유 범위에서 기기별로 허용하세요. 새 페이지를 열 수 있으며, 에이전트 화면을 이어받으려면 브라우저 조작과 공유 프로젝트 대화도 허용하세요.</small>'+
-   '<label class="row" id="peerAccess">'+toggle('peerUser',p?.peerUser)+'허용된 기기에서 사용자가 직접 실행</label>'+
-   '<small id="peerNote">기기 설정에서도 직접 실행을 허용해야 합니다. 셸은 호스트 계정 권한으로 실행되고 DB는 읽기 전용입니다.</small>'+
+   '<label class="row" id="peerBrowserAccess">'+toggle('peerBrowser',p?.peerBrowser??true)+'허용한 기기에서 브라우저 보기·조작</label>'+
+   '<small id="peerBrowserNote">컴퓨터 공유 범위에서 기기별로 끌 수 있습니다. 새 페이지를 열 수 있으며, 에이전트 화면을 이어받으려면 브라우저 조작과 공유 프로젝트 대화도 허용하세요.</small>'+
+   '<label class="row" id="peerAccess">'+toggle('peerUser',p?.peerUser??true)+'허용된 기기에서 사용자가 직접 실행</label>'+
+   '<small id="peerNote">기기별 범위 설정에서 직접 실행을 끌 수 있습니다. 셸은 호스트 계정 권한으로 실행되고 DB는 읽기 전용입니다.</small>'+
 
    '<label class="row" id="commandAccess">'+toggle('commands',p?.commands)+'에이전트 셸 명령 허용</label>'+
    '<small id="commandNote">실행 호스트의 계정 권한으로 실행합니다. 프로젝트 밖에도 영향을 줄 수 있습니다. 명령과 결과가 대화에 포함될 수 있습니다.</small>'+
@@ -181,11 +181,11 @@ const hostTools=(()=>{
    display($('#commandAccess'),shell);$('#commandNote').hidden=!shell;
    display($('#webAccess'),spec.kind==='browser');
    display($('#peerBrowserAccess'),spec.kind==='browser');$('#peerBrowserNote').hidden=spec.kind!=='browser';
-   if(reset||spec.kind!=='browser')el.peerBrowser.checked=false;
+   if(reset||!p||spec.kind!=='browser')el.peerBrowser.checked=spec.kind==='browser';
    display($('#pgAccess'),sql);display($('#dbAccess'),sql);
    display($('#peerAccess'),shell||sql);$('#peerNote').hidden=!shell&&!sql;
    if(reset){secret.value='';el.caPem.value='';el.clearPassword.checked=false;el.tls.dataset.choice='no'}
-   if(reset)el.peerUser.checked=false;
+   if(reset||!p||!(shell||sql))el.peerUser.checked=shell||sql;
    if(reset)el.commands.checked=el.queries.checked=el.automation.checked=false;
    if(reset){el.port.value=spec.port||'';el.main.checked=el.workers.checked=el.shared.checked=false}
    tlsOptions();audience();

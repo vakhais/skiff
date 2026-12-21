@@ -125,9 +125,8 @@
   await blocked('put',{entries:[]});await blocked('enable');await blocked('share');await blocked('git',{request:{action:'start'}});await blocked('finale',{id:crypto.randomUUID()});await blocked('turn',{session:'private',prompt:'test'});
   await log('paired, access bounds passed');
   if(toolMode){
-   check(!room.gitRead,'tool grant must not enable git');
+   check(room.gitRead,'computer Git default');
    await blocked('tools',{owner:'client',repo:root.id});
-   await blocked('gitRead',{start:room.start,request:{action:'status'}});
    if(mode==='sqlops'){
     const direct=args=>request('projectTool',{confirmed:true,...args});
     const {connections}=await direct({action:'list'});
@@ -244,7 +243,39 @@
   if(mode==='git'){
    const scope=allowed=>remoteUI.rooms().find(r=>r.peer===peer&&r.id===room.id)?.gitRead===allowed;
    const read=(action,fields={})=>request('gitRead',{start:room.start,request:{action,...fields}});
-   check(!room.gitRead,'no implicit Git grant');
+   check(room.gitRead&&room.directTools&&room.browserAccess&&room.fileRead,'computer defaults');
+   await remoteUI.view(room);
+   check($$('#peerTools .tools button:not(:disabled)').length===6,'six tabs');
+   const panel=$('#peerTools'),strip=panel.querySelector('.tools');
+   for(const width of [240,320,420]){
+    panel.style.flex='0 0 '+width+'px';
+    check(strip.scrollWidth<=strip.clientWidth+1,'tabs overflow at '+width)
+   }
+   panel.style.flex='';
+   const tree=dir=>request('fileTree',{dir});
+   const listing=await tree('files');
+   check(listing.entries[0].name===other+' 한글.txt'&&!JSON.stringify(listing).includes('not sent'),'peer file names only');
+   await blocked('fileTree',{start:room.start+1,dir:'files'});
+   for(const dir of ['..','.git','files/../']){
+    let denied=false;try{await tree(dir)}catch{denied=true}check(denied,'protected directory')
+   }
+   for(const id of ['shell','sql']){
+    await remoteUI.action('tool:'+id);
+    await until(()=>$('#peerToolForm')?.textContent.includes('연결이 없습니다'),'remote '+id)
+   }
+   await remoteUI.action('tool:files');
+   await until(()=>$('[data-go="peer:fileDir:files"]'),'remote folder');
+   await remoteUI.action('fileDir:files');
+   const link=()=>$('#peerFiles [data-go^="peer:fileMention:files"]');
+   await until(link,'remote file');link().click();
+   await until(()=>$('#peerDraft').value.includes(other+' 한글.txt'),'remote mention');
+   await remoteUI.action('fileRefresh');await until(link,'remote tree refresh');
+   await log('filesready');
+   await until(async()=>{await remoteUI.refresh();return scope(false)},'opt out');
+   check(!$('#peerFiles')&&$$('#peerTools .tools button:disabled').length===5,'revoked tabs');
+   await blocked('fileTree',{dir:'files'});
+   await blocked('projectTool',{action:'list'});
+   await blocked('browser',{action:'list'});
    await blocked('gitRead',{start:room.start,request:{action:'status'}});
    await log('gitready');
    await until(async()=>{await remoteUI.refresh();return scope(true)},'read enabled');

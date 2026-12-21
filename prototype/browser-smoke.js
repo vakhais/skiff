@@ -111,7 +111,8 @@
   f.main.click();check(!f.automation.disabled&&!f.automation.checked,'role must not grant browser');
   f.automation.click();f.main.click();check(f.automation.disabled&&!f.automation.checked,'clear grant with last role');
   f.main.click();f.workers.click();f.automation.click();
-  check(!f.peerBrowser.checked&&!f.shared.checked&&!f.peerUser.checked,'no implicit peer permission');
+  check(f.peerBrowser.checked&&!f.shared.checked&&!f.peerUser.checked,'paired viewer default, separate agent grant');
+   f.peerBrowser.click();
   if(!live){
    f.peerBrowser.click();
    check(!f.shared.checked&&!f.peerUser.checked,'independent device scope');

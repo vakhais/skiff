@@ -17,15 +17,15 @@ const liveBrowser=(()=>{
   (off?'disabled ':'')+(action.startsWith('pen:')?'aria-pressed="'+on+'"':''));
  const same=(p,ref)=>p.enabled&&p.ref.id===ref.id&&p.ref.revision===ref.revision&&p.ref.owner===ref.owner;
  function picker(rows,inline=false){
-  const choices=each(rows,p=>`<div class="serviceRow pageConnection row">
-   <div class="grow"><b>${esc(p.name)}</b> · ${esc(p.enabled?p.env:'사용 중지')}
-    <small class="sourcePath" title="${esc(origin(p))}">${esc(origin(p))}</small>
-    ${p.actors?'<small>'+esc(p.actors)+'</small>':''}</div>
-   <div class="row pageConnectionActions">${ib('webAddress:'+p.ref.id,'Copy','주소 복사','flatIc',14)}
-   ${control('import:'+p.ref.id,'Camera','Chrome · Edge에서 기존 탭 가져오기',!p.enabled||p.rules.capture==='deny')}
-   ${btn('page:open:'+p.ref.id,'열기','softBtn',p.name+' 열기',p.enabled?'':'disabled')}</div></div>`);
+  const choices=each(rows,p=>{
+   const info=[p.enabled?p.env:'사용 중지',origin(p),p.actors].filter(Boolean).join(' · ');
+   return '<div class="pageConnection row">'+
+    btn('page:open:'+p.ref.id,webEntry(p.name,info),'webEntry grow',p.name+' 열기 · '+info,p.enabled?'':'disabled')+
+    ib('webAddress:'+p.ref.id,'Copy','주소 복사','flatIc',14)+
+    control('import:'+p.ref.id,'Camera','Chrome · Edge에서 기존 탭 가져오기',!p.enabled||p.rules.capture==='deny')+'</div>'
+  });
   const content=(choices||'<p>실행 레포에 웹 주소를 등록하면 여기서 바로 열 수 있어요.</p>')+
-   '<div class="serviceFoot row wrap">'+btn('hostTools:list:browser',ic('Globe',14)+'웹 연결 관리','softBtn')+
+   '<div class="serviceFoot row wrap">'+btn('hostTools:list:browser',ic('Settings',13)+'웹 연결 관리','flatBtn')+
    btn('webExample','예시 페이지','flatBtn')+'</div>';
   return inline?'<div class="servicePanel">'+content+'</div>':toolSurface.panel('browser',content)
  }

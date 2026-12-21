@@ -71,11 +71,11 @@ async function viewer(x,{cmd}){
  const {rooms}=await rpc({op:'list'});
  assert.equal(rooms.length,names.length+Number(workers));
  const {id:session,start,browserAccess,directTools}=rooms[0];
- assert.ok(!browserAccess&&!directTools);
+ assert.ok(browserAccess&&directTools);
  const list=()=>rpc({op:'browser',session,start,action:'list'});
- await assert.rejects(list);
+ await list();
  signal('BROWSER-QA gated');
- await until(async()=>((await rpc({op:'list'})).rooms[0]?.browserAccess),35,'device permission');
+ await until(async()=>{const r=(await rpc({op:'list'})).rooms[0];return r?.browserAccess&&!r.directTools},35,'browser-only permission');
  const profiles=await list();
  assert.deepEqual(profiles.connections.map(c=>c.name),['Browser Lab']);
  assert.ok(!JSON.stringify(profiles).includes('127.0.0.1'));

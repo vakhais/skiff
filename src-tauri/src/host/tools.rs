@@ -109,7 +109,18 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, i64, String, Option<S
 fn decode(
     (id, revision, raw, credential_ref): (String, i64, String, Option<String>),
 ) -> Result<Connection> {
-    let profile = serde_json::from_str(&raw).map_err(|_| DB_ERROR)?;
+    // Pre-sharing profiles did not have an opt-out field. Preserve explicit
+    // false values and leave agent access, repository and command policy alone.
+    let saved: Value = serde_json::from_str(&raw).map_err(|_| DB_ERROR)?;
+    let legacy_user = saved.get("peerUser").is_none();
+    let legacy_browser = saved.get("peerBrowser").is_none();
+    let mut profile: Profile = serde_json::from_value(saved).map_err(|_| DB_ERROR)?;
+    if legacy_user && (profile.driver.sql() || matches!(profile.driver, Driver::Local | Driver::Ssh)) {
+        profile.peer_user = true;
+    }
+    if legacy_browser && profile.web() {
+        profile.peer_browser = true;
+    }
     Ok(Connection {
         id,
         revision,

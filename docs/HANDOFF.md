@@ -4,6 +4,18 @@
 
 ## 현재 상태
 
+### v0.3.1 · 컴퓨터 페어링 기본 권한과 원격 파일
+
+- 배포 후보. [설치와 권한 변경 안내](25-release.md)를 참고한다. [컴퓨터 공유](19-remote.md), [권한](13-permissions.md), [브라우저](29-phase6-remote.md), [패널](design/COMPONENT_GUIDELINES.md) 참고.
+- src-tauri/src/host/remote.rs와 remote/sessions.rs에서 새 컴퓨터와 미설정 기존 기기는 Git·파일·브라우저·직접 실행을 기본 허용한다. 이전 UI에서 범위를 저장하면서 생략한 차단 값은 유지한다. 기존 개별 대화 전용 기기, 비공개 대화, 공유 제외, 에이전트 정책은 그대로다. tools.rs와 prototype/host-tools.js에서 도구별 사용자 직접 접근 기본값을 맞췄다.
+- prototype/remote.js, panels.js, projects.js와 style.css에서 공통 여섯 탭, 비활성 표시, 폴더 펼침·갱신·초안 경로 참조를 지원한다. 컴퓨터 목록에는 봇과 대화 수를 구분한다. 파일은 호스트가 세션의 루트를 결정하고 목록 조회 전후에 권한을 다시 확인한다. 파일 내용 전송, 편집은 제공하지 않는다.
+- 브라우저의 상시 로그인 안내와 중복 열기 버튼을 없앴다. 열린 탭과 웹 연결을 분리하고 행 전체를 열기 동작으로 통일했다. 사용자가 이미 연 탭은 연결 목록에 중복 표시하지 않는다.
+- Windows와 macOS의 격리 네이티브 빌드에서 Tailscale 양방향으로 remote-test.cjs codex git 및 directops를 실행했다. 기본 허용, 다른 컴퓨터의 한글 파일과 경로 첨부, 보호 경로 차단, 240·320·420px, 권한 회수와 재허용, Git 비교, 로컬 셸 양방향, SSH와 읽기 전용 PostgreSQL, 기기 제외와 해제를 통과했다. 첫 실행에서 남은 신호 파일 두 개를 정리하고 종료 처리를 수정한 후 재검사했다. tests/native/browser-peer.cjs의 outage로 맥에서 Windows Lab 브라우저 조작·단절 복구·철회 확인.
+- 실사용 v0.3.0 기존 페어링은 설정만 갱신했다. 맥에서 두 프로젝트의 Git, Lab 셸과 읽기 SQL, 추가한 사용자용 Lab 웹 연결의 실제 화면 수신과 닫기를 확인했다. 원격 파일 탭은 양쪽 모두 새 빌드가 필요하므로 실사용 설치본에서는 미검증이다.
+- 데몬 Rust 테스트 Windows 134 통과 23 제외, macOS 133 통과 25 제외. Windows ./desktop.ps1 -Test, node prototype/bundle.cjs, node prototype/runs.test.cjs, git diff --check 통과. Chrome 테스트 문서에서 1366×820, 1440×900, 1920×1080, 2560×1440 및 패널 240~620px의 탭 폭과 선택 상태를 검사했다. 실기기 혼합 DPI·멀티모니터와 에이전트 신규 실행은 이번 범위에서 미검증이다. 두 OS의 테스트 프로세스와 테스트 포트 잔류 없음.
+- 후속 작업은 배포와 설치본 재검증이다. 원격 셸은 명령마다 별도 실행하며 로컬 PTY 분할을 지원하지 않는다. 원격 SQL은 단일 조회 편집기다. 로컬과 같은 스키마 탐색·다중 SQL 탭·도구 창 분리는 후속 범위다.
+
+
 ### v0.3.0 · 브라우저 통합
 
 [v0.3.0](https://github.com/vakhais/skiff/releases/tag/v0.3.0) 정식 배포 완료. 태그 커밋은 `1bd06a3`이다. Windows x64와 macOS arm64에 브라우저 연동과 화면 초안 복원을 포함한다. 아래 Phase 6 기록의 설치판 버전과 미커밋 여부는 각 검증 시점의 상태다. [설치와 업데이트](25-release.md) · [웹 연결과 권한](29-phase6-remote.md).

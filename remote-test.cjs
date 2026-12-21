@@ -51,6 +51,8 @@ async function run(){
  cp.execFileSync('git',['init','-q',dir],{windowsHide:true});
  cp.execFileSync('git',['-C',dir,'remote','add','origin',win?'git@git.example:team/sample.git':'https://git.example/team/sample'],{windowsHide:true});
  if(mode==='git'){
+  fs.mkdirSync(path.join(dir,'files'));
+  fs.writeFileSync(path.join(dir,'files',name+' 한글.txt'),'not sent');
   const git=(...args)=>cp.execFileSync('git',['-C',dir,'-c','core.hooksPath='+path.join(base,'no-hooks'),'-c','commit.gpgSign=false','-c','user.name=Lab','-c','user.email=test@example.invalid',...args],{windowsHide:true,stdio:'pipe'});
   const file=path.join(dir,'board.txt');
   fs.writeFileSync(file,name+' committed\n');
@@ -207,12 +209,12 @@ async function run(){
   log('replaced isolated daemon with both windows open')
  }
  if(mode==='git'){
-  for(const [step,grant] of [['gitready',true],['gitread',false]]){
+  for(const [step,grant] of [['filesready',false],['gitready',true],['gitread',false]]){
    await wait(()=>{guard();return output.includes('CHECK '+JSON.stringify(step))},step);
    signal(step);await wait(()=>other(step),'pair '+step);
    const client=Object.keys((await local({op:'status'})).devices)[0];
    check(client,'paired device');
-   const result=await local({op:'scope',device:client,excluded:[],gitRead:grant});
+   const result=await local({op:'scope',device:client,excluded:[],gitRead:grant,fileRead:grant,browserAccess:grant,directTools:grant});
    check(!result.error,'Git share switch');
    log(grant?'Git allowed':'Git disabled')
   }
@@ -365,7 +367,7 @@ async function run(){
  }
  if(win&&remoteDone){
   const code=await remoteDone();
-  ssh('cd '+folder+' && rm -f report exit win mac win.tmp mac.tmp winabort macabort winscope macscope winchecked macchecked windone macdone winrevoked macrevoked winpassed macpassed wingitready macgitready wingitread macgitread winclosed macclosed winasked macasked winwatching macwatching && rmdir '+folder);
+  ssh('cd '+folder+' && rm -f report exit win mac win.tmp mac.tmp winabort macabort winscope macscope winchecked macchecked windone macdone winrevoked macrevoked winpassed macpassed winfilesready macfilesready wingitready macgitready wingitread macgitread winclosed macclosed winasked macasked winwatching macwatching && rmdir '+folder);
   check(code===0,'mac test failed')
  }
  if(sqlFailure)throw sqlFailure

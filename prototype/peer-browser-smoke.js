@@ -104,7 +104,7 @@
  async function manual(mode){
   const expire=mode==='expiry';
   const room=await open('manual');
-  check(find('show-0').textContent==='새로 열기','isolated manual');
+  check(find('show-0').dataset.open==='new','isolated manual');
   await click('show-0');
   await note('manual-login',await decoded());
   check(!!find('close')&&!find('release')&&!find('surface')&&!$('[data-page-actor]')&&$('[data-page-mode]').textContent==='탭 열림','personal page');
@@ -121,11 +121,11 @@
    await wait(()=>!room.offline&&ready()&&target('업무명 검색'),'recover controller',22);
    check(!$('.peerInput input')&&find('close'),'no stale form');
    await note('reconnected',await decoded());
-   await wait(()=>!room.browserAccess&&!panel()&&!$('.peerImage')&&!$('[data-go="peer:tool:browser"]'),'revoked',20);
+   await wait(()=>!room.browserAccess&&!panel()&&!$('.peerImage')&&$('[data-go="peer:tool:browser"]')?.disabled,'revoked',20);
    await note('revoked');
    await wait(()=>room.browserAccess&&$('#peerTools [data-go="peer:tool:browser"]'),'new grant',20);
    await remoteUI.action('tool:browser');
-   await wait(()=>ready()&&find('show-0')?.textContent==='새로 열기','revoked seat must not be restored');
+   await wait(()=>ready()&&find('show-0')?.dataset.open==='new','revoked seat must not be restored');
    await click('show-0');
    check(!!target('테스트 계정으로 로그인'),'new session after revocation')
   }
@@ -134,12 +134,12 @@
   await delay(expire?32500:600);
   await remoteUI.action('tool:browser');
   if(expire){
-   await wait(()=>ready()&&find('show-0')?.textContent==='새로 열기','expiry');
+   await wait(()=>ready()&&find('show-0')?.dataset.open==='new','expiry');
    await click('show-0');check(target('테스트 계정으로 로그인'),'expired storage');
    await note('expired')
   }else await wait(()=>ready()&&target(mode==='outage'?'테스트 계정으로 로그인':'업무명 검색'),'retained live tab');
   await click('close');
-  await wait(()=>ready()&&find('show-0')?.textContent==='새로 열기','closed');
+  await wait(()=>ready()&&find('show-0')?.dataset.open==='new','closed');
   await note('manual-ok')
  }
  async function agent(name,reuse=false){
@@ -190,7 +190,7 @@
    await approve();return false
   },'handoff offer',115);
   $('#peerTasks [data-go="peer:tool:browser"]').click();
-  await wait(()=>ready()&&find('show-0')?.textContent==='보기'&&$('.peerPages').textContent.includes('입력 대기'),'handoff tab');
+  await wait(()=>ready()&&find('show-0')?.dataset.open==='view'&&$('.peerPages').textContent.includes('입력 대기'),'handoff tab');
   await click('show-0');
   const view=await decoded();
   check(view.width===1260&&view.height===800&&!find('take')&&!find('release')&&find('surface')&&!$('.peerTarget'),'quiet viewer');

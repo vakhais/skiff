@@ -120,6 +120,19 @@ pub(super) struct Remote {
     generation: i64,
     revision: AtomicU64,
 }
+// A computer pairing grants the tools unless the owner opted out.
+// Earlier clients always saved gitRead on a scope edit, but omitted
+// unchecked browser/direct flags. Preserve those explicit scope choices.
+fn computer_defaults(d: &mut Value) {
+    if d["computer"] != true { return; }
+    let untouched = d.get("gitRead").is_none();
+    for key in ["gitRead", "fileRead", "browserAccess", "directTools"] {
+        if d.get(key).is_none() {
+            d[key] = json!(untouched || key == "fileRead");
+        }
+    }
+}
+
 impl Remote {
     pub(super) fn shared(&self, sid: &str) -> bool {
         // Only legacy dedicated rooms have no local tool context.
@@ -141,6 +154,7 @@ impl Remote {
             r.computer = v["computer"] == true;
             r.excluded = serde_json::from_value(v["excluded"].clone()).unwrap_or_default();
             r.devices = serde_json::from_value(v["devices"].clone()).map_err(err)?;
+            for d in r.devices.values_mut() { computer_defaults(d); }
             r.peers = serde_json::from_value(v["peers"].clone()).map_err(err)?;
             r.rooms = serde_json::from_value(v["rooms"].clone()).map_err(err)?;
             if let Some(targets)=v.get("targets"){r.targets=serde_json::from_value(targets.clone()).map_err(err)?;}
@@ -318,6 +332,7 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
                 .devices
                 .entry(client.into())
                 .or_insert(json!({"computer":true}));
+            computer_defaults(d);
             d["name"] = json!(label);
             d["ip"] = json!(ip);
             d["last"] = json!(now());
@@ -370,6 +385,11 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
             let grant=r.direct_room(&h,a,client).ok_or(DENY)?;
             drop(r);
             return super::tools::direct(&h,a,grant);
+        }
+        if a["op"] == "fileTree" {
+            let scope = file_scope(&h, &r, a, client)?;
+            drop(r);
+            return file_tree(&h, a, client, scope);
         }
         if a["op"] == "gitRead" {
             let scope = git_scope(&r, a, client)?;
@@ -466,6 +486,9 @@ pub(super) fn local(h: &Arc<Host>, a: Value) -> R<Value> {
         "scope" => {
             let items: Vec<String> = serde_json::from_value(a["excluded"].clone()).map_err(err)?;
             sessions::change_scope(&mut r, a["device"].as_str(), items, a["gitRead"].as_bool())?;
+            if let (Some(id), Some(allow)) = (a["device"].as_str(), a["fileRead"].as_bool()) {
+                r.devices.get_mut(id).ok_or(DENY)?["fileRead"] = json!(allow);
+            }
             if let (Some(id), Some(allow)) = (a["device"].as_str(), a["browserAccess"].as_bool()) {
                 let generation = r.generation;
                 let d = r.devices.get_mut(id).ok_or(DENY)?;
@@ -773,8 +796,32 @@ impl Remote {
             v["session"]!=true || sessions::check_root(h,self,v).is_ok())
     }
 }
-// A shared conversation alone is not a Git grant. Enable tracked history per
-// paired computer; the host maps the visible project room to its own root.
+fn file_allowed(r: &Remote, room: &Value, device: &str) -> bool {
+    room["session"] == true && room["limited"] != true && room["blocked"] != true
+        && r.devices.get(device).is_some_and(|d| d["fileRead"] == true)
+        && room["scope"].as_str().is_some_and(|s| s.starts_with("p:"))
+        && visible(r, room, device)
+}
+
+fn file_scope(h: &Host, r: &Remote, a: &Value, device: &str) -> R<(ToolRoom, std::path::PathBuf)> {
+    let sid = text(a, "session")?;
+    let grant = r.tool_room(sid, device).ok_or(DENY)?;
+    let room = &r.rooms[sid];
+    if !file_allowed(r, room, device) || Some(grant.start) != a["start"].as_i64() {
+        return Err(DENY.into());
+    }
+    sessions::check_root(h, r, room)?;
+    let root = crate::project::agent_root(&h.registry, &room["workspace"]).map_err(|_| DENY)?.0;
+    Ok((grant, root))
+}
+
+fn file_tree(h: &Host, a: &Value, device: &str, scope: (ToolRoom, std::path::PathBuf)) -> R<Value> {
+    let dir = a["dir"].as_str().filter(|d| d.len() <= 4096).ok_or(DENY)?;
+    let result = crate::project::list_dir(&scope.1, dir);
+    if file_scope(h, &h.remote.lock().unwrap(), a, device)? != scope { return Err(DENY.into()); }
+    result.map_err(|_| "공유 폴더를 열 수 없습니다.".into())
+}
+
 fn git_allowed(r: &Remote, room: &Value, device: &str) -> bool {
     r.computer && visible(r, room, device)
         && room["scope"].as_str().is_some_and(|s| s.starts_with("p:"))
@@ -1819,6 +1866,25 @@ mod tests {
         h.remote.lock().unwrap().devices.remove("a");
         assert!(call(worker_access.config()).is_err());
         assert!(bind(&main,None).is_none());
+    }
+
+    #[test]
+    fn computer_grants_respect_saved_scope_and_legacy_pairings() {
+        let mut d = json!({"computer":true});
+        computer_defaults(&mut d);
+        for k in ["gitRead","fileRead","browserAccess","directTools"] {
+            assert_eq!(d[k], true);
+            d[k] = json!(false);
+            computer_defaults(&mut d);
+            assert_eq!(d[k], false);
+        }
+        let mut edited = json!({"computer":true,"gitRead":false});
+        computer_defaults(&mut edited);
+        assert_eq!(edited["browserAccess"], false);
+        assert_eq!(edited["directTools"], false);
+        let mut old = json!({});
+        computer_defaults(&mut old);
+        assert_eq!(old, json!({}));
     }
 
     #[test]

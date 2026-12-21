@@ -51,6 +51,28 @@ fn fixture() -> (tempfile::TempDir, Arc<Host>, Value) {
     (tmp, h, catalog)
 }
 #[test]
+fn tree_is_scoped_to_session_and_rechecked_on_return() {
+    let (tmp, h, c) = fixture();
+    let sid = text(&c["items"][0], "id").unwrap();
+    let mut r = h.remote.lock().unwrap();
+    catalog(&h, &mut r, &c).unwrap();
+    let start = access(&r, &r.rooms[sid], "peer");
+    let req = json!({"session":sid,"start":start,"dir":"other","project":"web"});
+    assert!(file_scope(&h, &r, &req, "peer").is_err());
+    r.devices.get_mut("peer").unwrap()["fileRead"] = json!(true);
+    std::fs::write(tmp.path().join("other").join("note.txt"), "never send contents").unwrap();
+    let scope = file_scope(&h, &r, &req, "peer").unwrap();
+    drop(r);
+    let rows = file_tree(&h, &req, "peer", scope).unwrap();
+    assert_eq!(rows["entries"][0]["path"], "other/note.txt");
+    assert!(!rows.to_string().contains("never send contents"));
+    let mut r = h.remote.lock().unwrap();
+    let scope = file_scope(&h, &r, &req, "peer").unwrap();
+    r.private.insert(sid.into());
+    drop(r);
+    assert!(file_tree(&h, &req, "peer", scope).is_err());
+}
+#[test]
 fn sessions_not_repositories_private_tree_and_old_permissions_survive_restart() {
     let (tmp, h, c) = fixture();
     let main = text(&c["items"][0], "id").unwrap();

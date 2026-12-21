@@ -448,7 +448,7 @@ pub(crate) fn resolve(root: &Path, name: &str) -> Result<PathBuf> {
 }
 const TREE_LIMIT: usize = 400;
 /// Names, kinds and sizes of one folder. Never opens a file.
-fn list_dir(root: &Path, dir: &str) -> Result<Value> {
+pub(crate) fn list_dir(root: &Path, dir: &str) -> Result<Value> {
     let path = resolve(root, dir)?;
     if !path.is_dir()
         || !path

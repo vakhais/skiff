@@ -304,10 +304,13 @@ function fileTree(s){
  const r=localRoot(s);
  if(!r)return '';
  const t=treeOf(r.id),chosen=new Set(pickedFiles.get(s.uid)?.files||[]);
+ return renderFileTree(r.name,t,dir=>{if(!desktop.child)loadDir(r.id,dir)},agentOn(s),chosen,'local')
+}
+function renderFileTree(name,t,load,mention,chosen,prefix){
  const note=(text,cls='')=>'<small class="treeNote '+cls+'">'+esc(text)+'</small>';
  const level=dir=>{
   const d=t.dirs.get(dir);
-  if(!d){if(!desktop.child)queueMicrotask(()=>loadDir(r.id,dir));return note('불러오는 중…')}
+  if(!d){queueMicrotask(()=>load(dir));return note('불러오는 중…')}
   if(d.loading)return note('불러오는 중…');
   if(d.error)return note(d.error,'red');
   if(!d.entries.length)return note('빈 폴더');
@@ -316,17 +319,17 @@ function fileTree(s){
     '<span class="fileCheck"></span>'+ic(e.dir?'Folder':'File',13)+'<span class="cut">'+esc(e.name)+'</span><span class="end treeMeta">'+ic('Lock',11)+esc(e.blocked)+'</span></div>';
    if(e.dir){
     const open=t.open.has(e.path);
-    return btn('localDir:'+encodeURIComponent(e.path),'<span class="fileCheck">'+ic(open?'ChevronDown':'ChevronRight',12)+'</span>'+ic(open?'FolderOpen':'Folder',13)+'<span class="cut">'+esc(e.name)+'</span>',
+    return btn(prefix+'Dir:'+encodeURIComponent(e.path),'<span class="fileCheck">'+ic(open?'ChevronDown':'ChevronRight',12)+'</span>'+ic(open?'FolderOpen':'Folder',13)+'<span class="cut">'+esc(e.name)+'</span>',
      'treeItem fileNode',e.path,'aria-expanded="'+open+'"')+(open?'<div class="branch">'+level(e.path)+'</div>':'')
    }
-   if(agentOn(s))return btn('localMention:'+encodeURIComponent(e.path),'<span class="fileCheck"></span>'+ic('FileText',13)+'<span class="cut">'+esc(e.name)+'</span>','treeItem fileNode','메시지에 경로 참조 · '+e.path);
+   if(mention)return btn(prefix+'Mention:'+encodeURIComponent(e.path),'<span class="fileCheck"></span>'+ic('FileText',13)+'<span class="cut">'+esc(e.name)+'</span>','treeItem fileNode','메시지에 경로 참조 · '+e.path);
    const on=chosen.has(e.path);
    return btn('localFile:'+encodeURIComponent(e.path),'<span class="fileCheck">'+(on?ic('Check',12):'')+'</span>'+ic('FileText',13)+'<span class="cut">'+esc(e.name)+'</span>',
     'treeItem fileNode'+(on?' picked':''),(on?'선택 해제 · ':'이번 요청에 포함 · ')+e.path,'aria-pressed="'+on+'"')
   })+(d.truncated?note('처음 400개만 표시'):'')
  };
- return pane('파일','<div class="fileTree" role="group" aria-label="'+esc(r.name)+' 파일">'+level('')+'</div>',
-  (agentOn(s)?'':'<span class="projectCount" title="선택한 파일 / 최대">'+chosen.size+'/8</span>')+ib('localRefresh','RefreshCw','파일 목록 새로고침','flatIc',12))
+ return pane('파일','<div class="fileTree" role="group" aria-label="'+esc(name)+' 파일">'+level('')+'</div>',
+  (mention?'':'<span class="projectCount" title="선택한 파일 / 최대">'+chosen.size+'/8</span>')+ib(prefix+'Refresh','RefreshCw','파일 목록 새로고침','flatIc',12))
 }
 // Only what this request carries: the chosen files, or Codex's question.
 function sourceBar(s){

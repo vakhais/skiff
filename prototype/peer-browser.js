@@ -1,6 +1,11 @@
 'use strict';
 // Frames and control receipts live only in this window. The viewer does not
 // load a host address. Only the daemon holding the selected page can act.
+function webEntry(name,meta,page=false,attention=false){
+ return ic(page?'Monitor':'Globe',15,attention?'gold':'dim')+
+  '<span class="grow"><b class="cut">'+esc(name)+'</b><small class="cut'+(attention?' gold':'')+'">'+esc(meta)+'</small></span>'+
+  ic('ChevronRight',13,'dim')
+}
 const peerBrowser=(()=>{
  const sessions=new Map();
  const hidden=()=>document.hidden;
@@ -52,7 +57,7 @@ const peerBrowser=(()=>{
    if(b){b.title=b.ariaLabel=on?'대화와 나란히 보기':'패널 확대';b.innerHTML=ic(on?'Minimize2':'Maximize2',14)}
   };
   const bar=p=>'<div class="pageBar row peerPageHead"><span class="grow cut" title="'+esc([r.host,r.repo||r.name,p?.name].filter(Boolean).join(' / '))+'">'+
-   ic('Monitor',13)+' '+esc(p?p.name+' · '+env[p.environment]:r.repo||r.name)+'</span>'+
+   ic('Monitor',13)+' '+esc(p?p.name+' · '+env[p.environment]:r.host)+'</span>'+
    (p&&p.actor!=='user'?'<small data-page-actor>'+esc(who[p.actor])+'</small>':'')+
    (p&&r.attach&&p.capture!=='deny'?icon('mark','PenLine','현재 화면 마킹'):'')+icon('reload','RefreshCw','다시 확인')+(r.local?'':icon('wide',panel.classList.contains('peerWide')?'Minimize2':'Maximize2',panel.classList.contains('peerWide')?'대화와 나란히 보기':'패널 확대'))+'</div>';
   function picker(note=''){
@@ -99,20 +104,27 @@ const peerBrowser=(()=>{
    const data=await call('list');
    if(!valid()||hidden()||s.page)return;
    const entries=[...data.pages,...data.connections];
-   const section=(title,rows,offset)=>!rows.length?'':'<h4 class="blkHead">'+title+'</h4>'+rows.map((p,i)=>{
-    const status=p.held?(p.actor==='user'?'연결 종료 대기':'다른 기기에서 입력 중'):p.offered?'입력 대기':p.page?'실행 중':'';
-    const label=p.page?'보기':'새로 열기';
-    const active=!p.page&&data.pages.some(row=>row.actor==='user'&&row.connection===p.connection);
-    const disabled=active||p.held||(!p.page&&p.navigate==='deny');
-    return '<div class="peerWebRow row wrap"><div class="grow"><b class="cut">'+esc(p.name)+'</b><small>'+
-     esc([env[p.environment],status].filter(Boolean).join(' · '))+'</small></div>'+
-     button('show-'+(offset+i),label,p.offered?'primary act':'softBtn',disabled?'disabled':'')+'</div>'
-   }).join('');
+   const section=(title,items,offset)=>{
+    const links=items.map((p,i)=>{
+     if(!p.page&&data.pages.some(row=>row.actor==='user'&&row.connection===p.connection))return '';
+     const denied=!p.page&&p.navigate==='deny';
+     const status=denied?'열기 제한':p.held?(p.actor==='user'?'연결 종료 대기':'다른 기기에서 입력 중'):p.offered?'입력 대기':p.page?'실행 중':'';
+     const label=p.page?'보기':'새로 열기';
+     const meta=[env[p.environment],who[p.actor],status].filter(Boolean).join(' · ');
+     return button('show-'+(offset+i),webEntry(p.name,meta,p.page,p.offered),'webEntry',
+      'title="'+esc(p.name+' · '+(denied||p.held?status:label))+'" aria-label="'+esc([p.name,label,meta].join(' · '))+'" data-open="'+(p.page?'view':'new')+'" '+(denied||p.held?'disabled':''))
+    }).join('');
+    return links?'<h4 class="blkHead">'+title+'</h4>'+links:''
+   };
    const rows=el('.peerPages');
    if(!rows)return;
-   const html=section('열린 탭',data.pages,0)+section('웹 연결',data.connections,data.pages.length)+
-    '<p class="small">'+(data.connections.length?'선택한 화면만 이 기기에 표시합니다. 새 페이지는 별도 로그인으로 시작합니다.':'실행 컴퓨터의 웹 연결 설정에서 이 레포와 원격 브라우저 보기를 허용하세요.')+'</p>';
-   if(rows.rendered!==html){rows.innerHTML=html;rows.rendered=html}
+   const html=section('열린 탭',data.pages,0)+section('웹 연결',data.connections,data.pages.length)||
+    '<p class="small">사용할 수 있는 웹 연결이 없습니다. '+esc(r.host)+'에서 이 레포의 웹 연결을 확인하세요.</p>';
+   if(rows.rendered!==html){
+    const focus=rows.contains(document.activeElement)?document.activeElement.getAttribute('aria-label'):null;
+    rows.innerHTML=html;rows.rendered=html;
+    if(focus)Array.from(rows.querySelectorAll('button')).find(b=>b.getAttribute('aria-label')===focus)?.focus({preventScroll:true})
+   }
    listData=entries;
    if(r.local){
     const i=data.pages.findIndex(p=>p.page===r.tab);
@@ -240,7 +252,7 @@ const peerBrowser=(()=>{
    const choice=submit&&action==='click';
    message('');
    const verb=field?'입력':delta?'스크롤':choice?'일반 클릭':'클릭';
-   const hint=choice?'<small>로그인이나 저장은 ‘한 번 제출’을 선택하세요.</small>':'';
+   const hint=choice?'<small>제출하면 사이트에 입력값을 보냅니다.</small>':'';
    const apply=action!=='submit'?button('input',(ask&&!choice?'이번만 ':'')+verb,choice?'softBtn':'primary act'):'';
    const send=submit?button('submit','한 번 제출',choice?'softBtn':'primary act','title="서버에 변경 요청을 한 번만 보냅니다."'):'';
    input.innerHTML='<div class="grow"><b class="cut">'+esc(label)+'</b>'+hint+'</div>'+field+
@@ -540,7 +552,7 @@ const peerBrowser=(()=>{
     const input=el('.peerInput');
     input.hidden=false;
     input.innerHTML='<b>이 탭을 닫으면 진행 중인 브라우저 작업이 중단됩니다.</b><div class="row wrap">'+
-     button('cancel','취소','softBtn')+button('close','페이지 닫기','softBtn end')+'</div>';
+     button('cancel','취소','flatBtn')+button('close','페이지 닫기','flatBtn red end')+'</div>';
     el('[data-web=cancel]').focus();
     return
    }

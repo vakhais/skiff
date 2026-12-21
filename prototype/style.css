@@ -827,9 +827,11 @@ footer .small{font-size:11px}
 .taskStep>.stepDot.err{border-color:var(--err)}
 .localFiles .fileNode{font-size:12.5px;min-height:27px}
 .localFiles .sourcePath{user-select:text;overflow-wrap:anywhere}
-.sharedPair .toolHead{padding-inline:14px;overflow-x:auto}
-#peerToolForm{min-width:0;overflow-wrap:anywhere}
-#peerToolForm :is(select,textarea){display:block;width:100%;max-width:100%;margin-block:8px}
+.sharedPair .tools button:disabled{color:var(--fg3);opacity:.58}
+#peerToolForm{min-width:0;min-height:0;flex:1;overflow:auto;overflow-wrap:anywhere}
+#peerToolForm .pgResult{overflow:auto}
+#peerToolForm select{min-width:0}
+#peerToolForm textarea{display:block;width:100%;max-width:100%;margin-block:8px}
 #peerToolForm textarea{font-family:var(--mono);resize:vertical;user-select:text}
 .peerOutput{overflow:auto;user-select:text}
 .peerOutput pre{white-space:pre-wrap}
@@ -847,15 +849,18 @@ footer .small{font-size:11px}
 .peerPageStatus [data-frame-size]{text-align:right;font-variant-numeric:tabular-nums}
 .peerPageStatus [data-web=release]{color:var(--fg)}
 .peerPageStatus .flatBtn{padding-inline:5px}
-.peerWebRow small{color:var(--fg2)}
+
 .peerPages{flex:1;min-height:0}
 .peerPages h4{margin:14px 0 3px}
 .peerPages h4:first-child{margin-top:0}
-.peerWebRow{border-bottom:1px solid var(--border);padding:10px 0;gap:6px;font-size:12px}
-.peerWebRow .grow{flex-basis:110px}
-.peerWebRow :is(b,small),.peerInput b{display:block}
-.peerWebRow small{font-size:11px;margin-top:3px}
-.peerWebRow .softBtn,.peerWebRow .act{margin-left:auto}
+.webEntry{display:flex;width:100%;min-width:0;gap:9px;padding:7px 6px;color:var(--fg);text-align:left}
+.webEntry:hover:not(:disabled){background:var(--bg-hover)}
+.webEntry .grow{min-width:0}
+.webEntry :is(b,small),.peerInput b{display:block}
+.webEntry b{font-size:12.5px;font-weight:500}
+.webEntry small{font-size:11px;margin-top:2px}
+.webEntry small:not(.gold){color:var(--fg2)}
+.webEntry>.ic{flex:none}
 .peerPages p{line-height:1.55}
 #peerScreens:empty{display:none}
 #peerScreens:not(:empty){gap:5px;padding:6px 8px}
@@ -1038,13 +1043,7 @@ th,td{text-align:left;padding:6px;border-bottom:1px solid var(--border-sub);over
 /* Native browser and the frozen annotation surface share one exact viewport. */
 .workBody:has(>.pagePanel){display:flex;overflow:hidden;min-height:0}
 .pagePanel{min-width:0;flex:1;background:var(--base);height:100%;gap:0}
-.pageConnection .grow{min-width:0}
-.pageConnectionActions{flex:none}
-@container (max-width:300px){
- .pageConnection{flex-wrap:wrap}
- .pageConnection .grow{flex-basis:100%}
- .pageConnectionActions{margin-left:auto}
-}
+.pageConnection{gap:2px;border-bottom:1px solid var(--border-sub)}
 #externalPages input{max-width:128px;border:1px solid var(--border);border-radius:5px;padding:6px 8px}
 #externalTargets{margin-block:10px;max-height:38vh;overflow:auto}
 #externalTargets .menuItem{width:100%}
@@ -1350,7 +1349,7 @@ dialog.wideModal{width:min(650px,95vw)}
 #pgSuggest .treeItem{width:100%;justify-content:flex-start;gap:8px}
 #pgSuggest [aria-selected=true]{background:var(--sel);color:var(--fg)}
 #pgSuggest small{max-width:42%}
-.pgEditor #sqlText{height:clamp(120px,21vh,162px);resize:vertical;tab-size:2}
+.pgEditor textarea{height:clamp(120px,21vh,162px);resize:vertical;tab-size:2}
 .pgResult{padding:12px;flex:1;min-height:0}
 .pgResult>details{margin-top:7px}
 .pgResult .logs{white-space:pre-wrap;overflow-wrap:anywhere;max-height:25vh;overflow:auto}

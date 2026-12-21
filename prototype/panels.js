@@ -351,13 +351,17 @@ function toolMenu(){
   name:'도구 탭',width:190,selected:ids.indexOf(+work.dataset.active)
  })
 }
+function toolTab(i,action,on,attrs='',reason=''){
+ return btn(action,ic(toolIcons[i],13)+'<span>'+toolNames[i]+'</span>',selected(on),reason||toolNames[i],
+  'aria-label="'+toolNames[i]+'" aria-pressed="'+on+'" '+attrs+(reason?' disabled':''))
+}
 function toolsPanel(tabs=lay().order,active=lay().tool,side=''){
  const l=lay();
  return `<aside class="work col" data-zone="tools" data-side="${side}" data-active="${active}">
   <div class="toolHead row">
   <div class="toolContext row">${ic('Folder',14,'accent')}<b class="cut">${esc(workspaceLabel(cur()))}</b><span class="small cut">${esc(cur().provider?'이 PC':toolHost())}</span></div>
   <span class="grip" draggable="true" data-grip="tools" title="끌어서 패널 이동">${ic('GripVertical',13,'dim')}</span>
-  <div class="tools row">${each(tabs,i=>btn('tool:'+i,ic(toolIcons[i],13)+`<span>${toolNames[i]}</span>`,selected(active===i),toolNames[i],'aria-pressed="'+(active===i)+'" draggable="'+!desktop.enabled+'" data-tab="'+i+'"'))}</div>
+  <div class="tools row">${each(tabs,i=>toolTab(i,'tool:'+i,active===i,'draggable="'+!desktop.enabled+'" data-tab="'+i+'"'))}</div>
   ${btn('toolList',ic('LayoutList',13),'flatIc toolList','탭 목록','aria-haspopup="listbox"')}
   ${desktop.enabled&&!desktop.child?(toolSurface.mainOnly(active)?'':ib('detach','ExternalLink','현재 탭 분리 · Ctrl + Shift + D','flatIc detach',13))+ib('dockMenu','ChevronDown','탭 배치 및 창 관리','flatIc dockOptions',13):''}
   ${btn('expandTool','','expandTool flatIc','도구 전체 화면')}

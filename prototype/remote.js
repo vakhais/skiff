@@ -280,7 +280,9 @@ const remoteUI=(()=>{
    '<p>새 항목도 자동으로 포함됩니다. 컴퓨터에서 제외한 항목은 모든 기기에 적용됩니다.</p>'+
    [...choices].map(([id,name])=>{const blocked=device&&status.excluded.includes(id);
    return field(esc(name),'<input type="checkbox" data-scope="'+esc(id)+'" '+(blocked?'disabled':excluded.includes(id)?'':'checked')+'>')}).join('')+
-   (device?field('Git 조회 허용<small>공유 프로젝트의 브랜치 이력과 추적 중인 파일의 변경 내용을 이 기기에 표시합니다.</small>',
+   (device?field('파일 탐색<small>공유 레포의 폴더와 파일 이름을 표시합니다.</small>',
+    '<input id="peerFileRead" type="checkbox" '+(status.devices[device].fileRead?'checked':'')+'>')+
+    field('Git 조회 허용<small>공유 프로젝트의 브랜치 이력과 추적 중인 파일의 변경 내용을 이 기기에 표시합니다.</small>',
     '<input id="peerGitRead" type="checkbox" '+(status.devices[device].gitRead?'checked':'')+'>')+
     field('브라우저 보기·조작<small>허용한 웹 연결의 화면을 이 기기에 표시하고 직접 입력할 수 있게 합니다.</small>',
     '<input id="peerBrowserGrant" type="checkbox" '+(status.devices[device].browserAccess?'checked':'')+'>')+
@@ -297,11 +299,11 @@ const remoteUI=(()=>{
    const devices=Object.entries(st.devices).map(([id,d])=>field(esc(d.name)+' · '+esc(d.ip),button('scope:'+id,d.computer?'범위 설정':'컴퓨터 공유 허용')+button('revoke:'+id,'연결 해제'))).join('');
    const local=pane('이 컴퓨터',field(esc(st.machine)+'<small>'+(st.ip?esc(st.ip):'공유 안 함')+'</small>',
     (st.computer?button('scope','공유 범위'):'')+(st.ip?button('disable','공유 중지'):'')+button(st.computer&&st.ip?'invite':'enable',st.computer&&st.ip?'기기 추가':'공유','primary act'))+
-    '<p class="small">허용한 기기는 프로젝트의 기존·새 대화와 워커를 보고 실행·승인할 수 있어요. 대화 우클릭으로 비공개를 설정하세요. 초안과 전송 전 대기열은 이 컴퓨터에만 남습니다.</p>'+devices+
+    '<p class="small">연결한 기기는 기본적으로 공유 대화와 워커를 보고 실행·승인하며 Git·파일과 허용된 도구를 사용할 수 있어요. 범위 설정에서 끌 수 있습니다. 대화 우클릭으로 비공개를 설정하세요. 초안과 전송 전 대기열은 이 컴퓨터에만 남습니다.</p>'+devices+
     st.rooms.filter(r=>!r.scope).map(r=>field(esc(r.name),button('unshare:'+r.id,'개별 공유 해제'))).join(''));
    const peers=Object.entries(st.peers).map(([id,p])=>{
     const list=rooms.filter(r=>r.peer===id);
-    return field(esc(p.name)+' · '+esc(p.ip)+'<small>'+esc(feeds.get(id)?.offline?'연결 끊김':list.length+'개 대화 · '+(feeds.get(id)?.targets.length||0)+'개 레포')+'</small>',button('forget:'+id,'목록에서 삭제'))
+    return field(esc(p.name)+' · '+esc(p.ip)+'<small>'+esc(feeds.get(id)?.offline?'연결 끊김':list.filter(r=>!r.scope?.startsWith('b:')).length+'개 대화 · '+list.filter(r=>r.scope?.startsWith('b:')).length+'개 봇 · '+(feeds.get(id)?.targets.length||0)+'개 레포')+'</small>',button('forget:'+id,'목록에서 삭제'))
    }).join('')||'<p class="small">다른 컴퓨터에서 Skiff를 공유한 뒤 이곳에서 연결 코드를 입력하세요.</p>';
    modal('peers','컴퓨터',local+pane('연결한 컴퓨터','<div id="peerRooms">'+peers+'</div>',button('home','새로고침')+button('add','컴퓨터 추가','primary act'))+
     '<details><summary>'+ic('ChevronRight',13)+'예시 환경</summary>'+btn('hostSamples','예시 호스트별 대화','softBtn')+'</details>')
@@ -328,10 +330,14 @@ const remoteUI=(()=>{
     return
    }
    const label=c=>c.name+' · '+c.driver+' · '+c.environment;
-   box.innerHTML=heading+'<p>'+(sql?'SQL · 읽기 전용':'호스트 계정 · 명령마다 새 셸에서 실행')+'</p>'+
+   box.className='col '+(sql?'pgQuery':'termLeaf liveLeaf');
+   box.innerHTML='<div class="row termTop">'+ic(sql?'Database':'SquareTerminal',13)+
     '<select aria-label="원격 연결">'+rows.map(c=>'<option>'+esc(label(c))+'</option>').join('')+'</select>'+
-    '<textarea aria-label="'+(sql?'SQL':'명령')+'" rows="6" spellcheck="false" placeholder="'+(sql?'SELECT …':'명령 입력')+'"></textarea>'+
-    '<div class="row"><button type="button" class="softBtn" disabled>취소</button><button type="button" class="primary act end">'+(sql?'조회':'실행')+'</button></div><div role="status"></div><div class="scroll peerOutput"></div>';
+    ib('peer:reloadTools','RefreshCw','연결 새로고침','flatIc',13)+'</div>'+
+    '<section class="pgEditor"><div class="row small cut" title="'+esc(r.host)+'">'+esc(r.host)+' · '+(sql?'읽기 전용':'명령마다 새 셸에서 실행')+'</div>'+
+    '<textarea aria-label="'+(sql?'SQL':'명령')+'" rows="6" spellcheck="false" maxlength="'+(sql?16000:4096)+'" placeholder="'+(sql?'SELECT …':'명령 입력')+'"></textarea>'+
+    '<div class="row pgActions"><button type="button" class="softBtn" disabled>취소</button><button type="button" class="primary act end">'+(sql?'조회':'실행')+'</button></div></section>'+
+    '<div class="pgResult"><div class="small" role="status"></div><div class="scroll peerOutput"></div></div>';
    const select=box.querySelector('select'),edit=box.querySelector('textarea'),[cancel,run]=box.querySelectorAll('button[type=button]:not([data-go])');
    const info=box.querySelector('[role=status]'),out=box.querySelector('.peerOutput');
    const draft=r.toolDrafts??=new Map();
@@ -342,6 +348,11 @@ const remoteUI=(()=>{
    select.onchange();
    edit.oninput=()=>{reset();draft.set(key(),edit.value)};
    cancel.onclick=reset;
+   edit.onkeydown=e=>{
+    if(e.isComposing||e.keyCode===229)return;
+    if(e.key==='Escape'&&armed){e.preventDefault();reset()}
+    if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!e.repeat){e.preventDefault();e.stopPropagation();run.click()}
+   };
    run.onclick=async()=>{
     if(!box.isConnected||!valid()||run.disabled||!edit.value.trim())return;
     const c=rows[select.selectedIndex];
@@ -356,7 +367,7 @@ const remoteUI=(()=>{
      if(sql){
       info.textContent=data.rows.length+'행'+(data.more||data.clipped?' · 일부만 표시':'');
       const tr=(row,tag)=>'<tr>'+row.map(v=>'<'+tag+'>'+esc(String(v??'NULL'))+'</'+tag+'>').join('')+'</tr>';
-      out.innerHTML='<table><thead>'+tr(data.columns,'th')+'</thead><tbody>'+data.rows.map(row=>tr(row,'td')).join('')+'</tbody></table>'
+      out.innerHTML='<table class="mono"><thead>'+tr(data.columns,'th')+'</thead><tbody>'+data.rows.map(row=>tr(row,'td')).join('')+'</tbody></table>'
      }else{
       info.textContent=(data.timedOut?'시간 초과':'종료 코드 '+(data.exitCode??'미확인'))+' · '+data.durationMs+'ms'+(data.truncated?' · 일부만 표시':'');
       out.appendChild(document.createElement('pre')).textContent=[data.stdout,data.stderr].filter(Boolean).join('\n')
@@ -367,28 +378,78 @@ const remoteUI=(()=>{
    edit.onkeydown=e=>{if(!e.isComposing&&e.keyCode!==229&&(e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();e.stopPropagation();if(!e.repeat)run.click()}}
   }catch(e){if(valid())box.textContent=String(e)}
  }
+ const peerTabs=['tasks','git','browser','shell','sql','files'];
+ function available(r,id){
+  if(id==='tasks')return true;
+  if(id==='browser')return !!r.browserAccess;
+  return !r.offline&&!!({git:r.gitRead,files:r.fileRead,shell:r.directTools,sql:r.directTools})[id]
+ }
  function sharedTools(r){
-  const web=r.browserAccess&&r.tool==='browser',enabled=r.gitRead&&!r.offline,git=enabled&&r.tool==='git',direct=r.directTools&&!r.offline&&['shell','sql'].includes(r.tool);
-  const tab=(id,label,on,extra='')=>btn('peer:tool:'+id,label,'gitTab'+(on?' selected':''),'','aria-pressed="'+on+'" '+extra);
-  return '<div class="toolHead row">'+tab('tasks','작업',!git&&!direct&&!web)+
-   (r.scope?.startsWith('p:')?tab('git','Git',!!git,enabled?'':'disabled title="컴퓨터의 기기별 공유 범위에서 Git 조회를 허용하세요."'):'')+
-   (r.browserAccess?tab('browser','브라우저',!!web):'')+
-   (r.directTools?tab('shell','터미널',r.tool==='shell')+tab('sql','DB',r.tool==='sql'):'')+
-   '<span class="end small cut">'+esc(r.host)+'</span></div>'+
-   (web?'<div id="peerBrowser" class="col" role="region" aria-label="원격 브라우저"></div>':git?gitView.slot():direct?'<div id="peerToolForm" class="scroll pad"></div>':'')+'<div id="peerTasks" class="scroll workBody pad liveInspector"'+(git||direct||web?' hidden':'')+'></div>'
+  const current=available(r,r.tool)?r.tool:'tasks';
+  const content={browser:'<div id="peerBrowser" class="col" role="region" aria-label="원격 브라우저"></div>',
+   files:'<div id="peerFiles" class="scroll workBody"></div>',git:current==='git'?gitView.slot():''};
+  const order=[...new Set([...lay().order,...peerTabs.keys()])];
+  const tabs=order.map(i=>{
+   const id=peerTabs[i];
+   if(!id||(!r.scope?.startsWith('p:')&&i))return '';
+   const reason=r.offline?'연결 중단':'실행 컴퓨터의 공유 범위와 대화 권한을 확인하세요.';
+   return toolTab(i,'peer:tool:'+id,current===id,'',available(r,id)?'':toolNames[i]+' · '+reason)
+  }).join('');
+  return '<div class="toolHead row"><div class="tools row">'+tabs+'</div>'+
+   (current==='browser'?'':ib('peer:wide',$('.sharedPair')?.classList.contains('peerWide')?'Minimize2':'Maximize2','도구 전체 화면 전환','flatIc',13))+'</div>'+
+   (content[current]??(current==='tasks'?'':'<div id="peerToolForm" class="scroll pad"></div>'))+
+   '<div id="peerTasks" class="scroll workBody pad liveInspector"'+(current!=='tasks'?' hidden':'')+'></div>'
+ }
+ // Only refresh a visible tree. Rotate through expanded directories without
+ // re-fetching the entire repository or disturbing the current draft.
+ async function refreshPeerTree(){
+  const r=active,t=r?.tree;
+  if(!t||r.tool!=='files'||!available(r,'files')||document.hidden||!document.hasFocus()||!$('#peerFiles')||t.checking)return;
+  const dirs=[...t.dirs.keys()].filter(dir=>!dir||dir.split('/').every((_,i,p)=>t.open.has(p.slice(0,i+1).join('/'))));
+  if(!dirs.length)return;
+  const dir=dirs[(t.cursor||0)%dirs.length],before=t.dirs.get(dir);
+  t.cursor=(t.cursor||0)+1;
+  if(before?.loading)return;
+  t.checking=true;
+  try{
+   const next=await rpc(r.peer,{op:'fileTree',session:r.id,start:r.start,dir});
+   if(active===r&&r.tree===t&&available(r,'files')&&JSON.stringify(before)!==JSON.stringify(next)){
+    t.dirs.set(dir,next);paintPeerFiles(r)
+   }
+  }catch{if(active===r&&r.tree===t){t.dirs.delete(dir);paintPeerFiles(r)}}
+  finally{t.checking=false}
+ }
+ window.setInterval(refreshPeerTree,5000);
+ function paintPeerFiles(r){
+  const box=$('#peerFiles'),start=r.start;
+  if(!box||active!==r||!available(r,'files'))return;
+  const t=r.tree??={dirs:new Map(),open:new Set()},name=r.repo||r.name;
+  const valid=()=>active===r&&r.start===start&&r.tree===t&&available(r,'files');
+  async function load(dir){
+   if(!valid()||t.dirs.has(dir))return;
+   t.dirs.set(dir,{loading:true});
+   try{
+    const data=await rpc(r.peer,{op:'fileTree',session:r.id,start,dir});
+    if(valid())t.dirs.set(dir,data)
+   }catch{if(valid())t.dirs.set(dir,{error:'폴더를 열지 못했습니다. 목록을 새로고침하세요.'})}
+   if(valid())paintPeerFiles(r)
+  }
+  const focus=box.contains(document.activeElement)&&document.activeElement.dataset.go;
+  box.innerHTML='<div class="pad localFiles">'+pane(esc(name),'<small class="sourcePath">'+esc(r.host)+'</small>')+
+   '<p class="small">파일을 누르면 메시지에 경로를 추가합니다.</p>'+renderFileTree(name,t,load,true,null,'peer:file')+'</div>';
+  if(focus)Array.from(box.querySelectorAll('[data-go]')).find(el=>el.dataset.go===focus)?.focus({preventScroll:true})
  }
  function updateTools(){
   const panel=$('#peerTools'),r=active;
   if(!panel||!r)return;
-  if(r.tool==='browser'){
-   if(!r.browserAccess)r.tool='tasks'
-  }else if(r.offline||(r.tool==='git'?!r.gitRead:!r.directTools))r.tool='tasks';
+  if(!available(r,r.tool))r.tool='tasks';
+  if(!available(r,'files')||r.treeStart!==r.start){r.tree=null;r.treeStart=r.start}
   if(!r.browserAccess)peerBrowser.leave(r);
   if(!r.directTools||r.offline||r.directStart!==r.start){
    r.directForms=new Map();r.directStart=r.start;
    if(!r.directTools)r.toolDrafts?.clear()
   }
-  const key=[r.tool||'tasks',!!r.gitRead,!!r.directTools,!!r.browserAccess,r.browserGeneration,r.start,!!r.offline,r.host].join('/');
+  const key=[r.tool||'tasks',!!r.gitRead,!!r.fileRead,!!r.directTools,!!r.browserAccess,r.browserGeneration,r.start,!!r.offline,r.host].join('/');
   if(panel.dataset.key!==key){
    peerBrowser.unmount();
    if(r.offline||!r.browserAccess){
@@ -398,6 +459,7 @@ const remoteUI=(()=>{
    else if(r.peer&&r.imageScope!==browserDrafts.remote(r))restoreScreens(r);
    paintScreens(r);
    panel.dataset.key=key;panel.innerHTML=sharedTools(r);refreshTasks();
+   if(r.tool==='files')paintPeerFiles(r);
    if(r.tool==='browser'){
     const start=r.start;
     r.attach=data=>addScreen(r,start,data);
@@ -673,15 +735,36 @@ const remoteUI=(()=>{
    if(op==='privacy')return await privacy(id);
    if(op==='back'){leave();return render()}
    if(op==='scope')return scope(id);
-   if(op==='apply'){await api('scope',{device:id||null,directTools:$('#peerDirectTools')?.checked,browserAccess:$('#peerBrowserGrant')?.checked,gitRead:$('#peerGitRead')?.checked,excluded:$$('[data-scope]:not(:checked)').map(el=>el.dataset.scope)});return await open()}
+   if(op==='apply'){await api('scope',{device:id||null,fileRead:$('#peerFileRead')?.checked,directTools:$('#peerDirectTools')?.checked,browserAccess:$('#peerBrowserGrant')?.checked,gitRead:$('#peerGitRead')?.checked,excluded:$$('[data-scope]:not(:checked)').map(el=>el.dataset.scope)});return await open()}
    if(op==='reloadTools'&&active&&$('#peerToolForm')){
     const panel=$('#peerTools');
     active.directForms?.delete(panel.dataset.key);
     delete panel.dataset.key;updateTools();return
    }
+   if(op==='wide'&&active){
+    const wide=$('.sharedPair').classList.toggle('peerWide');
+    $('[data-go="peer:wide"]').innerHTML=ic(wide?'Minimize2':'Maximize2',13);return
+   }
+   if(op.startsWith('file')&&active?.tool==='files'&&available(active,'files')){
+    const t=active.tree;
+    if(op==='fileRefresh')active.tree={dirs:new Map(),open:t.open};
+    if(op==='fileDir'){
+     const path=decodeURIComponent(id);
+     if(!t.open.delete(path))t.open.add(path)
+    }
+    if(op==='fileMention'){
+     const box=$('#peerDraft');
+     if(box.readOnly)return;
+     box.value+=(box.value&&!/\s$/.test(box.value)?' ':'')+'@'+JSON.stringify(decodeURIComponent(id))+' ';
+     box.dispatchEvent(new Event('input',{bubbles:true}));
+     $('.sharedPair').classList.remove('peerWide');
+     $('[data-go="peer:wide"]').innerHTML=ic('Maximize2',13);return box.focus()
+    }
+    return paintPeerFiles(active)
+   }
    if(op==='tool'&&active){
     $('#peerToolForm button[type=button]:not([data-go])')?.click();
-    active.tool=['shell','sql','git','browser'].includes(id)?id:'tasks';updateTools();
+    active.tool=available(active,id)?id:'tasks';updateTools();
     return $('#peerTools [aria-pressed="true"]')?.focus({preventScroll:true})
    }
    if(op==='room')return await view(rooms.find(r=>keyOf(r)===id));
