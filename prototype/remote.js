@@ -122,6 +122,7 @@ const remoteUI=(()=>{
   }
  }
  function reconcile(){
+  browserComputer.reconcile();
   const visible=new Set(rooms.map(keyOf));
   if(dialog.open&&((ui.modal==='search'&&ui.searchIndex?.groups.some(g=>g.rooms.some(r=>!visible.has(keyOf(r)))))||
    (ui.modal==='realInbox'&&active&&!visible.has(active.key)))){
@@ -334,7 +335,7 @@ const remoteUI=(()=>{
    box.innerHTML='<div class="row termTop">'+ic(sql?'Database':'SquareTerminal',13)+
     '<select aria-label="원격 연결">'+rows.map(c=>'<option>'+esc(label(c))+'</option>').join('')+'</select>'+
     ib('peer:reloadTools','RefreshCw','연결 새로고침','flatIc',13)+'</div>'+
-    '<section class="pgEditor"><div class="row small cut" title="'+esc(r.host)+'">'+esc(r.host)+' · '+(sql?'읽기 전용':'명령마다 새 셸에서 실행')+'</div>'+
+    '<section class="pgEditor"><div class="row small cut" title="'+esc(r.host)+'">'+esc(r.repo||r.name)+' · '+(sql?'읽기 전용':'명령마다 새 셸에서 실행')+'</div>'+
     '<textarea aria-label="'+(sql?'SQL':'명령')+'" rows="6" spellcheck="false" maxlength="'+(sql?16000:4096)+'" placeholder="'+(sql?'SELECT …':'명령 입력')+'"></textarea>'+
     '<div class="row pgActions"><button type="button" class="softBtn" disabled>취소</button><button type="button" class="primary act end">'+(sql?'조회':'실행')+'</button></div></section>'+
     '<div class="pgResult"><div class="small" role="status"></div><div class="scroll peerOutput"></div></div>';
@@ -386,7 +387,7 @@ const remoteUI=(()=>{
  }
  function sharedTools(r){
   const current=available(r,r.tool)?r.tool:'tasks';
-  const content={browser:'<div id="peerBrowser" class="col" role="region" aria-label="원격 브라우저"></div>',
+  const content={browser:current==='browser'&&browserComputer.selected()?browserComputer.panel():'<div id="peerBrowser" class="col" role="region" aria-label="원격 브라우저"></div>',
    files:'<div id="peerFiles" class="scroll workBody"></div>',git:current==='git'?gitView.slot():''};
   const order=[...new Set([...lay().order,...peerTabs.keys()])];
   const tabs=order.map(i=>{
@@ -395,8 +396,8 @@ const remoteUI=(()=>{
    const reason=r.offline?'연결 중단':'실행 컴퓨터의 공유 범위와 대화 권한을 확인하세요.';
    return toolTab(i,'peer:tool:'+id,current===id,'',available(r,id)?'':toolNames[i]+' · '+reason)
   }).join('');
-  return '<div class="toolHead row"><div class="tools row">'+tabs+'</div>'+
-   (current==='browser'?'':ib('peer:wide',$('.sharedPair')?.classList.contains('peerWide')?'Minimize2':'Maximize2','도구 전체 화면 전환','flatIc',13))+'</div>'+
+  return '<div class="toolHead row"><div class="tools row">'+tabs+'</div>'+(current==='browser'?browserComputer.button(r.host,r.offline):toolMachine(r.host,r.offline))+
+   (current==='browser'&&!browserComputer.selected()?'':ib('peer:wide',$('.sharedPair')?.classList.contains('peerWide')?'Minimize2':'Maximize2','도구 전체 화면 전환','flatIc',13))+'</div>'+
    (content[current]??(current==='tasks'?'':'<div id="peerToolForm" class="scroll pad"></div>'))+
    '<div id="peerTasks" class="scroll workBody pad liveInspector"'+(current!=='tasks'?' hidden':'')+'></div>'
  }
@@ -434,9 +435,10 @@ const remoteUI=(()=>{
    }catch{if(valid())t.dirs.set(dir,{error:'폴더를 열지 못했습니다. 목록을 새로고침하세요.'})}
    if(valid())paintPeerFiles(r)
   }
+  const filter=box.querySelector('.fileSearch'),typing=filter===document.activeElement;
   const focus=box.contains(document.activeElement)&&document.activeElement.dataset.go;
-  box.innerHTML='<div class="pad localFiles">'+pane(esc(name),'<small class="sourcePath">'+esc(r.host)+'</small>')+
-   '<p class="small">파일을 누르면 메시지에 경로를 추가합니다.</p>'+renderFileTree(name,t,load,true,null,'peer:file')+'</div>';
+  box.innerHTML='<div class="pad localFiles">'+renderFileTree(name,t,load,true,null,'peer:file')+'</div>';
+  if(filter)filterFiles(box.querySelector('.localFiles'),filter,typing);
   if(focus)Array.from(box.querySelectorAll('[data-go]')).find(el=>el.dataset.go===focus)?.focus({preventScroll:true})
  }
  function updateTools(){
@@ -460,7 +462,7 @@ const remoteUI=(()=>{
    paintScreens(r);
    panel.dataset.key=key;panel.innerHTML=sharedTools(r);refreshTasks();
    if(r.tool==='files')paintPeerFiles(r);
-   if(r.tool==='browser'){
+   if(r.tool==='browser'&&!browserComputer.selected()){
     const start=r.start;
     r.attach=data=>addScreen(r,start,data);
     peerBrowser.mount($('#peerBrowser'),r,args=>rpc(r.peer,{op:'browser',session:r.id,start,browserGeneration:r.browserGeneration,...args}))
@@ -568,7 +570,7 @@ const remoteUI=(()=>{
    (needs&&!room.offline?pane('확인 필요',needs):'')+
    pane('현재 작업',inspectorGoal(room,last?.prompt||'새 대화')+'<small>'+esc(live.length?'진행 중 '+live.length+'건':last?turnLabel(last):'대기')+'</small>')+
    inspectorHistory(room,'flow',latest,t=>inspectorStep(t.worker?.label||providerNames[t.provider||room.provider]||room.provider,turnLabel(t),'',t.open.size?'warn':t.error?'err':t.streaming?'':'ok'))+
-   pane('공유 범위','<p class="small">'+esc(room.host)+' · '+esc(room.name)+'</p>')
+   group('scope-'+room.key,'공유 범위','<p class="small">'+esc(room.host)+' · '+esc(room.name)+'</p>')
  }
  function refreshTasks(){
   refreshRequests();

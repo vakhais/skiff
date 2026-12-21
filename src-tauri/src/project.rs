@@ -497,6 +497,16 @@ pub async fn list_tree(window: WebviewWindow, project: String, dir: String) -> R
     let db = registry(&window)?;
     list_dir(&root(&db, &project)?, &dir)
 }
+/// A local preview never creates a model attachment or changes the selection.
+#[tauri::command]
+pub async fn preview_text(window: WebviewWindow, project: String, file: String) -> Result<String> {
+    let db = registry(&window)?;
+    let target = entry(&db, &project)?;
+    if target.level < 2 {
+        return Err("프로젝트의 파일 읽기 권한을 확인하세요.".into());
+    }
+    read_source(&target.path, &file)
+}
 fn read_source(root: &Path, name: &str) -> Result<String> {
     let path = resolve(root, name)?;
     if !path.is_file()

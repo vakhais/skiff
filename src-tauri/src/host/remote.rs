@@ -375,6 +375,10 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
                 return Err(DENY.into());
             }
         }
+        if a["op"] == "agentTool" {
+            drop(r);
+            return super::tools::delegation::serve(&h, a, client);
+        }
         if a["op"] == "browser" {
             let grant = r.browser_room(&h, a, client).ok_or(DENY)?;
             // Screenshot RPCs are ephemeral. Do not journal or broadcast them.
@@ -450,7 +454,7 @@ fn call(peer: &Value, key: SigningKey, args: Value) -> R<Value> {
     if args["op"]=="browser" {
         ws.get_mut().set_read_timeout(Some(Duration::from_secs(32))).map_err(err)?;
     }
-    if args["op"]=="projectTool" {
+    if args["op"]=="agentTool" || args["op"]=="projectTool" {
         ws.get_mut().set_read_timeout(Some(Duration::from_secs(70))).map_err(err)?;
     }
     let reply = verify(pk, &read(&mut ws)?)?;
@@ -460,6 +464,19 @@ fn call(peer: &Value, key: SigningKey, args: Value) -> R<Value> {
     Ok(reply[2].clone())
 }
 
+pub(super) fn agent_peer(h:&Host, id:&str) -> R<Value> {
+    h.remote.lock().unwrap().peers.get(id).cloned().ok_or_else(||DENY.into())
+}
+pub(super) fn agent_request(h:&Host, peer:&Value, args:Value) -> R<Value> {
+    let key={
+        let r=h.remote.lock().unwrap();
+        if r.peers.get(text(peer,"id")?)!=Some(peer){return Err(DENY.into())}
+        r.key.clone().ok_or(DENY)?
+    };
+    let reply=call(peer,key,args)?;
+    if reply.get("error").is_some() || agent_peer(h,text(peer,"id")?)?!=*peer{return Err(DENY.into())}
+    Ok(reply)
+}
 fn qr(code: &str) -> R<Value> {
     use qrcodegen::{QrCode, QrCodeEcc};
     let q = QrCode::encode_text(code, QrCodeEcc::Low).map_err(err)?;
@@ -722,6 +739,7 @@ impl ToolRoom {
     pub(super) fn local_page(session: String, project: String) -> Self {
         Self { session, project, scope:String::new(), device:String::new(), start:0, epoch:0, peer:Value::Null, worker:false }
     }
+    pub(super) fn generation(&self) -> &Value { &self.peer[1] }
     pub(super) fn page_start(&self) -> i64 { self.start }
     pub(super) fn local_view(&self) -> bool {
         self.device.is_empty() && self.peer.is_null()
@@ -1814,6 +1832,49 @@ mod tests {
         assert!(direct(&a).is_err());
         h.remote.lock().unwrap().private.insert("s".into());
         assert!(lookup().is_none());
+    }
+    #[test]
+    fn agent_delegation_checks_actor_policy_and_revocation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = host(tmp.path());
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(&h.registry,json!({"version":2,"projects":{"app":{"path":root,"level":4}}}).to_string()).unwrap();
+        {
+            let mut r=h.remote.lock().unwrap();
+            r.computer=true;
+            r.devices.insert("peer".into(),json!({"computer":true,"directTools":true,"directGeneration":1}));
+            r.rooms.insert("s".into(),json!({"session":true,"scope":"p:app","workspace":{"session":"s","project":"app","agent":true,"tier":2},"start":42}));
+        }
+        let mut save=json!({"op":"save","owner":h.id,"id":uuid::Uuid::new_v4(),"revision":0,"profile":{
+            "name":"Test shell","driver":"local","enabled":true,"main":true,"commands":true,
+            "shared":false,"peerUser":true,"environment":"development","repos":["app"]}});
+        let store=|p:&Value|super::tools::command(&h,&uuid::Uuid::new_v4().to_string(),p.clone()).unwrap();
+        let request=|v:&Value|super::tools::delegation::serve(&h,v,"peer");
+        let mut a=json!({"session":"s","start":42,"method":"list","visit":uuid::Uuid::new_v4()});
+        store(&save);
+        assert_eq!(request(&a).unwrap()["items"],json!([]));
+        save["revision"]=json!(1);
+        save["profile"]["shared"]=json!(true);
+        store(&save);
+        let list=request(&a).unwrap();
+        assert_eq!(list["items"].as_array().unwrap().len(),1);
+        a["id"]=save["id"].clone();
+        a["revision"]=json!(2);
+        a["generation"]=json!(1);
+        a["method"]=json!("run_command");
+        a["arguments"]=json!({"command":"echo test"});
+        assert!(request(&a).unwrap()["approval"].is_string());
+        a["arguments"]["userTerminal"]=json!(true);
+        assert!(request(&a).is_err());
+        a["arguments"]["userTerminal"]=json!(false);
+        a["revision"]=json!(1);
+        assert!(request(&a).is_err());
+        a["revision"]=json!(2);
+        h.remote.lock().unwrap().devices.get_mut("peer").unwrap()["directGeneration"]=json!(2);
+        assert!(request(&a).is_err());
+        a["generation"]=json!(2);
+        h.remote.lock().unwrap().private.insert("s".into());
+        assert!(request(&a).is_err());
     }
     #[test]
     fn shared_tools_require_explicit_role_and_profile_then_recheck_room_and_device() {

@@ -37,8 +37,8 @@ async function isolated(fn){
  const x=fixture(),dir=path.join(x.base,'repo'),registry=path.join(x.base,'registry.json');
  let daemon,client;
  try{
-  if(hosting)fs.mkdirSync(dir);
-  x.register(hosting?[dir]:[]);
+  fs.mkdirSync(dir);
+  x.register([dir]);
   const repo=Object.keys(JSON.parse(fs.readFileSync(registry,'utf8')).projects)[0];
   daemon=cp.spawn(path.join(x.base,'bin',win?'skiffd.exe':'skiffd'),[registry],{
    // A failed viewer can force-stop the daemon before the profile guard runs.

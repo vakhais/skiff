@@ -327,6 +327,7 @@ function previewPage(strokes,active=false){
   <svg viewBox="0 0 1000 1000" class="ink ${active?'drawing':''}" preserveAspectRatio="none" aria-label="펜 마킹">${shapes(strokes)}</svg></div>`
 }
 function webPanel(){
+ if(toolSurface.live()&&browserComputer.selected())return '<div class="pagePanel col">'+browserComputer.panel()+'</div>';
  const live=toolSurface.live();
  if(live&&(!cur().uid||ui.webExample!==cur().uid))return toolSurface.browser();
  return `<div class="pad">
@@ -351,6 +352,10 @@ function toolMenu(){
   name:'도구 탭',width:190,selected:ids.indexOf(+work.dataset.active)
  })
 }
+function toolMachine(host='',offline=false){
+ const name=host||(mac?'이 Mac':'이 PC'),title='실행 컴퓨터 · '+name+(offline?' · 연결 중단':'');
+ return '<span class="toolMachine row '+(offline?'gold':host?'accent':'')+'" title="'+esc(title)+'" aria-label="'+esc(title)+'">'+ic(offline?'Wifi':(host||!mac?'Monitor':'Laptop'),13)+'<span class="cut">'+esc(name)+'</span>'+(offline?' · 끊김':'')+'</span>'
+}
 function toolTab(i,action,on,attrs='',reason=''){
  return btn(action,ic(toolIcons[i],13)+'<span>'+toolNames[i]+'</span>',selected(on),reason||toolNames[i],
   'aria-label="'+toolNames[i]+'" aria-pressed="'+on+'" '+attrs+(reason?' disabled':''))
@@ -359,9 +364,10 @@ function toolsPanel(tabs=lay().order,active=lay().tool,side=''){
  const l=lay();
  return `<aside class="work col" data-zone="tools" data-side="${side}" data-active="${active}">
   <div class="toolHead row">
-  <div class="toolContext row">${ic('Folder',14,'accent')}<b class="cut">${esc(workspaceLabel(cur()))}</b><span class="small cut">${esc(cur().provider?'이 PC':toolHost())}</span></div>
+  <div class="toolContext row">${ic('Folder',14,'accent')}<b class="cut">${esc(workspaceLabel(cur()))}</b><span class="small cut">${esc(cur().provider?'':toolHost())}</span></div>
   <span class="grip" draggable="true" data-grip="tools" title="끌어서 패널 이동">${ic('GripVertical',13,'dim')}</span>
   <div class="tools row">${each(tabs,i=>toolTab(i,'tool:'+i,active===i,'draggable="'+!desktop.enabled+'" data-tab="'+i+'"'))}</div>
+  ${cur().provider?(active===2?browserComputer.button():toolMachine()):''}
   ${btn('toolList',ic('LayoutList',13),'flatIc toolList','탭 목록','aria-haspopup="listbox"')}
   ${desktop.enabled&&!desktop.child?(toolSurface.mainOnly(active)?'':ib('detach','ExternalLink','현재 탭 분리 · Ctrl + Shift + D','flatIc detach',13))+ib('dockMenu','ChevronDown','탭 배치 및 창 관리','flatIc dockOptions',13):''}
   ${btn('expandTool','','expandTool flatIc','도구 전체 화면')}

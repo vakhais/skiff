@@ -179,13 +179,12 @@ const pgPanel=(()=>{
   const denied=rule(p,'query')==='deny';
   const caption=denied?'조회 차단':rule(p,'query')==='ask'?'승인 후 조회':'조회';
   const schema=rule(p,'schema')==='deny'?'<span class="small">스키마 차단</span>':
-   button('schema',ic('Table2',13)+'스키마'+ic(p.showSchema?'ChevronUp':'ChevronDown',12),'flatBtn'+selected(p.showSchema),'스키마 탐색','aria-expanded="'+!!p.showSchema+'"');
+   button('schema',ic('Table2',14),'flatBtn'+selected(p.showSchema),'스키마 탐색','aria-expanded="'+!!p.showSchema+'"');
   return '<div class="dbPanel pgWorkspace" data-service="database">'+
    '<div class="pgExplorer"><div class="row pgHeading">'+head+'</div>'+
-   '<div class="row small pgHost"><span class="cut" title="'+esc(info)+'">'+esc(engine(p)+' · '+p.database)+'</span>'+
-    '<span class="row pgReadOnly end">'+(p.tls?ic('Lock',11)+' TLS · ':'')+'읽기 전용</span></div>'+
-   '<div class="row small pgAddress"><span class="cut" title="'+esc(address(p))+'">'+esc(address(p))+'</span></div>'+
-   '<div class="row pgSchemaBar">'+schema+(p.showSchema&&!busy?ib('pg:reload','RefreshCw','스키마 다시 조회','flatIc end',13):'')+'</div>'+tree(p)+'</div>'+
+   '<div class="row small pgHost"><span class="cut" title="'+esc(info)+'">'+esc(engine(p)+' · '+p.database+' · '+address(p))+'</span>'+
+    '<span class="row pgReadOnly end">'+(p.tls?ic('Lock',11)+' TLS · ':'')+'읽기 전용</span>'+schema+(p.showSchema&&!busy?ib('pg:reload','RefreshCw','스키마 다시 조회','flatIc',13):'')+'</div>'+
+   tree(p)+'</div>'+
    '<div class="pgQuery"><div class="row pgTabBar"><div class="row pgTabs grow">'+tabs+innerReturns(4)+'</div>'+(desktop.inner?'':ib('pg:new','Plus','새 SQL 탭','flatIc')+
     (p.closed.length?ib('pg:undo','Undo2','닫은 SQL 탭 복원','flatIc'):'')+ib('pg:history','History','이 연결의 SQL 실행 기록','flatIc'))+'</div>'+
    '<section class="pgEditor"><textarea id="sqlText" data-pg="'+v.id+'" data-repo="'+esc(p.ref.repo)+'" aria-label="'+engine(p)+' 편집기" aria-autocomplete="list" aria-controls="pgSuggest" rows="7" spellcheck="false" maxlength="16000" placeholder="SELECT …">'+esc(v.text)+'</textarea><div id="pgSuggest" role="listbox" aria-label="SQL 자동완성" hidden></div>'+

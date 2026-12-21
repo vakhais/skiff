@@ -582,6 +582,8 @@ function perform(go,locked=false){
  if(go==='closeSession')return closeSession();
  if(go==='leaveExample'){ui.showExample=false;ui.expanded=false;return render()}
  if(projectHome()&&/^(slot\d+|worker|parent|tool|term|mark|mode|expandTool|stop|layouts|rename)(:|$)/.test(go))return focusDraft();
+ if(go==='filterFiles')return filterFiles($('.localFiles'));
+ if(go.startsWith('webComputer:'))return browserComputer.action(go.slice(12));
  if(go.startsWith('inspect:'))return inspectorAction(go.slice(8));
  if(go.startsWith('explorer:'))return explorerAction(go);
  if(go==='new'&&remoteUI.current()&&!ui.botPage){

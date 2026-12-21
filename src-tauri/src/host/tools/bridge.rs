@@ -11,6 +11,7 @@ pub(super) struct Lease {
     session: String,
     workspace: Value,
     run: String,
+    routes: Arc<delegation::Routes>,
     profiles: Vec<(String, i64)>,
     room: Option<ToolRoom>,
     parent: Option<String>,
@@ -106,10 +107,12 @@ pub(in crate::host) struct Binding {
     command: String,
     port: u16,
     has_browser: bool,
+    has_routes: bool,
 }
 impl Binding {
     pub(in crate::host) fn config(&self) -> Value {
         json!({"command":self.command,"args":["--tools-stdio"],"env":{
+            "SKIFF_LOOKUP_PEERS":if self.has_routes {"1"} else {"0"},
             "SKIFF_LOOKUP_PORT":self.port.to_string(),"SKIFF_LOOKUP_KEY":self.key,
             "SKIFF_LOOKUP_BROWSER":if self.has_browser {"1"} else {"0"}
         }})
@@ -117,7 +120,8 @@ impl Binding {
 }
 impl Drop for Binding {
     fn drop(&mut self) {
-        self.host.tools.leases.lock().unwrap().remove(&self.key);
+        let old=self.host.tools.leases.lock().unwrap().remove(&self.key);
+        if let Some(l)=old { l.routes.finish(&self.host) }
         self.host.tools.browsers.finish_turn(&self.host, &self.key);
     }
 }
@@ -192,7 +196,9 @@ fn attach(
             (c.id, c.revision)
         })
         .collect();
-    if profiles.is_empty() {
+    let routes = Arc::new(delegation::Routes::new(h,w,room.is_none() && scope.actor==Actor::Main && !scope.plan));
+    let has_routes=routes.enabled();
+    if profiles.is_empty() && !has_routes {
         return None;
     }
     check_repo(h, &scope.repo, scope.tier).ok()?;
@@ -209,6 +215,7 @@ fn attach(
     let key = super::super::secret();
     let command = crate::agent::plain(&exe);
     let lease = Lease {
+        routes,
         workspace: w.clone(),
         scope,
         session,
@@ -225,7 +232,8 @@ fn attach(
         key,
         command,
         port,
-        has_browser,
+        has_browser:has_browser||has_routes,
+        has_routes,
     })
 }
 
@@ -696,11 +704,24 @@ pub(in crate::host) fn call(h: &Host, req: &Value) -> Result<Value> {
     check_repo(h, &scope.repo, scope.tier)?;
     let args = req["arguments"].as_object().ok_or(INVALID)?;
     let op = field(req, "name")?;
+    if let Some(handle)=req["arguments"]["connection"].as_str().filter(|v|v.starts_with('r')){
+        let valid=||lease.valid(h)&&crate::agent::tool_active(run)&&h.tools.leases.lock().unwrap().contains_key(key)&&check_repo(h,&scope.repo,scope.tier).is_ok();
+        let (machine,data)=lease.routes.invoke(h,handle,op,&req["arguments"],valid,|note|approve(h,&lease,"Skiff · 원격 실행",note,valid))?;
+        let label=match op{
+            "run_command"=>"터미널",
+            "browser_action"=>"브라우저",
+            "connection_status"=>"연결 확인",
+            _=>"DB",
+        };
+        h.publish(session,run,json!({"toolLookup":{"name":op,"actor":scope.actor,"computer":machine},
+            "note":format!("{} · {label} · 원격 실행",machine.as_str().unwrap_or_default())}));
+        return Ok(data)
+    }
     let data = match op {
         "list_connections" if args.keys().all(|k| k == "offset") => {
             let start = match args.get("offset") {
                 None => 0,
-                Some(v) => v.as_u64().filter(|n| *n <= LIMIT as u64).ok_or(INVALID)? as usize,
+                Some(v) => v.as_u64().filter(|n| *n <= (LIMIT * 2) as u64).ok_or(INVALID)? as usize,
             };
             let mut rows = Vec::new();
             let available: HashMap<_, _> =
@@ -719,6 +740,10 @@ pub(in crate::host) fn call(h: &Host, req: &Value) -> Result<Value> {
                         rows.last_mut().unwrap()["browserHandoff"] = json!(true)
                     }
                 }
+            }
+            if lease.routes.enabled(){
+                for row in &mut rows {row["computer"]=json!("local")}
+                rows.extend(lease.routes.list(h));
             }
             let end = start + 32;
             json!({"connections":rows.get(start..end.min(rows.len())).unwrap_or_default(),
@@ -855,6 +880,8 @@ fn lookup(port: u16, key: &str, params: &Value) -> Result<Value> {
         )
     ) {
         115
+    } else if params["name"] == "list_connections" {
+        16
     } else if params["name"] == "check_connection" {
         58
     } else {
@@ -911,7 +938,7 @@ fn response(
             };
             let target = json!({"type":"object","properties":{"connection":{"type":"string","description":"Short handle from list_connections, e.g. c2"}},"required":["connection"],"additionalProperties":false});
             let mut catalog = json!({"tools":[
-                           tool("list_connections","List available Skiff terminal, SSH, database and browser connection handles. Use connection_status for policies and check_connection for a requested live check.",
+                           tool("list_connections","Choose a connection by computer, name, driver and environment. Never substitute a different computer. List available Skiff terminal, SSH, database and browser connection handles. Use connection_status for policies and check_connection for a requested live check.",
                                json!({"type":"object","properties":{"offset":{"type":"integer","minimum":0}},"additionalProperties":false})),
                            tool("connection_status","Read permissions and last connectivity check. Pass the connection value returned by list_connections. Does not execute anything.",
                                target.clone()),

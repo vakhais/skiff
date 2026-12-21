@@ -75,13 +75,15 @@ function termPanel(){
  if(toolSurface.live()&&!real&&!t.tabs.some(t=>leaves(t.root).some(n=>n.live)))return toolSurface.terminal();
  return `<div class="termPanel pad">
  ${native&&!real?hostTools.shortcut('terminal'):''}
- <div class="row connHead"><h2>터미널</h2>${badge(esc(toolHost())+(activeLeaf(tab).live?' · 직접 제어':' · 모의 연결'))}<span class="push grow"></span>
- ${real&&!native?'<small>새 셸은 메인 창에서 열 수 있습니다.</small>':
- ib('termPlus','Plus','새 터미널 탭')+ib('termSplit:across','Columns2','좌우 분할')+ib('termSplit:down','Rows2','상하 분할')+(native?ib('hostTools:list:terminal','Settings2','터미널 연결 관리'):real?'':ib('links:서버','Settings2','SSH 연결 관리'))}</div>
+ <div class="termStrip row">
  <div class="termTabs row">${each(t.tabs,(entry,i)=>{
   const name=termName(leaves(entry.root)[0]),count=leaves(entry.root).length;
   return `<div class="row tabPair${selected(t.index===i)}">${btn('termTab:'+i,ic('SquareTerminal',14)+'<span class="cut">'+esc(name)+'</span>'+(count>1?badge(count):''),'',name+' · 탭 '+(i+1))}${innerButtons(3,i,'터미널 탭 '+(i+1),'termDrop')}</div>`
  })}${innerReturns(3)}</div>
+ <div class="row connHead">${real?'':'<h2>터미널</h2>'+badge(esc(toolHost())+' · 모의 연결')}<span class="push grow"></span>
+ ${real&&!native?'<small>새 셸은 메인 창에서 열 수 있습니다.</small>':
+ ib('termPlus','Plus','새 터미널 탭')+ib('termSplit:across','Columns2','좌우 분할')+ib('termSplit:down','Rows2','상하 분할')+(native?ib('hostTools:list:terminal','Settings2','터미널 연결 관리'):real?'':ib('links:서버','Settings2','SSH 연결 관리'))}</div>
+ </div>
  <div class="termCanvas">${termNode(tab.root,tab.focus)}</div>
  <div class="row wrap termOps">${terminalActions(activeLeaf(tab))}</div>
  ${activeLeaf(tab).live?'':`<p class="small">모의 셸 · help로 명령 확인 · ↑ ↓ 입력 기록</p>

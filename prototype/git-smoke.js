@@ -56,6 +56,14 @@
    {text:'**내 업무만 보기**를 켜면 로그인한 회원의 업무만 남습니다. 선택을 해제하면 검색어는 유지한 채 전체 업무를 표시합니다.\n\n~~~ts\nconst visible = tasks.filter(task =>\n  !mineOnly || task.ownerId === memberId\n)\n~~~\n\n| 조건 | 표시되는 업무 |\n| --- | --- |\n| 전체 | 모든 담당자 |\n| 내 업무만 | 로그인한 회원 |\n| 담당자 + 검색어 | 두 조건을 모두 충족한 업무 |\n\n현재 변경은 `lab.front`에서 확인할 수 있습니다.',time:'11:28',runId:run,elapsedMs:31000,outcome:'completed',startedAt:Date.now()-38000,log:'npm run test\n6 tests passed'}
   ];
   s.run={id:run,source:'codex',providerSessionId:crypto.randomUUID(),phase:'completed',seq:1};s.status='완료';render(true);
+  click('tool:5');
+  await until(()=>$('[data-go="localPreview:package.json"]'),'preview action');
+  click('filterFiles');const filter=$('.fileSearch');filter.value='package';filter.dispatchEvent(new Event('input'));
+  ensure($('.fileLine[hidden]'),'file search');
+  click('localPreview:package.json');
+  await until(()=>$('.filePreview')?.textContent.includes('name'),'file preview');
+  click('localPreviewBack');
+  ensure(s.draft==='완료한 업무도 검색할 수 있게 해 줘.','preview preserves draft');
   click('tool:1');
   await until(()=>complete()&&$$('.gitCommit').length===6&&$('.gitPatch'),'git panel');
   ensure($('.gitLane')&&$('.gitCommit').textContent.includes('필터'),'real history');
@@ -72,7 +80,7 @@
   click('vcs:back');
   click('expandTool');
   await until(()=>$('.gitPatch')?.clientWidth>300,'expanded');
-  ensure($('.toolContext').textContent==='Skiff Lab이 PC','active host and project');
+  ensure($('.toolContext').textContent==='Skiff Lab'&&$('.toolMachine').textContent===(mac?'이 Mac':'이 PC')&&$('.toolMachine').offsetWidth>0,'active host and project');
   ensure(new Set($$('.gitLane').map(n=>n.getAttribute('width'))).size===1,'lane alignment');
   await shot('git-wide');
   const refs=()=>Array.from($('[data-git-select="ref"]').options);

@@ -786,8 +786,13 @@ footer .small{font-size:11px}
 /* =====================================================================
    RIGHT INSPECTOR, APPROVALS, WORKERS, AND TOOLS
    ===================================================================== */
+.browserComputer{padding:0;gap:0;flex:none}
+.toolMachine{gap:4px;flex:none;max-width:clamp(70px,23cqi,180px);font-size:11.5px;color:var(--fg2);padding:0 4px}
+.toolMachine.accent{color:var(--tone)}
+.toolMachine.gold{color:var(--warn)}
+.toolMachine>.ic{flex:none}
 .toolHead{height:33px;min-height:33px;border-bottom:1px solid var(--border);padding:0 6px;gap:3px;flex:none}
-.tools{flex:1;align-self:stretch;gap:8px;padding-left:4px;overflow:auto;scrollbar-width:none}
+.tools{flex:1;align-self:stretch;gap:3px;padding-left:4px;overflow:auto;scrollbar-width:none}
 .tools button{height:100%;flex:0 0 auto;font-size:11.5px;gap:4px;border-radius:0;justify-content:center;color:var(--fg3);padding:0 3px;position:relative}
 .tools button .ic{display:none}
 .tools button:hover{background:transparent;color:var(--fg2)}
@@ -825,6 +830,14 @@ footer .small{font-size:11px}
 .taskStep>.stepDot.ok{border-color:var(--ok)}
 .taskStep>.stepDot.warn{border-color:var(--warn)}
 .taskStep>.stepDot.err{border-color:var(--err)}
+.fileLine{gap:2px}
+.fileLine .fileNode{flex:1;min-width:0}
+.fileLine[hidden],.fileNode[hidden]{display:none}
+.fileLine>.flatIc{opacity:0}
+.fileLine:hover>.flatIc,.fileLine:focus-within>.flatIc{opacity:1}
+@media (hover:none){.fileLine>.flatIc{opacity:1}}
+.filePreview{font:12px/1.7 var(--mono);user-select:text;white-space:pre;overflow:auto;color:var(--fg);padding:10px 0}
+.localFiles .fileSearch{width:100%;padding:6px;margin-bottom:6px;background:var(--code);border:1px solid var(--border);color:var(--fg)}
 .localFiles .fileNode{font-size:12.5px;min-height:27px}
 .localFiles .sourcePath{user-select:text;overflow-wrap:anywhere}
 .sharedPair .tools button:disabled{color:var(--fg3);opacity:.58}
@@ -850,6 +863,15 @@ footer .small{font-size:11px}
 .peerPageStatus [data-web=release]{color:var(--fg)}
 .peerPageStatus .flatBtn{padding-inline:5px}
 
+.webAddressBar{gap:2px;padding:4px 7px}
+.webAddressBar input{min-width:0;width:100%;height:27px;border-radius:6px;background:var(--sel);color:var(--fg);padding:0 9px;border:1px solid transparent;font-size:12px}
+.webAddressBar input:focus{border-color:var(--tone)}
+.webShortcuts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(142px,100%),1fr));gap:10px;margin:16px 0}
+.webShortcuts .pageConnection{flex-wrap:wrap;justify-content:center}
+.webShortcuts .webEntry{flex-basis:100%;flex-direction:column;text-align:center}
+.webShortcuts .webEntry .grow{max-width:100%}
+.webShortcuts .webEntry>.ic:last-child,.webEntry[hidden]{display:none}
+.webShortcuts .webEntry>.ic:first-child{width:26px;height:26px;color:var(--tone)}
 .peerPages{flex:1;min-height:0}
 .peerPages h4{margin:14px 0 3px}
 .peerPages h4:first-child{margin-top:0}
@@ -866,7 +888,7 @@ footer .small{font-size:11px}
 #peerScreens:not(:empty){gap:5px;padding:6px 8px}
 #peerScreens img{display:block;width:74px;height:44px;object-fit:contain;background:var(--code);border-radius:var(--radius)}
 .peerMark .markFrame{min-height:0;flex:1;background:var(--code)}
-.peerMark .pageDraw{flex:none}
+.peerMark .pageDraw{order:1;flex:none;align-self:center;max-width:100%;border:1px solid var(--border-strong);border-radius:6px;background:var(--bar);margin:4px}
 .peerScreen{position:relative;min-height:0;flex:1;overflow:auto;background:var(--code);border-bottom:1px solid var(--border)}
 .peerImage{position:relative;margin-inline:auto;width:min(100%,var(--image-width,100%))}
 .peerImage.natural{width:var(--image-width)}
@@ -948,7 +970,8 @@ footer .small{font-size:11px}
 .gitLive .gitTop select:hover{border-color:var(--border)}
 .gitTop,.gitHead,.gitTabs,.gitPath,.gitSearch,.gitBack,.gitWait{flex:none}
 .gitTop{height:36px;color:var(--fg2);padding:3px 8px;gap:5px;white-space:nowrap}
-.gitHost{max-width:30%}
+.gitShort{font:11px var(--mono);color:var(--fg3)}
+@container(max-width:310px){.gitShort{display:none}}
 .gitHead{padding:1px 12px 6px;gap:6px;font-size:11px;color:var(--fg2)}
 .gitHead time{color:var(--fg3);font:10.5px var(--mono)}
 .gitTabs{gap:2px;border-bottom:1px solid var(--border);padding:0 7px;overflow-x:auto;scrollbar-width:thin}
@@ -1269,6 +1292,11 @@ dialog.wideModal{width:min(650px,95vw)}
 .hostPolicies thead th{font-weight:600;color:var(--fg2)}
 #hostFeedback{overflow-wrap:anywhere}
 #hostFeedback:empty{display:none}
+.termStrip{flex-wrap:wrap;gap:2px}
+.termStrip .termTabs{flex:1 1 130px;padding:0}
+.termStrip .connHead{margin-left:auto;flex:none;gap:2px;min-height:32px}
+.termStrip .tabPair{border:0;border-radius:0;background:none}
+.termStrip .tabPair.selected{box-shadow:inset 0 -2px var(--tone);color:var(--fg)}
 .termTabs{overflow-x:auto;gap:5px;padding-bottom:8px;scrollbar-width:thin}
 .tabPair{background:var(--bg-elev);border:1px solid var(--border);border-radius:5px;gap:0;flex:none;max-width:80%}
 .tabPair>button:first-child{padding:5px 3px 5px 9px;font-size:11.5px}
@@ -1280,9 +1308,9 @@ dialog.wideModal{width:min(650px,95vw)}
 .termSplit>*{flex:1 0 auto}
 .termSplit.across>*{flex-basis:0}
 .termLeaf{background:var(--code);border:1px solid var(--border);border-radius:6px;min-width:var(--pane-min);overflow:hidden}
-.termPanel:has(.liveLeaf){height:100%;min-height:280px;display:flex;flex-direction:column}
+.termPanel:has(.liveLeaf){padding:0 6px;height:100%;min-height:280px;display:flex;flex-direction:column}
 .termPanel:has(.liveLeaf)>:not(.termCanvas){flex-shrink:0}
-.termCanvas:has(.liveLeaf){display:flex;flex:1 0 185px;max-height:none}
+.termCanvas:has(.liveLeaf){margin:0;display:flex;flex:1 0 185px;max-height:none}
 .termCanvas:has(.liveLeaf)>*{flex:1}
 .liveLeaf{min-height:174px}
 .liveLeaf .ptyMount{min-height:108px;flex:1;position:relative}
@@ -1320,13 +1348,11 @@ dialog.wideModal{width:min(650px,95vw)}
 .pgExplorer>.small{padding:3px 3px 5px;color:var(--fg2)}
 .pgReadOnly,.pgHeading>.small{flex:none}
 .pgReadOnly{gap:4px}
-.pgExplorer>.pgAddress{padding-top:0;font:11px/1.4 var(--mono);color:var(--dim)}
 .pgSearch{min-width:0;gap:5px;padding:0 7px;background:var(--code);border:1px solid var(--border);border-radius:5px;color:var(--fg2)}
 .pgSearch:focus-within{border-color:var(--tone)}
 #pgCount{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
 .pgSearch input[type=search]{min-width:0;width:100%;border:0;outline:none;background:transparent;padding:4px 0;font-size:12px}
 .pgExplorer>.pgSearch{margin-top:6px}
-.pgSchemaBar{min-height:25px}
 .pgTree{margin:4px 0;max-height:clamp(96px,17vh,180px);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
 .pgNamespace{padding:5px 6px;color:var(--fg2);font-weight:600}
 .pgTable{gap:2px;padding-left:6px}
@@ -1689,7 +1715,22 @@ dialog .queue{max-height:55vh}
  .native .work .toolHead .tools button{min-width:24px}
  .native .toolHead .icon[data-go=collapse]{display:none}
 }
-@container(max-width:288px){
+@container(max-width:440px){
+ .work .toolHead .tools{gap:0}
+ .work .toolHead .tools button:not(:only-child) .ic{display:inline}
+ .work .toolHead .tools button:not(:only-child) span{display:none}
+ .work .toolHead .tools button{padding-inline:4px}
+}
+@container(max-width:269px){
+ .native .work .toolHead:has(.toolMachine):has(.toolList){flex-wrap:wrap;height:auto;justify-content:flex-end;padding-bottom:2px}
+ .native .work .toolHead:has(.toolMachine):has(.toolList) .tools{flex:1 0 100%;height:30px;justify-content:space-around}
+ .native .toolHead:has(.toolList) :is(.browserComputer,.toolMachine){margin-right:auto}
+ .native .toolHead:has(.toolList) .toolMachine{max-width:105px}
+}
+@container(max-width:350px){
+ .native .work .toolHead .tools{gap:0}
+ .native .work .toolHead .tools button:not(:only-child){min-width:18px;padding-inline:2px}
+ .toolMachine{padding:0;max-width:64px}
  .native .toolHead .detach{display:none}
  .native .toolHead .tools{gap:0}
  .native .toolHead .tools button:not(:only-child) span{display:none}

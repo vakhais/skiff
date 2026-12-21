@@ -245,6 +245,15 @@ async function sendCodex(s,assignment=null,planned=false,queued=null){
  if(agentOn(s)&&projectBusy(s.worktree?s.uid:s.localId))return toast('같은 폴더에서 다른 에이전트가 실행 중입니다.');
  const workspace=!s.localId?null:agent?{session:s.uid,project:s.localId,agent:true,toolRole:s.parent===null?'main':'worker',worktree:!!s.worktree,tier:modeOf(s),plan:planSessions.has(s.uid),startupRetries:s.parent===null?0:workerRetries()}:
   {session:s.uid,project:s.localId,token:files.token,edit:modeOf(s)===1};
+ if(workspace?.toolRole==='main'&&!workspace.plan){
+  const group=explorerModel().groups.find(g=>g.local?.ids.includes(s.localId));
+  const seen=new Set();
+  workspace.peerTools=(group?.rooms||[]).filter(r=>{
+   const id=JSON.stringify([r.peer,r.scope,r.target||r.repo]);
+   if(!r.peer||r.parent||r.offline||!(r.browserAccess||r.directTools)||seen.has(id))return false;
+   seen.add(id);return true
+  }).slice(0,12).map(r=>({peer:r.peer,session:r.id,repo:r.repo,start:r.start,browserGeneration:r.browserGeneration}))
+ }
  const inbox=workerContext(s);
  const request=inbox+prompt;
  if(new TextEncoder().encode(request).length>64000)return toast('워커 결과와 요청이 64KB를 넘습니다. 요청을 줄여 주세요.');

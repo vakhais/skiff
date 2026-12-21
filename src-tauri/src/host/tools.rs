@@ -17,6 +17,7 @@ pub(super) use automation::handoff::{browser_peer,check_capture};
 pub(super) use browser::{turn_images,inline_images};
 mod database;
 mod peer;
+pub(super) mod delegation;
 pub(super) use peer::direct;
 mod policy;
 mod terminal;
@@ -39,6 +40,7 @@ const LIMIT: usize = 256;
 #[derive(Default)]
 pub(super) struct Runtime {
     sessions: terminal::Sessions,
+    visits: delegation::Visits,
     browsers: automation::Pool,
     queries: database::Queries,
     checks: Mutex<HashMap<String, Check>>,

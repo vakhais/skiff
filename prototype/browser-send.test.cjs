@@ -17,6 +17,16 @@ function setup(provider,main,multi=false){
   state:{sessions:[s]},desktop:{enabled:true},dialog:{},ui:{},crypto,TextEncoder,Date,
   planSessions:new Set(),pickedFiles:new Map(),permissionLevels:{4:{name:'auto'}},cur:()=>s,
   localRoot:()=>roots[0],projectFor:()=>({roots:multi?roots:[roots[0]]}),now:()=>'',modeOf:()=>4,
+  explorerModel:()=>({groups:[
+   {local:{ids:['api']},rooms:[{peer:'other',directTools:true}]},
+   {local:{ids:['front']},rooms:[
+    {id:'offline',peer:'mac',offline:true,browserAccess:true},
+    {id:'child',peer:'mac',parent:'parent',directTools:true},
+    {id:'denied',peer:'mac'},
+    {id:'parent',peer:'mac',start:42,browserAccess:true,browserGeneration:3},
+    {id:'duplicate',peer:'mac',directTools:true}
+   ]}
+  ]}),
   agentOn:()=>true,nameOnFirstSend:noop,localHost:()=>host,toast:v=>notices.push(v),
   save:noop,render:noop,focusDraft:noop,update:noop,beginRun:()=>{s.run={id:crypto.randomUUID()};return s.run.id},
   pendingItems:t=>t.queue,changeQueue:(t,op)=>{assert.equal(op,'next');t.queue.shift();return true},
@@ -42,6 +52,11 @@ function setup(provider,main,multi=false){
     assert.deepEqual([...request.browserImages],[first.browserImage]);
     assert.ok(!request.prompt.includes(first.browserImage))
    }
+   const routes=sent.at(-1).workspace.peerTools;
+   if(main){
+    assert.equal(routes.length,1);assert.equal(routes[0].session,'parent');
+    assert.equal(routes[0].browserGeneration,3)
+   }else assert.equal(routes,undefined);
    assert.equal(sent.at(-1).workspace.toolRole,main?'main':'worker');
    assert.equal(s.messages[0].refs[0].browserImage,first.browserImage);
    assert.equal(s.refs.length,0);assert.equal(s.draft,'');

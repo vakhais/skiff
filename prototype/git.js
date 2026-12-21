@@ -233,11 +233,11 @@ const gitView=(()=>{
  function header(v){
   const b=v.base;
   const repo='<select data-git-select="repo" aria-label="Git 저장소">'+each(v.repos,(r,i)=>option(i,r.name+(r.locked?' · 제한':''),r.id===v.id))+'</select>';
-  return '<div class="gitTop row">'+ic('Monitor',13)+'<span class="gitHost cut" title="'+esc(v.host)+'">'+esc(v.host)+'</span>'+repo+
+  return '<div class="gitTop row">'+ic('Folder',13)+repo+
    (v.worker?btn('vcs:root','기본 트리','flatBtn accent','기본 작업 트리로 돌아가기'):'')+
    icon('refresh','RefreshCw','Git 새로고침'+(v.updated?' · 마지막 조회 '+v.updated:''))+'</div>'+
    (b?'<div class="gitHead row" title="'+esc(b.branch)+'">'+ic('GitBranch',13)+'<span class="cut mono">'+esc(b.trees.find(t=>t.current)?.worker||b.branch)+'</span><time class="end">'+esc(v.updated)+'</time></div>':'')+
-   '<div class="gitTabs row">'+nav('log','이력',v.choice==='log')+
+   '<div class="gitTabs row">'+nav('log','히스토리',v.choice==='log')+
    nav('changes','변경'+(b?' '+b.files.length+(b.clipped?'+':''):''),v.choice==='changes')+
    nav('compare','비교',v.choice==='compare')+
    (v.remote?'':nav('trees','워크트리'+(b?' '+b.trees.length:''),v.choice==='trees'))+'</div>'+
@@ -261,7 +261,7 @@ const gitView=(()=>{
    const marker=lanes[i]?graph(lanes[i],width):ic('GitCommitHorizontal',14);
    const info=c.author+' · '+c.date.slice(0,10)+' · '+c.id.slice(0,8);
    return btn('vcs:commit:'+i,marker+'<span class="gitCommitText col"><span class="cut">'+esc(c.subject||'제목 없음')+'</span>'+
-    '<small class="cut">'+esc(c.author)+' · '+esc(c.date.slice(0,10))+(c.refs?' <span class="accent">'+esc(c.refs)+'</span>':'')+'</small></span>',
+    '<small class="cut">'+esc(c.author)+' · '+esc(c.date.slice(0,10))+(c.refs?' <span class="accent">'+esc(c.refs)+'</span>':'')+'</small></span><code class="gitShort">'+esc(c.id.slice(0,7))+'</code>',
     'gitCommit row'+(i===v.selected?' selected':''),[c.subject,info,c.refs].filter(Boolean).join('\n'),'aria-pressed="'+(i===v.selected)+'"')
   });
   const more=v.offset?btn('vcs:more',v.query?'이전 내역 계속 검색':'이전 커밋 더 보기','flatBtn accent gitMore','',v.loading||v.stale?'disabled':''):'';

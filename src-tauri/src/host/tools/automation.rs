@@ -87,6 +87,8 @@ pub(super) enum Action {
     Handoff {
         value: Option<String>,
     },
+    #[serde(skip)]
+    History { offset: i32 },
     // Host-only preview. Neither MCP nor a direct input can deserialize it.
     #[serde(skip)]
     Frame {
@@ -158,7 +160,7 @@ impl Action {
     fn ops(&self) -> &'static [Op] {
         use Op::*;
         match self {
-            Self::Open { .. } => &[Navigate, Inspect],
+            Self::Open { .. } | Self::History { .. } => &[Navigate, Inspect],
             Self::Capture {} | Self::Frame { .. } => &[Capture],
             Self::Click { .. } => &[Interact, Navigate, Inspect],
             Self::Fill { .. } | Self::Select { .. } | Self::Scroll { .. } => &[Interact, Inspect],
@@ -185,7 +187,7 @@ impl Action {
     }
     pub(super) fn label(&self) -> &'static str {
         match self {
-            Self::Open { .. } => "페이지 열기",
+            Self::Open { .. } | Self::History { .. } => "페이지 열기",
             Self::Attach {} => "열린 탭에서 계속",
             Self::Inspect {} => "화면 읽기",
             Self::Click { .. } => "클릭",

@@ -4,7 +4,7 @@
 const liveBrowser=(()=>{
  const tabs=new Map(),selectedTab=new Map();
  const key=()=>cur()?.uid?cur().uid+'|'+toolSurface.repo():'';
- const current=()=>tabs.size?tabs.get(selectedTab.get(key())):null;
+ const current=()=>tabs.size&&!browserComputer.selected()?tabs.get(selectedTab.get(key())):null;
  const valid=t=>!!t&&tabs.get(t.id)===t&&t.key===key()&&toolSurface.live();
  const active=t=>valid(t)&&current()===t&&!!viewport(t);
  const viewport=t=>t&&document.querySelector('[data-page-id="'+t.id+'"]');
@@ -24,8 +24,8 @@ const liveBrowser=(()=>{
     ib('webAddress:'+p.ref.id,'Copy','주소 복사','flatIc',14)+
     control('import:'+p.ref.id,'Camera','Chrome · Edge에서 기존 탭 가져오기',!p.enabled||p.rules.capture==='deny')+'</div>'
   });
-  const content=(choices||'<p>실행 레포에 웹 주소를 등록하면 여기서 바로 열 수 있어요.</p>')+
-   '<div class="serviceFoot row wrap">'+btn('hostTools:list:browser',ic('Settings',13)+'웹 연결 관리','flatBtn')+
+  const content='<div class="row pageBar webAddressBar">'+ic('Globe',14)+'<input data-new-address class="grow" placeholder="등록한 주소 또는 연결 이름" aria-label="등록한 웹 주소" list="webOrigins" autocomplete="off" spellcheck="false"><datalist id="webOrigins">'+each(rows.filter(p=>p.enabled),p=>'<option value="'+esc(origin(p))+'">'+esc(p.name)+'</option>')+'</datalist></div><div class="webShortcuts">'+(choices||'<p>실행 레포에 웹 주소를 등록하면 여기서 바로 열 수 있어요.</p>')+
+   '</div><div class="serviceFoot row wrap">'+btn('hostTools:list:browser',ic('Settings',13)+'웹 연결 관리','flatBtn')+
    btn('webExample','예시 페이지','flatBtn')+'</div>';
   return inline?'<div class="servicePanel">'+content+'</div>':toolSurface.panel('browser',content)
  }
@@ -141,9 +141,9 @@ const liveBrowser=(()=>{
   const ticket=++monitor;
   if(toolSurface.repo()&&toolSurface.catalogState?.(toolSurface.repo())==='ready')
    recover(key(),rows,ticket).catch(e=>{if(ticket===monitor)toast(String(e))});
-  if(!pages.length&&!rows.some(p=>p.actors)&&!tab)return picker(rows);
+
   if(toolSurface.repo())watchTabs(key(),cur().uid,toolSurface.repo(),tab,ticket);
-  const strip=`<div class="row pageTabStrip"><div class="row pageTabs grow"><div style="display:contents" data-live-tabs></div>${each(pages,p=>`<div class="row pageTab${selected(p===t)}">
+  const strip=`<div class="row pageTabStrip"><div class="row pageTabs grow"><div style="display:contents" data-live-tabs></div>${!t&&!tab?'<span class="row pageTab selected">'+ic('Globe',13)+' 새 탭</span>':''}${each(pages,p=>`<div class="row pageTab${selected(p===t)}">
     ${btn('page:select:'+p.id,ic(p.mark?'PenLine':'Globe',13)+'<span class="cut">'+esc(p.name)+'</span>','grow',p.name,'aria-pressed="'+(p===t)+'"')}
     ${control('close:'+p.id,'X',p.name+' 탭 닫기')}</div>`)}</div>
     ${control('list','Plus','새 브라우저 탭')+toolSurface.settings('browser')}</div>`;
@@ -155,10 +155,10 @@ const liveBrowser=(()=>{
     ${t.mark?drawing(t.mark):`<div class="row pageBar">
      ${buttons}
      <input type="text" class="grow" data-page-url placeholder="경로 입력" spellcheck="false" autocomplete="off" aria-label="등록한 주소 내에서 이동" value="${esc(t.edit??t.url)}">
-     ${control('capture','PenLine','현재 화면 마킹',!t.ready||t.loading||t.busy||t.policy.capture==='deny')}
+     ${control('capture','SquareMousePointer','현재 화면 마킹',!t.ready||t.loading||t.busy||t.policy.capture==='deny')}
     </div>`}
     <div class="pageView" data-page-id="${id}">${t.mark?'<div class="markFrame'+(t.mark.zoom?' zoomed':'')+'"><canvas tabindex="0" aria-label="마킹할 화면"'+(t.mark.zoom?' style="width:'+t.mark.viewport[0]*t.mark.zoom+'px"':'')+'></canvas></div>':'<span class="small">페이지 여는 중…</span>'}</div>
-    <div class="row pageStatus small"><span class="cut${t.prod?' gold':''}">${esc(t.env)} · 이 PC</span>
+    <div class="row pageStatus small"><span class="cut${t.prod?' gold':''}">${esc(t.env)}</span>
      <span data-page-status class="end cut" role="status">${esc(status(t))}</span>
      ${t.mark?'<div role="group" aria-label="화면 배율" class="row pageZoomBar">'+zoomBar(t.mark)+'</div>':''}</div>
    </div>`
@@ -287,7 +287,7 @@ const liveBrowser=(()=>{
  function ask(title,desc,button,apply){
   confirmChoice(title,desc,button,()=>{closeModal();apply().catch(e=>toast(String(e)))})
  }
- async function open(id,nativeOnly=false){
+ async function open(id,nativeOnly=false,path="/"){
   const p=toolSurface.entries('browser').find(p=>p.ref.id===id&&p.enabled);
   if(!p||!cur().uid)return;
   const session=cur().uid,owner=key();
@@ -302,14 +302,15 @@ const liveBrowser=(()=>{
     const {pages,connections}=await send({action:'list'});
     if(!fresh())return;
     const existing=pages.find(v=>v.connection===id&&v.actor==='user');
+    if(existing&&path!=='/')throw Error('이미 열린 탭의 주소창에서 경로를 입력하세요.');
     if(existing){selectedTab.set(owner,'live-'+existing.page);return redraw()}
     const conn=connections.find(v=>v.connection===id&&v.revision===p.ref.revision);
     if(conn){
      const start=async()=>{
       if(!fresh())return;
-      const v=await send({action:'open',connection:id,revision:conn.revision,confirmed:true});
+      const v=await send({action:'open',connection:id,revision:conn.revision,path,confirmed:true});
       if(!fresh()){await send({action:'close',connection:id,revision:conn.revision,page:v.page,control:v.control,confirmed:true});return}
-      peerBrowser.opened(owner,{...conn,...v});
+      peerBrowser.opened(owner,{...conn,...v,base:origin(p)});
       selectedTab.set(owner,'live-'+v.page);redraw()
      };
      if(conn.navigate==='deny')throw Error('페이지 이동이 제한된 연결입니다.');
@@ -324,7 +325,7 @@ const liveBrowser=(()=>{
    try{
     const rect=bounds(viewport(t));
     if(!rect)throw Error('브라우저 패널을 넓힌 뒤 다시 시도하세요.');
-    const info=await native(t,'open',{bounds:rect,confirmed:grant.ask,url:grant.origin});
+    const info=await native(t,'open',{bounds:rect,confirmed:grant.ask,url:new URL(path,grant.origin).href});
     if(t.closed){await native(t,'close');return}
     t.ready=true;refresh(t,info);schedule()
    }catch(e){close(t);redraw();throw e}
@@ -510,6 +511,22 @@ const liveBrowser=(()=>{
  });
  document.addEventListener('keydown',e=>{
   if(e.isComposing||e.keyCode===229||dialog.open)return;
+  if(e.target.matches('[data-new-address]')&&e.key==='Enter'){
+   e.preventDefault();e.stopPropagation();
+   const text=e.target.value.trim(),rows=toolSurface.entries('browser').filter(p=>p.enabled);
+   const targets=rows.filter(p=>p.name===text||origin(p)===text);
+   let url;
+   if(!targets.length)for(const p of rows){
+    try{
+     const candidate=new URL(text.includes('://')?text:p.driver+'://'+text);
+     if(!candidate.username&&!candidate.password&&candidate.origin===new URL(origin(p)).origin){targets.push(p);url=candidate}
+    }catch{}
+   }
+   if(targets.length!==1)return toast('목록에서 사용할 웹 연결을 선택하세요.');
+   const path=url?url.pathname+url.search+url.hash:'/';
+   if(path.startsWith('//'))return toast('경로를 확인하세요.');
+   open(targets[0].ref.id,false,path).catch(err=>toast(String(err)));return
+  }
   const t=current();if(!active(t))return;
   if(e.target.matches('[data-page-url]')&&['Enter','Escape'].includes(e.key)){
    e.preventDefault();e.stopPropagation();
@@ -521,5 +538,66 @@ const liveBrowser=(()=>{
    e.preventDefault();e.stopPropagation();action(e.shiftKey?'redo':'undo')
   }
  },true);
- return {panel,drawing,action,preview,discard,checkSources,checkCatalog,checkRoots}
+ return {syncView:schedule,panel,drawing,action,preview,discard,checkSources,checkCatalog,checkRoots}
+})();
+
+// Session-local pin. Never copy the viewer's grant or the host's cookies to another session.
+const browserComputer=(()=>{
+ const pins=new Map();
+ const source=()=>remoteUI.current()?.key||cur()?.uid;
+ const selected=()=>pins.get(source());
+ function choices(){
+  const active=remoteUI.current();
+  const group=explorerModel().groups.find(g=>active?g.rooms.some(r=>remoteUI.keyOf(r)===active.key):g.local?.ids.includes(cur().localId));
+  return (group?.rooms||[]).filter(r=>r.peer&&r.browserAccess&&r.peer!==active?.peer&&!r.parent)
+ }
+ function resolve(pin){
+  return choices().find(r=>remoteUI.keyOf(r)===pin.key&&r.browserGeneration===pin.generation)
+ }
+ function button(host,offline){
+  const pin=selected();
+  if(desktop.child)return toolMachine(host,offline);
+  return btn('webComputer:choose',toolMachine(pin?.host||host,pin?!resolve(pin):offline)+ic('ChevronDown',10),'browserComputer','브라우저 실행 컴퓨터 선택')
+ }
+ function action(op){
+  const pin=selected(),active=remoteUI.current(),rows=choices();
+  if(op==='choose'){
+   const name=active?.host||(mac?'이 Mac':'이 PC');
+   return modal('webComputer','브라우저 실행 컴퓨터',
+    btn('webComputer:default',ic('Monitor')+esc(name)+' · 대화 기본'+(!pin?ic('Check',13,'end'):''),'treeItem')+
+    each(rows,r=>btn('webComputer:'+encodeURIComponent(remoteUI.keyOf(r)),ic('Server')+esc(r.host)+'<span class="cut small">'+esc(r.repo||r.name)+' · '+esc(r.name)+'</span>'+(pin?.key===remoteUI.keyOf(r)?ic('Check',13,'end'):''),'treeItem'))+
+    (!rows.length?'<p class="small">같은 프로젝트에서 브라우저를 공유하는 다른 컴퓨터의 대화가 여기에 표시됩니다.</p>':''))
+  }
+  if(op==='chat'){
+   const r=pin&&resolve(pin);
+   if(!r)return toast('대화 공유 상태를 확인하세요.');
+   pins.delete(pin.key);return remoteUI.view({...r,tool:'browser'})
+  }
+  if(op==='default')pins.delete(source());
+  else{
+   const r=rows.find(x=>remoteUI.keyOf(x)===decodeURIComponent(op));
+   if(!r)return toast('이 컴퓨터의 공유 상태가 바뀌었습니다.');
+   pins.set(source(),{key:remoteUI.keyOf(r),host:r.host,generation:r.browserGeneration})
+  }
+  closeModal();render();liveBrowser.syncView()
+ }
+ function panel(){
+  const pin=selected(),from=source(),r=resolve(pin);
+  if(!r)return '<div class="pad gold">브라우저 연결이 해제되었습니다. 실행 컴퓨터를 선택하세요.</div>';
+  const room={...r,key:pin.key,borrowed:true,attach:null};
+  queueMicrotask(()=>{
+   const box=$('[data-linked-web]');
+   if(!box||source()!==from||pin!==selected()||!resolve(pin))return;
+   peerBrowser.mount(box,room,args=>{
+    if(!box.isConnected||source()!==from||pin!==selected()||!resolve(pin))throw Error('브라우저 연결이 바뀌었습니다.');
+    return remoteUI.rpc(room.peer,{op:'browser',session:room.id,start:room.start,browserGeneration:room.browserGeneration,...args})
+   })
+  });
+  return '<div class="row pageBar"><span class="grow cut">'+esc(r.repo||r.name)+'</span>'+btn('webComputer:chat',esc(r.host)+' 대화 열기 '+ic('ArrowUpRight',12),'flatBtn')+'</div><div id="peerBrowser" data-linked-web class="col" role="region" aria-label="다른 컴퓨터의 브라우저"></div>'
+ }
+ function reconcile(){
+  const pin=selected();
+  if(pin&&$('[data-linked-web]')&&!resolve(pin)){peerBrowser.unmount();render()}
+ }
+ return {selected,button,action,panel,reconcile}
 })();

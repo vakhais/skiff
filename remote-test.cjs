@@ -16,8 +16,8 @@ check(['codex','claude','antigravity'].includes(provider),'unknown provider');
 // processes. Other outage cases only affect the temporary test listener.
 const physical=mode==='lid'||mode==='wifi';
 const wakeMode=physical||['roam','pause','backlog','inflight'].includes(mode);
-check(wakeMode||['','room','project','delegate','groups','git','sqlops','directops','liveops','workerops','tools','workertools','sessions','reopen','relay','relayback','watch','reconnect','multi'].includes(mode),'unknown mode');
-const ops=['directops','liveops','workerops','sqlops'].includes(mode);
+check(wakeMode||['','room','project','delegate','groups','git','crossops','sqlops','directops','liveops','workerops','tools','workertools','sessions','reopen','relay','relayback','watch','reconnect','multi'].includes(mode),'unknown mode');
+const ops=['crossops','directops','liveops','workerops','sqlops'].includes(mode);
 const toolMode=ops||mode==='tools'||mode==='workertools';
 const file=path.join(base,'registry.daemon.json');
 const info=()=>JSON.parse(fs.readFileSync(file));
@@ -107,16 +107,24 @@ async function run(){
   }
  }else check(/^\/tmp\/skiff-peer\.[A-Za-z0-9]+$/.test(folder),'temp');
  if(toolMode){
-  listener=require('node:net').createServer(socket=>{
+  if(mode==='crossops'){
+   const marker='WEB_'+randomUUID().slice(0,8);
+   listener=require('node:http').createServer((q,r)=>{r.setHeader('Content-Type','text/html');r.end('<title>Lab</title><h1>'+marker+'</h1>')});
+   if(win)ssh('umask 077;cat > '+folder+'/win-marker',marker);else fs.writeFileSync(folder+'/mac-marker',marker)
+  }else listener=require('node:net').createServer(socket=>{
    contacts++;socket.on('data',chunk=>bytes+=chunk.length);socket.on('error',()=>{});socket.end()
   });
   await new Promise((resolve,reject)=>listener.once('error',reject).listen(0,'127.0.0.1',resolve))
  }
+ // Optional Mac-side Lab reader, kept in the isolated test folder only.
+ const pgFile=path.resolve('../panel-reader.json');
+ const pg=!win&&['crossops','directops'].includes(mode)&&process.env.CARGO_TARGET_DIR?.startsWith('/private/tmp/skiff-')&&fs.existsSync(pgFile)?JSON.parse(fs.readFileSync(pgFile,'utf8')):null;
+ if(pg)check(Number.isInteger(pg.port)&&/^reader_[a-f0-9]+$/.test(pg.login),'test reader');
  let output='';
  function launch(step){
- const phase=name+'-'+provider+(step?'-'+step:'')+(listener?'-'+listener.address().port:'');
+ const phase=name+'-'+provider+(step?'-'+step:'')+(listener?'-'+listener.address().port:'')+(pg?'-'+pg.port+'-'+pg.login:'');
  output='';
- app=cp.spawn(exe,[],{windowsHide:true,env:{...process.env,SKIFF_RESTART_TEST:id,SKIFF_DAEMON_TEST:'1',SKIFF_TEST_BACKGROUND:'1',SKIFF_TEST_PHASE:phase,WEBVIEW2_USER_DATA_FOLDER:path.join(base,'webview')},stdio:['ignore','pipe','pipe']});
+ app=cp.spawn(exe,[],{windowsHide:true,env:{...process.env,...(pg?{PGPASSFILE:path.resolve('../panel.pgpass')}:{}),SKIFF_RESTART_TEST:id,SKIFF_DAEMON_TEST:'1',SKIFF_TEST_BACKGROUND:'1',SKIFF_TEST_PHASE:phase,WEBVIEW2_USER_DATA_FOLDER:path.join(base,'webview')},stdio:['ignore','pipe','pipe']});
  for(const stream of [app.stdout,app.stderr])stream.on('data',b=>{output+=b;for(const line of b.toString().split('\n'))if(/^(CHECK |SKIFF )/.test(line)&&(!win||!stamp(line)))log(line)});
  const exited=new Promise(r=>app.on('exit',r));
  const watchdog=setTimeout(()=>app.kill(),physical?1050000:wakeMode?360000:['delegate','sessions','reopen','relay','relayback','watch','multi'].includes(mode)?420000:200000);exited.then(()=>clearTimeout(watchdog));
@@ -141,7 +149,7 @@ async function run(){
   fs.writeFileSync(folder+'/mac.tmp',inv.token,{mode:0o600});fs.renameSync(folder+'/mac.tmp',folder+'/mac');
   token=await wait(()=>{guard();if(fs.existsSync(folder+'/winabort'))throw Error('peer stopped');return fs.existsSync(folder+'/win')&&fs.readFileSync(folder+'/win','utf8')},'win code')
  }
- const req={op:'join',token};
+ const req={op:'join',token,...(mode==='crossops'?{name:win?'Mac':'Windows'}:{})};
  const invalid=JSON.parse(Buffer.from(token,'base64url').toString());
  invalid.code=randomUUID();
  const refused=await local({...req,token:Buffer.from(JSON.stringify(invalid)).toString('base64url')});
@@ -302,7 +310,15 @@ async function run(){
    const calls=db.prepare("SELECT DISTINCT run,json_extract(body,'$.toolLookup.actor') AS actor FROM events WHERE json_extract(body,'$.toolLookup') IS NOT NULL").all();
    check(calls.length===1&&calls[0].actor===role,'only the intended role used tools');
    const answer=db.prepare("SELECT json_extract(body,'$.done.result.text') AS reply FROM events WHERE run=? AND json_extract(body,'$.done.result.text') IS NOT NULL").get(calls[0].run)?.reply;
-   if(ops){
+   if(mode==='crossops'){
+    const rows=db.prepare("SELECT json_extract(body,'$.toolLookup.name') AS op,json_extract(body,'$.toolLookup.computer') AS machine FROM events WHERE json_extract(body,'$.toolLookup.computer') IS NOT NULL").all();
+    const other=win?'Mac':'Windows';
+    const marker=win?ssh('cat '+folder+'/mac-marker'):fs.readFileSync(folder+'/win-marker','utf8');
+    check(['run_command','query_database','browser_action'].every(op=>rows.some(r=>(r.op===op||op==='query_database'&&r.op==='query_postgres')&&r.machine===other)),'missing remote calls '+JSON.stringify(rows));
+    check(fs.readFileSync(path.join(dir,'count'),'utf8')==='1','exact remote invocation');
+    check(answer?.includes(other+'_OK')&&answer.includes('DB_OK')&&/^WEB_[a-f0-9]{8}$/.test(marker)&&answer.includes(marker),'result markers');
+    log('verified cross-device '+provider+' '+JSON.stringify(rows))
+   }else if(ops){
     const names=db.prepare("SELECT DISTINCT json_extract(body,'$.toolLookup.name') AS name FROM events WHERE json_extract(body,'$.toolLookup') IS NOT NULL").all().map(x=>x.name);
     check(names.includes('run_command')&&(!win||names.includes('query_postgres')),'missing host operation');
     check(fs.readFileSync(path.join(dir,'count'),'utf8')==='1','single agent invocation');
@@ -367,7 +383,7 @@ async function run(){
  }
  if(win&&remoteDone){
   const code=await remoteDone();
-  ssh('cd '+folder+' && rm -f report exit win mac win.tmp mac.tmp winabort macabort winscope macscope winchecked macchecked windone macdone winrevoked macrevoked winpassed macpassed winfilesready macfilesready wingitready macgitready wingitread macgitread winclosed macclosed winasked macasked winwatching macwatching && rmdir '+folder);
+  ssh('cd '+folder+' && rm -f report exit win-marker mac-marker win mac win.tmp mac.tmp winabort macabort winscope macscope winchecked macchecked windone macdone winrevoked macrevoked winpassed macpassed winfilesready macfilesready wingitready macgitready wingitread macgitread winclosed macclosed winasked macasked winwatching macwatching && rmdir '+folder);
   check(code===0,'mac test failed')
  }
  if(sqlFailure)throw sqlFailure

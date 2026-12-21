@@ -17,7 +17,7 @@
  const {api,rpc,sync}=remoteUI;
  try{
   // name-provider[-mode]: mode 'room' shares this one conversation, 'project' the computer.
-  const [name,provider,given,localPort]=(await sourceApi('local_projects',{action:'restartPhase'})).split('-');
+  const [name,provider,given,localPort,pgPort,pgLogin]=(await sourceApi('local_projects',{action:'restartPhase'})).split('-');
   const mode=given||(provider==='codex'?'room':'project');
   const other=name==='Windows'?'Mac':'Windows';
   if(mode!=='git')await until(()=>agentProviders.some(p=>p.id===provider&&p.ready),provider+' login');
@@ -63,13 +63,16 @@
    s.name=name+' last edit';save();
    return window.__TAURI__.window.getCurrentWindow().close()
   }
-  const ops=['directops','liveops','workerops','sqlops'].includes(mode),delegated=mode==='workertools'||mode==='workerops',toolMode=ops||mode==='tools'||delegated;
+  const ops=['crossops','directops','liveops','workerops','sqlops'].includes(mode),delegated=mode==='workertools'||mode==='workerops',toolMode=ops||mode==='tools'||delegated;
   if(toolMode&&mode!=='sqlops'){
    const {owner}=await localHost().command('tools',{op:'catalog'});
    if(ops){
-    for(const cfg of [{driver:'local'},...(name==='Windows'?[{driver:'ssh',address:'skiff-mac',port:22},{driver:'postgres',address:'127.0.0.1',port:55439,database:'skiff_lab',login:'skiff_lab_reader'}]:[])]){
+    if(mode==='crossops')await localHost().command('tools',{op:'save',owner,id:crypto.randomUUID(),revision:0,profile:{
+     name:'Lab Web',driver:'http',environment:name==='Windows'?'development':'staging',port:Number(localPort),address:'127.0.0.1',repos:[root.id],enabled:true,main:true,workers:false,shared:true,peerBrowser:true,automation:true
+    }});
+    for(const cfg of [{driver:'local'},...(name==='Windows'?[{driver:'ssh',address:'skiff-mac',port:22},{driver:'postgres',address:'127.0.0.1',port:55439,database:'skiff_lab',login:'skiff_lab_reader'}]:pgPort?[{driver:'postgres',address:'127.0.0.1',port:Number(pgPort),database:'skiff_lab',login:pgLogin}]:[])]){
      await localHost().command('tools',{op:'save',owner,id:crypto.randomUUID(),revision:0,profile:{
-      ...cfg,name:'Lab '+cfg.driver,environment:'development',repos:[root.id],main:!delegated,workers:delegated,shared:true,peerUser:true,enabled:true,commands:cfg.driver!=='postgres',queries:cfg.driver==='postgres',overrides:cfg.driver==='postgres'?{query:'ask'}:{command:'ask'}
+      ...cfg,name:'Lab '+cfg.driver,environment:mode==='crossops'&&name==='Mac'?'staging':'development',repos:[root.id],main:!delegated,workers:delegated,shared:true,peerUser:true,enabled:true,commands:cfg.driver!=='postgres',queries:cfg.driver==='postgres',overrides:cfg.driver==='postgres'?{query:'ask'}:{command:'ask'}
      }})
     }
    }else for(const kind of delegated?['Lab','Private','MainOnly']:['Lab','Private']){
@@ -114,6 +117,28 @@
   check(document.querySelectorAll('.liveProjects > .projectNode').length===1,'one project after legacy room migration');
   check(document.querySelector('.sessionEntry.selected .sessionExtra'),'expanded local session');
   check(!resources().DB.length&&!resources()['서버'].length,'demo connections leaked');
+  if(mode==='crossops'){
+   const sql="SELECT 'DB_OK' AS marker, count(*) AS total FROM skiff_lab.tasks";
+   const env=other==='Mac'?'스테이징(staging)':'개발(development)';
+   s.draft=env+' 환경 연결만 사용해 줘. 등록된 Lab local 터미널에서 node check.cjs 한 번만 실행하고 Lab postgres DB에서 다음 SQL을 그대로 한 번 조회해 줘. '+sql+' 그리고 같은 환경의 Lab Web 브라우저에서 첫 페이지 제목(h1)을 확인해 줘. 세 결과의 마커와 개수를 그대로 답해줘. 워커 없이 등록된 Skiff 도구만 사용해.';
+   const seen=new Set();
+   const task=sendCodex(s);
+   await until(async()=>{
+    for(const a of s.messages.at(-1)?.activity||[]){
+     if(a.status||!approvalIds.has(a.id)||seen.has(a.id))continue;
+     seen.add(a.id);
+     const allow=a.kind==='mcp'&&a.server==='skiff_connections'&&['list_connections','connection_status','browser_action','query_database','query_postgres','run_command'].includes(a.tool)||a.kind==='tool'&&a.summary?.startsWith(other+' · ')&&[sql,'node check.cjs','/'].includes(a.summary.split('\n').at(-1));
+     await log('approval '+a.kind+' '+a.tool+' '+allow);
+     await localHost().command('answer',{run:s.run.id,id:a.id,decision:allow?'accept':'decline'})
+    }
+    return !liveRuns.size
+   },'cross-device agent');
+   await task;
+   const reply=s.messages.at(-1)?.text||'';
+   await log('result '+s.run.phase+' '+reply.slice(0,220));
+   check(reply.includes(other+'_OK')&&reply.includes('DB_OK')&&reply.includes('WEB_'),'cross-device markers');
+   return emit('smoke-result','passed')
+  }
   const originalShell=terminalState();
   await remoteUI.view(room);
   check(document.querySelector('.sessionEntry.selected .sessionExtra')&&!document.querySelector('.termPanel,.dbPanel'),'remote host scope');
@@ -161,7 +186,8 @@
    if(ops){
     const direct=args=>request('projectTool',{confirmed:true,...args});
     const {connections}=await direct({action:'list'});
-    check(connections.length===(other==='Windows'?3:1),'direct catalog');
+    const hasPg=connections.some(c=>c.driver==='postgres');
+    check(connections.length===(other==='Windows'?3:hasPg?2:1),'direct catalog');
     await blocked('projectTool',{action:'list',start:-1});
     for(const c of connections){
      const pg=c.driver==='postgres',ssh=c.driver==='ssh';
@@ -169,7 +195,7 @@
      check(pg?v.rows[0][0]==='DB_OK'&&Number(v.rows[0][1])>0:v.exitCode===0&&v.stdout.trim()===(ssh?'SSH_OK':'DIRECT_OK'),'direct '+c.driver)
     }
     await remoteUI.view(room);
-    for(const tab of other==='Windows'?['shell','sql']:['shell']){
+    for(const tab of hasPg?['shell','sql']:['shell']){
      const sel='#peerToolForm ',pg=tab==='sql';
      $('[data-go="peer:tool:'+tab+'"]').click();
      await until(()=>$(sel+'textarea'),'remote form '+tab);
@@ -196,7 +222,7 @@
      check($(sel+'.peerOutput').textContent.includes(pg?'DB_OK':'UI_OK'),'remote UI '+$(sel+'[role=status]').textContent)
     }
     remoteUI.leave();render();
-    await log('direct host actions verified');
+    await log('direct host actions verified '+connections.map(c=>c.driver).join(','));
     if(mode==='directops')return emit('smoke-result','passed')
    }
    const task=ops?'Use only skiff_connections MCP. Discover tools if needed. Call list_connections, then run_command on local connection with exactly node check.cjs once.'+(other==='Windows'?' Also call run_command on ssh with exactly echo SSH_OK and query_postgres on postgres with exactly '+sql+'.':'')+' Use the short handles c1 etc from the list. Return all output markers verbatim and the count if available. Do not use other shell or file tools.':'Use skiff_connections MCP list_connections with {} and then connection_status for its only entry, using the short connection handle. I request a live check: call check_connection once with this handle to trigger the approval dialog. Wait for the result and report the exact connection name and status. Use tool discovery if needed. Do not issue shell commands or access files or other services.';
@@ -247,6 +273,7 @@
    await remoteUI.view(room);
    check($$('#peerTools .tools button:not(:disabled)').length===6,'six tabs');
    const panel=$('#peerTools'),strip=panel.querySelector('.tools');
+   check(panel.querySelector('.toolMachine').textContent.includes(room.host),'execution host');
    for(const width of [240,320,420]){
     panel.style.flex='0 0 '+width+'px';
     check(strip.scrollWidth<=strip.clientWidth+1,'tabs overflow at '+width)

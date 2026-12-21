@@ -286,19 +286,37 @@ function paintTree(id,t){
  if(fileTrees.get(id)!==t||cur().localId!==id||!localRoot(cur()))return;
  if(desktop.filesOut)desktop.syncFiles(true);
  const tree=$('.fileTree');
- if(!tree)return;
+ if(!tree||remoteUI.current())return;
  const focused=tree.contains(document.activeElement)?document.activeElement.dataset.go:null;
  const view=document.createElement('template');
  view.innerHTML=fileTree(cur());
  tree.replaceChildren(...view.content.querySelector('.fileTree').childNodes);
+ $('.localFiles .fileSearch')?.oninput?.();
  if(focused)Array.from(tree.querySelectorAll('[data-go]')).find(el=>el.dataset.go===focused)?.focus({preventScroll:true})
+}
+function filterFiles(panel,previous=null,focus=true){
+ const tree=panel?.querySelector('.fileTree');
+ if(!tree)return;
+ const old=panel.querySelector('.fileSearch');
+ if(old){old.value='';old.oninput();old.remove();return}
+ const input=document.createElement('input');
+ input.type='search';input.placeholder='펼친 파일 검색';input.className='fileSearch';input.setAttribute('aria-label',input.placeholder);
+ tree.before(input);
+ input.oninput=()=>{
+  const query=input.value.trim().toLowerCase();
+  for(const row of tree.querySelectorAll('.fileNode:not([aria-expanded])')){
+   (row.closest('.fileLine')||row).hidden=!row.textContent.toLowerCase().includes(query)
+  }
+ };
+ input.onkeydown=e=>{if(e.key==='Escape'&&!e.isComposing){e.stopPropagation();filterFiles(panel)}};
+ if(previous){input.value=previous.value;input.oninput()}
+ if(focus)input.focus({preventScroll:true})
 }
 function projectFiles(s){
 
  const r=localRoot(s);
  if(!r)return '<div class="pad small">프로젝트 등록 해제됨</div>';
- return '<div class="pad localFiles">'+pane(esc(r.name),'<small class="sourcePath">'+esc(r.path)+'</small>')+
-  '<p class="small">'+(agentOn(s)?'파일을 누르면 메시지에 경로를 추가합니다.':'선택한 파일만 보냅니다.')+'</p>'+fileTree(s)+'</div>'
+ return '<div class="pad localFiles">'+(agentOn(s)?'':'<p class="small">선택한 파일만 보냅니다.</p>')+fileTree(s)+'</div>'
 }
 function fileTree(s){
  const r=localRoot(s);
@@ -322,14 +340,16 @@ function renderFileTree(name,t,load,mention,chosen,prefix){
     return btn(prefix+'Dir:'+encodeURIComponent(e.path),'<span class="fileCheck">'+ic(open?'ChevronDown':'ChevronRight',12)+'</span>'+ic(open?'FolderOpen':'Folder',13)+'<span class="cut">'+esc(e.name)+'</span>',
      'treeItem fileNode',e.path,'aria-expanded="'+open+'"')+(open?'<div class="branch">'+level(e.path)+'</div>':'')
    }
-   if(mention)return btn(prefix+'Mention:'+encodeURIComponent(e.path),'<span class="fileCheck"></span>'+ic('FileText',13)+'<span class="cut">'+esc(e.name)+'</span>','treeItem fileNode','메시지에 경로 참조 · '+e.path);
+   if(mention){const link=btn(prefix+'Mention:'+encodeURIComponent(e.path),'<span class="fileCheck"></span>'+ic('FileText',13)+'<span class="cut">'+esc(e.name)+'</span>','treeItem fileNode','메시지에 경로 참조 · '+e.path);
+    return prefix==='local'&&!desktop.child?'<div class="row fileLine">'+link+ib('localPreview:'+encodeURIComponent(e.path),'Eye',e.name+' 미리보기','flatIc',13)+'</div>':link
+   }
    const on=chosen.has(e.path);
    return btn('localFile:'+encodeURIComponent(e.path),'<span class="fileCheck">'+(on?ic('Check',12):'')+'</span>'+ic('FileText',13)+'<span class="cut">'+esc(e.name)+'</span>',
     'treeItem fileNode'+(on?' picked':''),(on?'선택 해제 · ':'이번 요청에 포함 · ')+e.path,'aria-pressed="'+on+'"')
   })+(d.truncated?note('처음 400개만 표시'):'')
  };
- return pane('파일','<div class="fileTree" role="group" aria-label="'+esc(name)+' 파일">'+level('')+'</div>',
-  (mention?'':'<span class="projectCount" title="선택한 파일 / 최대">'+chosen.size+'/8</span>')+ib(prefix+'Refresh','RefreshCw','파일 목록 새로고침','flatIc',12))
+ return pane(ic('Folder',13)+' <span class="cut">'+esc(name)+'</span>','<div class="fileTree" role="group" aria-label="'+esc(name)+' 파일">'+level('')+'</div>',
+  (mention?'':'<span class="projectCount" title="선택한 파일 / 최대">'+chosen.size+'/8</span>')+ib('filterFiles','Search','펼친 파일 검색','flatIc',13)+ib(prefix+'Refresh','RefreshCw','파일 목록 새로고침','flatIc',12))
 }
 // Only what this request carries: the chosen files, or Codex's question.
 function sourceBar(s){
@@ -688,7 +708,7 @@ function inspectorHistory(owner,key,items,draw){
    (n>0?control('newer','다음 '+size+'건'):'')+(n>1?control('latest','최신'):''):'')+'</div>';
  if(n<0)return nav;
  const rows=items.slice(start,end).map(draw).join('');
- return changes?nav+rows:pane('작업 흐름','<ol class="taskFlow">'+rows+'</ol>'+(total>size?nav:''))
+ return changes?nav+rows:group('flow-'+(owner.uid||owner.key),'작업 흐름','<ol class="taskFlow">'+rows+'</ol>'+(total>size?nav:''))
 }
 function refreshInspector(){
  refreshRequests();
@@ -763,10 +783,10 @@ function projectInspector(goalSlot){
  const env=g?each(g.roots,r=>'<div class="row setting"><span class="grow cut" title="'+esc(r.path)+'">'+esc(r.name)+'<small class="cut">'+esc(g.roles?.[r.id]||r.path)+'</small></span><small class="fg3">'+(root===r?'실행 '+esc(permissionLevels[modeOf(s)].name)+' · ':'')+'상한 '+esc(levelName(r))+'</small></div>'):'';
  const permissions=root&&!desktop.child?group('env-'+s.uid,'실행 환경과 권한',env+pane('실행 레포','<p class="sourcePath">'+esc(root.path)+'</p>')+
   pane('선택 파일만 사용','<div class="row">'+each([0,1],n=>btn('localModeSet:'+n,permissionLevels[n].name,'softBtn'+(modeOf(s)===n?' selected':''),permissionLevels[n].note))+'</div>')+
-  pane('권한 상한 · 폴더의 모든 대화',levelPicker(root,s))+'<p class="small">Git은 이 PC의 저장소를 조회합니다. 터미널과 DB는 이 PC의 실제 연결을 사용합니다. 브라우저와 예제 DB는 모의 환경입니다.</p>'):'';
+  pane('권한 상한 · 폴더의 모든 대화',levelPicker(root,s))):'';
  return '<div class="pad liveInspector">'+(s.parent!==null?btn('parent','메인 대화로 돌아가기','link'):'')+
-  (alert?pane('확인 필요',alert):'')+current+(jobs?pane('워커',jobs,String(ids.length)):'')+timeline+
-  (files||previous?pane('변경 파일',files+previous,root?btn('mode:3','Git 검토','link accent'):''):'')+(logs?pane('실행 명령',logs,commands.length>5?'최근 5 / '+commands.length:String(commands.length)):'')+permissions+'</div>'
+  (alert?pane('확인 필요',alert):'')+current+(jobs?pane('워커',jobs,String(ids.length)) :'')+
+  (files||previous?pane('변경 파일',files+previous,root?btn('mode:3','Git 검토','link accent'):''):'')+timeline+(logs?group('commands-'+s.uid,'실행 명령 · '+commands.length,logs):'')+permissions+'</div>'
 }
 function changePreview(data){
  const rows=text=>text.replace(/\r?\n$/,'').split(/\r?\n/);
@@ -951,6 +971,19 @@ async function localAction(action,key,repoId){
    }finally{picking=false}
    return render()
   }
+  if(action==='localPreview'){
+   const root=localRoot(s),box=$('.localFiles');
+   if(!root||!box||remoteUI.current()||!agentOn(s)||desktop.child)return;
+   const file=decodeURIComponent(key);
+   const text=await sourceApi('preview_text',{project:root.id,file});
+   if(!box.isConnected||s!==cur()||localRoot(s)?.id!==root.id||remoteUI.current())return;
+   box.innerHTML='<div class="row sectionLabel">'+ib('localPreviewBack','ArrowLeft','파일 목록','flatIc')+
+    '<b class="grow cut" title="'+esc(file)+'">'+esc(file)+'</b>'+ib('localMention:'+key,'Paperclip','대화에 경로 추가','flatIc')+
+    '</div><pre class="filePreview"></pre>';
+   box.querySelector('pre').textContent=text;
+   box.querySelector('button').focus();return
+  }
+  if(action==='localPreviewBack')return render();
   if(action==='localMention'){
    if(!localRoot(s)||!agentOn(s))return;
    s.draft+=(s.draft&&!/\s$/.test(s.draft)?' ':'')+'@'+JSON.stringify(decodeURIComponent(key))+' ';

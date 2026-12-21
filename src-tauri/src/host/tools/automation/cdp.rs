@@ -383,6 +383,22 @@ impl Page {
                 }
                 self.settle()?;
             }
+            Action::History { offset } => {
+                self.top()?;
+                let history = self.rpc("Page.getNavigationHistory", json!({}))?;
+                let index = history["currentIndex"].as_i64().ok_or(BAD)? + i64::from(*offset);
+                let entry = &history["entries"][usize::try_from(index).map_err(|_| BAD)?];
+                if !entry["url"].as_str().is_some_and(|u| within(&self.origin, u)) {
+                    return Err(OUTSIDE.into());
+                }
+                self.navigate = true;
+                if *offset == 0 {
+                    self.rpc("Page.reload", json!({}))?;
+                } else {
+                    self.rpc("Page.navigateToHistoryEntry", json!({"entryId":entry["id"]}))?;
+                }
+                self.settle()?;
+            }
             Action::Inspect {} => (),
             Action::Capture {} => return self.capture(),
             Action::Frame { interactive } => {
@@ -392,6 +408,18 @@ impl Page {
                     None
                 };
                 let mut result = self.capture()?;
+                // The viewer gets only an origin-relative path, never the host, query or fragment.
+                let history = self.rpc("Page.getNavigationHistory", json!({}))?;
+                let index = history["currentIndex"].as_i64().ok_or(BAD)?;
+                let entry = |i: i64| {
+                    let url = history["entries"].get(usize::try_from(i).ok()?)?["url"].as_str()?;
+                    within(&self.origin, url).then(|| Url::parse(url).ok()).flatten()
+                };
+                if let Some(url) = entry(index) {
+                    result["path"] = json!(url.path());
+                    result["back"] = json!(entry(index - 1).is_some());
+                    result["forward"] = json!(entry(index + 1).is_some());
+                }
                 if let Some(before) = document {
                     let mut v = self.evaluate(json!({"action":"read","peer":true}))?;
                     if self.top()? != before {

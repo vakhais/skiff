@@ -500,7 +500,8 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
         let seat = Seat::new(&grant);
         let key = Uuid::new_v4().to_string();
         let task =
-            Action::parse(&json!({"action":"open","width":a["width"],"height":a["height"]}))?;
+            Action::parse(&json!({"action":"open","width":a["width"],"height":a["height"],
+                "path": if grant.local_view() { a["path"].as_str().unwrap_or("/") } else { "/" }}))?;
         pool.dispatch(&key, &c, task, Permit::Personal(seat.clone()), valid)?;
         if !valid() {
             pool.close(&key);
@@ -650,10 +651,26 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
     if action != "input" || !mine || a["version"].as_u64() != Some(stamp.1) {
         return Err(CHANGED.into());
     }
-    let op = Action::parse(&a["input"])?;
+    let op = match a["input"]["action"].as_str() {
+        Some("back" | "forward" | "reload" | "navigate") => {
+            if !confirmed || c.profile.decision(&scope, Op::Interact) == Policy::Deny {
+                return Err(DENIED.into());
+            }
+            match field(&a["input"], "action")? {
+                "navigate" => Action::parse(&json!({"action":"open","path":a["input"]["path"]}))?,
+                "back" => Action::History { offset: -1 },
+                "forward" => Action::History { offset: 1 },
+                _ => Action::History { offset: 0 },
+            }
+        }
+        Some("open") => return Err(DENIED.into()),
+        _ => Action::parse(&a["input"])?,
+    };
     if !matches!(
         op,
-        Action::Fill { .. }
+        Action::History { .. }
+            | Action::Open { .. }
+            | Action::Fill { .. }
             | Action::Select { .. }
             | Action::Click { .. }
             | Action::Submit { .. }

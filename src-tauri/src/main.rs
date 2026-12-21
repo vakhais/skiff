@@ -155,7 +155,7 @@ fn main() {
         });
     builder
         .invoke_handler(tauri::generate_handler![update::desktop_update, open_tools, focus_workspace, dock_point, instance_id, agent::agent_providers, agent::agent_auth, agent::agent_usage, agent::agent_login, agent::agent_models, host::host_connect, host::host_command,
-            browser::browser_view, project::local_projects, project::history::git_history, project::pick_sources, project::list_tree, project::select_sources, project::review_source])
+            browser::browser_view, project::local_projects, project::history::git_history, project::pick_sources, project::list_tree, project::preview_text, project::select_sources, project::review_source])
         .on_window_event(|window, event| {
             // Tauri defers a close to the registered JS listener. A suspended
             // WebView cannot run even the listener's 1.5 s flush timeout.

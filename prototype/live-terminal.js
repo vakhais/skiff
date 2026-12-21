@@ -71,7 +71,7 @@ const liveTerm=(()=>{
  // while each split identifies the repository that actually owns its PTY.
  const repoName=n=>localRoots.find(r=>r.id===n.live.repo)?.name||n.live.repoName||n.live.name;
  const html=(n,active)=>'<section class="termLeaf col liveLeaf'+(n.id===active?' focused':'')+'" data-tid="'+n.id+'"><div class="row termTop">'+
-  '<b class="cut" title="'+esc(n.live.name+' · '+repoName(n))+'">'+esc(repoName(n))+'</b><span class="small'+(n.live.env==='production'?' gold':'')+'">'+(n.live.driver==='ssh'?'SSH':'로컬')+' · '+env(n.live)+'</span>'+
+  '<b class="cut" title="'+esc(n.live.name+' · '+repoName(n))+'">'+esc(n.live.driver==='ssh'?n.live.name:repoName(n))+'</b><span class="small'+(n.live.env==='production'?' gold':'')+'">'+(n.live.driver==='ssh'?'SSH':'로컬')+' · '+env(n.live)+'</span>'+
   ib('termClose:'+n.id,'X','셸 종료','end',14)+'</div><div class="ptyMount"></div><div class="row ptyFoot"><small role="status">연결 중</small>'+
   (desktop.child?'':btn('termControl:'+n.id,'제어 넘기기','miniBtn end')+btn('termReopen:'+n.id,'다시 연결','miniBtn end'))+'</div></section>';
  async function control(id,confirm=false){
@@ -88,7 +88,7 @@ const liveTerm=(()=>{
    await send(n,'grant',{session:s.uid,role:s.parent===null?'main':'worker'});v.mode(true)
   }catch(e){toast(String(e))}
  }
- const actions=n=>'<span class="small">이 PC · 직접 연결</span>'+btn('termCopy','선택 복사','miniBtn end')+
+ const actions=n=>'<span class="small cut">'+esc(n.live.name)+'</span>'+btn('termCopy','선택 복사','miniBtn end')+
   (n.live.repo===toolSurface.repo()&&agentOn(cur())?btn('termDraft','초안에 추가','miniBtn','선택 영역을 대화 초안에 추가'):'');
  function mount(box,n){
   let v=viewers.get(n.id);

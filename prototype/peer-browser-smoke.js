@@ -35,7 +35,7 @@
   return {width:img.naturalWidth,height:img.naturalHeight,bytes:atob(img.src.split(',')[1]).length}
  }
  async function at(label){
-  for(let i=0;i<5&&!target(label);i++){await delay(300);await click('reload')}
+  for(let i=0;i<5&&!target(label);i++){await delay(300);await click('refreshPage')}
   const t=target(label);
   check(t,'target '+label);
   const r=t.getBoundingClientRect(),page=$('.peerImage img').getBoundingClientRect();
@@ -93,6 +93,30 @@
   await wait(()=>byName()?.browserAccess,'browser permission');
   const room=byName();
   check(!room.directTools,'browser-only device');
+  if(name==='manual'&&localRoots.some(t=>t.name==='repo')){
+   const root=localRoots.find(t=>t.name==='repo');
+   const group=explorerModel().groups.find(g=>g.rooms.some(t=>t.peer===room.peer&&t.id===room.id));
+   const previous=localStorage.getItem(ruleStorage);
+   localStorage.setItem(ruleStorage,JSON.stringify({[group.key]:'local/'+root.id}));
+   newAgentChat('codex',root);const local=cur();
+   local.draft='stay local';render();tool(2);
+   await wait(()=>$('[data-go="webComputer:choose"]'),'machine picker');
+   $('[data-go="webComputer:choose"]').click();
+   const option=$('[data-go="webComputer:'+encodeURIComponent(remoteUI.keyOf(room))+'"]');
+   check(option,'linked conversation');option.click();
+   await wait(()=>ready()&&find('show-0'),'linked web connections');
+   await click('show-0');await decoded();
+   check(!remoteUI.current()&&cur()===local&&local.draft==='stay local'&&$('.work .toolMachine').textContent.includes(room.host),'linked browser isolation');
+   check(target('테스트 계정으로 로그인'),'linked browser pixels');
+   $('[data-go="webComputer:chat"]').click();
+   await wait(()=>remoteUI.current()?.id===room.id&&ready()&&find('close')&&target('테스트 계정으로 로그인'),'same page in execution conversation');
+   check(!$('#peerDraft').value&&local.draft==='stay local','no implicit prompt transfer');
+   await click('close');remoteUI.leave();render();
+   perform('webComputer:default');
+   check(!browserComputer.selected(),'release pin');
+   if(previous===null)localStorage.removeItem(ruleStorage);else localStorage.setItem(ruleStorage,previous);
+   await note('local-chat-remote-browser')
+  }
   await remoteUI.view(room);
   await wait(()=>$('#peerDraft')&&!remoteUI.current().offline,'remote conversation');
   if(name==='manual'){
@@ -107,6 +131,14 @@
   check(find('show-0').dataset.open==='new','isolated manual');
   await click('show-0');
   await note('manual-login',await decoded());
+  check($('#peerTools .toolMachine').textContent.includes(room.host),'browser execution computer');
+  const field=$('[data-web-address]');
+  check(field&&!field.readOnly&&field.value.startsWith('Browser Lab/'),'relative address');
+  field.value='/tasks';
+  field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  await wait(()=>ready()&&field.value.endsWith('/tasks')&&!find('back').disabled,'navigate');
+  await click('back');await click('forward');await click('back');
+  await note('address-history');
   check(!!find('close')&&!find('release')&&!find('surface')&&!$('[data-page-actor]')&&$('[data-page-mode]').textContent==='탭 열림','personal page');
   await click('wide');
   check($('.sharedPair.peerWide'),'expand');
