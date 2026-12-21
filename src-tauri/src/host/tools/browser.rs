@@ -143,6 +143,9 @@ fn store_jpeg(h: &Host, session: &str, repo: &str, data: Vec<u8>) -> Result<Stri
     // Never put pixels, cookies or navigation URLs in document snapshots.
     let image = uuid::Uuid::new_v4().to_string();
     let store = h.store.lock().unwrap();
+    if crate::host::transcript::gone(&store.db, session).unwrap_or(true) {
+        return Err(IMAGE_ERROR.into());
+    }
     store.db.execute_batch("CREATE TABLE IF NOT EXISTS browser_images(
        id TEXT PRIMARY KEY,session TEXT NOT NULL,repo TEXT NOT NULL,jpeg BLOB NOT NULL,created INTEGER NOT NULL
     )").map_err(|_| DB_ERROR)?;

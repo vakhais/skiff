@@ -179,13 +179,13 @@ function workerToggle(action,open,states){
  return btn(action,ic(open?'ChevronDown':'ChevronRight',12)+label+(summary?'<span class="gold">'+summary+'</span>':''),
   'flatBtn workerToggle',label+(open?' 접기':' 보기')+(summary?' · '+summary:''),'aria-expanded="'+open+'"')
 }
-function sessionBranch(i){
+function sessionBranch(i,cursor=state.current){
  const kids=children(i).filter(id=>workerState(state.sessions[id])!=='완료'),main=state.sessions[i];
- if(!kids.length)return liveTreeRow(i);
+ if(!kids.length)return liveTreeRow(i,cursor);
  const key='workers-'+main.uid;
  const expanded=state.folds[key]??kids.includes(state.current);
- return liveTreeRow(i)+workerToggle('localWorkers:'+i,expanded,kids.map(id=>workerState(state.sessions[id])))+
-  (expanded?each(kids,liveTreeRow):'')
+ return liveTreeRow(i,cursor)+workerToggle('localWorkers:'+i,expanded,kids.map(id=>workerState(state.sessions[id])))+
+  (expanded?each(kids,id=>liveTreeRow(id,cursor)):'')
 }
 const explorerFolds=new Map();
 let explorerHost=null;
@@ -251,45 +251,17 @@ function explorerRow(go,mark,title,host,detail,on,status='',remote=false,time=''
    'treeItem sessionEntry'+selected(on),[title,host,detail,activity,time].filter(Boolean).join(' · '),on?'aria-current="true"':'')
 }
 function sessionTime(s){
- return s.messages.findLast(m=>m.time)?.time||''
+ return s.messages.findLast(m=>m.time)?.time||s.storedTime||''
 }
-function liveTreeRow(i){
- const t=state.sessions[i],on=!projectHome()&&!remoteUI.current()&&i===state.current;
+function liveTreeRow(i,cursor){
+ const t=state.sessions[i],on=i===cursor&&!projectHome()&&!remoteUI.current();
  if(t.parent!==null)return btn('session:'+i,dot(statusColor(t.status))+agentMark(t)+'<span class="workerTag">'+tag(i)+'</span><span class="cut">'+esc(t.name)+'</span><small class="end">'+esc(workerState(t))+'</small>','treeItem childWorker'+selected(on),agentLabel(t)+' · '+t.name,on?'aria-current="true"':'');
  const root=localRoot(t),detail=[root?.name,root?.branch||agentLabel(t)].filter(Boolean).join(' · ');
  const hidden=remoteUI.isPrivate(t);
  return explorerRow('session:'+i,agentMark(t),t.name,remoteUI.machine(),detail+(hidden?' · 비공개':''),on,
   teamBusy(t)?(t.team.phase==='decision'?'판단 대기':'실행 중'):workerState(t),false,sessionTime(t),hidden)
 }
-// Per-device visibility only. Keep the owner, worker links, drafts and sharing intact.
-const archiveKey='skiff.view.archive.'+storageKey;
-const archiveId=r=>r.peer?remoteUI.keyOf(r):r.uid;
-function archivedChats(){
- try{return new Set(JSON.parse(localStorage.getItem(archiveKey)||'[]'))}catch{return new Set()}
-}
-function archiveChat(r,restore){
- const key=archiveId(r),ids=archivedChats();
- if(!key)return;
- if(!restore){
-  const busy=r.peer?r.blocked||r.status==='실행 중':teamBusy(r)||running(r)||r.queue?.length||
-   children(state.sessions.indexOf(r)).some(i=>running(state.sessions[i])||state.sessions[i].workerWaiting);
-  if(busy)return toast('작업이 끝나면 대화를 보관할 수 있어요.');
-  ids.add(key)
- }else ids.delete(key);
- try{localStorage.setItem(archiveKey,JSON.stringify([...ids]))}catch{return toast('보관 상태를 저장하지 못했어요.')}
- if(!restore){
-  const active=remoteUI.current();
-  if(r.peer&&active?.peer===r.peer&&(active.id===r.id||active.parent===r.id))remoteUI.leave();
-  if(!r.peer&&state.sessions[topId()]===r)setClosedView(cur().uid)
- }
- update()
-}
-function archiveMenu(add,r){
- if(!r||r.parent!=null||(!r.peer&&(!r.provider||!localRoot(r))))return;
- const restore=archivedChats().has(archiveId(r));
- add(restore?'프로젝트 목록으로 복원':'목록에서 닫고 보관',()=>archiveChat(r,restore))
-}
-function localTree(){
+function localTree(cursor=state.current){
  if(!nativeProjects())return '';
  const archived=archivedChats(),model=explorerModel(),peer=remoteUI.current(),local=!projectHome()&&projectFor(cur());
  const filter=explorerHost==='local'?remoteUI.machine():[...remoteUI.rooms(),...remoteUI.targets()].find(r=>r.peer===explorerHost)?.host;
@@ -319,7 +291,7 @@ function localTree(){
     (hasPeers?ib('explorer:links:'+key,'Link2',suggest?'공통 저장소가 있어요 · 연결 추천':'그룹화 설정','flatIc'+(suggest?' accent':''),14):'')+
     ib('explorer:start:'+key,'Plus','새 대화','flatIc',14)+'</div>'+
     (expanded&&suggest?btn('explorer:links:'+key,ic('Link2',12)+'공통 저장소 · 연결 추천','flatBtn accent'):'')+
-    (expanded?'<div class="sessionList">'+each(chats,sessionBranch)+each(mains,branch)+'</div>':'')+'</section>'
+    (expanded?'<div class="sessionList">'+each(chats,i=>sessionBranch(i,cursor))+each(mains,branch)+'</div>':'')+'</section>'
  });
  return '<div class="projectList liveProjects"><div class="row projectHeading">프로젝트'+btn('explorer:filter',ic('ListFilter',13)+esc(explorerHost?filter||'오프라인':'모든 컴퓨터'),'flatBtn end cut','컴퓨터 필터')+ib('localCreate','Plus','프로젝트 추가','flatIc',14)+'</div>'+
   (rows||'<p class="small">'+(explorerHost?'이 컴퓨터에 표시할 프로젝트가 없어요.':'프로젝트를 추가해 대화를 시작하세요.')+'</p>')+'</div>'
@@ -332,7 +304,7 @@ function conversationArchive(){
  const here=!projectHome()&&!remoteUI.current()&&loose.includes(topId())?'<span class="foldCurrent cut">'+esc(cur().name)+'</span>':'';
  const examples=explorerHost?'':group('examples','예시 프로젝트',each(projects,(_,p)=>projectNode(p)));
  return group('archive',ic('Inbox',14)+'대화 보관함'+here+'<span class="end projectCount">'+(loose.length+peers.length)+'</span>',
-  '<div class="sessionList">'+each(loose,sessionBranch)+each(peers,r=>explorerRow('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider),remoteUI.title(r),r.host,r.repo,remoteUI.current()?.key===remoteUI.keyOf(r),r.status,true,r.time))+examples+'</div>',false,'conversationArchive')
+  '<div class="sessionList">'+each(loose,i=>sessionBranch(i))+each(peers,r=>explorerRow('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider),remoteUI.title(r),r.host,r.repo,remoteUI.current()?.key===remoteUI.keyOf(r),r.status,true,r.time))+examples+'</div>',false,'conversationArchive')
 }
 // Folder listings carry names only. File contents leave the PC only when a
 // message is sent with the session's selection.
@@ -862,10 +834,13 @@ function inspectorGoal(owner,text,slot){
   btn('inspect:goal',page.goal?'접기':'요청 원문 보기','link','','aria-expanded="'+page.goal+'"'+(page.goal?'':' hidden'))
 }
 // A long line in a narrow split may fit when the same panel is widened.
-const goalObserver=new ResizeObserver(entries=>{
- for(const {target} of entries){
-  if(target.isConnected&&target.matches('.taskGoal.clamp'))target.nextElementSibling.hidden=target.scrollHeight<=target.clientHeight+1
- }
+let goalFrame;
+const goalObserver=new ResizeObserver(()=>{
+ goalFrame??=requestAnimationFrame(()=>{
+  goalFrame=null;
+  const target=$('.liveInspector .taskGoal.clamp');
+  if(target)target.nextElementSibling.hidden=target.scrollHeight<=target.clientHeight+1
+ })
 });
 function observeGoal(){
  goalObserver.disconnect();
@@ -919,7 +894,7 @@ function projectInspector(goalSlot){
   if(currentMember){total++;if(label==='완료')done++}
   const summary=agentMark(t)+'<span class="mono">'+tag(i)+'</span><span class="cut grow" title="'+esc(t.name)+'">'+esc(t.name)+'</span><small class="'+(warn?'gold':statusColor(label))+'">'+(label==='완료'?ic('Check',12):'')+esc(label)+'</small>';
   const detail='<div class="jobInfo"><small>'+esc(note+tag(i)+' · '+agentLabel(t)+' · '+repo)+'</small>'+
-   '<p>'+esc((last?.text||t.assignment||t.name).slice(0,240))+'</p>'+
+   '<p>'+esc((last?.text||t.replyPreview||t.assignment||t.name).slice(0,240))+'</p>'+
    btn('session:'+i,tag(i)+' 대화 열기 '+ic('ArrowUpRight',12),'flatBtn accent',t.name)+
    (t.worktree&&!desktop.child&&modeOf(s)>=2&&localRoot(t)?.level>=2?
     btn('inspect:workerGit:'+t.uid,ic('GitBranch',12)+' 변경 검토','flatBtn',tag(i)+' · 워크트리 또는 정리된 브랜치 보기'):'')+'</div>';
@@ -1033,8 +1008,9 @@ async function localAction(action,key,repoId){
    if(!g)return;
    if(action==='localOpen'){
     if(g.id===projectFor(s)?.id){ui.projectCollapsed=!ui.projectCollapsed;return render()}
-    const last=state.sessions.findIndex(t=>t.uid===state.lastProjectSession?.[g.id]&&g.ids.includes(t.localId));
-    const i=last>=0?last:state.sessions.findLastIndex(t=>g.ids.includes(t.localId)&&t.parent===null);
+    const available=t=>g.ids.includes(t.localId)&&t.parent===null&&!isArchived(t);
+    const last=state.sessions.findIndex(t=>t.uid===state.lastProjectSession?.[g.id]&&available(t));
+    const i=last>=0?last:state.sessions.findLastIndex(available);
     if(i>=0)return openSession(i)
    }
    return projectStart(g)

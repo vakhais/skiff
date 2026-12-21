@@ -149,7 +149,8 @@ function peerPanel(){
  return '<div class="peerArea col '+(ids.length===2?'comparing':'')+'">'+peerStrip(ids)+'<div class="peerStack">'+each(ids,(i,slot)=>{
   const t=state.sessions[i],name=esc(sessionTitle(i));
   const start=Math.max(0,t.messages.length-(ui.historyLimit?.[t.uid]||12));
-  const earlier=start?btn('peerEarlier:'+i,'이전 '+start+'건','link','이전 기록 '+Math.min(start,12)+'건 더 보기 · '+start+'건 남음'):'';
+  const remaining=chatMemory.offset(t)+start;
+  const earlier=remaining?btn('peerEarlier:'+i,'이전 '+remaining+'건','link','이전 기록 '+Math.min(remaining,12)+'건 더 보기 · '+remaining+'건 남음'):'';
   const history=t.messages.slice(start).map(m=>m.me?
    '<div class="mine row"><div class="utter">'+esc(m.text||'첨부 자료')+'</div></div>':
    '<article class="reply'+(m.error?' isWarn':'')+'"><i class="turnNode"></i><div><div class="row sender">'+agentMark(t,m)+'<b>'+esc(agentLabel(t,m))+'</b><time>'+esc(m.time)+'</time></div>'+renderReply(m)+

@@ -34,6 +34,7 @@ function hostConnection(transport){
    last=e.seq;
    if((e.body.catalogChanged||e.body.remote&&e.body.prompt)&&typeof remoteUI!=='undefined')remoteUI.hostEvent(e);
    if(e.body.doc&&typeof hostStore!=='undefined')hostStore.changed(e.body.doc);
+   if(e.body.conversation&&typeof conversations!=='undefined')conversations.event(e.body.conversation);
    const r=runs.get(e.body.delegatedFor?.owner||e.run);
    if(!r)return;
    if(r.buffer){r.buffer.push(e);return}

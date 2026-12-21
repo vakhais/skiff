@@ -72,7 +72,7 @@ function rail(){
 
 function projectNode(p){
  const active=!projectHome()&&!cur().provider&&cur().p===p,expanded=active&&!ui.projectCollapsed;
- const roots=state.sessions.map((s,i)=>s.p===p&&!s.localId&&!s.provider&&s.parent===null?i:-1).filter(i=>i!==-1);
+ const roots=state.sessions.map((s,i)=>!s.deleted&&s.p===p&&!s.localId&&!s.provider&&s.parent===null?i:-1).filter(i=>i!==-1);
  const sessionItem=(i,isWorker=false)=>{
   const t=state.sessions[i],st=flowState(i);
   const merge=state.approvals.some(r=>r.sid===i&&r.status==='대기'&&reviewType(r)==='merge');
@@ -98,7 +98,7 @@ function projectNode(p){
  </section>`
 }
 
-function sideTree(){
+function sideTree(cursor=state.current){
  const s=cur(),drag=desktop.enabled?'data-tauri-drag-region':'';
  const wtNames=[...new Set(treeIds().map(i=>state.sessions[i].branch))];
  return `<aside class="tree col ${ui.drawer?'shown':''}" aria-label="프로젝트 탐색기">
@@ -120,7 +120,7 @@ function sideTree(){
   </div>
   <div class="sideSearch">${btn('search',ic('Search',12)+'<span>검색 · 명령</span>'+shortKey('search'),'searchIn','통합 검색')}</div>
   <div class="scroll sideBody">
-   <div data-computers="projects">${localTree()}</div>
+   <div data-computers="projects">${localTree(cursor)}</div>
    ${nativeProjects()?'':'<div class="projectList">'+each(projects,(_,p)=>projectNode(p))+'</div>'}
 
    ${s.localId||nativeProjects()?'':pane('저장소',each(repos[s.p],(name,i)=>btn('pickRepo:'+i,`<span class="cut${i===ui.repo?' fg':''}">${name}</span>`+(i===ui.repo?'<span class="end good" style="font-size:11px">✓</span>':''),'treeItem repoItem',name+' Git 이력')),`<span class="projectCount">${repos[s.p].length}</span>`)}
@@ -463,12 +463,16 @@ function projectLanding(){
  ${btn('inbox','승인 및 답변 · '+inboxCount(),'flatBtn')}</div></aside></div></div></div>
  <footer class="row">${usageBar()}${btn('host',ic('Monitor',12)+'이 컴퓨터','flatBtn end')}</footer>`
 }
-function workspace(){
+function workspace(frame){
  const peer=remoteUI.inline();if(peer)return peer;
  if(ui.botPage)return botWorkspace();
  if(projectHome())return projectLanding();
  const l=lay();
- const pair=desktop.enabled?dockLayout():`<div class="pair ${l.vertical?'vertical':''} ${l.reverse?'reverse':''}">${chatPanel()}<div class="split" data-split="tools"></div>${toolsPanel()}</div>`;
- return `<div class="desk ${l.hidden?'noTree':''}">${rail()}${sideTree()}<div class="split treeSplit" data-split="tree"></div>
-  <div class="stage col">${topbar()}${layoutBar()}${pair}</div></div>${footer()}`
+ const pair=desktop.enabled?dockLayout(frame):`<div class="pair ${l.vertical?'vertical':''} ${l.reverse?'reverse':''}">${chatPanel()}<div class="split" data-split="tools"></div>${toolsPanel()}</div>`;
+ // For a single native task pane the cursor moves independently of the
+ // project list. Still render the actual list when its contents change.
+ const nav=rail(),tree=sideTree(frame?.tools?null:state.current),header=topbar(),strip=layoutBar(),foot=footer();
+ if(frame?.tools)Object.assign(frame,{nav,tree,header,strip,foot,hidden:l.hidden});
+ return `<div class="desk ${l.hidden?'noTree':''}">${nav}${tree}<div class="split treeSplit" data-split="tree"></div>
+  <div class="stage col">${header}${strip}${pair}</div></div>${foot}`
 }

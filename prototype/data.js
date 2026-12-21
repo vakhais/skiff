@@ -169,6 +169,7 @@ function sharedSnapshot(){
  if(!raw)return null;
  const data=identify(JSON.parse(raw));
  for(const s of data.sessions){
+  if(s.deleted)continue;
   s.queue=pendingItems(s);
   const saved=localStorage.getItem(draftKey(s.uid));
   if(saved!==null)s.draft=saved
@@ -186,6 +187,7 @@ if(!state?.sessions)state=seed();
 function identify(data){
  data.sessions.forEach((s,i)=>{
   s.uid??='session-'+i;
+  if(s.deleted){if(!s.toJSON)data.sessions[i]=deletedSlot(s.uid);return}
   if(!s.run){
    initRun(s);
    // Upgrade only the original fixture, never a worker merely occupying its slot.
@@ -206,6 +208,13 @@ function identify(data){
  }
  data.approvals.forEach((r,i)=>r.uid??='request-'+i);
  return data
+}
+// Keep session indices stable for existing links and detached windows.
+// Only the two-field tombstone can be written back to disk.
+function deletedSlot(uid){
+ const s={...newSession('',0,null,0,0,''),uid,deleted:true};
+ initRun(s);
+ return Object.defineProperty(s,'toJSON',{value:()=>({uid,deleted:true})})
 }
 identify(state);
 if(previous)previous=JSON.stringify(state);
@@ -309,7 +318,7 @@ function save(){
 }
 // Only reuse the previous snapshot if no window has changed any side channel.
 let draftCache;
-const draftMap=sessions=>new Map(sessions.map(s=>[s.uid,s.draft]));
+const draftMap=sessions=>new Map(sessions.filter(s=>!s.deleted).map(s=>[s.uid,s.draft]));
 function unchangedSnapshot(){
  if(!previous||draftCache?.raw!==previous||localStorage.getItem(storageKey)!==previous)return false;
  for(const [uid,draft] of draftCache.drafts){
@@ -345,7 +354,8 @@ function commitState(){
   }
   draftCache={raw:next,drafts:draftMap(state.sessions)};
   previous=next;
-  if(typeof remoteUI!=='undefined')remoteUI.changed()
+  if(typeof remoteUI!=='undefined')remoteUI.changed();
+  chatMemory.schedule()
  }
  catch {if(!volatile){volatile=true;toast('브라우저 저장 공간이 부족해 현재 창에서만 유지돼요.')}}
 }
@@ -376,7 +386,7 @@ function nameOnFirstSend(conversation,text,refs){
  conversation.name=promptTitle(text,refs);
  conversation.awaitingTitle=false
 }
-const unusedChat=t=>t.awaitingTitle&&!t.messages.length&&!t.draft&&!t.refs?.length&&!t.queue?.length;
+const unusedChat=t=>!t.deleted&&t.awaitingTitle&&!t.storedCount&&!t.messages.length&&!t.draft&&!t.refs?.length&&!t.queue?.length;
 const statusColor=v=>({'실행 중':'good','대기':'gold','완료':'muted','중단':'red','실패':'red','승인 대기':'gold'}[v]||(/재시도|대기/.test(v)?'gold':'muted'));
 const flag=v=>`<span class="flag ${statusColor(v)}">${dot(statusColor(v))}${esc(v)}</span>`;
 const pending=()=>state.approvals.filter(a=>a.status==='대기').length;

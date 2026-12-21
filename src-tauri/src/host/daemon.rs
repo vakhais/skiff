@@ -75,7 +75,7 @@ fn read(ws: &mut Socket) -> Result<Value, String> {
     let frame = ws.read().map_err(|e| e.to_string())?;
     serde_json::from_slice(&frame.into_data()).map_err(|e| e.to_string())
 }
-fn connect(from: Option<i64>) -> Result<(Socket, Value), String> {
+fn connect(from: Option<i64>, events: bool) -> Result<(Socket, Value), String> {
     let file = ENDPOINT.get().ok_or("missing daemon path")?;
     let data: Value = serde_json::from_slice(&fs::read(file).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
@@ -89,7 +89,7 @@ fn connect(from: Option<i64>) -> Result<(Socket, Value), String> {
     let (mut ws, _) = tungstenite::client(format!("ws://127.0.0.1:{port}/"), stream)
         .map_err(|e| e.to_string())?;
     ws.send(tungstenite::Message::text(
-        json!({"hello":{"token":data["token"],"from":from}}).to_string(),
+        json!({"hello":{"token":data["token"],"from":from,"events":events}}).to_string(),
     ))
     .map_err(|e| e.to_string())?;
     let welcome = read(&mut ws)?["welcome"].clone();
@@ -164,7 +164,7 @@ fn ensure() -> Result<(), String> {
     static START: Mutex<()> = Mutex::new(());
     let _guard = START.lock().unwrap();
     let registry = REGISTRY.get().ok_or("daemon not initialized")?;
-    if connect(None).is_ok() {
+    if connect(None, false).is_ok() {
         return Ok(());
     }
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -195,14 +195,14 @@ fn ensure() -> Result<(), String> {
     });
     for _ in 0..100 {
         std::thread::sleep(Duration::from_millis(80));
-        if connect(None).is_ok() {
+        if connect(None, false).is_ok() {
             return Ok(());
         }
     }
     Err("skiffd startup failed".into())
 }
 pub fn subscribe(from: Option<i64>, events: tauri::ipc::Channel<String>) -> Result<Value, String> {
-    let (mut ws, welcome) = connect(from).or_else(|_| { ensure()?; connect(from) })?;
+    let (mut ws, welcome) = connect(from, true).or_else(|_| { ensure()?; connect(from, true) })?;
     ws.get_ref()
         .set_read_timeout(None)
         .map_err(|e| e.to_string())?;
@@ -223,15 +223,15 @@ pub fn send(id: String, kind: String, args: Value) -> Result<Value, String> {
     // A local daemon restart can interrupt an outstanding peer long poll.
     // A signed remote denial still arrives as a normal application reply.
     let offline=|e:String|if peer{format!("remote_offline: {e}")}else{e};
-    let (mut ws, _) = connect(None).map_err(|e|if e=="daemon authentication failed"{e}else{offline(e)})?;
+    let (mut ws, _) = connect(None, false).map_err(|e|if e=="daemon authentication failed"{e}else{offline(e)})?;
     ws.send(tungstenite::Message::text(
         json!({"cmd":{"id":id,"kind":kind,"args":args}}).to_string(),
     ))
     .map_err(|e|offline(e.to_string()))?;
     loop {
-        let msg = read(&mut ws).map_err(offline)?;
+        let mut msg = read(&mut ws).map_err(offline)?;
         if msg["reply"]["id"] == id {
-            return Ok(msg["reply"]["result"].clone());
+            return Ok(msg["reply"]["result"].take());
         }
     }
 }

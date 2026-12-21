@@ -198,7 +198,7 @@
    {
     const original=state.current,uid=crypto.randomUUID(),rid=crypto.randomUUID();
     const root={name:'sample',id:rid,branch:'main',level:4,path:'sample'};
-    const t={...newSession('Sample',0,null,cur().p,0,root.name),uid,provider:'codex',localId:rid,draft:'draft'};
+    let t={...newSession('Sample',0,null,cur().p,0,root.name),uid,provider:'codex',localId:rid,draft:'draft'};
     const w={...newSession('Docs',1,state.sessions.length,t.p,0,root.name),uid:crypto.randomUUID(),parentUid:uid,provider:'claude',localId:rid,status:'완료'};
     t.team={phase:'done',members:[w.uid],goal:'Review'};
     t.messages=[{me:true,text:'Review',time:'12:01'},{teamPlan:true,text:'Plan',time:'12:02'}];
@@ -211,7 +211,10 @@
      const editor=$('#draft'),run={providerSessionId:crypto.randomUUID()},history=t.messages;
      t.run=run;t.status='실행 중';w.draft='worker draft';
      if($('.activeProject .workerToggle')||!$('.jobRow [data-go="session:'+(sid+1)+'"]'))throw Error('completed worker visibility');
+     const pressed=$('.activeProject .sessionEntry');
+     pressed.dispatchEvent(new PointerEvent('pointerdown',{button:0,bubbles:true}));
      w.status='실행 중';remoteUI.repaintTree();
+     if(pressed!==$('.activeProject .sessionEntry')||!pressed.isConnected)throw Error('catalog refresh lost pointer target');
      const workers='localWorkers:'+sid;
      $('.activeProject .workerToggle').focus();
      click(workers);
@@ -242,9 +245,10 @@
      if(cur()!==w||$('#draft').value!=='worker draft'||state.sessions.length!==count)throw Error('reopen worker');
      delete t.run;t.status='대기';w.draft='';openSession(sid);
      if(localRoot(t)){
-      archiveChat(t,false);
+      if(!await archiveChat(t,false))throw Error('archive request');
       if(!projectHome()||hostStore.mirrored(archiveKey)||!$('.conversationArchive [data-go="session:'+sid+'"]')||$('.liveProjects [data-go="session:'+sid+'"]'))throw Error('archive chat');
-      archiveChat(t,true);openSession(sid);
+      if(!await archiveChat(t,true))throw Error('restore request');
+      openSession(sid);await chatMemory.ensure(t);
       if(!$('.liveProjects [data-go="session:'+sid+'"]')||t.messages!==history||t.draft!=='draft')throw Error('restore archived chat')
      }
     }
@@ -263,13 +267,18 @@
     w.status='실행 중';agentEvent(w,{}, {note:'progress'});
     if(document.activeElement!==row||!row.isConnected||!row.textContent.includes('실행 중'))throw Error('worker focus');
     w.status='완료';
-    const saved=t.messages;
+    // The two rows from the archive exercise may already be in SQLite.
+    // Give the editable rendering fixture a separate identity. Keep its
+    // mutable rows out of the immutable store until the fixture is removed.
+    const saved=t;
+    t={...saved,uid:crypto.randomUUID(),team:{...saved.team},storedCount:0,storedTime:'',batchRunning:true};
+    state.sessions[state.current]=t;w.parentUid=t.uid;
     // Exercise a sliding window, prepend, updates to earlier content and in-place
     // selection through a shell refresh. The first 11 messages start offscreen.
-    t.messages=Array.from({length:91},(_,i)=>({me:true,time:'12:00',text:'row-'+i}));
+    t.messages=Array.from({length:61},(_,i)=>({me:true,time:'12:00',text:'row-'+i}));
     render();
-    const retained=$$('#history article')[30];
-    if($$('#history article').length!==80||!retained.textContent.includes('row-41'))throw Error('history window');
+    const retained=$$('#history article')[20];
+    if($$('#history article').length!==50||!retained.textContent.includes('row-31'))throw Error('history window');
     const lastUser=$$('#history article').at(-1),lastRequest=t.messages.at(-1);
     lastRequest.text='수정 <b>원문</b>';render();
     if(!lastUser.isConnected||$('.utter',lastUser).textContent!==lastRequest.text||
@@ -281,7 +290,8 @@
     t.messages[40].text='edited';t.messages.push({text:'tail',time:'12:01'});render();
     if(!retained.isConnected||!$('#history').textContent.includes('edited')||$('#history').textContent.includes('row-11'))throw Error('history update');
     click('earlier');
-    if($$('#history article').length!==92||$$('#history article')[41]!==retained||!$('#history').textContent.includes('row-0'))throw Error('history prepend');
+    await until('history page',()=>$$('#history article').length===62);
+    if($$('#history article')[31]!==retained||!$('#history').textContent.includes('row-0'))throw Error('history prepend');
     t.messages.at(-1).text='updated tail';render();
     if(!$('#history').textContent.includes('updated tail')||!retained.isConnected)throw Error('history tail');
     // Read a specific row while a different row streams. Cross-session
@@ -305,11 +315,35 @@
     state.current++;render();w.draft='worker draft';render();
     stream.text+='more';updateStream(t,stream);
     if($('#history').textContent.includes('stream')||$('#draft').value!=='worker draft')throw Error('cross-session update');
+    if($('#history')!==port||$('#history').dataset.sid!==String(state.current))throw Error('task scrollport replaced');
     state.current--;render();await settle();
     const after=readingAnchor($('#history'));
     if(after?.row!==before.row||Math.abs(after.dy-before.dy)>3||$('#draft').value!=='draft')throw Error('anchor restore '+JSON.stringify([before,after]));
+    {
+     const pair=port.closest('.pair'),inner=port.firstElementChild;
+     finishSwitch();
+     const widths=()=>[port.clientWidth,pair.querySelector('.workBody').clientWidth].join('/');
+     const readingWidth=widths();
+     const burst=()=>{
+      switchingHistory(inner);switchingHistory(inner);
+      if(!pair.classList.contains('switchingSessions'))throw Error('rapid navigation surface');
+      if(widths()!==readingWidth)throw Error('layout shifted while switching')
+     };
+     burst();
+     port.dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:-32}));
+     if(pair.classList.contains('switchingSessions')||getComputedStyle(port).overflowY!=='auto')throw Error('first wheel blocked');
+     burst();
+     port.dispatchEvent(new KeyboardEvent('keydown',{key:'PageUp',bubbles:true}));
+     if(pair.classList.contains('switchingSessions'))throw Error('first keyboard scroll blocked');
+     burst();
+     await until('normal scrolling after navigation',()=>!pair.classList.contains('switchingSessions'));
+     if(widths()!==readingWidth||readingAnchor(port)?.row!==before.row)throw Error('navigation changed reading position')
+    }
     click('latest');await settle();
-    if(!following($('#history'))||!$('.toLatest').hidden)throw Error('latest');
+    if(!following($('#history'))||!$('.toLatest').hidden){
+     const el=$('#history');
+     throw Error('latest '+[el.scrollTop,el.alignedTop,el.scrollHeight-el.clientHeight,readingPositions.get(t.uid)?.end,$('.toLatest').hidden])
+    }
     delete stream.streaming;delete stream.streamed;
     stream.log='long-tool-result '.repeat(1500);render();
     if($('#history').textContent.includes('long-tool-result'))throw Error('eager log');
@@ -323,12 +357,12 @@
      changeQueue(t,'up',t.queue.at(-1));changeQueue(t,'edit',t.queue[0],'edited message');
      const head=t.queue[0];
      if(!queuedHead(t,head)||head.text!=='edited message')throw Error('queue rank or edit');
-     planSessions.add(uid);
+     planSessions.add(t.uid);
      if(queuedHead(t,head)||!queueReason(t))throw Error('queue scope');
-     planSessions.delete(uid);
+     planSessions.delete(t.uid);
      changeQueue(t,'delete',t.queue[1]);await restoreQueued(t,head);
      if(t.queue.length||t.draft!=='edited message')throw Error('queue restore')
-    }finally{liveRuns.delete(uid);planSessions.delete(uid);t.draft=initial;w.draft=''}
+    }finally{liveRuns.delete(t.uid);planSessions.delete(t.uid);t.draft=initial;w.draft=''}
     historyLimits.delete(t.uid);
     t.team.phase='working';w.workerWaiting=true;
     t.messages=[...Array.from({length:25},(_,n)=>({runId:'prev'+n,text:'change',workspaceChanges:{counts:[0,0,0],rows:[]}})),
@@ -346,7 +380,7 @@
     if($$('.liveInspector .changeSummary').length!==5)throw Error('oldest history');
     click('inspect:changes:close');
     if($('.liveInspector .changeSummary'))throw Error('collapsed history retained');
-    t.messages=saved;t.team.phase='done';t.team.goal='Review';w.workerWaiting=false;render();
+    t=saved;state.sessions[state.current]=t;w.parentUid=t.uid;w.workerWaiting=false;render();
     treeOf(rid).dirs.set('',{entries:[{path:'README.md',name:'README.md'}]});
     click('tool:5');
     if(!$('.work .fileTree'))throw Error('files not in tool panel');
@@ -357,6 +391,73 @@
     if(!$('#draft').value.startsWith('draft @')||w.draft)throw Error('reference destination');
     fileTrees.delete(rid);localRoots=localRoots.filter(x=>x!==root);
     state.current=original;state.sessions.splice(-2);lay().tool=0;render()
+   }
+   // The native store must survive cold reads and an old snapshot arriving
+   // after a family is permanently removed. Only use this disposable fixture.
+   {
+    const original=state.current,sid=state.sessions.length,uid=crypto.randomUUID();
+    const t={...newSession('Archive check',0,null,cur().p,0,''),uid,provider:'codex',draft:'preserve'};
+    const w={...newSession('Completed',1,sid,t.p,0,''),uid:crypto.randomUUID(),parentUid:uid,provider:'claude',status:'완료'};
+    t.messages=Array.from({length:124},(_,i)=>({me:!(i%2),time:'12:00',text:i===3?'stored 찾기':'history '+i,runId:'pair-'+Math.floor(i/2)}));
+    w.messages=[{text:'worker history'}];
+    state.sessions.push(t,w);openSession(sid);
+    await chatMemory.settle();await chatMemory.settle();
+    const stale=localStorage.getItem(storageKey);
+    if(t.storedCount!==124||JSON.parse(stale).sessions[sid].messages.length||w.messages.length||w.storedCount!==1)
+     throw Error('native transcript store '+[t.storedCount,w.storedCount,w.messages.length]);
+    // Resolve a cold main page after navigation back to a worker. No
+    // message, focus, draft or inspector may be borrowed by the worker.
+    {
+     const host=localHost(),command=host.command;
+     let release,calls=0;
+     const gate=new Promise(done=>{release=done});
+     w.draft='separate worker';
+     openSession(sid+1);await chatMemory.ensure(w);
+     chatMemory.forget(t.uid);
+     try{
+      host.command=(kind,args)=>{
+       if(kind==='transcript'&&args.op==='page'&&args.session===uid){
+        calls++;return gate.then(()=>command(kind,args))
+       }
+       return command(kind,args)
+      };
+      chatMemory.prepare(t);openSession(sid);
+      if(calls!==1||$('#draft').value!=='preserve'||!$('#history .historyInner').renderedRows.has('loading'))
+       throw Error('pending page or duplicate navigation read');
+      openSession(sid+1);await chatMemory.ensure(w);
+      const editor=$('#draft'),task=$('.liveInspector');
+      editor.focus();editor.setSelectionRange(3,6);
+      release();await chatMemory.ensure(t);
+      if(cur()!==w||document.activeElement!==editor||editor.selectionStart!==3||editor.selectionEnd!==6||
+         editor.value!==w.draft||$('.liveInspector')!==task||!$('#history').textContent.includes('worker history')||
+         $('#history').textContent.includes('history 123'))throw Error('stale transcript after navigation');
+      openSession(sid);await chatMemory.ensure(t);
+      if(calls!==1||$('#draft').value!==t.draft||!$('#history [data-row="123"]'))throw Error('warm page reuse')
+     }finally{release();host.command=command;w.draft=''}
+    }
+    if(!await archiveChat(t,false)||!projectHome()||t.messages.length||!isArchived(t))throw Error('archive eviction');
+    search();fill($('#query'),'stored 찾기');
+    const hit='storedHit:'+sid+':3';
+    await until('search stored messages',()=>$('#hits [data-go="'+hit+'"]'));
+    click(hit);
+    await until('open result',()=>cur()===t&&$('#history [data-row="3"]')?.textContent.includes('stored 찾기'));
+    if(t.draft!=='preserve'||!isArchived(t))throw Error('viewing an archive must not mutate it');
+    perform('latest');closeSession();openSession(sid);
+    await until('recent page',()=>$$('#history article').length===50);
+    click('earlier');
+    await until('second page',()=>$$('#history article').length===100);
+    if(!$('#history [data-row="24"]')||!$('#history [data-row="123"]'))throw Error('absolute message indices');
+    await conversations.remove(t);
+    if(document.activeElement!==$('#choiceCancel')||!$('#choiceDescription').textContent.includes('워커 1명'))throw Error('delete scope');
+    $('#choiceCancel').click();
+    if(!isArchived(t)||cur()!==t)throw Error('cancel deletion');
+    await conversations.remove(t);$('#choiceApply').click();
+    await until('delete family',()=>state.sessions[sid].deleted&&state.sessions[sid+1].deleted&&projectHome());
+    await hostStore.refresh();
+    const old=await localHost().command('put',{entries:[{key:storageKey,value:stale}]});
+    if(!old.conflict||localStorage.getItem(storageKey).includes('Archive check')||localStorage.getItem(draftKey(uid))!==null)
+     throw Error('stale view resurrected a removed chat');
+    openSession(original)
    }
    // Use a legacy saved model index to catch incorrect labels without a login.
    {

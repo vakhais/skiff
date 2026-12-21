@@ -125,8 +125,9 @@ const compareFold=()=>document.body.classList.contains('wideCompare');
 // The explorer is either closed by the user (kept after compare ends) or
 // folded by a side-by-side compare (back when compare ends).
 function treeState(){
- document.body.classList.toggle('wideCompare',wideCompare());
- const auto=!lay().hidden&&!ui.drawer&&compareLayout()&&compareFold();
+ const comparing=compareLayout();
+ if(comparing)document.body.classList.toggle('wideCompare',wideCompare());
+ const auto=!lay().hidden&&!ui.drawer&&comparing&&compareFold();
  const label=auto?'탐색기 열기 · 좌우 비교 중 자동으로 접힘':lay().hidden?'탐색기 열기 · 직접 접음':'세션 탐색기';
  for(const b of $$('.treeOpen[data-go="tree"]')){b.title=label;b.setAttribute('aria-label',label)}
 }
@@ -135,8 +136,8 @@ addEventListener('resize',()=>{document.body.classList.toggle('wideCompare',wide
 function sizeLayout(){
  const l=lay(),css=document.documentElement.style;
  const space=l.space??3;
- document.body.dataset.purpose=l.mode;
- document.body.dataset.space=space;
+ if(document.body.dataset.purpose!==String(l.mode))document.body.dataset.purpose=l.mode;
+ if(document.body.dataset.space!==String(space))document.body.dataset.space=space;
  const width=['22.92vw','25vw','28.125vw'][space]||'22.64vw';
  const max=[480,540,620][space]||460;
  const desired={3:'clamp(360px,26vw,500px)',4:'clamp(390px,34vw,640px)',5:'clamp(246px,18vw,310px)'}[l.mode];
@@ -213,25 +214,67 @@ function toggleTool(){
  }
  if(!current.closest('.work'))$('.expandTool').focus({preventScroll:true})
 }
-// Rebuild chrome and tools as before, but leave a matching conversation
-// connected. Detaching the scrollport forces WebView2 to lay out every row.
+function selectTreeSession(){
+ const list=$('.tree [data-computers="projects"]');
+ if(!list)return;
+ const next=$('[data-go="session:'+state.current+'"]',list);
+ const old=$('[aria-current="true"]',list);
+ if(old===next)return;
+ if(old){old.classList.remove('selected');old.removeAttribute('aria-current')}
+ if(next){next.classList.add('selected');next.setAttribute('aria-current','true')}
+}
+// Keep the scroll surfaces and the unchanged parts of the local workspace
+// mounted. Each conversation always gets its own editor and its own rows.
+function switchConversation(prev,panel,frame){
+ const last=prev.frame;
+ const editor=$('.chat>.composer');
+ if(!editor||last.hidden!==frame.hidden||last.side!==frame.side||last.tools!==frame.tools)return;
+ const chat=document.createElement('template');
+ chat.innerHTML=frame.chat;
+ const inner=$('.historyInner',chat.content),composer=$('.composer',chat.content);
+ if(!inner||!composer)return;
+ if(last.nav!==frame.nav)$('.rail').outerHTML=frame.nav;
+ if(last.tree!==frame.tree||$('.tree [data-computers="projects"]')?.renderedTree||$('.conversationArchive')?.renderedArchive){
+  $('.tree').outerHTML=frame.tree
+ }
+ selectTreeSession();
+ $('.appbar').outerHTML=frame.header;
+ if(last.strip!==frame.strip)$('.layoutbar').outerHTML=frame.strip;
+ if(last.foot!==frame.foot)$('#app>footer').outerHTML=frame.foot;
+ updateHistory(cur(),inner);
+ editor.replaceWith(composer);
+ prev.replaceWith(inner);
+ // A pending event may still reference a detached row. Do not retain the
+ // old workspace strings or row index via its parent between collections.
+ delete prev.frame;delete prev.renderedRows;
+ switchingHistory(inner);
+ panel.replaceChildren();panel.renderedInspector=null;
+ panel.historyOwner=inner;inner.frame=frame;
+ // The accepted page will render the task alongside the transcript. Never
+ // show the previous session's actions or lay out an empty inspector first.
+ if(!inner.renderedRows.has('loading')||liveBlocked(cur())||cur().queue.length)refreshInspector();
+ else refreshRequests();
+ return true
+}
 function mountWorkspace(){
- const root=$('#app'),html=workspace();
+ const root=$('#app');
  const prev=$('#history>.historyInner[data-session]',root);
- // Only a single live conversation with the normal task pane has no
- // additional mutable tools. Retain its editor, focus and scrollport when
- // the surrounding markup matches exactly. Other modes take the full path.
- const cacheable=cur().provider&&!desktop.child&&!desktop.out&&!ui.botPage&&!ui.drawer&&!remoteUI.current()&&
-  !ui.expanded&&lay().mode===0&&lay().tool===0&&html.length<128000;
+ const frame=cur().provider&&!desktop.child&&!desktop.out&&!ui.botPage&&!ui.drawer&&!remoteUI.current()&&
+  !ui.expanded&&lay().mode===0&&lay().tool===0?{}:null;
+ const html=workspace(frame);
  const inspector=()=>$('.work[data-active="0"] .liveInspector',root);
- if(cacheable&&prev?.shellMarkup===html&&prev.dataset.session===cur().uid&&
-    inspector()?.historyOwner===prev&&$('#draft')?.value===cur().draft){
-  updateHistory(cur(),prev);refreshInspector();return true
+ const cacheable=frame?.tools&&html.length<128000;
+ if(cacheable&&prev?.frame&&inspector()?.historyOwner===prev){
+  if(prev.dataset.session!==cur().uid){
+   if(switchConversation(prev,inspector(),frame))return 'switch'
+  }else if(Object.keys(frame).every(k=>prev.frame[k]===frame[k])&&$('#draft')?.value===cur().draft){
+   updateHistory(cur(),prev);refreshInspector();return 'same'
+  }
  }
  const shell=document.createElement('template');
  shell.innerHTML=html;
  const next=$('#history>.historyInner[data-session]',shell.content);
- if(prev)delete prev.shellMarkup;
+ if(prev)delete prev.frame;
  const route=el=>{
   const tags=[];
   for(let n=el.parentElement;n&&n!==root;n=n.parentElement)tags.push(n.tagName);
@@ -253,15 +296,18 @@ function mountWorkspace(){
   updateHistory(cur(),prev)
  }else{
   root.replaceChildren(shell.content);
+  if(next&&prev&&cur().provider&&next.dataset.session!==prev.dataset.session)switchingHistory(next);
   if(next)updateHistory(cur(),next)
  }
+ if(frame?.tools)selectTreeSession();
  refreshInspector();
  if(cacheable&&next){
   const inner=prev?.isConnected?prev:next,panel=inspector();
-  if(panel&&!$('.multiDock')){inner.shellMarkup=html;panel.historyOwner=inner}
+  if(panel){inner.frame=frame;panel.historyOwner=inner}
  }
 }
 function render(end=false){
+ chatMemory.view();
  gitView.remember();
  pgPanel.remember();
  const active=document.activeElement,zone=active.closest('.work,.tree,.chat,.appbar');
@@ -280,7 +326,7 @@ function render(end=false){
  const retained=mountWorkspace();
  restoreFiles?.();restoreAddress?.();
  paint();
- if(retained){
+ if(retained==='same'){
   // The editor, focus, scroll containers and tabs are still connected.
   restoreHistory(end);save();return
  }
@@ -293,6 +339,11 @@ function render(end=false){
   else if($('.editTitle'))$('.editTitle').focus({preventScroll:true})
  }
  $('#history').dataset.sid=remoteUI.current()?.key??(ui.botPage?'bot'+ui.thread:state.current);
+ if(retained==='switch'&&$('.sideBody')===side){
+  // No dock, editor or tree was remounted outside the conversation. On
+  // a cold read, defer the first layout to the arrival of the real rows.
+  restoreHistory(end);save();return
+ }
  remoteUI.mount();restoreHistory(end);observeGoal();
  gitView.mount();
  if(!projectHome()&&lay().mode===3&&!remoteUI.current()&&!cur().provider)revealFile(reviewId());
@@ -373,7 +424,18 @@ function closeSession(){
  ui.detail=null;ui.drawer=false;ui.mobileTool=false;ui.expanded=false;
  update();focusDraft()
 }
+// Start a single local page read on press. Click still decides navigation.
+// Merely hovering over a session never fetches any conversation.
+document.addEventListener('pointerdown',e=>{
+ if(e.button!==0||e.ctrlKey||desktop.child)return;
+ const key=e.target.closest?.('.tree [data-go^="session:"]')?.dataset.go;
+ if(key)chatMemory.prepare(state.sessions[Number(key.slice(8))])
+},true);
 function openSession(i,travel=false){
+ if(!state.sessions[i]||state.sessions[i].deleted)return toast('삭제된 대화입니다.');
+ // Keyboard navigation has no preceding pointerdown. Start the same
+ // deduplicated read before closing tools and mounting the new shell.
+ chatMemory.prepare(state.sessions[i]);
  const fromHome=projectHome();
  if(nativeProjects()){
   setClosedView(null);
@@ -500,7 +562,10 @@ function send(sid=state.current){
  if(peer&&(lay().mode!==4||!peerIds().includes(sid)))return;
  const s=state.sessions[sid],text=s.draft.trim(),mode=s.sendMode;
  if(!text&&!s.refs.length)return peer?null:focusDraft();
- if(s.provider)return submitLive(s);
+ if(s.provider){
+  if(isArchived(s)||chatMemory.offset(s)&&s.messages.length<chatMemory.PAGE)return resumeBeforeSend(s);
+  return submitLive(s)
+ }
  if(!demoAvailable(s))return;
  const m={text,refs:s.refs,requestId:crypto.randomUUID()};
  const enqueue=mode==='Queue'&&(s.status==='실행 중'||s.queue.length||readShared()?.sessions.find(t=>t.uid===s.uid)?.queue.length);
@@ -513,6 +578,22 @@ function send(sid=state.current){
  update(!peer);
  if(peer)document.querySelector('[data-peer="'+sid+'"]')?.focus({preventScroll:true});
  else focusDraft()
+}
+const resumingChat=new Set();
+async function resumeBeforeSend(s){
+ if(resumingChat.has(s.uid))return;
+ const main=s.parent==null?s:state.sessions[s.parent];
+ const draft=s.draft,refs=turnRefs(s),root=cur();
+ const unchanged=()=>cur()===root&&state.sessions.includes(s)&&s.draft===draft&&sameRefs(s.refs,refs)&&
+  !projectHome()&&!remoteUI.current()&&(cur()===s||lay().mode===4&&peerIds().includes(state.sessions.indexOf(s)));
+ resumingChat.add(s.uid);
+ try{
+  await chatMemory.ensure(s);
+  if(!unchanged())return;
+  if(isArchived(main)&&!await archiveChat(main,true))return;
+  if(!unchanged())return;
+  return await submitLive(s)
+ }catch(e){toast(String(e))}finally{resumingChat.delete(s.uid)}
 }
 const commands=[['search','통합 검색','Search'],['new','새 대화','SquarePen'],['bots','봇','Bot'],['routines','전체 루틴','Workflow'],['worker','워커 추가','Plus'],['parent',keyNames.parent,'Infinity'],['layouts','레이아웃 관리','PanelsTopLeft'],['theme','테마 변경','Palette'],['inbox','승인함','Inbox'],['settings:1','단축키 편집','Keyboard'],...toolNames.map((n,i)=>['tool:'+i,n,toolIcons[i]]),...modes.map((n,i)=>['mode:'+i,n,layoutIcons[i]])];
 function filterCommands(q){
@@ -711,6 +792,10 @@ function perform(go,locked=false){
  case 'toggleNormal':l.showNormal=!l.showNormal;update();document.querySelector('[data-go="toggleNormal"]')?.focus();return;
  case 'peerEarlier':{
   const t=state.sessions[i];if(!peerIds().includes(i))return;
+  const next=(ui.historyLimit?.[t.uid]||12)+12;
+  if(chatMemory.offset(t)&&t.messages.length<next)return chatMemory.ensure(t,next).then(()=>{
+   if(cur()===s&&lay().mode===4&&peerIds().includes(i))perform('peerEarlier:'+i)
+  }).catch(e=>toast(String(e)));
   const selector='[data-history="'+i+'"]';
   (ui.historyLimit??={})[t.uid]=(ui.historyLimit[t.uid]||12)+12;
   update();
@@ -831,7 +916,8 @@ function perform(go,locked=false){
  }
  case 'inbox':return openRequests();
  case 'moreHits':return updateHits(true);
- case 'copyHits':return skiffMenus.copy(ui.checked.map(id=>{const [sid,index]=id.split('-');return state.sessions[sid]?.messages[index]?.text}).filter(Boolean).join('\n\n'));
+ case 'copyHits':return Promise.all(ui.checked.map(id=>{const [sid,index]=id.split('-');return chatMemory.at(state.sessions[sid],+index)}))
+  .then(rows=>skiffMenus.copy(rows.map(m=>m.text).filter(Boolean).join('\n\n'))).catch(e=>toast(String(e)));
  case 'new':{
   if(nativeProjects()&&s.provider){
    const project=explorerModel().forLocal(projectFor(s)?.id);
@@ -902,7 +988,17 @@ function perform(go,locked=false){
  case 'search':return search();
  case 'commands':modal('commands','명령 팔레트','<input id="cmd" class="wide" aria-label="명령 검색" placeholder="명령 검색"><div id="commands"></div>');filterCommands('');return $('#cmd').focus();
  case 'latest':return restoreHistory(true);
+ case 'retryHistory':return chatMemory.retry(s);
+ case 'storedHit':{
+  const t=state.sessions[i];
+  if(!t||t.deleted)return;
+  const absolute=+b;
+  return chatMemory.ensure(t,Math.max(chatMemory.PAGE,chatMemory.count(t)-Math.max(0,absolute-10))).then(()=>{
+   if(!t.deleted&&state.sessions[i]===t&&ui.modal==='search')perform('jump:'+i+':'+(absolute-chatMemory.offset(t)))
+  }).catch(e=>toast(String(e)))
+ }
  case 'earlier':{
+  if(s.provider&&nativeProjects())return chatMemory.older(s);
   const el=$('#history'),before=el.scrollHeight,offset=el.scrollTop;
   rememberHistory();
   historyLimits.set(s.uid,(historyLimits.get(s.uid)||80)+80);
@@ -911,7 +1007,7 @@ function perform(go,locked=false){
   restoreHistory();return
  }
  case 'jump':{
-  const t=state.sessions[i],start=historyStarts.get(t.uid)??Math.max(0,t.messages.length-80);
+  const t=state.sessions[i],start=historyStarts.get(t.uid)??Math.max(0,t.messages.length-(t.provider?chatMemory.PAGE:80));
   if(+b<start)historyLimits.set(t.uid,t.messages.length-Math.max(0,+b-10));
   openSession(i);
   const el=$('#history').firstElementChild.renderedRows?.get(+b)?.node;
@@ -1251,7 +1347,7 @@ document.addEventListener('toggle',({target:el})=>{
 window.addEventListener('pagehide',()=>{rememberProject();commitState()});
 const workspaceReady=(async()=>{
  const main=desktop.enabled&&!desktop.child;
- if(main)await hostStore.start();
+ if(main){await hostStore.start();await chatMemory.start()}
  recoverCodex();loadProviders();
  desktop.start();
  if(main){

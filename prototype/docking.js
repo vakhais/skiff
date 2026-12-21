@@ -22,7 +22,7 @@ function dockPanel(){
  const l=lay(),tabs=desktop.tabs();
  return toolsPanel(tabs,l.tool,sideOf(l.tool))
 }
-function dockLayout(){
+function dockLayout(frame){
  const l=lay(),tabs=desktop.tabs();
  if(!tabs.includes(l.tool)&&tabs.length)l.tool=tabs[0];
  if(!tabs.length){
@@ -35,7 +35,9 @@ function dockLayout(){
  const regions=desktop.child?[baseSide()]:[...new Set([l.tool,...tabs].map(sideOf))];
  const side=regions[0];
  if(regions.length===1){
-  return '<div class="pair '+(['top','bottom'].includes(side)?'vertical ':'')+(['left','top'].includes(side)?'reverse ':'')+'">'+chatPanel()+'<div class="split" data-split="tools"></div>'+dockPanel()+'</div>'
+  const chat=chatPanel(),tools=dockPanel();
+  if(frame&&l.tool===0)Object.assign(frame,{side,chat,tools});
+  return '<div class="pair '+(['top','bottom'].includes(side)?'vertical ':'')+(['left','top'].includes(side)?'reverse ':'')+'">'+chat+'<div class="split" data-split="tools"></div>'+tools+'</div>'
  }
  l.selectedTabs??={};l.selectedTabs[side]=l.tool;
  const content=regions.map(s=>{

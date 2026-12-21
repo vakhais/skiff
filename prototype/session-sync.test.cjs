@@ -1,9 +1,32 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {sessionHistory,sessionCursor,projectSessionRows,syncSession}=require('./session-sync.js');
+const {sessionHistory,sessionCursor,projectSessionRows,syncSession,olderSession}=require('./session-sync.js');
 const session=()=>({session:true,id:'first',start:66,provider:'codex'});
 const event=(seq,body,run='a')=>({seq,run,body});
+test('an older page does not rewind a live response or duplicate its history',async()=>{
+ const r=session(),prev={run:'last',prompt:'p',text:'answer'};
+ await syncSession(r,async a=>{
+  assert.equal(a.recent,true);
+  return {start:r.start,history:[prev],historyAfter:60,historyBefore:40,events:[event(71,{prompt:'next'})]}
+ });
+ let finish;
+ const earlier=olderSession(r,a=>{
+  assert.equal(a.before,40);
+  return new Promise(ok=>{finish=ok})
+ });
+ await syncSession(r,async a=>{
+  assert.equal(a.recent,false);assert.equal(a.historyAfter,60);assert.equal(a.from,71);
+  return {start:r.start,events:[event(72,{delta:'live'})]}
+ });
+ finish({start:r.start,history:[{run:'old',text:'first'},prev],historyBefore:7});
+ await earlier;
+ assert.deepEqual(r.rows.map(t=>t.text),['first','answer','live']);
+ assert.equal(r.seq,72);assert.equal(r.historyAfter,60);
+ await assert.rejects(()=>olderSession(r,async()=>({start:r.start,historyBefore:7,history:[]})));
+ await olderSession(r,async()=>{r.version=1;return {start:r.start,historyBefore:0,history:[{run:'late'}]}});
+ assert.equal(r.historyBefore,7);assert.equal(r.rows.length,3)
+});
 test('handoff request is an authorized live hint, never transcript data',async()=>{
  const r={...session(),browserAccess:true};
  const read=async()=>({start:r.start,events:[],browserWaiting:true});

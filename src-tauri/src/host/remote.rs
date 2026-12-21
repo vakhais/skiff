@@ -13,6 +13,7 @@ use tungstenite::{protocol::WebSocketConfig, Message, WebSocket};
 
 type R<T> = Result<T, String>;
 mod sessions;
+mod lifecycle;
 // Disposable two-device runs must not compete with the user's listener.
 #[cfg(not(feature="smoke"))]
 const PORT: u16 = 45463;
@@ -118,6 +119,8 @@ pub(super) struct Remote {
     rooms: BTreeMap<String, Value>,
     targets: BTreeMap<String, Value>,
     private: std::collections::BTreeSet<String>,
+    // Signed archive revision. Zero is a durable deletion tombstone.
+    lifecycle: BTreeMap<String, i64>,
     generation: i64,
     revision: AtomicU64,
 }
@@ -148,6 +151,7 @@ impl Remote {
             .optional()
             .map_err(err)?;
         let mut r = Self::default();
+        r.lifecycle = lifecycle::load(&store.db)?;
         r.revision.store(uuid::Uuid::new_v4().as_u128() as u64 & ((1<<48)-1), Ordering::Release);
         if let Some(raw) = raw {
             let v: Value = serde_json::from_str(&raw).map_err(err)?;
@@ -165,8 +169,11 @@ impl Remote {
         }
         Ok(r)
     }
+    fn snapshot(&self) -> R<Value> {
+        Ok(json!({"seed":B64.encode(self.key.as_ref().ok_or(DENY)?.to_bytes()),"computer":self.computer,"excluded":self.excluded,"devices":self.devices,"alias":self.alias,"peers":self.peers,"rooms":self.rooms,"targets":self.targets,"private":self.private,"generation":self.generation}))
+    }
     fn save(&self, h: &Host) -> R<()> {
-        let data = json!({"seed":B64.encode(self.key.as_ref().ok_or(DENY)?.to_bytes()),"computer":self.computer,"excluded":self.excluded,"devices":self.devices,"alias":self.alias,"peers":self.peers,"rooms":self.rooms,"targets":self.targets,"private":self.private,"generation":self.generation});
+        let data = self.snapshot()?;
         h.store
             .lock()
             .unwrap()
@@ -353,6 +360,9 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
         if a["op"] == "create" {
             return sessions::create(&h, &mut r, a, client);
         }
+        if a["op"] == "conversation" {
+            return lifecycle::manage(&h,&mut r,a,client);
+        }
         let watch=a["op"]=="sync" && a["wait"]==true;
         if watch || a["op"] == "list" && a["since"].is_u64() {
             // Never hold the catalog while waiting. Re-authorize on wake,
@@ -403,6 +413,9 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
             return git_read(&h, a, client, scope);
         }
         let reply=dispatch(&h, &r, a, client)?;
+        if a["op"]=="turn" && reply["accepted"]==true && reply["repeated"]!=true {
+            lifecycle::on_send(&h,&mut r,text(a,"session")?)?;
+        }
         // With the owner WebView closed there is no desktop rename event.
         // Wake other viewers after the daemon has recorded a public question.
         if a["op"]=="turn" && reply["accepted"]==true
@@ -515,9 +528,10 @@ pub(super) fn local(h: &Arc<Host>, a: Value) -> R<Value> {
             if web {grant.device.clear();return super::tools::browser_peer(h,args,grant)}
             return super::tools::direct(h,args,grant)
         }
+        "conversation" => return lifecycle::manage(h,&mut r,&a,"local"),
         "status" => {
             return Ok(
-                json!({"id":h.id,"ip":r.ip,"devices":r.devices,"peers":r.peers,"machine":r.display_name(),"computer":r.computer,"excluded":r.excluded,"rooms":room_list(&r,"local"),"private":r.private,"sessionSync":2,"registrations":sessions::registrations(&r),"revision":r.revision.load(Ordering::Acquire)}),
+                json!({"id":h.id,"ip":r.ip,"devices":r.devices,"peers":r.peers,"machine":r.display_name(),"computer":r.computer,"excluded":r.excluded,"rooms":room_list(&r,"local"),"private":r.private,"sessionSync":2,"lifecycle":r.lifecycle,"registrations":sessions::registrations(&r),"revision":r.revision.load(Ordering::Acquire)}),
             )
         }
         "scope" => {
@@ -681,6 +695,7 @@ pub(super) fn local(h: &Arc<Host>, a: Value) -> R<Value> {
         }
         "share" => {
             let sid = text(&a, "session")?;
+            if r.lifecycle.get(sid)==Some(&0){return Err(DENY.into())}
             if !matches!(text(&a, "provider")?, "codex" | "claude" | "antigravity") {
                 return Err(DENY.into());
             }
@@ -980,6 +995,12 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
         values
     }else{Vec::new()};
     let store = h.store.lock().unwrap();
+    if op=="earlier" && room["session"]==true {
+        let before=a["before"].as_i64().filter(|n|*n>0).ok_or(DENY)?;
+        let mut page=sessions::earlier(&store,sid,before)?;
+        page["start"]=json!(start);
+        return Ok(page);
+    }
     if op == "sync" {
         let mut result=sessions::sync(&store,room,sid,a,device)?;
         drop(store);

@@ -180,7 +180,7 @@ function liveComposer(s){
  const root=localRoot(s),provider=providerOf(s).name;
  const target=worker?tag(state.current)+' · '+s.name+' (직접 지시)':provider;
  const waiting=!asking&&(liveBlocked(s)||s.queue.length);
- const delivery=asking?(running(s)?'메인 답변 중':'메인에게 질문 · 작업 변경 없음'):waiting?'대기열에 추가':s.workerInbox?.length?'워커 결과 포함':s.run?.providerSessionId?'이전 대화 이어서':'새 대화';
+ const delivery=isArchived(s)?'보관됨 · 전송 시 복원':asking?(running(s)?'메인 답변 중':'메인에게 질문 · 작업 변경 없음'):waiting?'대기열에 추가':s.workerInbox?.length?'워커 결과 포함':s.run?.providerSessionId?'이전 대화 이어서':'새 대화';
  return `<div class="composer liveComposer">${teamBar(s)}<div id="pendingQueue">${pendingQueue(s.queue)}</div><div class="entry compDock${worker?' workerMode':''}">
  ${s.localId?sourceBar(s):''}
  ${s.refs.length?'<div class="refList">'+each(s.refs,refHtml)+'</div>':''}

@@ -17,7 +17,7 @@ fn uid<'a>(v: &'a Value, key: &str) -> R<&'a str> {
 
 // Older local profiles have stable "session-N" ids. Only ids originating
 // from the host's own workspace can use this format, never command ids.
-fn session_id<'a>(v: &'a Value, key: &str) -> R<&'a str> {
+pub(super) fn session_id<'a>(v: &'a Value, key: &str) -> R<&'a str> {
     let sid = text(v, key)?;
     if sid.len() <= 128
         && sid
@@ -223,6 +223,8 @@ pub(super) fn summary(r: &Remote, id: &str, v: &Value, device: &str) -> Value {
         "start":v["start"],"gitRead":git_allowed(r,v,device),"directTools":r.devices.get(device).is_some_and(|d|d["directTools"]==true) && r.tool_room(id,device).is_some_and(|g|!g.worker) && v["plan"]!=true && v["worktree"]!=true && v["limited"]!=true && v["blocked"]!=true});
     if v["session"] == true {
         item["start"] = json!(access(r, v, device));
+        let main = v["parent"].as_str().unwrap_or(id);
+        item["chatRevision"] = json!(r.lifecycle.get(main).copied().unwrap_or_default());
         item["fileRead"] = json!(file_allowed(r, v, device));
         item["browserAccess"] = json!(r.browser_allowed(id, device).is_some());
         if item["browserAccess"] == true {
@@ -419,6 +421,9 @@ pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
     let mut seen = BTreeSet::new();
     for item in a["items"].as_array().ok_or(DENY)? {
         let sid = session_id(item, "id")?;
+        if r.lifecycle.get(sid)==Some(&0) || item["parent"].as_str().is_some_and(|p|r.lifecycle.get(p)==Some(&0)){
+            continue;
+        }
         if !seen.insert(sid) {
             return Err(DENY.into());
         }
@@ -464,7 +469,7 @@ pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
         let mut v = session(target, sid, item, generation)?;
         for key in [
             "parent", "worker", "position", "prior", "name", "time", "status", "blocked",
-            "worktree", "untitled", "limited", "plan",
+            "worktree", "untitled", "limited", "plan", "queuePending",
         ] {
             v[key] = item[key].clone()
         }
@@ -609,6 +614,30 @@ fn display_event(body: Value) -> Option<Value> {
     None
 }
 
+// The backwards cursor is independent of the forward live/event cursors.
+// Keep a question and its answer together on the same page.
+pub(super) fn earlier(store:&Store,sid:&str,before:i64)->R<Value>{
+    let mut q=store.db.prepare("SELECT rev,body FROM session_history
+        WHERE session=?1 AND rev<?2 ORDER BY rev DESC LIMIT 51").map_err(err)?;
+    let mut iter=q.query(params![sid,before]).map_err(err)?;
+    let (mut newest,mut oldest,mut bytes,mut count)=(0,0,0,0);
+    let mut turns=vec![];
+    let mut more=false;
+    while let Some(row)=iter.next().map_err(err)?{
+        let raw:String=row.get(1).map_err(err)?;
+        let t:Value=serde_json::from_str(&raw).map_err(err)?;
+        let size=if t["prompt"].is_string() && (t["text"].is_string()||t["error"].is_string()){2}else{1};
+        if count+size>50 || (bytes>0 && bytes+raw.len()>900_000) {more=true;break}
+        oldest=row.get::<_,i64>(0).map_err(err)?;
+        if newest==0 {newest=oldest}
+        count+=size;
+        bytes+=raw.len();
+        turns.push(t)
+    }
+    turns.reverse();
+    Ok(json!({"history":turns,"historyBefore":if more {oldest}else{0},"historyAfter":newest}))
+}
+
 pub(super) fn sync(store: &Store, room: &Value, sid: &str, a: &Value, device: &str) -> R<Value> {
     let start = floor(room);
     let mut seq = a["from"].as_i64().unwrap_or(0).max(start);
@@ -621,7 +650,14 @@ pub(super) fn sync(store: &Store, room: &Value, sid: &str, a: &Value, device: &s
     let mut more = false;
     // A response is signed and JSON-encoded again before it hits the wire.
     let budget = 900_000;
-    if compact {
+    let mut before=0;
+    if compact && rev==0 && a["recent"]==true {
+        let mut page=earlier(store,sid,i64::MAX)?;
+        rev=page["historyAfter"].as_i64().unwrap_or_default();
+        before=page["historyBefore"].as_i64().unwrap_or_default();
+        size=page["history"].to_string().len();
+        history=serde_json::from_value(page["history"].take()).map_err(err)?;
+    }else if compact {
         let mut stmt = store
             .db
             .prepare(
@@ -690,7 +726,7 @@ pub(super) fn sync(store: &Store, room: &Value, sid: &str, a: &Value, device: &s
         }
     }
     Ok(
-        json!({"events":events,"history":history,"historyAfter":rev,"next":seq,"more":more,"start":room["start"]}),
+        json!({"events":events,"history":history,"historyBefore":before,"historyAfter":rev,"next":seq,"more":more,"start":room["start"]}),
     )
 }
 
@@ -730,6 +766,7 @@ fn incoming(store: &Store, a: &Value) -> R<Value> {
         .prepare(
             "SELECT seq,session,run,at,body FROM events
         WHERE seq>?1 AND json_extract(body,'$.remote')=1
+        AND NOT EXISTS(SELECT 1 FROM session_messages m WHERE m.session=events.session AND m.run=events.run)
         AND json_type(body,'$.prompt')='text' AND json_extract(body,'$.worker') IS NULL
         ORDER BY seq LIMIT 65",
         )

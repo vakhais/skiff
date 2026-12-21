@@ -48,16 +48,29 @@ async function sessionSmoke({s,root,provider,name,other,log,check,until}){
  await remoteUI.action('send');
  await until(()=>view.rows.length>=2&&!view.rows[1].streaming,'remote resume');
  check(view.rows[1].text.includes(first),'missing provider context on peer '+String(view.rows[1].error||view.rows[1].text.replaceAll(nextMarker,'<second>').slice(0,120)));
- await until(()=>s.messages.length===4&&!running(s),'host received remote question');
- check(s.messages[3].text.includes(hostMarker)&&s.draft===never,'local transcript and draft');
+ await until(()=>chatMemory.count(s)===4&&!running(s),'host received remote question');
+ check((await chatMemory.at(s,3)).text.includes(hostMarker)&&s.draft===never,'local transcript and draft');
  check(s.run.providerSessionId===prior,'changed provider thread');
  await log('existing session: real provider recalled first marker on peer');
- const otherMarker=s.messages[2].text.split(': ').at(-1).split('\n')[0];
+ const otherMarker=(await chatMemory.at(s,2)).text.split(': ').at(-1).split('\n')[0];
+ // Seeing a final streamed answer can precede the owner's durable turn commit.
+ // Both real renderers must have saved the completed run before archiving.
+ await chatMemory.settle();
+ s.name=name+' ready';await save();await hostStore.flush();await remoteUI.publish();
+ await until(()=>remote().some(r=>r.id===fromHost.id&&r.name===other+' ready'),'owner saved');
+ check(await archiveChat(remote().find(r=>r.id===fromHost.id),false),'archive from peer '+$('#notice').textContent.slice(-90));
+ await until(()=>isArchived(s)&&!remoteUI.current(),'owner archive');
+ check(state.sessions.includes(s)&&projectHome()&&s.storedCount===4&&!s.messages.length,'owner archive and eviction '+[state.sessions.includes(s),projectHome(),s.storedCount,s.messages.length,chatMemory.retained(s)]);
+ check(s.draft===never&&s.run.providerSessionId===prior,'archive lost draft or thread');
  openSession(state.sessions.indexOf(s));
+ await chatMemory.ensure(s);
+ check(isArchived(s)&&s.messages.length===4,'read archive without restoring');
+ await log('peer archived owner, one cold read');
  const second='No tools. Reply with the second marker from this conversation alone.';
  await sendLocal(s,second);
+ await until(()=>!isArchived(s)&&remote().some(r=>r.id===fromHost.id&&r.chatRevision<0),'restore by continuing');
  check(s.messages.at(-1).text.includes(otherMarker),'context lost on return to host '+s.messages.at(-1).text.slice(0,100));
- await remoteUI.view(fromHost);view=remoteUI.current();
+ await remoteUI.view(remote().find(r=>r.id===fromHost.id));view=remoteUI.current();
  await until(()=>view.rows.length>=3&&!view.rows[2].streaming,'third message');
  check(view.rows[2].text.includes(nextMarker)&&view.rows.length===3,'peer after local continuation');
  check($$('#peerLog .mine').length===3&&$$('#peerLog .reply').length===3,'reopened UI duplicate');
@@ -117,7 +130,8 @@ async function sessionSmoke({s,root,provider,name,other,log,check,until}){
  await barrier(5);
  $('#peerDraft').value='No tools. Reply with NEW_OK only.';
  await remoteUI.action('send');
- await until(()=>created.rows?.[0]?.text.includes('NEW_OK')&&!created.rows[0].streaming&&local.messages.length===2&&!running(local),'remote origin live reply');
+ await until(()=>created.rows?.[0]?.text.includes('NEW_OK')&&!created.rows[0].streaming&&chatMemory.count(local)===2&&!running(local),'remote origin live reply');
+ await chatMemory.ensure(local);
  check(local.messages[1].text.includes('NEW_OK')&&!local.awaitingTitle,'automatic local import and title');
  await until(()=>remote().some(r=>r.id===created.id&&!r.untitled),'live session rename');
  openSession(state.sessions.indexOf(local));
@@ -127,9 +141,23 @@ async function sessionSmoke({s,root,provider,name,other,log,check,until}){
  check(response?.textContent.includes('NEW_OK')&&response.getBoundingClientRect().height>0,'visible reply in local conversation');
  // content-visibility:auto can defer innerText for a frame, especially while occluded.
  await until(()=>$('#history .reply')?.textContent.includes('NEW_OK')&&$('#draft')&&$('#history').clientHeight>0,'created conversation in normal workspace');
- await barrier(6);
  const list=await rpc(peer,{op:'list'});
  check(list.rooms.filter(r=>r.session).length===4,'duplicate new session');
+ await barrier(6);
+ check(await archiveChat(fresh,false),'owner archive');
+ await until(()=>isArchived(remote().find(r=>r.id===current.id)),'archived on peer');
+ check(await archiveChat(remote().find(r=>r.id===current.id),true),'restore from peer');
+ await until(()=>!isArchived(fresh),'restored on owner');
+ await conversations.remove(remote().find(r=>r.id===current.id));
+ check(ui.modal==='confirmChoice'&&document.activeElement===$('#choiceCancel'),'peer delete confirmation');
+ $('#choiceCancel').click();
+ check(remote().some(r=>r.id===current.id),'delete cancelled');
+ // Deletion notifications must not close an unrelated confirmation on the other host.
+ await conversations.remove(remote().find(r=>r.id===current.id));
+ $('#choiceApply').click();
+ await until(()=>state.sessions.some(t=>t.uid===fresh.uid&&t.deleted)&&!remote().some(r=>r.id===current.id),'family removal on both hosts');
+ check(s.run.providerSessionId===prior&&chatMemory.count(s)===6,'unrelated history after delete');
+ await log('archive in both directions, preview, resume on send, restore, cancel and confirm peer deletion');
  await save();await hostStore.flush();
  await log('created in peer UI, imported and titled in original desktop');
 }
@@ -139,7 +167,8 @@ async function restoredSmoke({root,provider,name,other,log,check,until}){
  await until(()=>mine().length===2,'both host sessions adopted');
  const origin=mine().find(t=>t.name===name+' test'),fresh=mine().find(t=>t!==origin);
  check(origin&&origin.draft==='unsent '+name,'original conversation and draft');
- await until(()=>fresh.messages.length===4&&!running(fresh)&&origin.messages.length===2&&approvalIds.size===1,'headless prompt replay and pending request');
+ await until(()=>chatMemory.count(fresh)===4&&!running(fresh)&&chatMemory.count(origin)===2&&approvalIds.size===1,'headless prompt replay and pending request');
+ await chatMemory.ensure(fresh);
  const marker=fresh.messages[0].text.split(': ').at(-1).split('.')[0];
  check(marker.length===9&&fresh.messages[3].text.includes(marker),'uninterrupted server context');
  check(fresh.messages[0].me&&fresh.messages[2].me&&fresh.messages[1].runId!==fresh.messages[3].runId,'headless order');

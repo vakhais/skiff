@@ -12,7 +12,7 @@ function mergeWorkspace(base,local,host){
     return b.map((v,i)=>merge(v,l[i],h[i],'session'));
    if(![b,l,h].some(Array.isArray)&&!['run','team'].includes(key)){
     if(key==='session'){
-     const turn=v=>[v.run,v.messages,v.status];
+     const turn=v=>[v.run,v.storedCount,v.messages,v.status];
      if(!same(turn(l),turn(h))&&!same(turn(b),turn(l))&&!same(turn(b),turn(h)))throw Error('turn');
     }
     return Object.fromEntries([...new Set([...Object.keys(l),...Object.keys(h)])].map(k=>[k,merge(b[k],l[k],h[k],k)]))
@@ -81,7 +81,7 @@ const hostStore=(()=>{
   }
   const snapshot=sharedSnapshot();
   if(snapshot){
-   state=JSON.parse(snapshot);previous=snapshot;draftCache=undefined;
+   state=identify(JSON.parse(snapshot));previous=snapshot;draftCache=undefined;
    if(!starting){recoverCodex();render()}
   }
  }
@@ -93,8 +93,25 @@ const hostStore=(()=>{
   let keys=[...dirty];dirty.clear();
   let remote=base;
   if(scan){
-   const {docs}=await localHost().command('docs',{since:0});
+   const {docs,deleted}=await localHost().command('docs',{since:0});
    remote=new Map(docs.filter(d=>mirrored(d.key)).map(d=>[d.key,d.value]));
+   if(deleted?.length){
+    // Apply a permanent removal on both sides of the three-way merge.
+    // Other edits (including drafts in a different session) still merge normally.
+    const ids=new Set(deleted),clean=new Map(base);
+    conversations.redact(ids,starting);
+    const old=base.get(prefix),next=conversations.clean(old,ids);
+    if(next!==old){
+     clean.set(prefix,next);conflicts.delete(prefix);choices.delete(prefix)
+    }
+    for(const key of new Set([...base.keys(),...conflicts.keys(),...choices.keys()])){
+     if(!conversations.ownedKey(key,ids))continue;
+     clean.delete(key);conflicts.delete(key);choices.delete(key)
+    }
+    // Redact the persisted ancestor even if an unrelated edit defers the
+    // pull. A later scan of an already clean base keeps its conflict choices.
+    if(next!==old||clean.size!==base.size)await persist(clean)
+   }
    keys=[...new Set([...keys,...localKeys(),...base.keys(),...remote.keys()])]
   }
   const next=new Map(base),entries=[],pulls=[];
@@ -143,7 +160,7 @@ const hostStore=(()=>{
  Storage.prototype.removeItem=function(key){removeItem.call(this,key);if(this===localStorage&&mirrored(String(key)))mark(String(key))};
  Storage.prototype.clear=function(){clear.call(this);if(this===localStorage)mark(null)};
  window.addEventListener('storage',e=>{if(e.storageArea===localStorage&&(e.key===null||mirrored(e.key)))mark(e.key)});
- return {flush,mirrored,choose,show,changed({keys,writer}){
+ return {flush,mirrored,choose,show,synced:()=>!warned&&!conflicts.size&&base?.get(prefix)===localStorage.getItem(prefix),changed({keys,writer}){
   if(writer!==writerId&&keys.some(mirrored))mark(null)
  },refresh:()=>{full=true;return flush()},async start(){
   await Promise.race([flush(),new Promise(resolve=>setTimeout(resolve,5000))]);starting=false

@@ -2,6 +2,32 @@
 // No DOM nodes in the per-session map. For a reader in the middle of a
 // conversation preserve the top row and its offset, not an absolute scrollTop.
 const readingPositions=new Map();
+// Rapidly resizing scroll layers retains graphics buffers, especially on
+// Retina displays. Render each page in place, including its scroll offset,
+// and let the last page resume native scrolling as soon as input arrives.
+let lastSwitch=-Infinity,switchPair,switchTimer;
+function finishSwitch(){
+ if(!switchPair)return;
+ clearTimeout(switchTimer);switchPair.classList.remove('switchingSessions');switchPair=null
+}
+function switchingHistory(inner){
+ if(!desktop.enabled||desktop.child)return;
+ const pair=inner.closest('.pair'),now=performance.now(),gap=now-lastSwitch;
+ lastSwitch=now;
+ if(switchPair!==pair)finishSwitch();
+ if(!pair||gap>160)return;
+ switchPair=pair;
+ pair.classList.add('switchingSessions');
+ clearTimeout(switchTimer);switchTimer=setTimeout(finishSwitch,120)
+}
+if(window.__TAURI__){
+ // Wheel and keyboard input must work on the very first event, including
+ // when the pointer has not moved since the conversation was selected.
+ addEventListener('wheel',finishSwitch,{passive:true,capture:true});
+ addEventListener('keydown',e=>{
+  if(switchPair&&['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(e.key))finishSwitch()
+ },true)
+}
 const viewportKey=el=>el.firstElementChild?.dataset.session||'view:'+el.dataset.sid;
 const following=el=>el.scrollHeight-el.clientHeight-el.scrollTop<12;
 function readingAnchor(el){
@@ -28,7 +54,7 @@ function jumpControl(el,p){
 }
 function rememberHistory(){
  const el=$('#history');
- if(!el?.clientHeight||!el.isConnected)return;
+ if(el?.firstElementChild?.renderedRows?.has('loading')||!el?.clientHeight||!el.isConnected)return;
  const key=viewportKey(el),p=readingPositions.get(key)||{};
  p.top=el.scrollTop;p.end=following(el);
  if(p.end){p.unread=false;p.anchor=null}
@@ -52,20 +78,35 @@ function alignHistory(el,p){
  el.alignedTop=el.scrollTop;
  jumpControl(el,p)
 }
+// Revealing a cold row can change its intrinsic size. Scroll only after
+// ResizeObserver has finished collecting changes, especially on WebKit.
+let followFrame;
 const followHistory=new ResizeObserver(()=>{
+ followFrame??=requestAnimationFrame(followResize)
+});
+function followResize(){
+ followFrame=null;
  const el=$('#history');
- if(!el)return;
+ if(!el||el.firstElementChild?.renderedRows?.has('loading'))return;
  const p=readingPositions.get(viewportKey(el));
  if(!p||!el.clientHeight)return;
  // content-visibility measures rows as the user approaches them. A real
  // scroll may arrive in the same frame as that resize. Prefer their position.
  if(el.alignedTop!=null&&Math.abs(el.scrollTop-el.alignedTop)>1&&!following(el))rememberHistory();
  else alignHistory(el,p)
-});
+}
 function restoreHistory(end=false){
  const el=$('#history'),key=viewportKey(el);
  let p=readingPositions.get(key);
  if(end||!p){p={end:true,unread:false};readingPositions.set(key,p)}
+ // A placeholder has no useful geometry. Applying a saved anchor here
+ // would lose it before the SQLite page is ready.
+ if(el.firstElementChild?.renderedRows?.has('loading')){
+  followHistory.disconnect();el.onscroll=null;
+  const jump=el.parentElement.querySelector('.toLatest');
+  if(jump)jump.hidden=true;
+  return
+ }
  const tail=el.firstElementChild?.tail;
  if(!p.end&&p.tail&&tail&&p.tail!==tail)p.unread=true;
  p.tail=tail;
@@ -74,13 +115,26 @@ function restoreHistory(end=false){
  }
  el.style.overflowAnchor='none';
  alignHistory(el,p);
+ if(end){
+  // A jump brings skipped content-visibility rows into layout. Correct
+  // their estimates on the next frame, without overriding a user scroll.
+  const top=el.scrollTop;
+  requestAnimationFrame(()=>{
+   if(el===$('#history')&&readingPositions.get(viewportKey(el))===p&&p.end&&el.scrollTop>=top-1)alignHistory(el,p)
+  })
+ }
  followHistory.disconnect();followHistory.observe(el);
  if(el.firstElementChild)followHistory.observe(el.firstElementChild);
  el.onscroll=()=>{
   if(el!==$('#history')||!el.clientHeight)return;
   if(el.scrollTop===el.alignedTop)return;
+  const up=el.scrollTop<(el.alignedTop??0);
   el.alignedTop=el.scrollTop;
-  rememberHistory()
+  rememberHistory();
+  if(up&&el.scrollTop<42&&!ui.botPage){
+   if(remoteUI.current()?.historyBefore)remoteUI.earlier();
+   else if(cur().provider&&el.querySelector('[data-go="earlier"]'))chatMemory.older(cur())
+  }
  }
 }
 // Streaming updates and remote sync do not rebuild the workspace shell.
@@ -119,22 +173,25 @@ function replyStamp(s,m){
   state.folds['files-chat-'+m.runId]]
 }
 function updateHistory(s,inner){
- const rows=new Map(),old=inner.renderedRows||new Map();
+ const offset=chatMemory.offset(s),size=s.provider&&nativeProjects()?chatMemory.PAGE:80;
+ if(inner.offsetBase!==offset){inner.renderedRows=null;inner.replaceChildren();inner.offsetBase=offset}
+ const rows=new Map(),old=inner.renderedRows||new Map(),fresh=[];
  const add=(key,html)=>{
   if(!html)return;
   const row=old.get(key);
   if(row?.html===html&&row.node.parentNode===inner){rows.set(key,row);return}
-  const template=document.createElement('template');
-  template.innerHTML=html;
-  rows.set(key,{html,node:template.content.firstElementChild})
+  const entry={html,node:null};
+  rows.set(key,entry);fresh.push(entry)
  };
  const p=readingPositions.get(s.uid),last=s.messages.at(-1);
- inner.tail=[s.messages.length,last?.runId,last?.text?.length,last?.outcome].join('/');
- let start=Math.max(0,s.messages.length-(historyLimits.get(s.uid)||80));
- if(p&&!p.end&&p.anchor?.row!=null&&Number.isInteger(+p.anchor.row))start=Math.min(start,+p.anchor.row);
+ inner.tail=[chatMemory.count(s),last?.runId,last?.text?.length,last?.outcome].join('/');
+ let start=Math.max(0,s.messages.length-(historyLimits.get(s.uid)||size));
+ if(p&&!p.end&&p.anchor?.row!=null&&Number.isInteger(+p.anchor.row))start=Math.max(0,Math.min(start,+p.anchor.row-offset));
  historyStarts.set(s.uid,start);
- if(start)add('earlier',btn('earlier','이전 메시지 '+Math.min(start,80)+'개 보기','softBtn earlier'));
- if(!s.messages.length)add('empty',emptyConversation(s,projectLabel(s)));
+ if(chatMemory.failed(s))add('retry',btn('retryHistory','대화 기록 다시 불러오기','softBtn earlier'));
+ else if(offset&&!s.messages.length)add('loading','<p class="small" role="status">대화 불러오는 중…</p>');
+ else if(start+offset)add('earlier',btn('earlier','이전 메시지 '+Math.min(start+offset,size)+'개 보기','softBtn earlier'));
+ if(!chatMemory.count(s))add('empty',emptyConversation(s,projectLabel(s)));
  for(let j=start;j<s.messages.length;j++){
   const m=s.messages[j];
   if(m.testResult){
@@ -164,11 +221,24 @@ function updateHistory(s,inner){
   add(j,workerSummary(s,j,end));j=end-1
  }
  add('workers',inlineWorkers());
+ // Row renderers emit one root element each. Parse a whole new page once,
+ // but keep the keyed nodes of unchanged rows during live updates.
+ if(fresh.length){
+  const template=document.createElement('template');
+  template.innerHTML=fresh.map(row=>row.html).join('');
+  let node=template.content.firstElementChild;
+  for(const row of fresh){row.node=node;node=node.nextElementSibling}
+  if(!old.size){
+   for(const [index,row] of rows)row.node.dataset.row=typeof index==='number'?offset+index:index;
+   inner.replaceChildren(template.content);
+   inner.renderedRows=rows;return
+  }
+ }
  for(const [key,row] of old)if(rows.get(key)!==row)row.node.remove();
  let cursor=inner.firstElementChild;
  for(const [index,{node}] of rows){
   if(node!==cursor){
-   node.dataset.row=index;inner.insertBefore(node,cursor)
+   node.dataset.row=typeof index==='number'?offset+index:index;inner.insertBefore(node,cursor)
   }else cursor=cursor.nextElementSibling
  }
  inner.renderedRows=rows

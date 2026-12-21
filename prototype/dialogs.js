@@ -3,7 +3,7 @@ const dialog=$('#dialog');
 function closeModal(){
  skiffMenus.close();
  if(dialog.open)dialog.close();
- if(ui.modal==='peerAdd'||ui.modal==='peerInvite')dialog.replaceChildren();
+ if(ui.modal==='peerAdd'||ui.modal==='peerInvite'||ui.modal==='confirmChoice')dialog.replaceChildren();
  ui.modal='';ui.record='';ui.checked=[];delete ui.searchIndex;
 }
 function modal(name,title,body,wide=false){
@@ -39,7 +39,7 @@ const refTypes=['전체','세션','파일','폴더','커밋','워커','터미널
 function references(){
  const arr=[],fileIds=filesForProject();
  const put=(type,label,icon,sub,id)=>arr.push({type,label,icon,sub,id});
- state.sessions.forEach((s,i)=>put('세션',s.name,'MessageSquare',projects[s.p]+' · '+hosts[s.h],i));
+ state.sessions.forEach((s,i)=>{if(!s.deleted)put('세션',s.name,'MessageSquare',projects[s.p]+' · '+hosts[s.h],i)});
  fileIds.forEach(i=>put('파일',patches[i][0],'FileCode2',cur().branch,i));
  [...new Set(fileIds.map(i=>patches[i][0].split('/')[0]))].forEach(v=>put('폴더',v+'/','Folder',cur().branch,v));
  repos[cur().p].forEach((repo,j)=>repoCommits[j+(cur().p?3:0)].forEach(i=>put('커밋',commits[i][3]+' '+commits[i][0],'GitCommitHorizontal',repo,i)));
@@ -85,7 +85,7 @@ function searchIndex(){
   return {s,i,group,sub:[...new Set(label.filter(Boolean))].join(' · ')}
  });
  if(sessions.some(r=>r.group===archive))groups.push(archive);
- return {sessions,groups:[...groups,...demo],samples:realWorkspace()}
+ return {sessions:sessions.filter(r=>!r.s.deleted),groups:[...groups,...demo],samples:realWorkspace()}
 }
 function search(reset=true){
  if(reset){ui.filter='';ui.project=-1;ui.session=-1;ui.checked=[];ui.searchIndex=searchIndex()}
@@ -100,7 +100,9 @@ function search(reset=true){
  <div id="hits"></div><div id="searchActions"></div>`,true);
  updateHits();$('#query').focus();$('#query').setSelectionRange(ui.filter.length,ui.filter.length);
 }
-function updateHits(more=false){
+let searchRevision=0;
+async function updateHits(more=false){
+ const ticket=++searchRevision,index=ui.searchIndex;
  const {groups,sessions,samples}=ui.searchIndex,scope=groups[ui.project];
  const q=ui.filter.trim().toLowerCase(),rows=[];
  const has=t=>String(t??'').toLowerCase().includes(q);
@@ -112,6 +114,23 @@ function updateHits(more=false){
  };
  const include=!cur().provider&&!remoteUI.current()&&!desktop.child;
  const action=include?'메시지 선택':'복사할 메시지 선택';
+ const matches=new Map(),cold=[];
+ if(nativeProjects()&&(q||ui.session>=0)){
+  for(const {s,i,group} of sessions){
+   if(!s.provider||!chatMemory.offset(s)||(scope&&group!==scope)||(ui.session>=0&&i!==ui.session))continue;
+   cold.push({session:s.uid,before:chatMemory.offset(s)})
+  }
+ }
+ if(cold.length){
+  try{
+   const {hits}=await chatMemory.search(q,cold,limit+1);
+   for(const m of hits){
+    if(!matches.has(m.session))matches.set(m.session,[]);
+    matches.get(m.session).push(m)
+   }
+  }catch{if(ticket===searchRevision)toast('저장된 대화 검색을 완료하지 못했어요.')}
+  if(ticket!==searchRevision||index!==ui.searchIndex||ui.modal!=='search')return
+ }
  for(const {s,i,group,sub} of sessions){
   if(rows.length>limit)break;
   if(scope?group!==scope:samples&&!s.provider)continue;
@@ -119,11 +138,15 @@ function updateHits(more=false){
   const path=sub+' · '+s.name;
   if(has(path))rows.push(menuItem('session:'+i,'MessageSquare',s.name,sub));
   if(!q&&ui.session<0)continue;
-  for(let j=0;j<s.messages.length&&rows.length<=limit;j++){
-   const m=s.messages[j];if(!m.text||!has(m.text))continue;
-   const id=i+'-'+j;
+  const hit=(m,pos)=>{
+   const id=i+'-'+pos;
    const check=include&&s.provider?'':`<input type="checkbox" data-hit="${id}" aria-label="${action}" ${ui.checked.includes(id)?'checked':''}>`;
-   rows.push(`<div class="row hit">${check}${menuItem('jump:'+i+':'+j,m.me?'User':'Bot',excerpt(m.text),path+(m.time?' · '+m.time:''))}</div>`)
+   rows.push(`<div class="row hit">${check}${menuItem((s.provider?'storedHit:':'jump:')+i+':'+pos,m.me?'User':'Bot',excerpt(m.text),path+(m.time?' · '+m.time:''))}</div>`)
+  };
+  const offset=chatMemory.offset(s);
+  for(const m of matches.get(s.uid)||[])if(m.pos<offset&&rows.length<=limit)hit(m,m.pos);
+  for(let j=0;j<s.messages.length&&rows.length<=limit;j++){
+   const m=s.messages[j];if(m.text&&has(m.text))hit(m,offset+j)
   }
  }
  if(ui.session<0){

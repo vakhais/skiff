@@ -1,12 +1,12 @@
 'use strict';
 // Only messages that were sent belong in the peer transcript. Do not serialize
 // the workspace, queue, drafts, references, activity or provider resume handles.
-function sessionHistory(messages,from=0){
+function sessionHistory(messages,from=0,offset=0){
  const rows=[],pending=new Map();
  for(let i=from;i<messages.length;i++){
   const m=messages[i];
   if(m.workerReport||m.workerUid||m.streaming||typeof m.text!=='string')continue;
-  const run=m.runId||'message-'+i;
+  const run=m.runId||'message-'+(offset+i);
   if(m.me){
    const t={run,prompt:m.text,time:m.time};
    if(m.runId)pending.set(run,t);
@@ -79,14 +79,16 @@ function projectSessionRows(room,history,events){
 // cannot consume part of a turn twice. A short page can also be byte-limited.
 async function syncSession(room,read){
  const events=[],history=[],version=room.version;
- let seq=room.seq||0,rev=room.historyAfter||0,browserWaiting=false;
+ let seq=room.seq||0,rev=room.historyAfter||0,before=room.historyBefore||0,browserWaiting=false;
  for(let page=0;page<40;page++){
-  const data=await read({op:'sync',session:room.id,start:room.start,from:seq,...(room.session?{historyAfter:rev}:{})});
+  const recent=room.session&&rev===0&&seq===0&&page===0;
+  const data=await read({op:'sync',session:room.id,start:room.start,from:seq,...(room.session?{historyAfter:rev,recent}:{})});
   if(room.version!==version)throw Error('공유 권한을 다시 확인하세요.');
   if(data.start!==room.start)throw Error('공유 범위가 바뀌었어요. 다시 열어 주세요.');
   browserWaiting=data.browserWaiting===true;
   const prev=seq,old=rev;
   history.push(...(data.history||[]));
+  if(recent)before=data.historyBefore||0;
   rev=data.historyAfter??rev;
   for(const e of data.events)if(e.seq>seq){events.push(e);seq=e.seq}
   seq=Math.max(seq,data.next||0);
@@ -94,8 +96,21 @@ async function syncSession(room,read){
  }
  const rows=projectSessionRows(room,history,events);
  room.seq=seq;room.historyAfter=rev;
+ if(room.historyBefore==null)room.historyBefore=before;
  if(room.browserAccess)room.browserWaiting=browserWaiting;
  return rows
 }
 
-if(typeof module!=='undefined'&&module.exports)module.exports={sessionHistory,sessionCursor,projectSessionRows,syncSession};
+async function olderSession(room,read){
+ const before=room.historyBefore,version=room.version;
+ if(!before)return;
+ const data=await read({op:'earlier',session:room.id,start:room.start,before});
+ if(room.version!==version||room.start!==data.start||room.historyBefore!==before)return;
+ if(!Array.isArray(data.history)||!Number.isSafeInteger(data.historyBefore)||data.historyBefore<0||data.historyBefore>=before)
+  throw Error('이전 기록을 확인할 수 없어요.');
+ const prior=projectSessionRows({provider:room.provider},data.history,[]).filter(t=>!room.turns.has(t.run));
+ for(const t of prior)room.turns.set(t.run,t);
+ room.rows.unshift(...prior);room.historyBefore=data.historyBefore;
+ return true
+}
+if(typeof module!=='undefined'&&module.exports)module.exports={sessionHistory,sessionCursor,projectSessionRows,syncSession,olderSession};

@@ -81,6 +81,14 @@ const browserDrafts=(()=>{
   })
  }
  const remote=r=>'peer/'+r.key+'/'+(r.browserGeneration??'legacy');
- return {get,keys,remove,clear,prune,track,decode,compose,remote,
+ function forgetSessions(ids){
+  return tx(true,o=>{
+   for(const id of ids){
+    const prefix='local/'+id+'|';
+    o.delete(IDBKeyRange.bound([prefix],[prefix+'\uffff']))
+   }
+  })
+ }
+ return {get,keys,remove,clear,prune,track,decode,compose,remote,forgetSessions,
   allows:(rows,d)=>rows.some(c=>c.connection===d.connection&&c.revision===d.revision&&c.capture!=='deny')}
 })();

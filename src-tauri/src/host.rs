@@ -20,6 +20,7 @@ mod ws;
 pub mod daemon;
 pub(crate) mod update_log;
 mod remote;
+mod transcript;
 mod multi;
 pub(crate) mod tools;
 
@@ -60,6 +61,12 @@ impl Store {
                  rev INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, run TEXT NOT NULL,
                  body TEXT NOT NULL, UNIQUE(session,run));
              CREATE INDEX IF NOT EXISTS history_cursor ON session_history(session,rev);
+             CREATE TABLE IF NOT EXISTS session_messages(
+                 session TEXT NOT NULL, pos INTEGER NOT NULL, run TEXT, body TEXT NOT NULL,
+                 PRIMARY KEY(session,pos)) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS session_message_run ON session_messages(session,run);
+             CREATE TABLE IF NOT EXISTS session_lifecycle(
+                 session TEXT PRIMARY KEY, version INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY, kind TEXT NOT NULL, at INTEGER NOT NULL,
                  device TEXT NOT NULL, result TEXT);
              CREATE TABLE IF NOT EXISTS active_turns(run TEXT PRIMARY KEY,session TEXT NOT NULL,command TEXT UNIQUE NOT NULL);
@@ -456,6 +463,10 @@ impl Host {
         if kind=="remote" && device=="local" {
             return remote::local(self,args).unwrap_or_else(|e|json!({"error":e}));
         }
+        if kind=="transcript" && device=="local" {
+            return transcript::command(&mut self.store.lock().unwrap(), &args)
+                .unwrap_or_else(|e|json!({"error":e}));
+        }
         // Profiles and connection details stay out of documents, event
         // streams and replay logs. Only the host workspace manages them.
         if kind=="tools" {
@@ -464,8 +475,12 @@ impl Host {
         }
         // Reads must not copy entire workspace snapshots into the command log.
         if kind=="docs" {
-            return match self.store.lock().unwrap().docs(args["since"].as_i64().unwrap_or(0)) {
-                Ok(rows) => json!({"docs":rows}),
+            let store=self.store.lock().unwrap();
+            return match store.docs(args["since"].as_i64().unwrap_or(0)) {
+                Ok(rows) => match transcript::deleted(&store.db) {
+                    Ok(deleted)=>json!({"docs":rows,"deleted":deleted}),
+                    Err(e)=>json!({"error":e})
+                },
                 Err(e) => json!({"error":e}),
             };
         }
@@ -564,6 +579,11 @@ impl Host {
         let rev = {
             let store = self.store.lock().unwrap();
             let Ok(tx) = store.db.unchecked_transaction() else {return json!({"error":"저장 잠금 실패"})};
+            match transcript::validate_writes(&tx,entries) {
+                Ok(true)=>(),
+                Ok(false)=>return json!({"conflict":true}),
+                Err(error)=>return json!({"error":error}),
+            }
             // Compare the exact common ancestor, including absence. Reject the
             // whole batch so the client can rebase without partial writes.
             for e in entries {
@@ -622,6 +642,9 @@ impl Host {
         }
         {
             let store = self.store.lock().unwrap();
+            if transcript::gone(&store.db,session).unwrap_or(true){
+                return json!({"error":"삭제된 대화입니다."})
+            }
             if let Err(e) = store.db.execute(
                 "INSERT OR IGNORE INTO follows(run,session,after,args,state,at) VALUES(?1,?2,?3,?4,'waiting',?5)",
                 params![run, session, json!(after).to_string(), turn.to_string(), now()],
@@ -887,6 +910,11 @@ impl Host {
             .unwrap_or_else(|| run.clone());
         {
             let store = self.store.lock().unwrap();
+            if transcript::gone(&store.db,&session).unwrap_or(true){
+                let reply=json!({"error":"삭제된 대화입니다."});
+                let _=store.finish(id,&reply);
+                return reply;
+            }
             let mut running = self.running.lock().unwrap();
             let mut locks = self.checkout_locks.lock().unwrap();
             if let Some(ref project) = lock {

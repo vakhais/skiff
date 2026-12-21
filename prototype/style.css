@@ -496,6 +496,11 @@ body[data-purpose="5"] .chat .historyInner:has(.inlineFlow){--turn-gap:calc(8px 
 
 .historyInner,.composer{max-width:860px;width:100%;margin:auto}
 .chat #history{display:flex;flex-direction:column}
+/* Keep text in place when a desktop scrollbar disappears between visits. */
+.native .pair>.chat>#history,.native .pair>.work[data-active="0"]>.workBody{scrollbar-gutter:stable}
+.switchingSessions>:is(.chat,.work[data-active="0"])>:is(#history,.workBody):not(:hover):not(:focus-within){
+ overflow:hidden
+}
 .jumpRail{height:0;position:relative;flex:none;z-index:2}
 .chat #history[hidden]+.jumpRail,.toLatest[hidden]{display:none}
 .toLatest{display:flex;align-items:center;gap:5px;position:absolute;left:50%;bottom:10px;transform:translateX(-50%);background:var(--comp-bg);border:1px solid var(--border-strong);border-radius:var(--radius);color:var(--fg);padding:5px 10px;min-height:28px;font-size:12px;white-space:nowrap}
@@ -517,10 +522,10 @@ body[data-purpose="5"] .chat .historyInner:has(.inlineFlow){--turn-gap:calc(8px 
    Keep the centered welcome view, bots and shared conversations in flex. */
 .historyInner[data-session]:not(:has(.welcome)){display:block}
 .historyInner[data-session]>*+*{margin-block-start:var(--turn-gap)}
-/* Keep the entire conversation searchable. Skip layout and paint of distant
-   rows until the viewport approaches, then remember their actual height. */
-.historyInner[data-session]>article{content-visibility:auto;contain-intrinsic-block-size:auto 108px}
-.historyInner[data-session]>article.mine{contain-intrinsic-block-size:auto 58px}
+/* Keep the final response measured even while reading earlier rows. Its
+   streaming height is the destination of the jump to the latest message. */
+.historyInner[data-session]>article:not(:last-of-type){content-visibility:auto;contain-intrinsic-block-size:auto 108px}
+.historyInner[data-session]>article.mine:not(:last-of-type){contain-intrinsic-block-size:auto 58px}
 .mine{justify-content:flex-end;align-items:flex-start;gap:10px}
 .userBlock{max-width:80%;display:flex;flex-direction:column;align-items:flex-end}
 .utter{

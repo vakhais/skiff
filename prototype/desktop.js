@@ -109,10 +109,19 @@ const desktop=(()=>{
   const repaint=state.appearance!==remote.appearance||JSON.stringify(state.theme)!==JSON.stringify(remote.theme);
   state.theme=remote.theme;state.appearance=remote.appearance;
   if(repaint)paint();
-  const changed=state.sessions.some((s,i)=>s.status!==remote.sessions[i]?.status||
+  const before=cur(),changed=state.sessions.some((s,i)=>s.status!==remote.sessions[i]?.status||
+   s.storedCount!==remote.sessions[i]?.storedCount||s.deleted!==remote.sessions[i]?.deleted||
    s.messages.length!==remote.sessions[i]?.messages.length||s.name!==remote.sessions[i]?.name);
   state.sessions=remote.sessions;
+  if(before&&cur())chatMemory.acceptPage(cur(),chatMemory.taskPage(before));
   if(changed&&lay().tool===0&&!ui.modal)render()
+ }
+ function syncTaskPage(){
+  const id=owner(0);
+  if(!child&&id!=null)post(id,'taskPage',{page:chatMemory.taskPage(cur())})
+ }
+ function toolContext(id){
+  return {context:chatMemory.context(),page:id===0||id===6?chatMemory.taskPage(cur()):null}
  }
  function controls(){
   return '<div class="winButtons row">'+ib('winMin','Minus','최소화')+
@@ -161,7 +170,7 @@ const desktop=(()=>{
   document.title='Skiff · '+(child?toolNames[lay().tool]:title);
   if(!child&&session!==state.current){
    session=state.current;
-   for(const id of open)post(id,'follow',{context:state,sqlFrame:id===4||id===6?pgPanel.frame():null,view:Object.fromEntries(viewKeys.map(k=>[k,ui[k]]))})
+   for(const id of open)post(id,'follow',{...toolContext(id),sqlFrame:id===4||id===6?pgPanel.frame():null,view:Object.fromEntries(viewKeys.map(k=>[k,ui[k]]))})
   }
   if(!child)syncFiles()
  }
@@ -209,17 +218,21 @@ const desktop=(()=>{
   if(inner)return;
   if(child){
    if(m.type==='init'&&!ready){
-    Object.assign(state,m.context);take(m.packet);ready=true;
+    Object.assign(state,identify(m.context));chatMemory.acceptPage(cur(),m.page);take(m.packet);ready=true;
     previous=JSON.stringify(state);render();restore(m.packet);post(-1,'ready')
    }else if(m.type==='follow'){
     save();rememberProject();pgPanel.remember();
     const terminals=state.terminals,views=state.projectViews,active=lay().tool,p=toolProject();
-    Object.assign(state,m.context,{terminals,projectViews:views});
+    Object.assign(state,identify(m.context),{terminals,projectViews:views});
+    chatMemory.acceptPage(cur(),m.page);
     lay().tool=active;
     if(slot===4||slot===6)pgPanel.receive(m.sqlFrame);
     if(toolProject()!==p)Object.assign(ui,m.view,{dbClosed:false});
     Object.assign(ui,{detail:null,mark:false,strokes:[],redo:[],previousTool:null});
     closeModal();render()
+   }else if(m.type==='taskPage'&&(slot===0||slot===6)){
+    chatMemory.acceptPage(cur(),m.page);
+    if(lay().tool===0)render()
    }else if(m.type==='gitState'&&m.uid===cur().uid&&(slot===1||slot===6)){
     gitView.receive(m.view)
    }else if(m.type==='fileState'&&m.uid===cur().uid&&(slot===5||slot===6)){
@@ -263,7 +276,7 @@ const desktop=(()=>{
   }
   if(m.type==='hello'){
    if(!opening.has(id)||busy(id)){post(id,'requestDock');opening.delete(id);return}
-   save();post(id,'init',{context:state,packet:snapshot(id)})
+   save();post(id,'init',{...toolContext(id),packet:snapshot(id)})
   }else if(m.type==='ready'){
    opening.delete(id);open.add(id);ui.expanded=false;sentFiles=null;sentGit=null;
    if(id===0||id===6)ui.detail=null;
@@ -424,6 +437,6 @@ const desktop=(()=>{
  }
  return {enabled:true,child,inner,dbCall,syncSql,get ready(){return ready},get out(){return open.size>0},get allOut(){return !tabs().length},get filesOut(){return !child&&owner(5)!=null},syncFiles,
   get gitOut(){return !child&&owner(1)!=null},syncGit,gitAction(data){post(-1,'gitAction',data)},
-  fileAction(action){post(-1,'fileAction',{action,uid:cur().uid})},start,controls,recall,route,redirect,tabs,sync,paint:paintDesktop,
+  fileAction(action){post(-1,'fileAction',{action,uid:cur().uid})},start,controls,recall,route,redirect,tabs,sync,syncTaskPage,paint:paintDesktop,
   attach(ref){post(-1,'attach',{ref});invoke('focus_workspace').catch(fail)}}
 })();

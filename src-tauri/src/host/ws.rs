@@ -4,6 +4,7 @@
 //! sends `{"cmd":{"id":commandId,"kind":…,"args":{…}}}` and gets
 //! `{"reply":{"id":commandId,"result":…}}`; events arrive as
 //! `{"event":{"seq":…,"session":…,"run":…,"body":{…}}}`.
+//! Request-only connections use `"events":false` in the authenticated hello.
 use super::Host;
 use serde_json::{json, Value};
 use std::{
@@ -82,7 +83,13 @@ fn connection(host: Arc<Host>, stream: TcpStream) -> Result<(), String> {
                         let _ = ws.send(Message::text(json!({"error":"unauthorized"}).to_string()));
                         break;
                     }
-                    let head = host.subscribe(hello["from"].as_i64(), tx.clone())?;
+                    // Short-lived page reads must not leave one event sender
+                    // per navigation queued until the next published event.
+                    let head = if hello["events"] == false {
+                        host.store.lock().unwrap().head()
+                    } else {
+                        host.subscribe(hello["from"].as_i64(), tx.clone())?
+                    };
                     ws.send(Message::text(json!({"welcome":{"host":host.id,"head":head}}).to_string())).map_err(|e| e.to_string())?;
                     joined = true;
                     continue;
@@ -121,7 +128,9 @@ fn connection(host: Arc<Host>, stream: TcpStream) -> Result<(), String> {
                     matches!(args["request"]["op"].as_str(),Some("list"|"sync"));
                 let _operation=(!poll).then(||host.maintenance.read().unwrap());
                 let result = host.command(id, kind, cmd["args"].clone(), "local");
-                ws.send(Message::text(json!({"reply":{"id":id,"result":result}}).to_string())).map_err(|e| e.to_string())?;
+                let mut reply=json!({"reply":{"id":id}});
+                reply["reply"]["result"]=result;
+                ws.send(Message::text(reply.to_string())).map_err(|e| e.to_string())?;
             }
             Ok(Message::Close(_)) => break,
             Ok(_) => {}
@@ -183,6 +192,23 @@ mod tests {
         assert_eq!(next(&mut bad)["error"], "unauthorized");
 
         host.publish("s", "r", json!({"delta":"missed"}));
+        // A page client has the same authentication requirement but does
+        // not receive the replay or retain a sender for the next event.
+        for _ in 0..3 {
+            let mut query = client(port);
+            query.send(Message::text(json!({"hello":{
+                "token":host.token,"from":0,"events":false
+            }}).to_string())).unwrap();
+            assert_eq!(next(&mut query)["welcome"]["head"], 1);
+            let id = uuid::Uuid::new_v4().to_string();
+            query.send(Message::text(json!({"cmd":{
+                "id":id,"kind":"transcript","args":{"op":"search","text":"x","sessions":[]}
+            }}).to_string())).unwrap();
+            let reply = next(&mut query);
+            assert_eq!(reply["reply"]["id"], id);
+            assert_eq!(reply["reply"]["result"]["hits"], json!([]));
+            assert!(host.subscribers.lock().unwrap().is_empty());
+        }
         let mut ws = client(port);
         ws.send(Message::text(json!({"hello":{"token":host.token,"from":0}}).to_string())).unwrap();
         assert_eq!(next(&mut ws)["welcome"]["host"], host.id.as_str());

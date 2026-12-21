@@ -83,7 +83,7 @@ function setupInner({slot,post,raise,win,ready,fail}){
   if(inner){
    if(m.from!==parent)return;
    if(m.op==='init'){
-    Object.assign(state,m.context);local=m.kind;lay().tool=local;
+    Object.assign(state,identify(m.context));local=m.kind;lay().tool=local;
     if(local===3){
      state.terminals[toolProject()]={tabs:[m.item],index:0};
      for(const [k,v] of m.buffers)termBuffers.set(k,v)
@@ -104,7 +104,7 @@ function setupInner({slot,post,raise,win,ready,fail}){
   if(m.op==='hello'){
    const buffers=t?leaves(item.root).map(n=>[n.id,terminalBuffer(n)]):[];
    if(r.native&&(cur().uid!==r.native.uid||pgPanel.busy()||!r.native.p.tabs.includes(r.native.tab)))return send('dock');
-   send('init',{context:{...state,current:r.sid},kind,item,buffers,sqlFrame:r.native?pgPanel.frame({single:r.native}):null})
+   send('init',{context:chatMemory.context(r.sid),kind,item,buffers,sqlFrame:r.native?pgPanel.frame({single:r.native}):null})
   }else if(m.op==='ready'){
    r.moved=true;
    if(t){
