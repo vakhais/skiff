@@ -116,7 +116,7 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     temp.persist(path).map_err(|e| e.to_string())?;
     Ok(())
 }
-// Pure presentation identity. Never send the origin (it may include credentials).
+// Identity for matching checkouts only. Never send the origin (it may include credentials).
 fn remote_key(raw: &str) -> Option<String> {
     use sha2::{Digest, Sha256};
     let raw = raw.trim();
@@ -149,6 +149,59 @@ fn remote_key(raw: &str) -> Option<String> {
         return None;
     }
     Some(format!("{:x}", Sha256::digest(format!("{host}/{path}"))))
+}
+
+// A bundle or a copy of a local repository may have no remote at all.
+// Only match full, unambiguous histories, never folder names or HEAD alone.
+// Keep this domain separate from origin keys and don't publish commit IDs.
+fn repository_key(dir: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let git = |args: &[&str]| team::git(dir, args).ok();
+    if let Some(url) = git(&["config", "--local", "--no-includes", "--get", "remote.origin.url"]) {
+        return remote_key(&url);
+    }
+    if !git(&["remote"])?.is_empty() || git(&["rev-parse", "--is-shallow-repository"])? != "false" {
+        return None;
+    }
+    let root = git(&[
+        "--no-lazy-fetch", "--no-replace-objects", "rev-list",
+        "--max-parents=0", "--max-count=2", "HEAD",
+    ])?;
+    if !matches!(root.len(), 40 | 64) || !root.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let name = dir.file_name()?.to_str()?;
+    Some(format!("{:x}", Sha256::digest(format!("skiff:lineage:v1\0{name}\0{root}"))))
+}
+
+#[test]
+fn identifies_local_clones_without_following_their_tips() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("one/api");
+    let b = tmp.path().join("two/api");
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    let commit = |p: &Path, msg: &str| {
+        team::git(p, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "commit", "--no-gpg-sign", "--allow-empty", "-m", msg]).unwrap();
+    };
+    team::git(&a, &["init", "-b", "main"]).unwrap();
+    assert!(repository_key(&a).is_none());
+    commit(&a, "original");
+    let key = repository_key(&a).unwrap();
+    team::git(&b, &["clone", "--no-local", a.to_str().unwrap(), "."]).unwrap();
+    assert!(repository_key(&b).is_none()); // local path as origin
+    team::git(&b, &["remote", "remove", "origin"]).unwrap();
+    commit(&a, "owner");
+    commit(&b, "other checkout");
+    assert_eq!(repository_key(&a).as_ref(), Some(&key));
+    assert_eq!(repository_key(&b).as_ref(), Some(&key));
+    team::git(&b, &["remote", "add", "upstream", "https://example.invalid/fork"]).unwrap();
+    assert!(repository_key(&b).is_none());
+    team::git(&b, &["remote", "remove", "upstream"]).unwrap();
+    team::git(&b, &["checkout", "--orphan", "new"]).unwrap();
+    commit(&b, "unrelated");
+    assert_ne!(repository_key(&b), Some(key));
 }
 
 #[test]
@@ -288,8 +341,7 @@ pub async fn local_projects(
             Value::Array(list.iter().map(|(k, v)| {
                 let mut row = describe(k, v);
                 if v.level > 0 && v.path.join(".git").exists() {
-                    let origin = team::git(&v.path, &["config","--local","--no-includes","--get","remote.origin.url"]);
-                    row["repoKey"] = json!(origin.ok().and_then(|url| remote_key(&url)));
+                    row["repoKey"] = json!(repository_key(&v.path));
                     row["branch"] = json!(team::git(&v.path, &["symbolic-ref","--short","HEAD"]).ok());
                 }
                 row

@@ -517,7 +517,7 @@ pub(super) fn local(h: &Arc<Host>, a: Value) -> R<Value> {
         }
         "status" => {
             return Ok(
-                json!({"id":h.id,"ip":r.ip,"devices":r.devices,"peers":r.peers,"machine":r.display_name(),"computer":r.computer,"excluded":r.excluded,"rooms":room_list(&r,"local"),"private":r.private,"sessionSync":2,"revision":r.revision.load(Ordering::Acquire)}),
+                json!({"id":h.id,"ip":r.ip,"devices":r.devices,"peers":r.peers,"machine":r.display_name(),"computer":r.computer,"excluded":r.excluded,"rooms":room_list(&r,"local"),"private":r.private,"sessionSync":2,"registrations":sessions::registrations(&r),"revision":r.revision.load(Ordering::Acquire)}),
             )
         }
         "scope" => {

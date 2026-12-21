@@ -32,6 +32,7 @@ function projectCatalog(){
   if(roots.length)groups.push({...g,roots})
  }
  for(const r of localRoots)if(!assigned.has(r.id))groups.push({id:r.id,name:r.name,ids:[r.id],roots:[r]});
+ for(const g of groups)g.registeredAt??=remoteUI.registeredAt(g.id);
  return groups
 }
 // A provider thread keeps its original working directory. Child sessions
@@ -42,7 +43,10 @@ function projectFor(s){
  return projectCatalog().find(g=>g.roots.some(r=>r.id===main.localId))
 }
 const workspaceLabel=s=>s.provider?(s.localId?projectLabel(s):agentLabel(s)):projects[s.p];
-const projectLabel=s=>projectFor(s)?.name||state.repoGroups?.find(g=>g.ids.includes(s.localId))?.name||localRoot(s)?.name||(s.localId?s.branch:projects[s.p]);
+const projectLabel=s=>{
+ const local=projectFor(s);
+ return (local&&explorerModel().forLocal(local.id)?.name)||local?.name||state.repoGroups?.find(g=>g.ids.includes(s.localId))?.name||localRoot(s)?.name||(s.localId?s.branch:projects[s.p])
+};
 let projectEdit=null;
 // Preview metadata from a native picker. No path or permission is accepted
 // from the renderer, and the existing registration is untouched until Save.
@@ -97,10 +101,75 @@ function projectEditor(){
   entry.querySelector('[data-go^="localCap:"]').disabled=root.level===Number(el.value)
  }
 }
+// Local registration, remote target and logical project IDs are deliberately
+// distinct. Resolve the machine *before* showing its repositories/providers.
 function projectStart(g){
- modal('projectStart',esc(g.name)+' · 새 대화','<div class="teamForm"><label>시작 레포 <select id="startRepo">'+each(g.roots,r=>'<option value="'+esc(r.id)+'">'+esc(r.name)+' · '+esc(levelName(r))+'</option>')+'</select></label>'+
-  '<label class="row setting"><input type="checkbox" id="privateSession"> 비공개 · 이 대화와 워커는 이 컴퓨터에서만</label>'+
-  '<p class="small">에이전트 모드에서 메인이 필요한 레포를 선택합니다. @레포명으로 대상을 지정할 수 있습니다. 레포별 권한을 적용합니다.</p><div>'+agentChoices().replaceAll('agentNew:','localStart:')+'</div></div>')
+ const project=explorerModel().forLocal(g.id);
+ if(project)startProjectSession(project,'local')
+}
+const ownerStorage='skiff.explorer.owners.'+storageKey;
+let knownOwners={};
+try{
+ const saved=JSON.parse(localStorage.getItem(ownerStorage));
+ if(saved&&typeof saved==='object'&&!Array.isArray(saved))knownOwners=saved
+}catch{}
+function syncProjectOwners(){
+ const model=explorerModel(),next=projectOwners(model.groups,knownOwners,remoteUI.pendingPeer);
+ const encoded=JSON.stringify(next);
+ if(encoded!==JSON.stringify(knownOwners)){
+  knownOwners=next;
+  try{localStorage.setItem(ownerStorage,encoded)}catch{}
+ }
+ if(dialog.open&&ui.modal==='projectStart')$('#startCheckout')?.syncCheckout?.(model)
+}
+function startProjectSession(project,filter){
+ const members=project.members.filter(m=>!filter||filter===(m.peer||'local'));
+ if(!members.length)return toast('표시 중인 컴퓨터에 이 프로젝트가 없어요.');
+ const previous=knownOwners[project.id];
+ if(!filter&&previous&&remoteUI.pendingPeer(previous)){
+  members.unshift({peer:previous,host:remoteUI.peers()[previous]?.name||'기본 컴퓨터',pending:true})
+ }
+ const machine=m=>m.host||remoteUI.machine();
+ const picker=members.length>1?'<label class="startField">실행 컴퓨터<select id="startComputer">'+
+  each(members,(m,i)=>'<option value="'+i+'">'+esc(machine(m))+(i===0?' · 기본':'')+'</option>')+'</select></label>':
+  '<span class="row small">'+ic(members[0].peer?'Server':'Monitor',14)+esc(machine(members[0]))+'</span>';
+ modal('projectStart',esc(project.name)+' · 새 대화','<div class="teamForm">'+picker+'<div id="startCheckout" class="teamForm"></div></div>');
+ const host=$('#startComputer'),box=$('#startCheckout');
+ function renderCheckout(){
+  const m=members[host?.selectedIndex??0],roots=m.local?m.roots:m.targets||[];
+  const offline=remoteUI.offline(m.peer);
+  box.dataset.registration=m.key||'';
+  const waiting=m.pending||offline;
+  box.syncCheckout=model=>{
+   if(!m.peer)return;
+   const updated=model.groups.find(g=>g.id===project.id);
+   const match=updated?.members.find(t=>t.peer===m.peer&&(m.pending||t.key===m.key));
+   if(waiting&&match&&!remoteUI.offline(m.peer)){
+    if(m.pending)return startProjectSession(updated,filter);
+    members[host?.selectedIndex??0]=match;return renderCheckout()
+   }
+   if(remoteUI.offline(m.peer)!==offline)return renderCheckout();
+   if(!match&&!remoteUI.pendingPeer(m.peer))box.textContent='이 컴퓨터의 프로젝트 공유가 변경됐어요. 새 대화를 다시 열어 주세요.'
+  };
+  if(waiting){
+   box.textContent=offline?machine(m)+' 연결이 끊겼어요.':machine(m)+' 연결 확인 중…';return
+  }
+  const legacy=m.rooms.filter(r=>r.peer&&!r.session);
+  box.innerHTML=(roots.length?'<label class="startField">시작 레포<select id="startRepo">'+each(roots,r=>
+   '<option value="'+esc(r.id)+'">'+esc(r.name)+(m.local?' · '+esc(levelName(r)):'')+'</option>')+'</select></label>':'')+
+   (m.local?'<label class="row setting"><input type="checkbox" id="privateSession"> 비공개 · 이 대화와 워커는 이 컴퓨터에서만</label>':'')+
+   '<div id="startProviders"></div>'+each(legacy,r=>btn('peer:room:'+remoteUI.keyOf(r),esc(r.name)+' · 공유 대화 열기','treeItem'));
+  if(!roots.length)return;
+  const repo=$('#startRepo'),providers=$('#startProviders');
+  function choices(){
+   const t=roots[repo.selectedIndex];
+   providers.innerHTML=m.local?agentChoices().replaceAll('agentNew:','localStart:'):
+    each(t.choices,p=>btn('peer:create:'+m.peer+':'+t.id+':'+p,providerMark(p)+'새 '+esc(providerNames[p]||p)+' 대화','menuItem'))||'<small>사용 가능한 에이전트가 없어요.</small>'
+  }
+  repo.onchange=choices;choices()
+ }
+ if(host)host.onchange=renderCheckout;
+ renderCheckout()
 }
 function workerToggle(action,open,states){
  const pending=states.filter(v=>['승인 대기','질문 대기','실패'].includes(v)).length;
@@ -136,7 +205,9 @@ function explorerAction(go){
   return remoteUI.repaintTree()
  }
  if(op==='fold'){
-  explorerFolds.set(key,!explorerFolds.get(key));return remoteUI.repaintTree()
+  const id=explorerModel().groups.find(g=>g.key===key)?.id;
+  if(id)explorerFolds.set(id,!explorerFolds.get(id));
+  return remoteUI.repaintTree()
  }
  if(op==='host'){
   explorerHost=key||null;closeModal();return render()
@@ -153,18 +224,10 @@ function explorerAction(go){
    if(el.value)rules[el.dataset.bindHost]=el.value;
    else delete rules[el.dataset.bindHost]
   }
-  localStorage.setItem(ruleStorage,JSON.stringify(rules));closeModal();return render()
+  localStorage.setItem(ruleStorage,JSON.stringify(rules));closeModal();syncProjectOwners();return render()
  }
  const g=model.groups.find(g=>g.key===key);if(!g)return;
- if(op==='start'){
-  const targets=g.targets.filter(r=>!explorerHost||explorerHost===r.peer);
-  const rooms=g.rooms.filter(r=>r.peer&&!r.session&&(!explorerHost||explorerHost===r.peer));
-  if(!targets.length&&!rooms.length&&g.local&&(!explorerHost||explorerHost==='local'))return projectStart(g.local);
-  const local=g.local&&(!explorerHost||explorerHost==='local')?btn('localNew:'+g.local.id,ic('Monitor')+esc(remoteUI.machine())+' · 새 대화','treeItem'):'';
-  return modal('chooseComputer',esc(g.name)+' · 실행 컴퓨터',local+
-   each(targets,t=>pane(esc(t.host)+' · '+esc(t.name),each(t.choices,p=>btn('peer:create:'+t.peer+':'+t.id+':'+p,providerMark(p)+esc(providerNames[p]||p)+' · 새 대화','treeItem'))||'<small>사용 가능한 에이전트가 없어요.</small>'))+
-   each(rooms,r=>btn('peer:room:'+remoteUI.keyOf(r),ic('Server')+esc(r.host)+' · '+esc(r.name)+'<small class="end">공유 대화 열기</small>','treeItem')))
- }
+ if(op==='start')return startProjectSession(g,explorerHost);
  const rules=explorerRules();
  const form=each(g.members.filter(m=>m.peer),p=>{
   const option=(v,t)=>'<option value="'+esc(v)+'"'+(rules[p.key]===v?' selected':'')+'>'+esc(t)+'</option>';
@@ -173,7 +236,7 @@ function explorerAction(go){
   return '<label class="setting">'+esc(p.host+' · '+p.name)+'<select data-bind-host="'+esc(p.key)+'">'+
    option('','자동 그룹화')+option('separate','항상 분리')+
    (missing?option(rules[p.key],'기존 연결 유지'):'')+
-   each(targets,t=>option(t.key,t.name+' · '+(t.members[0].host||remoteUI.machine())+(model.overlap(p,t)?' · 저장소 일치':'')))+'</select></label>'
+   each(targets,t=>option(t.key,t.name+' · '+(model.all.get(t.key).host||remoteUI.machine())+(model.overlap(p,t)?' · 저장소 일치':'')))+'</select></label>'
  });
  modal('projectLinks','프로젝트 표시 설정','<p class="small">탐색기에 함께 표시할 프로젝트를 선택하세요. 실행 컴퓨터와 접근 권한은 그대로 유지됩니다.</p>'+form+btn('explorer:save','저장','primary act'))
 }
@@ -236,7 +299,7 @@ function localTree(){
   const rooms=g.rooms.filter(r=>!explorerHost||explorerHost===(r.peer||'local'));
   if(!localHere&&!rooms.length&&!g.targets.some(t=>!explorerHost||explorerHost===t.peer))return '';
   const current=peer?rooms.some(r=>remoteUI.keyOf(r)===peer.key):localHere&&local?.id===g.local.id;
-  const key=encodeURIComponent(g.key),expanded=!explorerFolds.get(g.key);
+  const key=encodeURIComponent(g.key),expanded=!explorerFolds.get(g.id);
   const suggest=g.members.some(model.suggested);
   const hasPeers=g.members.some(p=>p.peer);
   const row=r=>explorerRow('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider),remoteUI.title(r),r.peer?r.host:remoteUI.machine(),
@@ -252,9 +315,9 @@ function localTree(){
   const mains=rooms.filter(r=>!r.parent&&!archived.has(remoteUI.keyOf(r)));
   return '<section class="projectNode'+(current?' activeProject':'')+'"><div class="row projectRow">'+
     btn('explorer:fold:'+key,ic(expanded?'ChevronDown':'ChevronRight',12,'projectCaret')+ic(g.members.some(p=>p.count>1)?'Layers':'Folder',15,'projectGlyph')+'<span class="cut">'+esc(g.name)+'</span><span class="projectCount">'+(chats.length+mains.length)+'</span>','projectLink grow',g.name,'aria-expanded="'+expanded+'"')+
-    (localHere?ib('localEdit:'+g.local.id,'Settings','프로젝트 설정','flatIc',13):'')+
+    (localHere?ib('localEdit:'+g.local.id,'Settings','프로젝트 설정 · '+remoteUI.machine(),'flatIc',13):'')+
     (hasPeers?ib('explorer:links:'+key,'Link2',suggest?'공통 저장소가 있어요 · 연결 추천':'그룹화 설정','flatIc'+(suggest?' accent':''),14):'')+
-    ib('explorer:start:'+key,'Plus','실행 컴퓨터 선택','flatIc',14)+'</div>'+
+    ib('explorer:start:'+key,'Plus','새 대화','flatIc',14)+'</div>'+
     (expanded&&suggest?btn('explorer:links:'+key,ic('Link2',12)+'공통 저장소 · 연결 추천','flatBtn accent'):'')+
     (expanded?'<div class="sessionList">'+each(chats,sessionBranch)+each(mains,branch)+'</div>':'')+'</section>'
  });
@@ -951,14 +1014,16 @@ async function localAction(action,key,repoId){
   }
   if(action==='localBack'&&projectEdit)return projectEditor();
   if(action==='localStart'&&ui.modal==='projectStart'){
-   const root=localRoots.find(x=>x.id===$('#startRepo').value);
+   const root=localRoots.find(x=>x.id===$('#startRepo')?.value);
+   const registration=()=>projectCatalog().some(p=>'local/'+p.id===$('#startCheckout')?.dataset.registration&&p.ids.includes(root?.id));
+   if(!registration())return toast('프로젝트와 저장소 등록을 다시 확인하세요.');
    if(root){
     const id=crypto.randomUUID(),form=$('#privateSession');
     if(form?.checked){
      if(form.disabled)return;
      form.disabled=true;
      try{await remoteUI.makePrivate(id)}finally{form.disabled=false}
-     if(!form.isConnected||!dialog.open)return
+     if(!form.isConnected||!dialog.open||!registration()||$('#startRepo')?.value!==root.id)return
     }
     closeModal();newAgentChat(key,root,id)
    }
@@ -1017,6 +1082,7 @@ async function localAction(action,key,repoId){
      if(edit.ids.some(id=>!localRoots.some(r=>r.id===id)))throw Error('등록한 레포를 확인할 수 없습니다.')
     }
     const saved={id:prior&&prior.id===prior.roots[0].id&&!edit.ids.includes(prior.id)?crypto.randomUUID():edit.id,name:edit.name,ids:edit.ids,roles:edit.roles,testCommand:edit.testCommand,integration:edit.integration};
+    saved.registeredAt=prior?.registeredAt||Date.now();
     state.repoGroups=[...others,saved];projectEdit=null;syncConnections();save();update();
     if(!edit.editing)return localAction('localNew',saved.id);
     return

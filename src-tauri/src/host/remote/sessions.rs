@@ -267,7 +267,8 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
                 .collect::<Vec<_>>();
             Some(
                 json!({"id":id,"name":v["name"],"scope":v["scope"],"group":v["group"],
-                "repoKey":v["repoKey"],"repoCount":v["repoCount"],"choices":choices}),
+                "repoKey":v["repoKey"],"repoCount":v["repoCount"],"choices":choices,
+                "registeredAt":v["registeredAt"],"repoOrder":v["repoOrder"]}),
             )
         })
         .collect::<Vec<_>>();
@@ -325,20 +326,52 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
     Ok(json!({"rooms":rows,"targets":targets,"revision":revision,"sessionSync":2}))
 }
 
+// One stable priority per registration. Older catalogs had no creation date.
+// Use the earliest existing session generation once, before a privacy change
+// can rotate it. Never use the date or the project identity to grant access.
+pub(super) fn registrations(r: &Remote) -> BTreeMap<String, i64> {
+    let mut dates = BTreeMap::new();
+    for t in r.targets.values() {
+        if let (Some(scope), Some(at)) = (t["scope"].as_str(), t["registeredAt"].as_i64()) {
+            if at > 0 {
+                dates.insert(scope.to_owned(), at);
+            }
+        }
+    }
+    dates
+}
+
 pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
     let enable = a["enable"] == true;
     if !enable && !r.computer {
         return Ok(json!({"disabled":true}));
     }
     let mut targets = BTreeMap::new();
+    let mut dates = registrations(r);
+    let mut legacy_dates = BTreeMap::<&str, i64>::new();
+    for room in r.rooms.values().filter(|v| v["session"] == true && !hidden(r, v)) {
+        if let (Some(scope), Some(at)) = (room["scope"].as_str(), room["start"].as_i64()) {
+            if at > 0 {
+                legacy_dates.entry(scope).and_modify(|old| *old = (*old).min(at)).or_insert(at);
+            }
+        }
+    }
     for t in a["targets"].as_array().ok_or(DENY)? {
         let id = uid(t, "id")?;
-        if !text(t, "scope")?.starts_with("p:") {
+        let scope = text(t, "scope")?;
+        if !scope.starts_with("p:") {
             return Err(DENY.into());
         }
         let ws = json!({"session":id,"project":text(t,"root")?,"agent":true,"tier":2});
         if crate::project::agent_root(&h.registry, &ws).is_ok() {
-            targets.insert(id.to_string(), t.clone());
+            let date = dates.entry(scope.to_owned()).or_insert_with(|| {
+                t["registeredAt"].as_i64().filter(|at| *at > 0)
+                    .or_else(|| legacy_dates.get(scope).copied())
+                    .unwrap_or_else(|| now() * 1000)
+            });
+            let mut stored = t.clone();
+            stored["registeredAt"] = json!(*date);
+            targets.insert(id.to_string(), stored);
         }
     }
     let head = h.store.lock().unwrap().head();

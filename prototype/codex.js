@@ -252,11 +252,11 @@ async function sendCodex(s,assignment=null,planned=false,queued=null){
  const workspace=!s.localId?null:agent?{session:s.uid,project:s.localId,agent:true,toolRole:s.parent===null?'main':'worker',worktree:!!s.worktree,tier:modeOf(s),plan:planSessions.has(s.uid),startupRetries:s.parent===null?0:workerRetries()}:
   {session:s.uid,project:s.localId,token:files.token,edit:modeOf(s)===1};
  if(workspace?.toolRole==='main'&&!workspace.plan){
-  const group=explorerModel().groups.find(g=>g.local?.ids.includes(s.localId));
+  const group=explorerModel().forLocal(projectFor(s)?.id);
   const seen=new Set();
   workspace.peerTools=(group?.rooms||[]).filter(r=>{
    const id=JSON.stringify([r.peer,r.scope,r.target||r.repo]);
-   if(!r.peer||r.parent||r.offline||!(r.browserAccess||r.directTools)||seen.has(id))return false;
+   if(!r.peer||r.parent||remoteUI.offline(r.peer)||r.blocked||r.limited||r.worktree||r.plan||!(r.browserAccess||r.directTools)||seen.has(id))return false;
    seen.add(id);return true
   }).slice(0,12).map(r=>({peer:r.peer,session:r.id,repo:r.repo,start:r.start,browserGeneration:r.browserGeneration}))
  }

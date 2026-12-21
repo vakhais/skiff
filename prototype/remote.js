@@ -4,6 +4,9 @@ const remoteUI=(()=>{
  const api=(op,args={})=>localHost().command('remote',{op,...args});
  const rpc=(id,request)=>!id&&request.session?.startsWith('@computer:')?api('localTool',{args:request}):api(id?'rpc':'here',{id,request});
  const machine=()=>status?.machine||(mac?'Mac':'Windows');
+ const registeredAt=id=>status?.registrations?.['p:'+id];
+ const offline=id=>!!id&&!!feeds.get(id)?.offline;
+ const pendingPeer=id=>!status||!!status.peers[id]&&!feeds.get(id)?.loaded;
  const rpcId=()=>crypto.randomUUID();
  const button=(action,title,cls='softBtn')=>btn('peer:'+action,title,cls);
  const screens=new Map(),titles=new Map(),drafts=new Map(),imports=new Map(),unsent=new Map();
@@ -16,10 +19,10 @@ const remoteUI=(()=>{
   const items=[],targets=[],byRoot=new Map(),sessions=new Map(state.sessions.map(s=>[s.uid,s]));
   const ids=JSON.parse(localStorage.getItem('skiff.shared.ids')||'{}');
   const choices=agentProviders.filter(p=>p.ready).map(p=>({provider:p.id,model:modelOf({provider:p.id})||null}));
-  for(const g of projectCatalog())for(const root of g.roots){
+  for(const g of projectCatalog())for(const [repoOrder,root] of g.roots.entries()){
    if(root.level<2)continue;
    const target={id:ids['target/'+g.id+'/'+root.id]??=rpcId(),scope:'p:'+g.id,group:g.name,name:root.name,
-    repoKey:root.repoKey||null,repoCount:g.roots.length,root:root.id,choices};
+    repoKey:root.repoKey||null,repoCount:g.ids.length,repoOrder,registeredAt:g.registeredAt,root:root.id,choices};
    targets.push(target);byRoot.set(root.id,target)
   }
   for(const [position,s] of state.sessions.entries()){
@@ -120,7 +123,7 @@ const remoteUI=(()=>{
    if(html&&archive.renderedArchive!==html){
     const go=archive.contains(document.activeElement)?document.activeElement.dataset.go:null;
     archive.outerHTML=html;const next=$('.conversationArchive');next.renderedArchive=html;
-    if(go)$('[data-go]',next).find(el=>el.dataset.go===go)?.focus({preventScroll:true})
+    if(go)$$('[data-go]',next).find(el=>el.dataset.go===go)?.focus({preventScroll:true})
    }
   }
   for(const el of $$('[data-computers]')){
@@ -132,6 +135,7 @@ const remoteUI=(()=>{
   }
  }
  function reconcile(){
+  syncProjectOwners();
   browserComputer.reconcile();
   const visible=new Set(rooms.map(keyOf));
   if(dialog.open&&((ui.modal==='search'&&ui.searchIndex?.groups.some(g=>g.rooms.some(r=>!visible.has(keyOf(r)))))||
@@ -164,8 +168,9 @@ const remoteUI=(()=>{
  }
  function applyFeed(feed,result){
   if(feeds.get(feed.peer)!==feed)return;
-  feed.offline=false;
-  if(result.unchanged)return;
+  const reconnected=feed.offline;
+  feed.offline=false;feed.loaded=true;
+  if(result.unchanged){if(reconnected)reconcile();return}
   feed.rev=result.revision;
   const wrap=r=>({...r,peer:feed.peer,host:feed.host});
   feed.targets=(result.targets||[]).map(wrap);
@@ -188,14 +193,26 @@ const remoteUI=(()=>{
    if(order===feed.order)applyFeed(feed,result)
   }catch(e){
    if(order!==feed.order||feeds.get(feed.peer)!==feed)return;
-   if(isOffline(e)){feed.offline=true;if(active?.peer===feed.peer)connectionFailure(active,e)}
+   if(isOffline(e)){
+    if(!feed.offline){feed.offline=true;syncProjectOwners()}
+    if(active?.peer===feed.peer)connectionFailure(active,e)
+   }
    else applyFeed(feed,{rooms:[]})
   }
+ }
+ // A background watch must not supersede the explicit read following a
+ // successful create. Serialize full reads per host, never behind a long poll.
+ async function refreshPeer(feed){
+  const read=(feed.refreshing||Promise.resolve()).catch(()=>{}).then(()=>{
+   if(feeds.get(feed.peer)===feed)return readPeer(feed)
+  });
+  feed.refreshing=read;
+  try{await read}finally{if(feed.refreshing===read)feed.refreshing=null}
  }
  async function followPeer(feed){
   if(feeds.get(feed.peer)!==feed||feed.waiting)return;
   feed.waiting=true;
-  try{await readPeer(feed,true)}
+  try{await (feed.refreshing||readPeer(feed,true))}
   finally{
    feed.waiting=false;
    if(feeds.get(feed.peer)===feed)
@@ -250,7 +267,7 @@ const remoteUI=(()=>{
  async function refresh(){
   const st=await reloadLocal();
   await Promise.all([...feeds.values()].map(async feed=>{
-   await readPeer(feed);
+   await refreshPeer(feed);
    if(!feed.timer&&!feed.waiting)followPeer(feed)
   }));
   return st
@@ -267,12 +284,14 @@ const remoteUI=(()=>{
  const keyOf=r=>r.peer+'/'+r.id+'/'+r.start;
  const targets=()=>[...feeds.values()].flatMap(f=>f.targets);
  async function create(peer,target,provider){
-  if(!targets().some(t=>t.peer===peer&&t.id===target&&t.choices.includes(provider)))return;
+  const feed=feeds.get(peer);
+  if(!feed||feed.offline||!feed.targets.some(t=>t.id===target&&t.choices.includes(provider)))
+   throw Error('실행 컴퓨터와 저장소 연결을 다시 확인하세요.');
   const request={op:'create',target,provider,id:rpcId()};
   const room=await rpc(peer,request);
-  await refresh();
-  const item=rooms.find(r=>r.peer===peer&&r.id===room.id);
-  if(!item)throw Error('새 대화의 공유 상태를 확인하세요.');
+  await refreshPeer(feed);
+  const item=rooms.find(r=>r.peer===peer&&r.id===room.id&&r.start===room.start&&r.target===target);
+  if(!item||feeds.get(peer)!==feed||feed.offline)throw Error('대화를 만들었어요. 다시 연결한 뒤 프로젝트 목록에서 열어 주세요.');
   await view(item);$('#peerDraft')?.focus()
  }
  function tree(bot){
@@ -496,7 +515,7 @@ const remoteUI=(()=>{
   gitView.mount()
  }
  const titleOf=r=>r.session&&!r.untitled?r.name:titles.get(keyOf(r))||r.name;
- const heading=r=>[r.group||r.host,titleOf(r),r.peer?r.host:machine()].join(' / ');
+ const heading=r=>[explorerModel().forRoom(r)?.name||r.group||r.host,titleOf(r),r.peer?r.host:machine()].join(' / ');
  const delivery=r=>r.scope?.startsWith('b:')?'대화 전용':r.worktree?'독립 워크트리 · 조회 중':
   r.limited?'선택 파일 · 조회 중':r.blocked?'팀 작업 중':r.plan?'계획 먼저 · 승인 요청':'승인 요청';
  const readOnlyRoom=r=>r.worktree||r.limited||r.blocked;
@@ -721,6 +740,7 @@ const remoteUI=(()=>{
   if(!item)return;
   if(dialog.open)closeModal();
   leave();active={...item,key:keyOf(item),nextId:0};ui.projectCollapsed=false;
+  explorerFolds.delete(explorerModel().forRoom(item)?.id);
   ui.botPage=!!item.scope?.startsWith('b:');ui.drawer=ui.botDrawer=false;
   render();return active.ready
  }
@@ -931,5 +951,5 @@ const remoteUI=(()=>{
   await tick();
   if(status?.sessionSync===2)await catchUp()
  }
- return {machine,mountDirect,peers:()=>status?.peers||{},changed,flushPending,hostEvent,repaintTree,makePrivate,isPrivate,privacyButton,targets,title:titleOf,rooms:()=>rooms,current:()=>active,keyOf,inline,tree,leave,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
+ return {machine,registeredAt,offline,pendingPeer,mountDirect,peers:()=>status?.peers||{},changed,flushPending,hostEvent,repaintTree,makePrivate,isPrivate,privacyButton,targets,title:titleOf,rooms:()=>rooms,current:()=>active,keyOf,inline,tree,leave,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
 })();

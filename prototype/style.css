@@ -684,6 +684,9 @@ summary>.end,.traceRow>.end{white-space:nowrap;flex-shrink:0}
 .teamForm p{margin:0;overflow-wrap:anywhere}
 .teamForm select{max-width:100%}
 .teamForm label{min-width:0;gap:6px}
+.teamForm .startField{display:grid;grid-template-columns:6em minmax(0,1fr);align-items:center;gap:10px}
+.startField select{width:100%;min-width:0;text-overflow:ellipsis}
+#startCheckout{min-width:0}
 .teamStrip{padding:6px 2px;font-size:11px;color:var(--fg2);min-width:0}
 .teamChips{overflow:auto;gap:6px;margin-top:4px;padding-bottom:2px}
 .teamChip{flex:none;background:var(--bg-elev);border-radius:var(--radius);gap:0}

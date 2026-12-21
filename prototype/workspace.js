@@ -445,14 +445,14 @@ function canStartChat(s,project=projectFor(s)){
  return !!s.provider&&(!s.localId||!!project)
 }
 function projectLanding(){
- const linked=localRoots.length>0,s=cur(),project=projectFor(s);
+ const linked=localRoots.length>0||remoteUI.targets().length>0,s=cur(),project=projectFor(s);
  const actions=s.provider?
   ((canStartChat(s,project)?btn('new',ic('Plus',14)+'새 대화','softBtn'):'')+
    btn('session:'+state.current,ic('History',14)+'이전 대화 열기','flatBtn','이전 대화 열기 · '+s.name)):
   btn('localCreate',ic('Plus',14)+'프로젝트 추가','softBtn')+btn('host',ic('Monitor',14)+'컴퓨터 관리','softBtn');
  return `<div class="desk ${lay().hidden?'noTree':''}">${rail()}${sideTree()}<div class="split treeSplit" data-split="tree"></div>
  <div class="stage col"><header class="appbar row" data-tauri-drag-region>
- ${ib('tree','PanelLeft','탐색기 열기','flatIc treeOpen',15)}<span class="cut">${esc(project?.name||'프로젝트')}</span><span class="dragSpacer grow" data-tauri-drag-region></span>${desktop.out?desktop.recall():''}${desktop.controls()}</header>
+ ${ib('tree','PanelLeft','탐색기 열기','flatIc treeOpen',15)}<span class="cut">${esc(project?projectLabel(s):'프로젝트')}</span><span class="dragSpacer grow" data-tauri-drag-region></span>${desktop.out?desktop.recall():''}${desktop.controls()}</header>
  <div class="pair"><main class="chat col"><div id="history" class="scroll dialogue"><div class="historyInner"><div class="welcome">
  <h2>${linked||s.provider?'대화를 선택하세요':'프로젝트로 시작하기'}</h2>
  <p>${s.provider?'탐색기에서 기존 대화를 선택하면 이어서 작업할 수 있어요.':'이 컴퓨터의 저장소를 추가하거나 공유 컴퓨터에 연결하세요.'}</p>

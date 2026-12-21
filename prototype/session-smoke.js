@@ -100,7 +100,13 @@ async function sessionSmoke({s,root,provider,name,other,log,check,until}){
  const target=remoteUI.targets().find(t=>t.peer===peer);
  check(target?.choices.includes(provider),'requested host provider');
  const key='peer:create:'+peer+':'+target.id+':'+provider;
- explorerAction('explorer:start:'+encodeURIComponent(explorerModel().groups[0].key));
+ const merged=explorerModel().groups[0];
+ explorerAction('explorer:start:'+encodeURIComponent(merged.key));
+ const computer=$('#startComputer');
+ if(computer){
+  computer.selectedIndex=merged.members.findIndex(m=>m.peer===peer);
+  computer.dispatchEvent(new Event('change',{bubbles:true}))
+ }
  check(dialog.querySelector('[data-go="'+key+'"]'),'create control');
  await remoteUI.action(key.slice(5));
  const created=remoteUI.current();

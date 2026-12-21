@@ -4,6 +4,7 @@
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const assert=require('node:assert/strict'),crypto=require('node:crypto');
 const {sessionHistory}=require('./session-sync.js');
+const projectGroups=require('./project-groups.js');
 const roots=['front','api'].map(id=>({id,name:id,level:4}));
 function setup(provider,main,multi=false){
  const s={uid:crypto.randomUUID(),provider,agentModel:'test',localId:'front',parent:main?null:0,
@@ -11,22 +12,24 @@ function setup(provider,main,multi=false){
  const image=()=>({browserImage:crypto.randomUUID(),session:s.uid,repo:s.localId,icon:'Image',label:'Lab · 마킹 1개'});
  const first=image();s.refs=[first];
  const sent=[],notices=[];
+ const project={id:'app',roots:multi?roots:[roots[0]]};
+ const peers=[
+  {id:'offline',peer:'lost',browserAccess:true},
+  {id:'child',peer:'mac',parent:'parent',directTools:true},
+  {id:'denied',peer:'mac'},
+  ...['blocked','limited','worktree','plan'].map(flag=>({id:flag,peer:'mac',[flag]:true,directTools:true})),
+  {id:'parent',peer:'mac',start:42,browserAccess:true,browserGeneration:3},
+  {id:'duplicate',peer:'mac',directTools:true}
+ ].map(r=>({...r,scope:'p:mirror',target:'front'}));
+ const model=projectGroups([project],[{peer:'other',scope:'p:other',directTools:true},...peers],
+  Object.fromEntries(['mac','lost'].map(peer=>[JSON.stringify([peer,'p:mirror']),'local/app'])));
  const host={turn:async args=>{sent.push(args);return {text:args.workspace?'checked':'[]',changes:[]}}};
  const noop=()=>{};
  const env=vm.createContext({
   state:{sessions:[s]},desktop:{enabled:true},dialog:{},ui:{},crypto,TextEncoder,Date,
   planSessions:new Set(),pickedFiles:new Map(),permissionLevels:{4:{name:'auto'}},cur:()=>s,
-  localRoot:()=>roots[0],projectFor:()=>({roots:multi?roots:[roots[0]]}),now:()=>'',modeOf:()=>4,
-  explorerModel:()=>({groups:[
-   {local:{ids:['api']},rooms:[{peer:'other',directTools:true}]},
-   {local:{ids:['front']},rooms:[
-    {id:'offline',peer:'mac',offline:true,browserAccess:true},
-    {id:'child',peer:'mac',parent:'parent',directTools:true},
-    {id:'denied',peer:'mac'},
-    {id:'parent',peer:'mac',start:42,browserAccess:true,browserGeneration:3},
-    {id:'duplicate',peer:'mac',directTools:true}
-   ]}
-  ]}),
+  localRoot:()=>roots[0],projectFor:()=>project,now:()=>'',modeOf:()=>4,
+  explorerModel:()=>model,remoteUI:{offline:peer=>peer==='lost'},
   agentOn:()=>true,nameOnFirstSend:noop,localHost:()=>host,toast:v=>notices.push(v),
   save:noop,render:noop,focusDraft:noop,update:noop,beginRun:()=>{s.run={id:crypto.randomUUID()};return s.run.id},
   pendingItems:t=>t.queue,changeQueue:(t,op)=>{assert.equal(op,'next');t.queue.shift();return true},

@@ -51,6 +51,44 @@ fn fixture() -> (tempfile::TempDir, Arc<Host>, Value) {
     (tmp, h, catalog)
 }
 #[test]
+fn registration_priority_survives_republish_privacy_and_restart() {
+    let (tmp, h, mut c) = fixture();
+    let main = text(&c["items"][0], "id").unwrap().to_owned();
+    let other = text(&c["items"][2], "id").unwrap().to_owned();
+    let mut r = h.remote.lock().unwrap();
+    catalog(&h, &mut r, &c).unwrap();
+    // Model a pre-upgrade catalog. A private thread and its children cannot
+    // supply the public registration timestamp.
+    for t in r.targets.values_mut() {
+        t.as_object_mut().unwrap().remove("registeredAt");
+    }
+    r.private.insert(main.clone());
+    r.rooms.get_mut(&main).unwrap()["start"] = json!(1000);
+    r.rooms.get_mut(&other).unwrap()["start"] = json!(2000);
+    for i in 0..2 {
+        c["targets"][i]["repoOrder"] = json!(i);
+    }
+    catalog(&h, &mut r, &c).unwrap();
+    assert_eq!(registrations(&r)["p:test"], 2000);
+    let listed = list(&h, &r, &json!({}), "peer").unwrap();
+    for t in listed["targets"].as_array().unwrap() {
+        assert_eq!(t["registeredAt"], 2000);
+        assert_eq!(t["id"], c["targets"][t["repoOrder"].as_u64().unwrap() as usize]["id"]);
+    }
+    assert_eq!(list(&h, &r, &json!({}), "other").unwrap()["targets"], json!([]));
+    privacy(&h, &mut r, &json!({"session":other,"private":true})).unwrap();
+    c["targets"][0]["registeredAt"] = json!(3000);
+    catalog(&h, &mut r, &c).unwrap();
+    drop(r);
+    drop(h);
+    let h = host(tmp.path());
+    let r = h.remote.lock().unwrap();
+    assert_eq!(registrations(&r)["p:test"], 2000);
+    assert_eq!(r.rooms[&main]["start"], 1000);
+    assert!(r.private.contains(&other));
+}
+
+#[test]
 fn tree_is_scoped_to_session_and_rechecked_on_return() {
     let (tmp, h, c) = fixture();
     let sid = text(&c["items"][0], "id").unwrap();

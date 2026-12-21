@@ -621,18 +621,23 @@ const browserComputer=(()=>{
  function devices(){
   return [['',remoteUI.machine()],...Object.entries(remoteUI.peers()).map(([id,p])=>[id,p.name])]
  }
- function choices(){
+ function choices(kind='browser'){
   const active=remoteUI.current();
-  const group=explorerModel().groups.find(g=>active?g.rooms.some(r=>remoteUI.keyOf(r)===active.key):g.local?.ids.includes(cur().localId));
-  return (group?.rooms||[]).filter(r=>r.peer&&r.browserAccess&&r.peer!==active?.peer&&!r.parent)
+  const model=explorerModel(),group=active?model.forRoom(active):model.forLocal(projectFor(cur())?.id);
+  return (group?.rooms||[]).filter(r=>r.peer&&!r.parent&&!r.blocked&&!r.plan&&!r.limited&&!r.worktree&&
+   (kind==='browser'?r.browserAccess&&remoteUI.keyOf(r)!==active?.key:
+    r.directTools&&r.session&&!(active?.peer===r.peer&&active.target===r.target)))
  }
  function resolve(pin){
+  if(!pin)return;
   if(pin.independent){
    const entry=devices().find(([peer])=>peer===pin.peer);
    if(entry){pin.host=entry[1];return pin}
    return
   }
-  return choices().find(r=>remoteUI.keyOf(r)===pin.key&&r.browserGeneration===pin.generation)
+  const r=choices(pin.tool).find(r=>remoteUI.keyOf(r)===pin.key&&(pin.tool!=='browser'||r.browserGeneration===pin.generation));
+  if(r)pin.host=r.host;
+  return r
  }
  function button(host,offline,kind='browser'){
   const pin=selected(kind);
@@ -641,13 +646,22 @@ const browserComputer=(()=>{
  }
  function action(op){
   const [cmd,kind='browser',peer='']=op.split(':');
-  const pin=selected(kind),active=remoteUI.current(),rows=kind==='browser'?choices():[];
+  const pin=selected(kind),active=remoteUI.current(),rows=choices(kind);
   if(cmd==='choose'){
    const name=active?.host||remoteUI.machine();
+   // Browser tabs belong to a conversation. For one-shot SQL and shell
+   // actions show each authorized checkout once, preserving its exact grant.
+   const web=kind==='browser',byTarget=new Map();
+   if(!web)for(const r of rows){
+    const key=JSON.stringify([r.peer,r.scope,r.target]);
+    if(!byTarget.has(key)||remoteUI.keyOf(r)===pin?.key)byTarget.set(key,r)
+   }
+   const linked=web?rows:[...byTarget.values()];
    return modal('webComputer',titles[kind]+' 실행 컴퓨터',
     btn('webComputer:default:'+kind,ic('Monitor')+esc(name)+' · 대화 기본'+(!pin?ic('Check',13,'end'):''),'treeItem')+
     each(devices(),([id,host])=>btn('webComputer:device:'+kind+':'+id,ic(id?'Server':'Monitor')+esc(host)+'<span class="cut small">기기 연결</span>'+(pin?.independent&&pin.peer===id?ic('Check',13,'end'):''),'treeItem'))+
-    each(rows,r=>btn('webComputer:'+encodeURIComponent(remoteUI.keyOf(r)),ic('Server')+esc(r.host)+'<span class="cut small">'+esc(r.repo||r.name)+' · '+esc(r.name)+'</span>'+(pin?.key===remoteUI.keyOf(r)?ic('Check',13,'end'):''),'treeItem'))+
+    (linked.length?'<details'+(pin&&!pin.independent?' open':'')+'><summary>'+(web?'다른 대화의 브라우저':'프로젝트 연결')+' · '+linked.length+'</summary>'+
+     each(linked,r=>btn('webComputer:'+(web?'':'checkout:'+kind+':')+encodeURIComponent(remoteUI.keyOf(r)),ic('Server')+esc(r.host)+'<span class="cut small">'+esc(r.repo||r.name)+(web?' · '+esc(r.name):'')+'</span>'+(pin?.key===remoteUI.keyOf(r)?ic('Check',13,'end'):''),'treeItem'))+'</details>':'')+
     btn('hostTools:list:all',ic('Cable',13)+esc(remoteUI.machine())+' 연결 관리','flatBtn'))
   }
   if(op==='chat'){
@@ -665,9 +679,10 @@ const browserComputer=(()=>{
    }
   }
   else{
-   const r=rows.find(x=>remoteUI.keyOf(x)===decodeURIComponent(op));
+   const r=rows.find(x=>remoteUI.keyOf(x)===decodeURIComponent(cmd==='checkout'?peer:op));
    if(!r)return toast('이 컴퓨터의 공유 상태가 바뀌었습니다.');
-   pins.set(pinKey(kind),{key:remoteUI.keyOf(r),host:r.host,generation:r.browserGeneration})
+   pins.set(pinKey(kind),{key:remoteUI.keyOf(r),host:r.host,generation:r.browserGeneration,
+    tool:kind,borrowed:true,peer:r.peer,id:r.id,start:r.start,repo:r.repo,directTools:r.directTools})
   }
   closeModal();render();liveBrowser.syncView()
  }
@@ -696,8 +711,12 @@ const browserComputer=(()=>{
  }
  function reconcile(){
   const pin=selected();
-  for(const item of pins.values())if(item.independent&&item.peer&&!remoteUI.peers()[item.peer]){item.form=null;item.toolDrafts?.clear()}
-  if(pin&&$('[data-linked-web]')&&!resolve(pin)){peerBrowser.unmount();render()}
+  for(const item of pins.values())if(item.peer&&(!remoteUI.peers()[item.peer]||
+   (!item.independent&&!remoteUI.rooms().some(r=>remoteUI.keyOf(r)===item.key&&(item.tool==='browser'?r.browserAccess:r.directTools))))){
+   item.form=null;item.toolDrafts?.clear()
+  }
+  const box=$('[data-computer-tool]'),direct=box&&selected(box.dataset.computerTool);
+  if((pin&&$('[data-linked-web]')&&!resolve(pin))||(direct&&!resolve(direct))){peerBrowser.unmount();render()}
  }
  return {selected,button,action,panel,reconcile}
 })();

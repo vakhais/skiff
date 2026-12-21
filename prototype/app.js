@@ -392,7 +392,7 @@ function openSession(i,travel=false){
   const project=projectFor(cur());
   if(project){
    (state.lastProjectSession||={})[project.id]=cur().parentUid||cur().uid;
-   explorerFolds.delete('local/'+project.id)
+   explorerFolds.delete(explorerModel().forLocal(project.id)?.id)
   }
   if(cur().parentUid)state.folds['workers-'+cur().parentUid]=true;
   refreshFileTree(cur().localId)
@@ -590,8 +590,8 @@ function perform(go,locked=false){
  if(go.startsWith('inspect:'))return inspectorAction(go.slice(8));
  if(go.startsWith('explorer:'))return explorerAction(go);
  if(go==='new'&&remoteUI.current()&&!ui.botPage){
-  const active=remoteUI.current(),g=explorerModel().groups.find(g=>g.rooms.some(r=>remoteUI.keyOf(r)===active.key));
-  if(g)return explorerAction('explorer:start:'+encodeURIComponent(g.key));
+  const g=explorerModel().forRoom(remoteUI.current());
+  if(g)return startProjectSession(g,explorerHost);
   return toast('연결 상태를 확인해 주세요.')
  }
  if(/^(projects|bots|routines|agentNew|botProject|session|thread|bot)(:|$)/.test(go))remoteUI.leave();
@@ -834,8 +834,8 @@ function perform(go,locked=false){
  case 'copyHits':return skiffMenus.copy(ui.checked.map(id=>{const [sid,index]=id.split('-');return state.sessions[sid]?.messages[index]?.text}).filter(Boolean).join('\n\n'));
  case 'new':{
   if(nativeProjects()&&s.provider){
-   const project=projectFor(s);
-   if(project)return projectStart(project);
+   const project=explorerModel().forLocal(projectFor(s)?.id);
+   if(project)return startProjectSession(project,explorerHost);
    if(!s.localId)return modal('model','새 대화',agentChoices());
    return localAction('localCreate')
   }

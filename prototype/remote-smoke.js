@@ -386,7 +386,17 @@
    await remoteUI.action('fileRefresh');await until(link,'remote tree refresh');
    await log('filesready');
    await until(async()=>{await remoteUI.refresh();return scope(false)},'opt out');
-   check(!$('#peerFiles')&&$$('#peerTools .tools button:disabled').length===5,'revoked tabs');
+   // Git and files are tied to the checkout. The three independent tools
+   // must still let the viewer choose another computer after a revocation.
+   const tab=id=>$('#peerTools [data-go="peer:tool:'+id+'"]');
+   check(!$('#peerFiles')&&tab('files').disabled&&tab('git').disabled&&!$('#peerTasks').hidden,'revoked checkout tabs');
+   for(const id of ['browser','shell','sql']){
+    check(!tab(id).disabled,'independent tab '+id);
+    await remoteUI.action('tool:'+id);
+    check($('#peerTools .browserComputer')&&!$('#peerToolForm')&&!$('#peerBrowser')&&
+     !$('#peerTools [data-computer-tool]')&&!$('#peerTools [data-linked-web]'),'choose another computer without access to '+id)
+   }
+   await remoteUI.action('tool:tasks');
    await blocked('fileTree',{dir:'files'});
    await blocked('projectTool',{action:'list'});
    await blocked('browser',{action:'list'});
@@ -417,6 +427,23 @@
    await log('remote Git permission, comparison and revocation passed')
   }
   if(mode==='groups'||mode==='git'){
+   if(mode==='groups'){
+    const launch=()=>explorerAction('explorer:start:'+encodeURIComponent(merged.key));
+    launch();
+    const computer=$('#startComputer'),repo=()=>$('#startRepo');
+    check(computer?.options.length===2&&computer.selectedIndex===0,'one new-chat picker');
+    for(const i of [0,1,0]){
+     computer.selectedIndex=i;computer.dispatchEvent(new Event('change',{bubbles:true}));
+     const m=merged.members[i];
+     check(repo().value===(m.peer?m.targets[0]:m.roots[0]).id,'checkout on selected host');
+     const go=m.peer?'peer:create:'+m.peer+':'+repo().value+':':'localStart:';
+     check(dialog.querySelector('[data-go^="'+go+'"]')&&!!$('#privateSession')===!m.peer,'host provider and privacy');
+    }
+    closeModal();
+    check(explorerModel().forRoom(room).id===merged.id&&cur()===s,'no implicit session change');
+    check(searchIndex().groups.filter(g=>g.local?.id===merged.local.id&&g.rooms.some(r=>r.peer===peer)).length===1,'one search scope');
+    await log('single project, both start routes and one search scope passed')
+   }
    const toggle=choice=>{
     const g=explorerModel().groups.find(g=>g.members.some(p=>p.peer===peer));
     explorerAction('explorer:links:'+encodeURIComponent(g.key));
@@ -435,6 +462,26 @@
    explorerAction('explorer:host:');
    check(document.querySelector('.sessionEntry[data-go^="session:"]'),'clear filter');
    await log('manual grouping and host filter passed');
+   if(mode==='groups'){
+    // Both routes create empty threads in disposable profiles, never a turn.
+    const open=async local=>{
+     const g=explorerModel().forLocal(merged.local.id);
+     startProjectSession(g);
+     const select=$('#startComputer');
+     select.selectedIndex=g.members.findIndex(m=>!!m.local===local);
+     select.dispatchEvent(new Event('change',{bubbles:true}));
+     const action=local?'localStart:'+provider:'peer:create:'+peer+':'+$('#startRepo').value+':'+provider;
+     check(dialog.querySelector('[data-go="'+action+'"]'),'provider on selected computer');
+     await perform(action)
+    };
+    await open(false);
+    const created=remoteUI.current();
+    check(created?.peer===peer&&created.session&&created.id!==room.id&&cur()===s,'created on peer, kept local receiver');
+    await open(true);
+    check(!remoteUI.current()&&cur()!==s&&cur().localId===root.id&&state.sessions.includes(s),'created locally, kept first conversation');
+    check(explorerModel().groups.length===1,'one project after starting on both hosts');
+    await log('created on both computers, original sessions retained')
+   }
    await save();await hostStore.flush();
    return emit('smoke-result','passed')
   }
