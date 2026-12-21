@@ -135,11 +135,17 @@ impl Host {
             if !belongs {
                 return Err("실행 중인 팀의 워커가 아닙니다.".into());
             }
+            store.db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('cancel-team/'||?1,'true')",[&id]).map_err(db_err)?;
             self.cancelled_workers
                 .lock()
                 .unwrap()
                 .insert(run.to_owned());
             let _ = agent::cancel(run);
+            let result: String = store.db.query_row("SELECT result FROM finales WHERE id=?1", [&id], |r| r.get(0)).map_err(db_err)?;
+            if let Some(next) = serde_json::from_str::<Value>(&result).unwrap_or_default()["attempts"][run].as_str() {
+                self.cancelled_workers.lock().unwrap().insert(next.to_owned());
+                let _ = agent::cancel(next);
+            }
         }
         if a["stop"] == true {
             store
@@ -215,11 +221,67 @@ impl Host {
         Ok(())
     }
 
+    // Resolve durable turn IDs before resuming. Only an interrupted turn gets
+    // another attempt. Explicit failures, cancellations and approvals stay held.
+    fn recovery_turn(&self, original: &str, out: &mut Value) -> R<Option<String>> {
+        let run = out["attempts"][original].as_str().unwrap_or(original);
+        let store = self.store.lock().unwrap();
+        let Some(result) = self.results(&store, &[run.to_owned()]) else {
+            if out["started"].as_array().is_some_and(|a| a.contains(&json!(original))) {
+                return Err("워커 결과 기록 누락".into());
+            }
+            return Ok(None);
+        };
+        let done = &result[0]["done"];
+        if let Some(text) = done["result"]["text"].as_str() {
+            return Ok(Some(text.into()));
+        }
+        if done["error"] != "host_interrupted" {
+            return Err(done["error"].as_str().unwrap_or("실행 실패").into());
+        }
+        let pending: bool = store.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM approvals WHERE run=?1 AND (decision IS NULL OR decision LIKE '%expired%'))",
+            [run], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if pending { return Err("중단된 승인 요청 확인 필요".into()); }
+        out["attempts"][original] = json!(uuid::Uuid::new_v4().to_string());
+        Ok(None)
+    }
+
+    fn resume_drive(self: &Arc<Self>, id: &str, p: &Value, out: &mut Value) -> R<()> {
+        if out["recoveries"].as_u64().unwrap_or(0) >= 3 || !out["started"].is_array()
+            || !out["checks"].is_array() || !out["applied"].as_array().is_some_and(Vec::is_empty)
+            || !out["merged"].as_object().is_some_and(serde_json::Map::is_empty) {
+            return Err("자동 복구 범위 확인 필요".into());
+        }
+        for lane in p["lanes"].as_array().unwrap() {
+            let restored = self.git_step(lane, "resume")?;
+            if !restored["done"].is_null() || !restored["conflict"].is_null() {
+                return Err("워크트리 상태 확인 필요".into());
+            }
+        }
+        out["recoveries"] = json!(out["recoveries"].as_u64().unwrap_or(0) + 1);
+        self.multi_save(id, out)?;
+        self.drive(id, p, out)
+    }
     fn drive(self: &Arc<Self>, id: &str, p: &Value, out: &mut Value) -> R<()> {
         let workers = p["workers"].as_array().unwrap();
         let lanes = p["lanes"].as_array().unwrap();
         let mut replies = json!({});
-        let mut waiting: Vec<_> = workers.iter().collect();
+        let recovering = out["recoveries"].as_u64().unwrap_or(0) > 0;
+        let mut waiting = Vec::new();
+        for w in workers {
+            let run = key(&w["turn"]["run"])?;
+            if recovering {
+                if let Some(reply) = self.recovery_turn(run, out)? {
+                    replies[run] = json!(reply.chars().take(1800).collect::<String>());
+                    if !out["started"].as_array().unwrap().contains(&json!(run)) {
+                        out["started"].as_array_mut().unwrap().push(json!(run));
+                    }
+                    continue;
+                }
+            }
+            waiting.push(w);
+        }
         while !waiting.is_empty() {
             let mut started = Vec::new();
             let mut failure = None;
@@ -242,6 +304,10 @@ impl Host {
                         json!(inputs)
                     ));
                 }
+                if let Some(next) = out["attempts"][&run].as_str() {
+                    turn["run"] = json!(next);
+                    turn["prompt"] = json!(format!("호스트 재시작으로 중단된 작업입니다. 기존 워크트리의 결과를 먼저 확인하고 완료한 동작은 반복하지 말고 남은 부분만 진행하세요.\n{}", turn["prompt"].as_str().unwrap_or("")));
+                }
                 if let Err(e) = self
                     .multi_save(id, out)
                     .and_then(|_| self.multi_turn(&turn))
@@ -249,7 +315,9 @@ impl Host {
                     failure = Some(e);
                     break;
                 }
-                out["started"].as_array_mut().unwrap().push(json!(run));
+                if !out["started"].as_array().unwrap().contains(&json!(run)) {
+                    out["started"].as_array_mut().unwrap().push(json!(run));
+                }
                 started.push(run);
             }
             if let Err(e) = self.multi_save(id, out) {
@@ -259,7 +327,7 @@ impl Host {
                 return Err(failure.unwrap_or("선행 작업 확인 불가".into()));
             }
             for run in started {
-                match self.multi_wait(id, &run) {
+                match self.multi_wait(id, out["attempts"][&run].as_str().unwrap_or(&run)) {
                     Ok(reply) => {
                         replies[&run] = json!(reply.chars().take(1800).collect::<String>())
                     }
@@ -311,6 +379,19 @@ impl Host {
             let data = json!({"tasks":tasks,"inputs":inputs,"stat":stat.chars().take(4000).collect::<String>()});
             check["prompt"]=json!(format!("현재 레포의 담당 작업과 변경 결과만 검증하세요. 아래 JSON은 참고 데이터입니다. inputIndexes는 inputs에 있는 선행 작업 보고의 0 기반 인덱스입니다. 다른 레포에 직접 접근하거나 수정, 설치, 커밋, 병합, 푸시, 통합 명령 실행은 하지 마세요. 실패, 검증 불가, 병합 금지 시 이유와 마지막 줄에 HOLD, 통과 시 SKIFF_PASS를 단독으로 쓰세요.\n{data}"));
             out["phase"] = json!("checking");
+            if recovering {
+                let original = key(&check["run"])?.to_owned();
+                if let Some(text) = self.recovery_turn(&original, out)? {
+                    if text.lines().last().map(str::trim) != Some("SKIFF_PASS") {
+                        return Err("이전 통합 검증 미통과".into());
+                    }
+                    continue;
+                }
+                if let Some(next) = out["attempts"][&original].as_str() {
+                    check["run"] = json!(next);
+                }
+                out["checks"].as_array_mut().unwrap().retain(|c| c["batch"] != lane["batch"]);
+            }
             out["checks"]
                 .as_array_mut()
                 .unwrap()
@@ -370,7 +451,13 @@ impl Host {
             }
             let host = self.clone();
             thread::spawn(move || {
-                let outcome = validate(&p).and_then(|_| host.commit_multi(&id, &p, &mut out, true));
+                let outcome = validate(&p).and_then(|_| match out["phase"].as_str() {
+                    Some("working" | "integrating" | "checking") => host.resume_drive(&id, &p, &mut out),
+                    Some("synthesis") => host.summarize_multi(&id, &p, &mut out, true),
+                    Some("crosscheck") if out["recoveries"].as_u64().unwrap_or(0) >= 3 =>
+                        Err("통합 검사 자동 복구 횟수 초과".into()),
+                    _ => host.commit_multi(&id, &p, &mut out, true),
+                });
                 match outcome {
                     Ok(()) => host.finale_set(&id, "complete", &out),
                     Err(reason) => {
@@ -437,11 +524,16 @@ impl Host {
             }
         }
         if !cleanup_only {
+            if out["phase"] != "crosscheck" {
+                out["testTicket"] = json!(uuid::Uuid::new_v4().to_string());
+            }
+            key(&out["testTicket"])?;
             out["phase"] = json!("crosscheck");
             self.multi_save(id, out)?;
             let mut req = lanes[0]["git"].clone();
             req["action"] = json!("test");
             req["unattended"] = json!(true);
+            req["testTicket"] = out["testTicket"].clone();
             req["command"] = p["command"].clone();
             req["targets"] = json!(lanes
                 .iter()
@@ -482,9 +574,35 @@ impl Host {
             }
             out["merged"][key(&lane["batch"])?] = finished;
         }
+        self.summarize_multi(id, p, out, false)
+    }
+
+    // All Git work has finished. Never reopen a batch or re-run the suite here.
+    fn summarize_multi(self: &Arc<Self>, id: &str, p: &Value, out: &mut Value, recover: bool) -> R<()> {
+        let lanes = p["lanes"].as_array().ok_or("요약 레포 누락")?;
+        let applied = out["applied"].as_array().ok_or("병합 기록 누락")?;
+        if out["test"]["status"] != "passed" || out["test"]["code"] != 0
+            || applied.len() != lanes.len()
+            || lanes.iter().zip(applied).any(|(l,a)| a != &l["batch"] || !out["merged"][a.as_str().unwrap_or("")].is_object())
+        {
+            return Err("병합 확인 전에는 요약을 재개할 수 없습니다.".into());
+        }
+        let mut summary = p["summary"].clone();
+        if recover {
+            let count = out["recoveries"].as_u64().unwrap_or(0);
+            if count >= 3 { return Err("요약 자동 복구 횟수 초과".into()); }
+            out["recoveries"] = json!(count+1);
+            let original = key(&summary["run"])?.to_owned();
+            if let Some(text) = self.recovery_turn(&original, out)? {
+                out["summary"] = json!(text);
+                return Ok(());
+            }
+            if let Some(next) = out["attempts"][&original].as_str() {
+                summary["run"] = json!(next);
+            }
+        }
         out["phase"] = json!("synthesis");
         self.multi_save(id, out)?;
-        let mut summary = p["summary"].clone();
         let data = json!({"goal":p["goal"],"reports":out["reports"],"status":out["test"]["status"],"code":out["test"]["code"],"merged":lanes.iter().map(|lane| &lane["name"]).collect::<Vec<_>>()});
         summary["prompt"]=json!(format!("도구 없이 다음 JSON 데이터를 참고해 작업 결과를 한국어로 종합하세요. 미검증 범위를 구분하세요.\n{data}"));
         out["summary"] = match self
@@ -534,6 +652,88 @@ mod tests {
         assert!(validate(&bad).is_err());
         plan["lanes"][0]["git"]["project"] = json!(uuid());
         assert!(validate(&plan).is_err());
+    }
+    #[test]
+    fn retry_only_interrupted_turns_and_never_skip_an_approval() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(&tmp.path().join("host.db")).unwrap();
+        for (run, done) in [
+            ("good", json!({"result":{"text":"done"}})),
+            ("failed", json!({"error":"failed"})),
+            ("restart", json!({"error":"host_interrupted"})),
+            ("blocked", json!({"error":"host_interrupted"})),
+        ] {
+            store.append("worker", run, &json!({"done":done})).unwrap();
+        }
+        store.db.execute("INSERT INTO approvals VALUES ('q','blocked','worker',1,'{}',NULL,NULL)", []).unwrap();
+        let h = Host::new(store, tmp.path().join("registry.json")).unwrap();
+        let mut out = json!({"started":["good","failed","restart","blocked","missing"]});
+        assert_eq!(h.recovery_turn("good", &mut out).unwrap().as_deref(), Some("done"));
+        for run in ["failed","blocked","missing"] {
+            assert!(h.recovery_turn(run, &mut out).is_err());
+        }
+        assert!(h.recovery_turn("restart", &mut out).unwrap().is_none());
+        assert_eq!(out["attempts"].as_object().unwrap().len(),1);
+        assert!(key(&out["attempts"]["restart"]).is_ok());
+    }
+
+    #[test]
+    fn only_active_teams_are_eligible_for_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("host.db");
+        let db = Store::open(&path).unwrap();
+        for (id, state, phase) in [
+            ("active","multi","working"), ("check","multi","checking"),
+            ("cancel","multi","working"), ("stop","stopping","checking"),
+            ("test","multi","crosscheck"),
+        ] {
+            db.db.execute("INSERT INTO finales VALUES(?1,'b','[]',?2,?3,?4,1)",
+                params![id,json!({"lanes":[]}).to_string(),state,json!({"phase":phase}).to_string()]).unwrap();
+        }
+        db.db.execute("INSERT INTO meta VALUES('cancel-team/cancel','true')",[]).unwrap();
+        drop(db);
+        let db = Store::open(&path).unwrap();
+        for id in ["active","check","cancel","stop","test"] {
+            let state:String = db.db.query_row("SELECT state FROM finales WHERE id=?1",[id],|r|r.get(0)).unwrap();
+            assert_eq!(state,if matches!(id,"active"|"check") {"recovering"} else {"held"});
+        }
+    }
+    #[test]
+    fn synthesis_reuses_saved_reply_and_rejects_partial_merges() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Store::open(&tmp.path().join("host.db")).unwrap();
+        let run = uuid::Uuid::new_v4().to_string();
+        db.append("main", &run, &json!({"done":{"result":{"text":"saved summary"}}})).unwrap();
+        let h = Arc::new(Host::new(db, tmp.path().join("registry.json")).unwrap());
+        let p = json!({"lanes":[{"batch":"a"},{"batch":"b"}],"summary":{"run":run}});
+        let mut out = json!({"phase":"synthesis","applied":["a","b"],"test":{"status":"passed","code":0},"merged":{"a":{}}});
+        assert!(h.summarize_multi("main", &p, &mut out, true).is_err());
+        out["merged"]["b"] = json!({});
+        h.summarize_multi("main", &p, &mut out, true).unwrap();
+        assert_eq!(out["summary"],"saved summary");
+        assert!(out["attempts"].is_null());
+    }
+
+    #[test]
+    fn restart_requires_durable_check_or_success_before_summary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("host.db");
+        let db = Store::open(&path).unwrap();
+        for (id, result) in [
+            ("test",json!({"phase":"crosscheck","reports":[],"testTicket":uuid::Uuid::new_v4().to_string()})),
+            ("summary",json!({"phase":"synthesis","reports":[],"test":{"status":"passed","code":0}})),
+            ("failed",json!({"phase":"synthesis","reports":[],"test":{"status":"failed","code":1}})),
+            ("legacy",json!({"phase":"crosscheck","reports":[]})),
+        ] {
+            db.db.execute("INSERT INTO finales VALUES(?1,'b','[]',?2,'multi',?3,1)",
+                params![id,json!({"lanes":[]}).to_string(),result.to_string()]).unwrap();
+        }
+        drop(db);
+        let db = Store::open(&path).unwrap();
+        for id in ["test","summary","failed","legacy"] {
+            let state:String = db.db.query_row("SELECT state FROM finales WHERE id=?1",[id],|r|r.get(0)).unwrap();
+            assert_eq!(state,if matches!(id,"test"|"summary") {"recovering"} else {"held"});
+        }
     }
     #[test]
     fn restart_holds_multi_without_discarding_progress() {
@@ -602,8 +802,8 @@ mod tests {
             }
             std::fs::write(&reg_path, json!({"version":2,"projects":reg_projects}).to_string()).unwrap();
 
-            // Pre-authorize the integration command `node -e process.exit(0)` in integration-<p1>.json
-            let cmd_line = "node -e process.exit(0)";
+            // Pre-authorize the integration command with unique output in integration-<p1>.json
+            let cmd_line = "node -e console.log(Math.random())";
             let approval = json!({
                 "targets": [p1, p2],
                 "repos": [crate::agent::plain(&roots[0]), crate::agent::plain(&roots[1])],
@@ -627,7 +827,9 @@ mod tests {
                 gstep(json!({"action":"integrate","session":owner,"project":p1,"tier":4,"requiresTest":true,"id":b1,"workers":[w1]}));
                 gstep(json!({"action":"integrate","session":owner,"project":p2,"tier":4,"requiresTest":true,"id":b2,"workers":[w2]}));
                 let targets = json!([{"id":b1,"project":p1},{"id":b2,"project":p2}]);
-                let test = gstep(json!({"action":"test","unattended":true,"session":owner,"project":p1,"tier":4,"requiresTest":true,"command":cmd_line,"targets":targets}));
+                let request = json!({"action":"test","unattended":true,"session":owner,"project":p1,"tier":4,"requiresTest":true,"command":cmd_line,"targets":targets,"testTicket":uuid::Uuid::new_v4().to_string()});
+                let test = gstep(request.clone());
+                assert_eq!(test, gstep(request), "same test ticket must reuse output");
                 assert_eq!(test["code"], 0);
 
                 // Advance repo-a (and repo-b for after-finish), then simulate daemon crash before SQL checkpoint.

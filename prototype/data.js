@@ -352,7 +352,7 @@ function commitState(){
 const cur=()=>state.sessions[state.current];
 const lay=()=>state.layouts[cur().p];
 const topId=(id=state.current)=>state.sessions[id].parent??id;
-const children=(id=topId())=>state.sessions.map((s,i)=>s.parent===id?i:-1).filter(i=>i>=0);
+const children=(id=topId())=>state.sessions.map((s,i)=>s.parent===id&&(i===state.current||!unusedAssignment(s,state.sessions[id]))?i:-1).filter(i=>i>=0);
 const treeIds=()=>[topId(),...children()];
 const tag=i=>state.sessions[i].parent===null?'':'W'+(children(topId(i)).indexOf(i)+1);
 const sessionTitle=i=>[tag(i),state.sessions[i].name].filter(Boolean).join(' · ');

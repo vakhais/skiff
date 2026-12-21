@@ -1,5 +1,6 @@
 //! Git paths and starting revisions are owned by the native host.
 mod suite;
+mod dependencies;
 use super::*;
 use std::process::Command;
 
@@ -13,6 +14,12 @@ struct Batch {
     integration: String,
     tip: Option<String>,
     requires_test: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    test_scope: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    test_attempt: Option<Value>,
+    #[serde(default)]
+    deps_hash: Option<String>,
     #[serde(skip)]
     tested: bool,
     #[serde(default)]
@@ -277,6 +284,14 @@ impl Batch {
         }
         let p = tree(store, &self.root, id)?;
         clean(&p)?;
+        if id == self.integration {
+            if let Some(expected) = &self.deps_hash {
+                let modules = p.join("node_modules");
+                if dependencies::fingerprint(&modules).as_ref().ok() == Some(expected) {
+                    fs::remove_dir_all(modules).map_err(|e| e.to_string())?;
+                }
+            }
+        }
         if !git(&p, &["status", "--porcelain", "--ignored", "-uall"])?.is_empty() {
             return Err("추적되지 않은 파일이 남아 있습니다.".into());
         }
@@ -320,6 +335,9 @@ impl Batch {
             integration: uid(),
             tip: None,
             requires_test: false,
+            test_scope: None,
+            test_attempt: None,
+            deps_hash: None,
             tested: false,
             merging: false,
             finished: false,
@@ -401,6 +419,10 @@ impl Batch {
         }
         git(&target, &["diff", "--check", &self.base, "HEAD"])?;
         self.tip = Some(head(&target)?);
+        if let Some(hash) = dependencies::prepare(&self.root, &target)? {
+            self.deps_hash = Some(hash);
+            self.checkpoint(store)?;
+        }
         git(&target, &["diff", "--stat", &self.base, "HEAD"]).map(Value::String)
     }
     fn finish(&mut self, store: &Path) -> Result<String> {
@@ -513,6 +535,22 @@ pub fn step(db: &Path, request: &Value) -> Result<Value> {
             "integrate" => {
                 b.tested = false;
                 return b.integrate(&store);
+            }
+            "discardUnstarted" if b.tip.is_none() && !b.merging && b.next == 0 => {
+                // Only the pre-dispatch path can discard an unchanged batch.
+                for key in b.workers.iter().chain([&b.integration]) {
+                    let p = tree(&store, &b.root, key)?;
+                    if head(&p)? != b.base || !git(&p, &["status","--porcelain","--ignored","-uall"])?.is_empty() {
+                        return Err("변경된 워크트리를 보존했습니다.".into());
+                    }
+                }
+                b.tip = Some(b.base.clone());
+                let result = b.cleanup(&store);
+                if result["retained"].as_array().is_some_and(|a| a.is_empty()) {
+                    fs::remove_file(path(&store, id)?.with_extension("json")).map_err(|e| e.to_string())?;
+                }
+                batches.remove(id);
+                return Ok(result);
             }
             "advance" if b.requires_test => return b.finish(&store).map(Value::String),
             "finish" | "release" => {}

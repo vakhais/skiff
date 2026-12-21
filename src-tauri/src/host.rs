@@ -80,8 +80,19 @@ impl Store {
             [json!({"reason":"호스트가 다시 시작됐습니다. 메인에서 이어서 진행하세요."}).to_string()]).map_err(|e| e.to_string())?;
         store.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_active_session ON active_turns(session)", [])
             .map_err(|e|e.to_string())?;
-        // Only a previously verified plan in the Git commit/cleanup phase
-        // can be replayed automatically. Never replay arbitrary agent turns.
+        // Only durable isolated teams have enough information to resume.
+        store.db.execute("UPDATE finales SET state='recovering'
+            WHERE state='multi' AND json_type(plan,'$.lanes')='array'
+            AND json_extract(result,'$.phase') IN ('working','integrating','checking')
+            AND NOT EXISTS(SELECT 1 FROM meta WHERE key='cancel-team/'||finales.id)",[])
+            .map_err(|e|e.to_string())?;
+        store.db.execute("UPDATE finales SET state='recovering'
+            WHERE state='multi' AND json_type(plan,'$.lanes')='array'
+              AND json_type(result,'$.reports')='array'
+              AND ((json_extract(result,'$.phase')='crosscheck' AND json_type(result,'$.testTicket')='text')
+                   OR (json_extract(result,'$.phase')='synthesis' AND json_extract(result,'$.test.status')='passed' AND json_extract(result,'$.test.code')=0))
+              AND NOT EXISTS(SELECT 1 FROM meta WHERE key='cancel-team/'||finales.id)",[])
+            .map_err(|e|e.to_string())?;
         store.db.execute("UPDATE finales SET state='recovering'
             WHERE state='multi' AND json_extract(result,'$.phase')='finishing'
               AND json_extract(result,'$.test.status')='passed' AND json_extract(result,'$.test.code')=0
@@ -661,6 +672,7 @@ impl Host {
     fn finale_set(&self, id: &str, state: &str, result: &Value) {
         let store = self.store.lock().unwrap();
         let _ = store.db.execute("UPDATE finales SET state=?2, result=?3 WHERE id=?1", params![id, state, result.to_string()]);
+        let _ = store.db.execute("DELETE FROM meta WHERE key='cancel-team/'||?1", [id]);
     }
     /// The last `done` of each run, or None while one is missing or running.
     fn results(&self, store: &Store, runs: &[String]) -> Option<Vec<Value>> {

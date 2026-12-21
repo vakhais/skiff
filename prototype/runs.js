@@ -69,3 +69,12 @@ function diagnosticText(m){
  return d?.expected!=null&&d.actual!=null?'예상 '+d.expected+' · 실제 '+d.actual:''
 }
 const deliveryLabel=mode=>({Queue:'대기열',Steer:'바로 반영',Interrupt:'중단 후 실행'})[mode]||'대기열';
+
+// Older clients published empty assignments while waiting for test approval.
+// Keep real turns, drafts, attachments, queued messages and the active team.
+function unusedAssignment(t,main){
+ return !!(main&&t.parentUid===main.uid&&t.worktree&&t.assignment&&
+  !main.team?.members?.includes(t.uid)&&!t.workerWaiting&&!t.messages?.length&&
+  !t.draft&&!t.refs?.length&&!t.queue?.length&&t.status==='대기'&&
+  (!t.run||(t.run.id===t.uid+'/legacy'&&t.run.phase==='idle'&&!t.run.providerSessionId)))
+}

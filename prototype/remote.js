@@ -26,12 +26,12 @@ const remoteUI=(()=>{
    const target=byRoot.get(s.localId);
    if(!s.provider||!target)continue;
    const main=s.parentUid?sessions.get(s.parentUid):s.parent!==null?state.sessions[s.parent]:s;
-   if(!main?.provider||main.parent!==null||target.scope!==byRoot.get(main.localId)?.scope)continue;
+   if(!main?.provider||main.parent!==null||unusedAssignment(s,main)||target.scope!==byRoot.get(main.localId)?.scope)continue;
    items.push({id:s.uid,target:target.id,scope:target.scope,name:s.name,untitled:!!s.awaitingTitle,
     provider:s.provider,model:modelOf(s)||null,prior:s.run?.providerSessionId||null,
     parent:main===s?null:main.uid,worktree:!!s.worktree,blocked:teamBusy(main)||!!s.workerWaiting,
     limited:modeOf(s)<2,plan:planSessions.has(s.uid),
-    status:workerState(s),time:sessionTime(s),position,worker:main===s?null:tag(position)})
+    status:main===s&&teamBusy(s)?'실행 중':s.team?.phase==='done'&&workerState(s)==='대기'?'완료':workerState(s),time:sessionTime(s),position,worker:main===s?null:tag(position)})
   }
   let changed=false;
   for(const p of profiles){
@@ -114,6 +114,15 @@ const remoteUI=(()=>{
   }finally{privacyBusy.delete(id);render()}
  }
  function repaintTree(){
+  const archive=$('.conversationArchive');
+  if(archive&&archivedChats().size){
+   const html=conversationArchive();
+   if(html&&archive.renderedArchive!==html){
+    const go=archive.contains(document.activeElement)?document.activeElement.dataset.go:null;
+    archive.outerHTML=html;const next=$('.conversationArchive');next.renderedArchive=html;
+    if(go)$('[data-go]',next).find(el=>el.dataset.go===go)?.focus({preventScroll:true})
+   }
+  }
   for(const el of $$('[data-computers]')){
    const html=el.dataset.computers==='bots'?tree(true):localTree();
    if(el.renderedTree===html&&el.innerHTML===el.renderedDom)continue;

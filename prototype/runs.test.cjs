@@ -62,4 +62,12 @@ assert.equal(s.status,'실행 중');
  assert.equal(empty.messages.at(-1).text,'이전 연결이 종료됐어요. 메시지를 보내 대화를 이어가세요.');
  assert(!ctx.approvalIds.has('a1'))
 }
+{
+ const main={uid:'m',team:{members:['active']}};
+ const old={uid:'w',status:'대기',worktree:true,assignment:'task',parentUid:'m',messages:[]};
+ initRun(old);
+ assert.ok(scope.unusedAssignment(old,main));
+ for(const data of [{uid:'active',run:null},{workerWaiting:true},{messages:[{text:'saved'}]},{run:{id:'real'}},{draft:'memo'},{queue:[{}]},{refs:[{}]}])
+  assert.equal(scope.unusedAssignment({...old,...data},main),false)
+}
 console.log('Run checks passed');

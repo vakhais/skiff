@@ -1,5 +1,7 @@
 #![cfg_attr(not(feature = "smoke"), windows_subsystem = "windows")]
 mod agent;
+#[cfg(windows)]
+mod close_target;
 mod browser;
 mod antigravity;
 mod claude;
@@ -146,6 +148,10 @@ fn main() {
     }
     let builder = tauri::Builder::default();
     let builder = builder.setup(|app| {
+            #[cfg(windows)]
+            if let Some(main) = app.get_webview_window("main") {
+                close_target::install(main.hwnd()?.0 as isize);
+            }
             host::start(app.handle())?;
             update::started();
             #[cfg(feature = "smoke")]

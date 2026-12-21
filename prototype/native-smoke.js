@@ -210,12 +210,16 @@
      const sid=state.current,count=state.sessions.length,fold=$('.activeProject .projectLink').dataset.go;
      const editor=$('#draft'),run={providerSessionId:crypto.randomUUID()},history=t.messages;
      t.run=run;t.status='실행 중';w.draft='worker draft';
+     if($('.activeProject .workerToggle')||!$('.jobRow [data-go="session:'+(sid+1)+'"]'))throw Error('completed worker visibility');
+     w.status='실행 중';remoteUI.repaintTree();
      const workers='localWorkers:'+sid;
      $('.activeProject .workerToggle').focus();
      click(workers);
      if(!$('.activeProject .childWorker')||document.activeElement!==$('.activeProject .workerToggle')||$('#draft')!==editor||state.current!==sid)throw Error('worker tree focus or recipient');
      click(workers);
      if($('.activeProject .childWorker')||$('.activeProject .workerToggle').getAttribute('aria-expanded')!=='false'||w.draft!=='worker draft'||editor.value!=='draft')throw Error('worker tree fold or drafts');
+     w.status='완료';remoteUI.repaintTree();
+     if($('.activeProject .workerToggle'))throw Error('completed worker auto hide');
      click(fold);
      if($('.activeProject .sessionList')||$('.activeProject .projectLink').getAttribute('aria-expanded')!=='false'||$('#draft')!==editor)throw Error('active project fold');
      render();
@@ -236,7 +240,13 @@
      if(!projectHome()||w.draft!=='worker draft'||t.draft!=='draft')throw Error('close worker');
      $('#history .welcomeActions [data-go^="session:"]').click();
      if(cur()!==w||$('#draft').value!=='worker draft'||state.sessions.length!==count)throw Error('reopen worker');
-     delete t.run;t.status='대기';w.draft='';openSession(sid)
+     delete t.run;t.status='대기';w.draft='';openSession(sid);
+     if(localRoot(t)){
+      archiveChat(t,false);
+      if(!projectHome()||hostStore.mirrored(archiveKey)||!$('.conversationArchive [data-go="session:'+sid+'"]')||$('.liveProjects [data-go="session:'+sid+'"]'))throw Error('archive chat');
+      archiveChat(t,true);openSession(sid);
+      if(!$('.liveProjects [data-go="session:'+sid+'"]')||t.messages!==history||t.draft!=='draft')throw Error('restore archived chat')
+     }
     }
     $('.jobRow summary').click();
     if(cur()!==t||$('#draft').value!=='draft')throw Error('worker inspection changed recipient');

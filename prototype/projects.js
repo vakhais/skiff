@@ -111,7 +111,7 @@ function workerToggle(action,open,states){
   'flatBtn workerToggle',label+(open?' 접기':' 보기')+(summary?' · '+summary:''),'aria-expanded="'+open+'"')
 }
 function sessionBranch(i){
- const kids=children(i),main=state.sessions[i];
+ const kids=children(i).filter(id=>workerState(state.sessions[id])!=='완료'),main=state.sessions[i];
  if(!kids.length)return liveTreeRow(i);
  const key='workers-'+main.uid;
  const expanded=state.folds[key]??kids.includes(state.current);
@@ -198,13 +198,41 @@ function liveTreeRow(i){
  return explorerRow('session:'+i,agentMark(t),t.name,remoteUI.machine(),detail+(hidden?' · 비공개':''),on,
   teamBusy(t)?(t.team.phase==='decision'?'판단 대기':'실행 중'):workerState(t),false,sessionTime(t),hidden)
 }
+// Per-device visibility only. Keep the owner, worker links, drafts and sharing intact.
+const archiveKey='skiff.view.archive.'+storageKey;
+const archiveId=r=>r.peer?remoteUI.keyOf(r):r.uid;
+function archivedChats(){
+ try{return new Set(JSON.parse(localStorage.getItem(archiveKey)||'[]'))}catch{return new Set()}
+}
+function archiveChat(r,restore){
+ const key=archiveId(r),ids=archivedChats();
+ if(!key)return;
+ if(!restore){
+  const busy=r.peer?r.blocked||r.status==='실행 중':teamBusy(r)||running(r)||r.queue?.length||
+   children(state.sessions.indexOf(r)).some(i=>running(state.sessions[i])||state.sessions[i].workerWaiting);
+  if(busy)return toast('작업이 끝나면 대화를 보관할 수 있어요.');
+  ids.add(key)
+ }else ids.delete(key);
+ try{localStorage.setItem(archiveKey,JSON.stringify([...ids]))}catch{return toast('보관 상태를 저장하지 못했어요.')}
+ if(!restore){
+  const active=remoteUI.current();
+  if(r.peer&&active?.peer===r.peer&&(active.id===r.id||active.parent===r.id))remoteUI.leave();
+  if(!r.peer&&state.sessions[topId()]===r)setClosedView(cur().uid)
+ }
+ update()
+}
+function archiveMenu(add,r){
+ if(!r||r.parent!=null||(!r.peer&&(!r.provider||!localRoot(r))))return;
+ const restore=archivedChats().has(archiveId(r));
+ add(restore?'프로젝트 목록으로 복원':'목록에서 닫고 보관',()=>archiveChat(r,restore))
+}
 function localTree(){
  if(!nativeProjects())return '';
- const model=explorerModel(),peer=remoteUI.current(),local=!projectHome()&&projectFor(cur());
+ const archived=archivedChats(),model=explorerModel(),peer=remoteUI.current(),local=!projectHome()&&projectFor(cur());
  const filter=explorerHost==='local'?remoteUI.machine():[...remoteUI.rooms(),...remoteUI.targets()].find(r=>r.peer===explorerHost)?.host;
  const rows=each(model.groups,g=>{
   const localHere=g.local&&(!explorerHost||explorerHost==='local');
-  const chats=localHere?state.sessions.map((s,i)=>g.local.ids.includes(s.localId)&&s.parent===null?i:-1).filter(i=>i>=0):[];
+  const chats=localHere?state.sessions.map((s,i)=>g.local.ids.includes(s.localId)&&s.parent===null&&!archived.has(s.uid)?i:-1).filter(i=>i>=0):[];
   const rooms=g.rooms.filter(r=>!explorerHost||explorerHost===(r.peer||'local'));
   if(!localHere&&!rooms.length&&!g.targets.some(t=>!explorerHost||explorerHost===t.peer))return '';
   const current=peer?rooms.some(r=>remoteUI.keyOf(r)===peer.key):localHere&&local?.id===g.local.id;
@@ -215,13 +243,13 @@ function localTree(){
     [r.repo||r.name,providerNames[r.provider]||r.provider].join(' · '),peer?.key===remoteUI.keyOf(r),
     r.status,!!r.peer,r.time);
   const branch=r=>{
-   const kids=rooms.filter(k=>k.peer===r.peer&&k.parent===r.id);
+   const kids=rooms.filter(k=>k.peer===r.peer&&k.parent===r.id&&k.status!=='완료');
    if(!kids.length)return row(r);
    const token='remote/'+remoteUI.keyOf(r),open=explorerFolds.get(token)??kids.some(k=>peer?.key===remoteUI.keyOf(k));
    return row(r)+workerToggle('explorer:children:'+encodeURIComponent(token),open,kids.map(k=>k.status))+
     (open?each(kids,(k,i)=>btn('peer:room:'+remoteUI.keyOf(k),providerMark(k.provider)+'<span class="workerTag">'+esc(k.worker||'W'+(i+1))+'</span><span class="cut">'+esc(k.name)+'</span><small class="end">'+esc(k.status||'')+'</small>','treeItem childWorker'+selected(peer?.key===remoteUI.keyOf(k)),k.host+' · '+k.name,peer?.key===remoteUI.keyOf(k)?'aria-current="true"':'')):'')
   };
-  const mains=rooms.filter(r=>!r.parent);
+  const mains=rooms.filter(r=>!r.parent&&!archived.has(remoteUI.keyOf(r)));
   return '<section class="projectNode'+(current?' activeProject':'')+'"><div class="row projectRow">'+
     btn('explorer:fold:'+key,ic(expanded?'ChevronDown':'ChevronRight',12,'projectCaret')+ic(g.members.some(p=>p.count>1)?'Layers':'Folder',15,'projectGlyph')+'<span class="cut">'+esc(g.name)+'</span><span class="projectCount">'+(chats.length+mains.length)+'</span>','projectLink grow',g.name,'aria-expanded="'+expanded+'"')+
     (localHere?ib('localEdit:'+g.local.id,'Settings','프로젝트 설정','flatIc',13):'')+
@@ -234,12 +262,14 @@ function localTree(){
   (rows||'<p class="small">'+(explorerHost?'이 컴퓨터에 표시할 프로젝트가 없어요.':'프로젝트를 추가해 대화를 시작하세요.')+'</p>')+'</div>'
 }
 function conversationArchive(){
- if(!nativeProjects()||explorerHost&&explorerHost!=='local')return '';
- const loose=state.sessions.map((t,i)=>t.parent===null&&(t.localId?!localRoot(t):t.provider)?i:-1).filter(i=>i>=0);
+ if(!nativeProjects())return '';
+ const archived=archivedChats();
+ const peers=remoteUI.rooms().filter(r=>r.peer&&!r.parent&&(!explorerHost||explorerHost===r.peer)&&archived.has(remoteUI.keyOf(r)));
+ const loose=explorerHost&&explorerHost!=='local'?[]:state.sessions.map((t,i)=>t.parent===null&&(t.localId?!localRoot(t)||archived.has(t.uid):t.provider)?i:-1).filter(i=>i>=0);
  const here=!projectHome()&&!remoteUI.current()&&loose.includes(topId())?'<span class="foldCurrent cut">'+esc(cur().name)+'</span>':'';
  const examples=explorerHost?'':group('examples','예시 프로젝트',each(projects,(_,p)=>projectNode(p)));
- return group('archive',ic('Inbox',14)+'대화 보관함'+here+'<span class="end projectCount">'+loose.length+'</span>',
-  '<div class="sessionList">'+each(loose,sessionBranch)+examples+'</div>',false,'conversationArchive')
+ return group('archive',ic('Inbox',14)+'대화 보관함'+here+'<span class="end projectCount">'+(loose.length+peers.length)+'</span>',
+  '<div class="sessionList">'+each(loose,sessionBranch)+each(peers,r=>explorerRow('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider),remoteUI.title(r),r.host,r.repo,remoteUI.current()?.key===remoteUI.keyOf(r),r.status,true,r.time))+examples+'</div>',false,'conversationArchive')
 }
 // Folder listings carry names only. File contents leave the PC only when a
 // message is sent with the session's selection.
@@ -814,15 +844,16 @@ function refreshInspector(){
 function projectInspector(goalSlot){
 
  const s=cur(),root=localRoot(s),g=projectFor(s),main=state.sessions[topId()];
- const team=main.team, members=team?.members||[],ids=children(topId()).filter(i=>members.includes(state.sessions[i].uid)||running(state.sessions[i]));
- let done=0;
+ const team=main.team, members=team?.members||[],ids=children(topId());
+ let done=0,total=0;
  const jobs=each(ids,i=>{
   const t=state.sessions[i],repo=localRoot(t)?.name||'등록 해제됨';
-  const before=(t.needs||[]).map(index=>state.sessions.findIndex(x=>x.uid===members[index])).filter(id=>id>=0);
+  const currentMember=members.includes(t.uid);
+  const before=(currentMember?t.needs||[]:[]).map(index=>state.sessions.findIndex(x=>x.uid===members[index])).filter(id=>id>=0);
   const note=before.length?before.map(tag).join(', ')+' → ':'';
   const label=workerState(t),warn=['질문 대기','승인 대기','실패','중단'].includes(label);
   const last=t.messages.findLast(m=>!m.me);
-  if(label==='완료')done++;
+  if(currentMember){total++;if(label==='완료')done++}
   const summary=agentMark(t)+'<span class="mono">'+tag(i)+'</span><span class="cut grow" title="'+esc(t.name)+'">'+esc(t.name)+'</span><small class="'+(warn?'gold':statusColor(label))+'">'+(label==='완료'?ic('Check',12):'')+esc(label)+'</small>';
   const detail='<div class="jobInfo"><small>'+esc(note+tag(i)+' · '+agentLabel(t)+' · '+repo)+'</small>'+
    '<p>'+esc((last?.text||t.assignment||t.name).slice(0,240))+'</p>'+
@@ -853,7 +884,7 @@ function projectInspector(goalSlot){
  });
  const alert=(currentTeam&&team.error?'<p class="gold">'+esc(team.error)+'</p>':'')+needs+unresolved+review;
  const settings=desktop.child?ib('dock','PanelRight','도킹하여 설정 열기','flatIc end',14):g?ib('localEdit:'+g.id,'Settings','프로젝트 설정','flatIc end',14):'';
- const progress=ids.length&&currentTeam?done+' / '+ids.length+' 완료':status;
+ const progress=total&&currentTeam?done+' / '+total+' 완료':status;
  const current=taskHeader(sessionTitle(state.current),progress,remoteUI.machine(),s.worktree?s.branch:root?.branch,
   inspectorGoal(s,request||'새 대화',goalSlot)+(progress!==status&&status!=='완료'?'<div class="row small">'+dot(statusColor(status))+esc(status)+'</div>':''),settings);
  const steps=[],commands=[];

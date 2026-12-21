@@ -293,11 +293,13 @@ const skiffMenus=(()=>{
     add('제목 수정',()=>renameDialog(),{hint:'F2'});
     if(canCloseSession())add('대화 닫기',()=>{if(cur()===s)closeSession()})
    }else from(on,'대화 열기');
+   archiveMenu(add,s);
    add('대화 제목 복사',()=>copy(s.name));
    if(nativeProjects()&&s.provider&&localRoot(s))add(remoteUI.isPrivate(s)?'프로젝트 공유 설정 적용':'비공개로 전환',()=>remoteUI.action('privacy:'+(s.parentUid||s.uid)))
   }else if(on?.closest('.tree')&&go.startsWith('peer:room:')){
    if(on.getAttribute('aria-current')==='true')from(document.querySelector('.appbar [data-go="peer:back"]'),'대화 닫기');
-   else from(on,'대화 열기')
+   else from(on,'대화 열기');
+   archiveMenu(add,remoteUI.rooms().find(r=>r.peer&&'peer:room:'+remoteUI.keyOf(r)===go))
   }else if(target.closest('.projectRow')){
    const row=target.closest('.projectRow');
    from(row.querySelector('[data-go^="explorer:start:"],[data-go^="newProjectSession:"]'),'새 대화');

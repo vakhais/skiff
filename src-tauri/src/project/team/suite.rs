@@ -205,16 +205,23 @@ pub(super) fn run(db: &Path, owner: &str, req: &Value, store: &Path) -> Result<V
             }
         }
     }
-    let _guard = Guard(key);
-    if !allowed && req["unattended"] == true {
-        return Err("통합 테스트 승인 범위가 변경되었습니다.".into());
-    }
+    let _guard = Guard(key.clone());
+    // Old saved grants still require the exact command, executable and roots.
+    // New grants live on the first batch and bind every participating batch.
+    let scope = json!({"approval":approval,"targets":targets,"owner":owner});
     if !allowed {
-        let ok=rfd::MessageDialog::new().set_title("Skiff · 통합 테스트 명령 허용").set_description(format!("{}\n\n{}\n\n첫 레포의 통합 워크트리에서 로컬 사용자 권한으로 실행합니다. 에이전트 샌드박스 밖에서 변경된 코드도 실행할 수 있습니다. 이 레포 조합과 명령을 이후에도 허용할까요?",line,labels.join("\n"))).set_buttons(rfd::MessageButtons::YesNo).show();
-        if ok != rfd::MessageDialogResult::Yes {
-            return Err("통합 테스트 실행 거절".into());
+        let mut batches = BATCHES.lock().map_err(|_| "Git 잠금 오류")?;
+        let batch = batches.get_mut(&key).ok_or("통합 기록 없음")?;
+        if batch.test_scope.as_ref() != Some(&scope) {
+            if !preflight || req["unattended"] == true {
+                return Err("통합 테스트 승인 범위가 변경되었습니다.".into());
+            }
+            if req.get("allowOnce") != Some(&scope) {
+                return Ok(json!({"needsApproval":true,"scope":scope}));
+            }
+            batch.test_scope = Some(scope.clone());
+            batch.checkpoint(store)?;
         }
-        replace(&file, approval.to_string().as_bytes())?;
     }
     if preflight {
         return Ok(Value::Null);
@@ -222,9 +229,43 @@ pub(super) fn run(db: &Path, owner: &str, req: &Value, store: &Path) -> Result<V
     if flag.load(Ordering::SeqCst) {
         return Err("통합 테스트 중단".into());
     }
-    let output = execute(cmd, &ids[0].2, &paths, &flag, Duration::from_secs(300));
-
-    let mut result = output?;
+    // Pin one automatic check to the exact command, batch set and commit tips.
+    // A fresh finishing-phase revalidation gets a different ticket.
+    let mut saved = None;
+    let automatic = req["unattended"] == true && req["testTicket"].is_string();
+    if automatic {
+        let mut batches = BATCHES.lock().map_err(|_| "테스트 잠금 오류")?;
+        let tips = ids.iter().map(|(id,_,_)| {
+            batches.get(*id).and_then(|b| b.tip.clone()).ok_or_else(|| "통합 커밋 누락".to_owned())
+        }).collect::<Result<Vec<_>>>()?;
+        let binding = json!({"ticket":req["testTicket"],"scope":scope,"tips":tips});
+        let batch = batches.get_mut(&key).ok_or("테스트 대상 누락")?;
+        match &batch.test_attempt {
+            Some(a) if a["binding"]["ticket"] == req["testTicket"] => {
+                if a["binding"] != binding {
+                    return Err("통합 테스트 재개 범위 변경".into());
+                }
+                saved = a.get("result").cloned();
+            }
+            _ => {
+                batch.test_attempt = Some(json!({"binding":binding}));
+                batch.checkpoint(store)?;
+            }
+        }
+    }
+    let mut result = if let Some(result) = saved {
+        result
+    } else {
+        let result = execute(cmd, &ids[0].2, &paths, &flag, Duration::from_secs(300))?;
+        if automatic {
+            let mut batches = BATCHES.lock().map_err(|_| "테스트 잠금 오류")?;
+            let batch = batches.get_mut(&key).ok_or("테스트 대상 누락")?;
+            let attempt = batch.test_attempt.as_mut().ok_or("통합 검사 기록 누락")?;
+            attempt["result"] = result.clone();
+            batch.checkpoint(store)?;
+        }
+        result
+    };
     if result["code"] == 0 && result["status"] == "passed" && !flag.load(Ordering::SeqCst) {
         let mut batches = BATCHES.lock().map_err(|_| "Git 잠금 오류")?;
         for (id, project, _) in &ids {
