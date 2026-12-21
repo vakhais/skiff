@@ -99,7 +99,7 @@ const pgPanel=(()=>{
     (on?each(t.columns,(c,j)=>partial&&!match(c.column)?'':button('column:'+i+'-'+j,'<span class="cut">'+esc(c.column)+'</span><small class="end cut">'+esc(c.type)+'</small>','pgColumn row',c.column+' · 편집기에 삽입')):'')
   });
   return (list||(!request?'<p class="small">'+(p.filter?'일치하는 항목이 없습니다.':'조회할 수 있는 테이블이 없습니다.')+'</p>':''))+
-   (request?'<div class="row serviceRow" role="status">스키마 조회 중…'+button('stopSchema','중지','miniBtn end')+'</div>':
+   (request?(!list?'<div class="row serviceRow" role="status">스키마 조회 중…</div>':''):
    result?.more?button('more','열 더 불러오기','softBtn wide'):'')+
    (p.schema.warning?'<p class="sqlError" role="alert">'+esc(p.schema.warning)+'</p>':'')
  }
@@ -123,12 +123,13 @@ const pgPanel=(()=>{
   return '<div class="resultGrid" tabindex="0" aria-label="조회 결과"><table><thead><tr>'+header+
    '<th scope="col">행 작업</th></tr></thead><tbody>'+cells+'</tbody></table></div>'
  }
+ const resultTitle=v=>v.request?'조회 중 · 이전 결과':v.text===v.result.source?'실행 결과':'이전 SQL 결과';
  function result(v){
   const r=v.result;
-  if(v.request)return '<section class="pgResult"><div role="status" class="row small">조회 중…</div></section>';
+  if(v.request&&!r)return '<section class="pgResult"><div role="status" class="row small">조회 중…</div></section>';
   if(!r)return '<div class="pgResult small"><span>쿼리를 실행하면 결과가 여기에 표시됩니다.</span></div>';
   const ids=r.rows?visible(v):[];
-  return '<section class="pgResult"><div class="row wrap"><b class="pgResultTitle">'+(v.text===r.source?'실행 결과':'이전 SQL 결과')+'</b>'+
+  return '<section class="pgResult" aria-busy="'+!!v.request+'"><div class="row wrap"><b class="pgResultTitle">'+resultTitle(v)+'</b>'+
    (r.error?'':'<small role="status">'+esc(r.summary)+'</small>')+'</div>'+
    (r.error?'<p role="alert" class="sqlError">'+esc(r.error)+'</p>':
     (r.rows.length?'<div class="row pgResultBar"><label class="pgSearch row grow">'+ic('Search',13)+
@@ -165,7 +166,7 @@ const pgPanel=(()=>{
   if(!p&&ready.length===1&&!needsChoice.has(root()))p=select(ready[0]);
   if(!p)return toolSurface.panel('database',(needsChoice.has(root())?
    '<p role="status">사용하던 DB 설정이 변경됐습니다. 연결을 다시 선택하세요.</p>':'')+chooseBody(list));
-  const v=active(p),busy=p.schema.request;
+  const v=active(p);
   const tabs=each(p.tabs,(t,i)=>{
    const name='SQL '+t.n;
    return '<div class="row pgTab'+selected(v===t)+'">'+button('tab:'+t.id,(t.request?ic('Clock3',13):'')+name,'',name,'aria-pressed="'+(v===t)+'"')+
@@ -177,21 +178,79 @@ const pgPanel=(()=>{
   const head=button('pick',ic('Database',14,'accent')+'<b class="cut">'+esc(p.name)+'</b>'+(desktop.inner?'':ic('ChevronDown',12)),'pgTarget grow',info+(desktop.inner?'':' · 연결 선택'),desktop.inner?'disabled':'')+
    '<span class="small '+(p.prod?'gold':'')+'">'+esc(p.env)+'</span>'+(desktop.child?'':toolSurface.settings('database'));
   const denied=rule(p,'query')==='deny';
-  const caption=denied?'조회 차단':rule(p,'query')==='ask'?'승인 후 조회':'조회';
   const schema=rule(p,'schema')==='deny'?'<span class="small">스키마 차단</span>':
    button('schema',ic('Table2',14),'flatBtn'+selected(p.showSchema),'스키마 탐색','aria-expanded="'+!!p.showSchema+'"');
   return '<div class="dbPanel pgWorkspace" data-service="database">'+
    '<div class="pgExplorer"><div class="row pgHeading">'+head+'</div>'+
    '<div class="row small pgHost"><span class="cut" title="'+esc(info)+'">'+esc(engine(p)+' · '+p.database+' · '+address(p))+'</span>'+
-    '<span class="row pgReadOnly end">'+(p.tls?ic('Lock',11)+' TLS · ':'')+'읽기 전용</span>'+schema+(p.showSchema&&!busy?ib('pg:reload','RefreshCw','스키마 다시 조회','flatIc',13):'')+'</div>'+
+    '<span class="row pgReadOnly end">'+(p.tls?ic('Lock',11)+' TLS · ':'')+'읽기 전용</span>'+schema+(p.showSchema?schemaButton(p):'')+'</div>'+
    tree(p)+'</div>'+
    '<div class="pgQuery"><div class="row pgTabBar"><div class="row pgTabs grow">'+tabs+innerReturns(4)+'</div>'+(desktop.inner?'':ib('pg:new','Plus','새 SQL 탭','flatIc')+
     (p.closed.length?ib('pg:undo','Undo2','닫은 SQL 탭 복원','flatIc'):'')+ib('pg:history','History','이 연결의 SQL 실행 기록','flatIc'))+'</div>'+
    '<section class="pgEditor"><textarea id="sqlText" data-pg="'+v.id+'" data-repo="'+esc(p.ref.repo)+'" aria-label="'+engine(p)+' 편집기" aria-autocomplete="list" aria-controls="pgSuggest" rows="7" spellcheck="false" maxlength="16000" placeholder="SELECT …">'+esc(v.text)+'</textarea><div id="pgSuggest" role="listbox" aria-label="SQL 자동완성" hidden></div>'+
    '<div class="row pgActions">'+ib('pg:complete','ListFilter','자동완성 · Ctrl + Space','flatIc',14)+'<small class="cut" id="pgScope">'+(v.range&&v.text.slice(...v.range).trim()?'선택 영역':'한 문장')+'</small>'+
    (denied?'<small class="end">스키마만</small>':'<kbd class="end">'+(mac?'⌘':'Ctrl')+' + Enter</kbd>')+
-   (v.request?button('cancel',ic('CircleStop',13)+'중지'):button('run',ic('Play',13)+caption,denied?'softBtn':'primary act','',denied?'disabled':''))+'</div></section>'+
+   runButton(p,v)+'</div></section>'+
    result(v)+'</div></div>'
+ }
+ function schemaButton(p){
+  return p.schema.request?ib('pg:stopSchema','CircleStop','스키마 조회 중지','flatIc',13):ib('pg:reload','RefreshCw','스키마 다시 조회','flatIc',13)
+ }
+ function runButton(p,v){
+  if(v.request)return button('cancel',ic('CircleStop',13)+'중지','softBtn act');
+  const policy=rule(p,'query'),denied=policy==='deny';
+  const caption=denied?'조회 차단':policy==='ask'?'승인 후 조회':'조회';
+  return button('run',ic('Play',13)+caption,denied?'softBtn':'primary act','',denied?'disabled':'')
+ }
+ // Preserve keyboard focus and the size of the toolbar during a request.
+ function updateButton(node,html){
+  if(!node)return;
+  const template=document.createElement('template');template.innerHTML=html;
+  const next=template.content.firstElementChild;
+  for(const attr of ['class','data-go','title','aria-label','disabled']){
+   if(next.hasAttribute(attr))node.setAttribute(attr,next.getAttribute(attr));
+   else node.removeAttribute(attr)
+  }
+  node.replaceChildren(...next.childNodes)
+ }
+ function paintRequest(p,v,schema,keep=false,unchanged=false){
+  if(p!==current()||!$('.pgWorkspace'))return;
+  if(schema){
+   if(!p.showSchema)return;
+   const list=$('.pgTree');
+   if(!list)return displayDatabase();
+   updateButton($('.pgHost .flatIc'),schemaButton(p));
+   list.setAttribute('aria-busy',String(!!p.schema.request));
+   if(!p.schema.request){
+    const y=list.scrollTop,markup=tableList(p);
+    const next=document.createElement('div');next.innerHTML=markup;
+    if(next.innerHTML!==list.innerHTML)list.replaceChildren(...next.childNodes);
+    list.scrollTop=y
+   }
+   return
+  }
+  const tab=$('[data-go="pg:tab:'+v.id+'"]');
+  if(tab)tab.innerHTML=(v.request?ic('Clock3',13):'')+'SQL '+v.n;
+  if(active(p)!==v||$('#sqlText')?.dataset.pg!==v.id)return;
+  updateButton($('.pgActions button:last-child'),runButton(p,v));
+  const area=$('.pgResult'),caption=$('.pgResultTitle');
+  if(!area)return;
+  if(unchanged&&caption&&area.querySelector('[role=status]')){
+   area.setAttribute('aria-busy','false');
+   caption.textContent=resultTitle(v);
+   area.querySelector('[role=status]').textContent=v.result.summary;
+   return
+  }
+  if(v.request&&caption){
+   area.setAttribute('aria-busy','true');caption.textContent=resultTitle(v);
+   return
+  }
+  const grid=area.querySelector('.resultGrid'),open=area.querySelector('details')?.open;
+  if(keep&&grid)v.scroll=[grid.scrollTop,grid.scrollLeft];
+  area.outerHTML=result(v);
+  const next=$('.pgResult .resultGrid');
+  if(keep&&open&&$('.pgResult details'))$('.pgResult details').open=true;
+  if(keep&&next&&v.scroll)next.scrollTo(v.scroll[1],v.scroll[0])
  }
  async function execute(job,confirmed=false){
   const {p,v,sql,action,session,source}=job;
@@ -208,25 +267,35 @@ const pgPanel=(()=>{
   }
   if(schema)p.showSchema=true;
   const request=target.request=crypto.randomUUID(),start=performance.now();
-  displayDatabase();
+  let keep=false,unchanged=false;
+  // Fast refreshes should never flash a busy label. The request guard above
+  // still rejects duplicate submissions while the prior view is visible.
+  const refresh=!!target.result&&!job.offset;
+  const timer=refresh?setTimeout(()=>paintRequest(p,v,schema),120):null;
+  if(!refresh)paintRequest(p,v,schema);
   try{
    const r=await command({...p.ref,request,action,sql,confirmed,offset:job.offset||0});
    if(job.offset)r.rows=[...target.result.rows,...r.rows];
    if(schema){target.groups=sqlView.tables(r.rows);target.warning=''}
-   else {v.filter='';v.sort=null}
+   else{
+    keep=v.result?.sql===sql&&JSON.stringify(v.result.columns)===JSON.stringify(r.columns);
+    if(!keep){v.filter='';v.sort=null;delete v.scroll}
+    else unchanged=v.result.rows?.length===r.rows.length&&r.rows.every((row,i)=>
+     row.length===v.result.rows[i].length&&row.every((value,j)=>value===v.result.rows[i][j]))
+   }
    const ms=Math.round(performance.now()-start);
    target.result={...r,sql,source,summary:r.rows.length+'행 · '+ms+' ms'+(r.more?' · 일부 행만 표시':'')+(r.clipped?' · 긴 값 생략':'')}
   }catch(e){
    if(job.offset)target.warning=String(e);
    else {target.result={sql,source,error:String(e)};if(schema)target.groups=[]}
   }finally{
-   delete target.request;delete target.scroll;
+   clearTimeout(timer);delete target.request;
    if(!schema){
     const time=new Date().toLocaleTimeString('ko-KR',{hour12:false});
     p.history.unshift({at:Date.now(),time,sql,error:!!target.result.error,summary:target.result.summary});
     p.history.length=Math.min(20,p.history.length)
    }
-   if(p===current())displayDatabase()
+   paintRequest(p,v,schema,keep,unchanged)
   }
  }
  function createPreview(p,t){
@@ -404,7 +473,7 @@ const pgPanel=(()=>{
   else closeSuggestions();
   const caption=$('.pgResultTitle');
   if(caption&&v.result){
-   const text=v.text===v.result.source?'실행 결과':'이전 SQL 결과';
+   const text=resultTitle(v);
    if(caption.textContent!==text)caption.textContent=text
   }
  }

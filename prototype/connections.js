@@ -16,7 +16,7 @@ function toolProject(s=cur()){
  const id=(state.repoGroups||[]).find(g=>g.ids.includes(base.localId))?.id||base.localId;
  return state.toolOwner+'/'+id
 }
-const toolHost=()=>cur().localId?'이 PC':hosts[cur().h];
+const toolHost=()=>cur().localId?remoteUI.machine():hosts[cur().h];
 function toolGroups(){
  const named=projectCatalog().map(g=>[state.toolOwner+'/'+g.id,g.name]);
  return [...named,...projects.map((name,i)=>[i,name+' · 예시'])]
@@ -37,7 +37,7 @@ function resources(p=toolProject()){
 const envBadge=r=>badge(r.env,r.env==='운영'?'red':r.env==='개발'?'good':'gold');
 const formatKind=k=>k==='서버'?'SSH':k;
 const connInfo=r=>r.driver+' · '+r.host+':'+r.port+(r.database?' / '+r.database:'');
-const connScope=r=>r.shared?'이 PC 전역':esc(toolLabel(r.projects[0]))+' 전용';
+const connScope=r=>r.shared?esc(remoteUI.machine())+' 전역':esc(toolLabel(r.projects[0]))+' 전용';
 const plusLink=kind=>btn('addLink:'+kind,ic('Plus',14)+formatKind(kind)+' 등록','miniBtn');
 function connectionList(kind){
  const p=toolProject();
@@ -54,7 +54,7 @@ function connectionList(kind){
    </div>`
  });
  ui.linkList=kind;
- modal('linkList','예시 연결 관리 · '+esc(toolLabel(p)),`<p class="small">예시 터미널과 SQLite 편집기에서만 사용하는 연결입니다. 이 PC의 에이전트와 공유되지 않습니다.</p>
+ modal('linkList','예시 연결 관리 · '+esc(toolLabel(p)),`<p class="small">예시 터미널과 SQLite 편집기에서만 사용하는 연결입니다. 로컬 에이전트와 공유되지 않습니다.</p>
  ${each(kinds,k=>pane(formatKind(k),rows(k)||'<p class="small">아직 등록된 연결이 없어요.</p>',plusLink(k)))}
  ${btn('perms',ic('ShieldCheck')+'연결 권한 설정','softBtn')}`,true)
 }

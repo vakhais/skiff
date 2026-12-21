@@ -61,7 +61,7 @@ const peerBrowser=(()=>{
    (p&&p.actor!=='user'?'<small data-page-actor>'+esc(who[p.actor])+'</small>':'')+
    (p?'':icon('reload','RefreshCw','다시 확인'))+(r.local||r.borrowed?'':icon('wide',panel.classList.contains('peerWide')?'Minimize2':'Maximize2',panel.classList.contains('peerWide')?'대화와 나란히 보기':'패널 확대'))+'</div>';
   const address=p=>'<div class="row pageBar webAddressBar">'+(p?icon('back','ArrowLeft','뒤로')+icon('forward','ArrowRight','앞으로')+icon('refreshPage','RefreshCw','새로고침'):'')+
-   '<input class="grow" data-web-address aria-label="웹 연결 주소" autocomplete="off" spellcheck="false" placeholder="'+(p?'경로 입력':'웹 연결 검색')+'">'+
+   '<input class="grow" data-web-address aria-label="웹 연결 주소" autocomplete="off" spellcheck="false" placeholder="'+(p?'경로 입력':'URL 또는 연결 이름')+'">'+
    (p&&r.attach&&p.capture!=='deny'?icon('mark','SquareMousePointer','화면 선택 및 마킹'):'')+'</div>';
   function picker(note=''){
    s.page=null;controls=[];selected=null;content='';listData=[];
@@ -117,7 +117,7 @@ const peerBrowser=(()=>{
      return button('show-'+(offset+i),webEntry(p.name,meta,p.page,p.offered),'webEntry',
       'title="'+esc(p.name+' · '+(denied||p.held?status:label))+'" aria-label="'+esc([p.name,label,meta].join(' · '))+'" data-open="'+(p.page?'view':'new')+'" '+(denied||p.held?'disabled':''))
     }).join('');
-    return links?'<h4 class="blkHead">'+title+'</h4>'+links:''
+    return links?'<h4 class="blkHead">'+title+'</h4><div class="webShortcuts">'+links+'</div>':''
    };
    const rows=el('.peerPages');
    if(!rows)return;
@@ -428,9 +428,10 @@ const peerBrowser=(()=>{
     if(!key.startsWith('show-'))return list();
     const next=listData[+key.slice(5)];
     if(!next||next.held)return;
+    if(next.page&&intent&&intent!=='/')return message('이미 열린 탭에서 경로를 입력하세요.',true);
     if(next.page)s.page={...next};
     else{
-     const v=await call('open',{connection:next.connection,revision:next.revision,confirmed:true});
+     const v=await call('open',{connection:next.connection,revision:next.revision,path:intent||'/',confirmed:true});
      if(!valid())return;
      s.page={...next,...v,actor:'user'}
     }
@@ -533,7 +534,9 @@ const peerBrowser=(()=>{
      // An input during a background poll is a single local intent. Discard
      // it on error, a replaced target, tab change, or lost connection.
      if(next&&valid()&&!hidden()&&box.contains(next.button)){
-      if(next.intent)run('surface',next.intent);else next.button.click()
+      if(next.address!=null){
+       if(next.button.value===next.address)submitAddress(next.button).catch(addressError)
+      }else if(next.intent)run('surface',next.intent);else next.button.click()
      }
     }
    }
@@ -591,19 +594,51 @@ const peerBrowser=(()=>{
     box.querySelectorAll('.webEntry').forEach(b=>b.hidden=!b.textContent.toLowerCase().includes(term))
    }
   };
+  // Never re-send a pending address after disconnect, tab change or newer edits.
+  async function submitAddress(field){
+   const text=field.value.trim(),p=s.page;
+   if(!text||field.readOnly)return;
+   if(loading){
+    if(loading==='poll'&&!pending)pending={button:field,address:field.value};
+    else message('잠시 후 다시 시도하세요.',true);
+    return
+   }
+   const base=p?.base||p?.name;
+   const go=path=>{
+    if(!path.startsWith('/')||path.startsWith('//')||path.includes('\\'))throw Error('경로를 확인하세요.');
+    field.blur();return run('navigate',path)
+   };
+   if(p&&(text.startsWith('/')||text.startsWith(base+'/')))return go(text.startsWith('/')?text:text.slice(base.length));
+   if(!p){
+    const hits=box.querySelectorAll('.webEntry:not([hidden]):not(:disabled)');
+    if(hits.length===1&&(!/[.:/]/.test(text)||listData[+hits[0].dataset.web.slice(5)]?.name===text))return hits[0].click()
+   }
+   const {url,path,implicit}=webLocation(text);
+   const target=field.value;
+   const resolve=async origin=>(await rpc({action:'resolve',origin})).matches;
+   let matches=await resolve(url.origin);
+   if(!matches.length&&implicit)matches=await resolve(new URL((url.protocol==='http:'?'https':'http')+'://'+text).origin);
+   if(!valid()||hidden()||s.page!==p||!box.contains(field)||target!==field.value)return;
+   if(loading==='poll'&&!pending){pending={button:field,address:target};return}
+   if(loading||field.readOnly)throw Error('화면 갱신 후 다시 시도하세요.');
+   if(matches.length!==1)throw Error(matches.length?'같은 주소의 연결이 여러 개예요. 목록에서 선택하세요.':'실행 컴퓨터에서 공유한 웹 연결 주소를 입력하세요.');
+   const same=row=>row.connection===matches[0].connection&&row.revision===matches[0].revision;
+   if(p){
+    if(!same(p))throw Error('다른 연결은 새 탭에서 열어 주세요.');
+    return go(path)
+   }
+   const i=listData.findIndex(row=>same(row)&&(!row.page||row.actor==='user'));
+   if(i<0||listData[i].held||listData[i].navigate==='deny')throw Error('현재 열 수 없는 연결입니다.');
+   return run('show-'+i,path)
+  }
+  const addressError=e=>{if(valid())message(String(e.message||e),true)};
   box.onkeydown=e=>{
    if(!valid()||e.isComposing||e.keyCode===229)return;
    if(e.target.matches('[data-web-address]')&&['Escape','Enter'].includes(e.key)){
     e.preventDefault();e.stopPropagation();
-    const field=e.target,p=s.page;
+    const field=e.target;
     if(e.key==='Escape'){field.value=field.dataset.current||'';field.dispatchEvent(new Event('input',{bubbles:true}));field.blur();return}
-    if(!p){const hits=box.querySelectorAll('.webEntry:not([hidden]):not(:disabled)');if(field.value.trim()&&hits.length===1)hits[0].click();return}
-    if(field.readOnly||e.repeat)return;
-    let path=field.value.trim(),base=p.base||p.name;
-    if(path.startsWith(base+'/'))path=path.slice(base.length);
-    if(!path.startsWith('/')||path.startsWith('//'))return message('같은 연결의 /경로를 입력하세요.',true);
-    if(loading)return message('화면 갱신 후 다시 시도하세요.',true);
-    field.blur();run('navigate',path);return
+    if(!e.repeat)submitAddress(field).catch(addressError);return
    }
    if(mark&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){
     e.preventDefault();e.stopPropagation();run(e.shiftKey?'draw-redo':'draw-undo');return

@@ -82,6 +82,11 @@ const timeLeft=r=>{
 // The busiest window of one kind (agy reports one per model group).
 const windowOf=(u,kind)=>u.windows.filter(w=>w.label===kind||w.label.endsWith(' · '+kind)).sort((a,b)=>b.used-a.used)[0];
 // Status-bar usage, as Orca shows it: 5-hour and weekly use with time left.
+const compactUsage=globalThis.matchMedia?.('(max-width: 760px)');
+compactUsage?.addEventListener('change',()=>{
+ const bar=document.getElementById('usageBar');
+ if(bar)bar.outerHTML=usageBar()
+});
 function usageBar(){
  if(!desktop.enabled||desktop.child)return '<span id="usageBar" hidden></span>';
  const chips=agentProviders.filter(p=>p.ready&&agentUsage[p.id]?.windows?.length).map(p=>{
@@ -91,6 +96,7 @@ function usageBar(){
   const tip=p.name+' 사용량\n'+u.windows.map(w=>w.label+' '+Math.round(w.used)+'%'+(resetTime(w.resetsAt)?' · '+resetTime(w.resetsAt):'')).join('\n');
   return btn('settings:4','<span class="mono'+(shown.some(w=>w.used>=90)?' gold':'')+'">'+esc(p.name)+' '+esc(text)+'</span>','',tip)
  });
+ if(compactUsage?.matches&&chips.length)return btn('settings:4',ic('Activity',13)+'사용량','compactUsage','에이전트 사용량','id="usageBar"');
  return '<span class="row" id="usageBar" style="gap:10px">'+chips.join('')+'</span>'
 }
 const resetTime=r=>{

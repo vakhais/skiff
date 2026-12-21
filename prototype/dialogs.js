@@ -81,7 +81,7 @@ function searchIndex(){
  const sessions=state.sessions.map((s,i)=>{
   const parent=s.parentUid?byId.get(s.parentUid):s;
   const group=s.provider?byRepo.get(parent?.localId)||archive:demo[s.p];
-  const label=s.provider?[group.label,'이 PC',localRoot(s)?.name,agentLabel(s)]:[group?.label,hosts[s.h]];
+  const label=s.provider?[group.label,remoteUI.machine(),localRoot(s)?.name,agentLabel(s)]:[group?.label,hosts[s.h]];
   return {s,i,group,sub:[...new Set(label.filter(Boolean))].join(' · ')}
  });
  if(sessions.some(r=>r.group===archive))groups.push(archive);
@@ -129,7 +129,7 @@ function updateHits(more=false){
  if(ui.session<0){
   for(const group of scope?[scope]:groups){
    for(const r of group.rooms){
-    const sub=group.label+' · '+(r.peer?r.host:'이 PC')+' · 공유 대화',name=remoteUI.title(r);
+    const sub=group.label+' · '+(r.peer?r.host:remoteUI.machine())+' · 공유 대화',name=remoteUI.title(r);
     if(has(sub+' '+name)&&rows.length<=limit)rows.push(menuItem('peer:room:'+remoteUI.keyOf(r),'Server',name,sub))
    }
   }
@@ -170,6 +170,12 @@ function layoutModal(){
 }
 
 function settings(tab=ui.settings){
+ const previous=dialog.open&&ui.modal==='settings';
+ const category=previous&&document.activeElement.closest('.settingsNav');
+ const same=previous&&ui.settings===tab;
+ const scroll=same?$('.settingsBody')?.scrollTop:0;
+ const action=same&&document.activeElement.dataset.go;
+ const draft=same&&$('#saveTheme input')?.value;
  ui.settings=tab;const t=state.theme;
  const input=(key,a,b)=>`<input type="range" min="${a}" max="${b}" data-theme="${key}" value="${t[key]}"><output>${t[key]}</output>`;
  const toggle=key=>`<input type="checkbox" data-theme="${key}" ${t[key]?'checked':''}>`;
@@ -178,7 +184,7 @@ function settings(tab=ui.settings){
  <div class="themeGrid">${each([...accents.map((_,i)=>i+slateId),...themes.slice(0,slateId).map((_,i)=>i)],i=>{
  const [name,_,colors]=themes[i];
  const c=colors.split(' ');
- return btn('color:'+i,`<i style="background:linear-gradient(120deg,#${c[1]} 55%,#${c[6]} 55%)"></i>${name}${t.id===i?ic('Check',14,'end'):''}`,'softBtn'+selected(t.id===i))
+ return btn('color:'+i,`<i aria-hidden="true" style="--t0:#${c[0]};--t1:#${c[1]};--t2:#${c[2]};--t3:#${c[6]}"><em></em></i>${name}${t.id===i?ic('Check',14,'end'):''}`,'softBtn'+selected(t.id===i),'','aria-pressed="'+(t.id===i)+'"')
  })}</div>
  ${field('강조색',`<input type="color" value="${t.accent||'#'+themes[t.id][2].split(' ')[6]}" data-theme="accent">`+btn('autoColor','초기화','link'))}
  <small id="accentHelp" role="status">${t.accent&&t.accent!==readableAccent(t.accent,themes[t.id][2].split(' ')[1],'')?'대비가 낮아 기본 강조색을 적용했어요.':''}</small>
@@ -191,7 +197,7 @@ function settings(tab=ui.settings){
  ${field('배경 효과',toggle('bg'))}
  ${t.id===auroraId?field('사이드바 풍경',toggle('scenery')):''}
  <div class="row wrap">${btn('extract',ic('Image')+'이미지에서 색상 추출','softBtn')+btn('export',ic('Download')+'JSON 저장','softBtn')+btn('import',ic('Upload')+'가져오기','softBtn')}</div>
- ${pane('사용자 테마',`<form class="row" id="saveTheme"><input placeholder="테마 이름" required maxlength="30"><button class="act primary">저장</button></form>`+each(state.custom,(x,i)=>`<div class="row setting">${btn('custom:'+i,esc(x.name),'grow')+ib('delTheme:'+i,'Trash2','테마 삭제')}</div>`))}
+ ${pane('사용자 테마',`<form class="row" id="saveTheme"><input aria-label="테마 이름" placeholder="테마 이름" required maxlength="30"><button class="act primary">저장</button></form>`+each(state.custom,(x,i)=>`<div class="row setting">${btn('custom:'+i,esc(x.name),'grow')+ib('delTheme:'+i,'Trash2','테마 삭제')}</div>`))}
  ${btn('resetTheme','테마 기본값 복원','link') }`,
  ()=>`<p class="small">Ctrl + Enter는 SQL 실행 전용이에요. 단축키를 선택하고 새 조합을 누르세요. Esc로 취소하고 Delete로 해제해요.</p>
  ${each(Object.keys(keyNames),k=>field(keyNames[k],btn('record:'+k,ui.record===k?'키 입력 대기':esc(displayKey(state.keys[k])),'softBtn'+selected(ui.record===k))+ib('keyReset:'+k,'RotateCcw','기본값 복원')))}`,
@@ -203,18 +209,26 @@ function settings(tab=ui.settings){
   body[2]=()=>hostTools.shortcut('all')+
    '<p class="small">연결마다 사용자, 메인, 워커의 작업 권한을 확인하거나 수정합니다.</p>'+
    '<details><summary>'+ic('ChevronRight',13)+'예시 프로젝트 권한</summary>'+sample()+'</details>';
-  body[3]=()=>pane('이 PC의 도구',[
+  body[3]=()=>pane(esc(remoteUI.machine())+' · 도구',[
    ['Git · 파일','현재 레포의 변경 내역과 파일을 확인합니다.'],
    ['터미널 · SSH','등록한 셸을 직접 열거나 에이전트에게 한 번 제어를 넘길 수 있습니다.'],
    ['DB 조회','PostgreSQL·MySQL·MariaDB에서 조회 전용 계정으로 스키마와 데이터를 확인합니다.'],
-   ['브라우저','등록한 주소를 복사할 수 있습니다. 페이지 마킹은 예시 화면에서 연습할 수 있습니다.']
+   ['브라우저','주소를 열고 화면에 표시한 뒤 대화에 첨부할 수 있습니다.']
   ].map(([name,desc])=>'<div class="setting"><b>'+name+'</b><small>'+desc+'</small></div>').join('')+
-   '<p class="small">프로젝트에서 실행 레포를 선택하면 해당 연결이 도구 탭에 표시됩니다.</p>'+hostTools.shortcut('all'))+
+   '<p class="small">브라우저·터미널·DB는 도구 탭에서 실행 컴퓨터를 선택할 수 있습니다.</p>'+hostTools.shortcut('all'))+
    pane('예시 데이터','<p class="small">보관함의 예시 프로젝트와 로컬 봇·루틴은 모의 실행용입니다. 실제 프로젝트 대화와 공유 대화에서는 에이전트가 작업을 실행합니다.</p>')
  }
  body.push(agentSettings);
  if(desktop.enabled&&!desktop.child)body.push(appUpdate.view);
- modal('settings','설정',`<div class="row wrap categories">${each(['테마','단축키','연결 권한',desktop.enabled?'도구 안내':'데모','에이전트',...(body.length>5?['업데이트']:[])],(v,i)=>btn('settings:'+i,v,selected(tab===i),'','aria-pressed="'+(tab===i)+'"'))}</div>${body[tab]()}`,true)
+ const names=['테마','단축키','연결 권한',desktop.enabled?'도구 안내':'데모','에이전트',...(body.length>5?['업데이트']:[])];
+ const icons=['Palette','Keyboard','ShieldCheck','BookOpen','Bot','Download'];
+ const nav=each(names,(v,i)=>btn('settings:'+i,ic(icons[i],16)+v,selected(tab===i),'','aria-pressed="'+(tab===i)+'"'));
+ modal('settings','설정',`<nav class="settingsNav" aria-label="설정 카테고리">${nav}</nav><div class="settingsBody scroll" data-panel="${tab}"><h2>${names[tab]}</h2>${body[tab]()}</div>`,true);
+ dialog.classList.add('settingsDialog');
+ if(draft&&$('#saveTheme input'))$('#saveTheme input').value=draft;
+ if(scroll)$('.settingsBody').scrollTop=scroll;
+ if(category)$('.settingsNav [aria-pressed=true]')?.focus();
+ else if(action)dialog.querySelector('[data-go="'+CSS.escape(action)+'"]')?.focus({preventScroll:true})
 }
 function reviewType(r){
  if(r.sid===0&&r.target==='prod-api'&&r.title==='운영 API 로그 조회')return 'scope';
@@ -253,20 +267,28 @@ function realWorkspace(){
 }
 // Jump to the original request. All decisions still go through its own
 // command, session and approval id, even when a worker is running elsewhere.
-function nativeRequests(){
- const requests=[],room=remoteUI.current();
- if(approvalIds.size){
-  for(const [i,s] of state.sessions.entries()){
-   if(!s.provider)continue;
-   for(let j=s.messages.length-1;j>=0;j--){
-    for(const item of s.messages[j].activity||[]){
-     if(item.status||!approvalIds.has(item.id))continue;
-     const title=item.questions?'답변 대기':item.kind==='command'?'명령 실행':item.kind==='tool'?'도구 사용':item.kind==='mcp'?'MCP 도구':'승인 대기';
-     requests.push({go:'jump:'+i+':'+j,title:title+' · '+s.name,sub:[projectFor(s)?.name,'이 PC',agentLabel(s),tag(i)].filter(Boolean).join(' · ')})
-    }
+function localSessionRequests(ids){
+ const requests=[];
+ if(!approvalIds.size)return requests;
+ for(const i of ids){
+  const s=state.sessions[i];
+  if(!s?.provider)continue;
+  for(let j=s.messages.length-1;j>=0;j--){
+   for(const item of s.messages[j].activity||[]){
+    if(item.status||!approvalIds.has(item.id))continue;
+    const kind=item.questions?'답변 대기':item.kind==='command'?'명령 실행':item.kind==='tool'?'도구 사용':item.kind==='mcp'?'MCP 도구':'승인 대기';
+    requests.push({i,item,kind,go:'jump:'+i+':'+j})
    }
   }
  }
+ return requests
+}
+function nativeRequests(){
+ const room=remoteUI.current();
+ const requests=localSessionRequests(state.sessions.keys()).map(({i,kind,go})=>{
+  const s=state.sessions[i];
+  return {go,title:kind+' · '+s.name,sub:[projectFor(s)?.name,remoteUI.machine(),agentLabel(s),tag(i)].filter(Boolean).join(' · ')}
+ });
  if(room&&!room.offline){
   for(const [i,{label,a}] of room.pending||[]){
    requests.push({go:'peer:locate:'+i,title:(a.questions?'답변 대기':'승인 대기')+' · '+label,sub:room.name+' · '+room.host})
@@ -279,6 +301,11 @@ function inboxCount(){
 }
 function refreshRequests(){
  const count=inboxCount(),bell=$('.bell');
+ const narrow=$('.narrowInbox');
+ if(narrow){
+  narrow.hidden=!count;
+  narrow.textContent='승인 '+count
+ }
  if(bell&&bell.textContent!==String(count||'')){
   bell.textContent=count||'';bell.hidden=!count;
   const button=bell.closest('button');button.title='승인함'+(count?' ('+count+')':'');button.setAttribute('aria-label',button.title)
@@ -291,7 +318,7 @@ function refreshRequests(){
 }
 function openRequests(){
  if(!realWorkspace())return inbox();
- modal('realInbox','승인 및 답변','<div id="realRequests"></div><p class="small">이 PC의 에이전트와 현재 열어 둔 공유 대화의 요청입니다. 원래 대화에서 내용을 검토하고 응답하세요.</p>');
+ modal('realInbox','승인 및 답변','<div id="realRequests"></div><p class="small">'+esc(remoteUI.machine())+'의 에이전트와 현재 열어 둔 공유 대화의 요청입니다. 원래 대화에서 내용을 검토하고 응답하세요.</p>');
  refreshRequests()
 }
 function inbox(index,acted=false){

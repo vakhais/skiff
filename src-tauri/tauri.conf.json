@@ -1,6 +1,6 @@
 {
   "productName": "Skiff",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "identifier": "local.skiff.workspace",
   "build": {
     "frontendDist": "../desktop-dist",

@@ -452,11 +452,24 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
     }
     let pool = &h.tools.browsers;
     let confirmed = a["confirmed"] == true;
-    if action == "list" {
+    if matches!(action, "list" | "resolve") {
         let connections: Vec<_> = list(h)?
             .into_iter()
             .filter(|c| can_view(c, &scope, grant.local_view()))
             .collect();
+        // Compare only with grants already visible to this viewer. Never resolve DNS,
+        // connect to a caller-provided host or return the host's URL.
+        if action == "resolve" {
+            let origin = field(a, "origin")?;
+            let matches: Vec<_> = connections.iter().filter_map(|c| {
+                let url = Url::parse(&browser::origin(&c.profile).ok()?).ok()?;
+                (url.origin().ascii_serialization() == origin).then(|| row(c, &scope))
+            }).collect();
+            if !current(h, a, &grant) {
+                return Err(STALE.into());
+            }
+            return Ok(json!({"matches":matches}));
+        }
         let snapshots: Vec<_> = pool
             .pages
             .lock()
@@ -496,12 +509,16 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
         if !confirmed || c.profile.decision(&scope, Op::Navigate) == Policy::Deny {
             return Err(DENIED.into());
         }
-        // The viewer cannot supply a URL, port, browser id, or profile.
+        // A relative path uses the same validator and origin lock as navigation.
+        let path = a["path"].as_str().unwrap_or("/");
+        if path != "/" && !grant.local_view() && c.profile.decision(&scope, Op::Interact) == Policy::Deny {
+            return Err(DENIED.into());
+        }
         let seat = Seat::new(&grant);
         let key = Uuid::new_v4().to_string();
         let task =
             Action::parse(&json!({"action":"open","width":a["width"],"height":a["height"],
-                "path": if grant.local_view() { a["path"].as_str().unwrap_or("/") } else { "/" }}))?;
+                "path":path}))?;
         pool.dispatch(&key, &c, task, Permit::Personal(seat.clone()), valid)?;
         if !valid() {
             pool.close(&key);

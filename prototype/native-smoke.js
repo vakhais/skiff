@@ -210,6 +210,12 @@
      const sid=state.current,count=state.sessions.length,fold=$('.activeProject .projectLink').dataset.go;
      const editor=$('#draft'),run={providerSessionId:crypto.randomUUID()},history=t.messages;
      t.run=run;t.status='실행 중';w.draft='worker draft';
+     const workers='localWorkers:'+sid;
+     $('.activeProject .workerToggle').focus();
+     click(workers);
+     if(!$('.activeProject .childWorker')||document.activeElement!==$('.activeProject .workerToggle')||$('#draft')!==editor||state.current!==sid)throw Error('worker tree focus or recipient');
+     click(workers);
+     if($('.activeProject .childWorker')||$('.activeProject .workerToggle').getAttribute('aria-expanded')!=='false'||w.draft!=='worker draft'||editor.value!=='draft')throw Error('worker tree fold or drafts');
      click(fold);
      if($('.activeProject .sessionList')||$('.activeProject .projectLink').getAttribute('aria-expanded')!=='false'||$('#draft')!==editor)throw Error('active project fold');
      render();
@@ -236,6 +242,14 @@
     if(cur()!==t||$('#draft').value!=='draft')throw Error('worker inspection changed recipient');
     if(!$('.jobRow[open] [data-go="session:'+(state.current+1)+'"]'))throw Error('worker link');
     const row=$('.jobRow summary');row.focus();
+    const checkId=crypto.randomUUID();
+    w.messages.push({text:'Request',activity:[{id:checkId,kind:'command'}]});
+    approvalIds.add(checkId);refreshInspector();
+    const request=$('.liveInspector .taskRequest');
+    if(request?.dataset.go!=='jump:'+(state.current+1)+':0'||!request.textContent.includes('승인 대기')||
+       !request.textContent.includes(root.name)||document.activeElement!==row)throw Error('worker request scope or focus');
+    approvalIds.delete(checkId);w.messages.pop();refreshInspector();
+    if($('.liveInspector .taskRequest')||!$('.jobRow[open]')||document.activeElement!==row)throw Error('worker request resolved');
     w.status='실행 중';agentEvent(w,{}, {note:'progress'});
     if(document.activeElement!==row||!row.isConnected||!row.textContent.includes('실행 중'))throw Error('worker focus');
     w.status='완료';
@@ -312,6 +326,8 @@
     t.team.goal=t.messages[25].text;render();
     if(!$('.teamStrip [data-go="team:cancel"]')?.textContent.includes('팀 전체 중단 · 워커 1명'))throw Error('cancel scope');
     if($$('.liveInspector .changeSummary').length||$$('.liveInspector .taskStep').length!==6)throw Error('history window');
+    click('inspect:showFlow');
+    if(!$('.liveInspector .taskFlow').closest('details').open||cur()!==t)throw Error('worker flow navigation');
     click('inspect:goal');if($('.taskGoal.clamp'))throw Error('expand goal');
     click('inspect:flow:older');if(!$('.taskFlow').textContent.includes('12:00'))throw Error('older flow');
     click('inspect:changes:newer');

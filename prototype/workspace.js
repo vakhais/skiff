@@ -18,7 +18,7 @@ function topbar(){
    ${run||t.home?`<span class="cut" style="font-weight:600;font-size:12px">${esc(t.name)}${run?' · #'+(ui.thread+1):''}</span>`:editTitle(t.name)}
    <span class="dragSpacer grow" ${drag}></span>
    <div class="row headerActions">
-    ${h==null?'':btn('botEdit',ic(h===1?'Laptop':'Monitor',13)+esc(hosts[h]),'flatBtn','봇 실행 호스트 설정')}
+    ${h==null?'':btn('botEdit',ic(h===1?'Laptop':'Monitor',13)+'<span class="cut">'+esc(hosts[h])+'</span>','flatBtn','봇 실행 호스트 설정 · '+hosts[h])}
     ${b>=0?ib('botChat','SquarePen','별도 대화 만들기','flatIc',14):''}
     ${ib('botDetails','PanelRight','봇 상세 정보','flatIc infoOpen',14)}
    </div>${desktop.enabled?'<i class="sep"></i>'+desktop.controls():''}</header>`
@@ -39,7 +39,7 @@ function topbar(){
   </span>
   ${remoteUI.privacyButton(s)}
   ${s.parent!==null?btn('parent',ic('CornerUpLeft',13)+'<span>상위 대화</span>','flatBtn accent parentLink',sessionTitle(s.parent)+' 대화로 돌아가기'):''}
-  ${l.mode===5?btn('focusTree',ic('PanelLeft',13)+(l.hidden?'트리 열기':'트리 접기'),'flatBtn'):''}
+  ${l.mode===5?btn('focusTree',ic('PanelLeft',13)+'<span>'+(l.hidden?'트리 열기':'트리 접기')+'</span>','flatBtn',l.hidden?'트리 열기':'트리 접기'):''}
   ${desktop.out?desktop.recall():''}
   <span class="dragSpacer grow" ${drag}></span>
   <div class="row headerActions">
@@ -77,14 +77,9 @@ function projectNode(p){
   const t=state.sessions[i],st=flowState(i);
   const merge=state.approvals.some(r=>r.sid===i&&r.status==='대기'&&reviewType(r)==='merge');
   const warn=st!==t.status||t.status==='실패'||merge;
-  const lead=isWorker
-   ?(t.status==='완료'?'<span class="good" style="font-size:11px;flex:none">✓</span>':st.includes('재시도')?'<span class="gold" style="font-size:11px;flex:none">↻</span>':dot(t.status==='대기'?'fg3':statusColor(st)))
-   :dot(merge?'gold':statusColor(st));
-  const tail=isWorker
-   ?(st.includes('재시도')?'<span class="end treeMeta gold">재시도</span>':t.status==='대기'?'<span class="end treeMeta fg3">대기</span>':t.status==='중단'?'<span class="end treeMeta fg3">중단</span>':'')
-   :(merge?'<span class="end treeMeta gold">병합</span>':'')+
-    (t.queue.length?`<span class="${merge?'':'end '}qPill">${t.queue.length}</span>`:'');
-  if(!isWorker)return explorerRow('session:'+i,agentMark(t),t.name,hosts[t.h],t.branch,state.current===i,lead+tail,false,sessionTime(t));
+  if(!isWorker)return explorerRow('session:'+i,agentMark(t),t.name,hosts[t.h],t.branch,state.current===i,merge?'병합 대기':st,false,sessionTime(t),false,t.queue.length?'<span class="qPill">'+t.queue.length+'</span>':'');
+  const lead=(t.status==='완료'?'<span class="good" style="font-size:11px;flex:none">✓</span>':st.includes('재시도')?'<span class="gold" style="font-size:11px;flex:none">↻</span>':dot(t.status==='대기'?'fg3':statusColor(st)));
+  const tail=(st.includes('재시도')?'<span class="end treeMeta gold">재시도</span>':t.status==='대기'?'<span class="end treeMeta fg3">대기</span>':t.status==='중단'?'<span class="end treeMeta fg3">중단</span>':'');
   return btn('session:'+i,
    lead+providerMark(t.provider)+(isWorker?`<span class="workerTag">${tag(i)}</span>`:'')+`<span class="cut">${esc(t.name)}</span>`+tail,
    'treeItem'+selected(state.current===i)+(warn&&isWorker?' isWarn':''),
@@ -141,9 +136,10 @@ function sideTree(){
 }
 
 function layoutBar(){
+ const count=inboxCount();
  return `<div class="layoutbar row">
   ${ib('tree','PanelLeft','세션 탐색기','flatIc treeOpen',15)}
-  <div class="narrowSignals row">${children().filter(i=>lastFailure(state.sessions[i])).slice(0,1).map(i=>btn(failureLink(i),tag(i)+(flowState(i).includes('재시도')?' 재시도':' 오류'),'gold')).join('')}${pending()?btn('inbox','승인 '+pending(),'gold'):''}</div>
+  <div class="narrowSignals row">${children().filter(i=>lastFailure(state.sessions[i])).slice(0,1).map(i=>btn(failureLink(i),tag(i)+(flowState(i).includes('재시도')?' 재시도':' 오류'),'gold')).join('')}${btn('inbox','승인 '+count,'gold narrowInbox','',count?'':'hidden')}</div>
 
  </div>`
 }
@@ -338,7 +334,7 @@ function emptyConversation(t,project){
  if(g?.roots.length>1&&t.parent===null)return '<div class="welcome"><h2>'+esc(g.name)+'</h2><p>'+esc(g.roots.map(r=>r.name).join(' · '))+'<br>'+(agentOn(t)?'작업에 따라 레포를 선택합니다. @레포명으로 대상을 지정할 수 있습니다.':'시작 레포에서 파일을 선택하거나 에이전트 모드로 전환하세요.')+'</p></div>';
  if(t.localId&&agentOn(t))return '<div class="welcome"><h2>'+esc(agentLabel(t))+' · '+esc(t.branch)+'</h2><p>'+esc(permissionLevels[modeOf(t)].name)+' 모드로 프로젝트 폴더에서 작업합니다.</p></div>';
  if(t.localId)return '<div class="welcome"><h2>'+esc(t.branch)+'</h2><p>선택 파일만 사용 · '+esc(permissionLevels[modeOf(t)].name)+'<br>변경 제안은 승인한 뒤에만 파일에 반영됩니다.</p></div>';
- if(t.provider)return '<div class="welcome"><h2>'+esc(agentLabel(t))+' · 텍스트 대화</h2><p>이 PC에서 로그인한 '+esc(agentLabel(t))+' 계정을 사용합니다.<br>메시지는 해당 서비스로 전송되며 대화 기록은 로컬에 저장됩니다.<br>예시 프로젝트와 파일은 자동으로 첨부되지 않습니다.</p></div>';
+ if(t.provider)return '<div class="welcome"><h2>'+esc(agentLabel(t))+' · 텍스트 대화</h2><p>'+esc(remoteUI.machine())+'에서 로그인한 '+esc(agentLabel(t))+' 계정을 사용합니다.<br>메시지는 해당 서비스로 전송되며 대화 기록은 로컬에 저장됩니다.<br>예시 프로젝트와 파일은 자동으로 첨부되지 않습니다.</p></div>';
  return `<div class="welcome">
   <svg viewBox="0 0 220 80" width="204" height="74" fill="none" aria-hidden="true">
    <g stroke="currentColor" stroke-linecap="round">
@@ -409,7 +405,7 @@ function footer(){
  const s=cur(),root=localRoot(s);
  if(s.provider)return `<footer class="row">
   ${usageBar()}<span class="row cut">${ic('Monitor',12)} ${esc(remoteUI.machine())}</span>
-  ${root?btn('tool:1',ic('GitBranch',12)+esc(s.worktree?s.branch:root.branch||root.name),'row cut flatBtn','이 PC · Git 변경 검토'):''}
+  ${root?btn('tool:1',ic('GitBranch',12)+esc(s.worktree?s.branch:root.branch||root.name),'row cut flatBtn',remoteUI.machine()+' · Git 변경 검토'):''}
   ${teamBusy(s)?'':'<span class="small sys">'+esc(workerState(s))+'</span>'}
   ${btn('settings:3','도구 연결 안내','end footDemo','도구 안내')}
   ${btn('usage',ic('Activity',13),'sys','사용량 및 컨텍스트 상태')}

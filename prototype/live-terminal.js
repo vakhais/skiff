@@ -15,10 +15,10 @@ const liveTerm=(()=>{
     .map(({id,revision,profile:p})=>({id,owner,revision,repo:root.id,name:p.name,driver:p.driver,env:p.environment}));
    modal('termPicker','터미널 연결 · '+esc(root.name),
     (!choices.some(p=>p.driver==='local')?btn('termLocal',ic('SquareTerminal',14)+'로컬 셸 등록 후 열기','primary act wide'):'')+
-    pane('이 PC · 직접 제어',each(choices,(p,i)=>menuItem('termLaunch:'+i,p.driver==='ssh'?'Server':'SquareTerminal',p.name,
+    pane(esc(remoteUI.machine())+' · 직접 제어',each(choices,(p,i)=>menuItem('termLaunch:'+i,p.driver==='ssh'?'Server':'SquareTerminal',p.name,
      (p.driver==='ssh'?'SSH':navigator.platform.includes('Win')?'PowerShell':'zsh')+' · '+env(p)))||'<p class="small">등록한 셸이 없습니다. 이 레포에 로컬 터미널이나 SSH 연결을 등록하세요.</p>')+
     btn('hostTools:list:terminal','로컬 터미널 관리','softBtn wide')+btn('hostTools:list:ssh','SSH 연결 관리','softBtn wide')+
-    '<p class="small">SSH는 이 PC의 OpenSSH 설정과 신뢰한 호스트 키를 사용합니다. 대화형 암호 입력은 지원하지 않습니다.</p>')
+    '<p class="small">SSH는 '+esc(remoteUI.machine())+'의 OpenSSH 설정과 신뢰한 호스트 키를 사용합니다. 대화형 암호 입력은 지원하지 않습니다.</p>')
   }catch(e){toast(String(e))}
  }
  async function local(){

@@ -70,7 +70,7 @@ function projectEditor(){
   return '<section class="repoEntry"><div class="row wrap">'+ic('Folder',14)+'<b class="cut">'+name+'</b>'+
    (i===0?'<span class="accent">기본 레포</span>':btn('localLead:'+id,'기본으로','flatBtn'))+
    '<span class="end"></span>'+btn('localDetach:'+id,'분리','flatBtn','폴더와 대화를 유지하고 단일 프로젝트로 분리')+
-   ib('localRemove:'+id,'Trash2','이 PC에서 폴더 등록 해제','flatIc')+'</div>'+
+   ib('localRemove:'+id,'Trash2',remoteUI.machine()+'에서 폴더 등록 해제','flatIc')+'</div>'+
    '<div class="mono fg3 repoPath">'+esc(r.path)+'</div>'+
    '<div class="repoFields"><label>역할<input data-role="'+id+'" placeholder="예: 결제 API와 인증" maxlength="120" value="'+esc(g.roles[r.id]||'')+'"></label>'+
    '<label>권한 상한<select data-cap="'+id+'">'+each(capChoices(cap),n=>'<option value="'+n+'"'+(n===cap?' selected':'')+'>'+esc(permissionLevels[n].name)+'</option>')+'</select></label>'+
@@ -102,14 +102,20 @@ function projectStart(g){
   '<label class="row setting"><input type="checkbox" id="privateSession"> 비공개 · 이 대화와 워커는 이 컴퓨터에서만</label>'+
   '<p class="small">에이전트 모드에서 메인이 필요한 레포를 선택합니다. @레포명으로 대상을 지정할 수 있습니다. 레포별 권한을 적용합니다.</p><div>'+agentChoices().replaceAll('agentNew:','localStart:')+'</div></div>')
 }
+function workerToggle(action,open,states){
+ const pending=states.filter(v=>['승인 대기','질문 대기','실패'].includes(v)).length;
+ const retries=states.filter(v=>/재시도/.test(v)).length;
+ const summary=[pending?'확인 '+pending:'',retries?'재시도 '+retries:''].filter(Boolean).join(' · ');
+ const label='워커 '+states.length+'명';
+ return btn(action,ic(open?'ChevronDown':'ChevronRight',12)+label+(summary?'<span class="gold">'+summary+'</span>':''),
+  'flatBtn workerToggle',label+(open?' 접기':' 보기')+(summary?' · '+summary:''),'aria-expanded="'+open+'"')
+}
 function sessionBranch(i){
  const kids=children(i),main=state.sessions[i];
  if(!kids.length)return liveTreeRow(i);
  const key='workers-'+main.uid;
  const expanded=state.folds[key]??kids.includes(state.current);
- const pending=kids.filter(id=>['승인 대기','질문 대기','실패'].includes(workerState(state.sessions[id]))).length;
- return '<div class="row sessionBranch">'+liveTreeRow(i)+btn('localWorkers:'+i,
-  (pending?'<span class="gold">'+pending+'!</span>':String(kids.length))+ic(expanded?'ChevronDown':'ChevronRight',12),'flatBtn',expanded?'워커 접기':'워커 '+kids.length+'개 보기','aria-expanded="'+expanded+'"')+'</div>'+
+ return liveTreeRow(i)+workerToggle('localWorkers:'+i,expanded,kids.map(id=>workerState(state.sessions[id])))+
   (expanded?each(kids,liveTreeRow):'')
 }
 const explorerFolds=new Map();
@@ -125,8 +131,9 @@ function explorerAction(go){
  const [,op,token]=go.split(':');
  const key=decodeURIComponent(token||'');
  if(op==='children'){
-  const a=remoteUI.current();
-  explorerFolds.set(key,!(explorerFolds.get(key)??(a?.parent&&key.startsWith('remote/'+a.peer+'/'+a.parent+'/'))));return render()
+  const button=$$('.workerToggle').find(b=>b.dataset.go===go);
+  if(button)explorerFolds.set(key,button.getAttribute('aria-expanded')!=='true');
+  return remoteUI.repaintTree()
  }
  if(op==='fold'){
   explorerFolds.set(key,!explorerFolds.get(key));return remoteUI.repaintTree()
@@ -170,12 +177,15 @@ function explorerAction(go){
  });
  modal('projectLinks','프로젝트 표시 설정','<p class="small">탐색기에 함께 표시할 프로젝트를 선택하세요. 실행 컴퓨터와 접근 권한은 그대로 유지됩니다.</p>'+form+btn('explorer:save','저장','primary act'))
 }
-function explorerRow(go,mark,title,host,detail,on,status='',remote=false,time=''){
+function explorerRow(go,mark,title,host,detail,on,status='',remote=false,time='',privateChat=false,extra=''){
+ const activity=status&&status!=='완료'?status:'';
+ const badge=activity?'<small class="sessionState '+statusColor(activity)+'">'+esc(activity)+'</small>':'';
+ const lock=privateChat?ic('Lock',12,'gold'):'';
  const label='<span class="row sessionHost">'+ic(remote?'Server':'Monitor',12)+'<span class="cut">'+esc(host)+'</span></span>';
- return btn(go,'<span class="row sessionLine">'+mark+'<span class="cut grow">'+esc(title)+'</span>'+status+
-   (time?'<small class="sessionTime">'+esc(time)+'</small>':'')+'</span>'+
+ return btn(go,'<span class="row sessionLine">'+mark+'<span class="cut grow">'+esc(title)+'</span>'+lock+badge+extra+
+   (!activity&&time?'<small class="sessionTime">'+esc(time)+'</small>':'')+'</span>'+
    '<span class="row sessionExtra">'+label+'<span class="cut">'+esc(detail)+'</span></span>',
-   'treeItem sessionEntry'+selected(on),[title,host,detail,time].filter(Boolean).join(' · '),on?'aria-current="true"':'')
+   'treeItem sessionEntry'+selected(on),[title,host,detail,activity,time].filter(Boolean).join(' · '),on?'aria-current="true"':'')
 }
 function sessionTime(s){
  return s.messages.findLast(m=>m.time)?.time||''
@@ -186,7 +196,7 @@ function liveTreeRow(i){
  const root=localRoot(t),detail=[root?.name,root?.branch||agentLabel(t)].filter(Boolean).join(' · ');
  const hidden=remoteUI.isPrivate(t);
  return explorerRow('session:'+i,agentMark(t),t.name,remoteUI.machine(),detail+(hidden?' · 비공개':''),on,
-  (hidden?ic('Lock',12,'gold'):'')+(teamBusy(t)?dot('good'):t.status==='완료'?'':dot(statusColor(t.status))),false,sessionTime(t))
+  teamBusy(t)?(t.team.phase==='decision'?'판단 대기':'실행 중'):workerState(t),false,sessionTime(t),hidden)
 }
 function localTree(){
  if(!nativeProjects())return '';
@@ -203,12 +213,12 @@ function localTree(){
   const hasPeers=g.members.some(p=>p.peer);
   const row=r=>explorerRow('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider),remoteUI.title(r),r.peer?r.host:remoteUI.machine(),
     [r.repo||r.name,providerNames[r.provider]||r.provider].join(' · '),peer?.key===remoteUI.keyOf(r),
-    r.status&&r.status!=='완료'?dot(statusColor(r.status)):'',!!r.peer,r.time);
+    r.status,!!r.peer,r.time);
   const branch=r=>{
    const kids=rooms.filter(k=>k.peer===r.peer&&k.parent===r.id);
    if(!kids.length)return row(r);
    const token='remote/'+remoteUI.keyOf(r),open=explorerFolds.get(token)??kids.some(k=>peer?.key===remoteUI.keyOf(k));
-   return '<div class="row sessionBranch">'+row(r)+btn('explorer:children:'+encodeURIComponent(token),String(kids.length)+ic(open?'ChevronDown':'ChevronRight',12),'flatBtn',open?'워커 접기':'워커 보기','aria-expanded="'+open+'"')+'</div>'+
+   return row(r)+workerToggle('explorer:children:'+encodeURIComponent(token),open,kids.map(k=>k.status))+
     (open?each(kids,(k,i)=>btn('peer:room:'+remoteUI.keyOf(k),providerMark(k.provider)+'<span class="workerTag">'+esc(k.worker||'W'+(i+1))+'</span><span class="cut">'+esc(k.name)+'</span><small class="end">'+esc(k.status||'')+'</small>','treeItem childWorker'+selected(peer?.key===remoteUI.keyOf(k)),k.host+' · '+k.name,peer?.key===remoteUI.keyOf(k)?'aria-current="true"':'')):'')
   };
   const mains=rooms.filter(r=>!r.parent);
@@ -291,6 +301,7 @@ function paintTree(id,t){
  const view=document.createElement('template');
  view.innerHTML=fileTree(cur());
  tree.replaceChildren(...view.content.querySelector('.fileTree').childNodes);
+ markPreview(tree.closest('.localFiles'));
  $('.localFiles .fileSearch')?.oninput?.();
  if(focused)Array.from(tree.querySelectorAll('[data-go]')).find(el=>el.dataset.go===focused)?.focus({preventScroll:true})
 }
@@ -312,11 +323,66 @@ function filterFiles(panel,previous=null,focus=true){
  if(previous){input.value=previous.value;input.oninput()}
  if(focus)input.focus({preventScroll:true})
 }
+// Keep the preview in this window only. Never serialize file contents into session state.
+function rememberFilePanel(){
+ const box=$('.localFiles[data-owner]');
+ if(!box)return;
+ const tree=$('.fileTree',box),read=$('.fileRead',box),code=$('.filePreview',box),filter=$('.fileSearch',box);
+ const y=tree.scrollTop,x=tree.scrollLeft,top=code?.scrollTop,left=code?.scrollLeft,typing=filter===document.activeElement;
+ return ()=>{
+  const next=$('.localFiles[data-owner]');
+  if(!next||box===next||box.dataset.owner!==next.dataset.owner)return;
+  const list=$('.fileTree',next);
+  if(filter)filterFiles(next,filter,typing);
+  if(read&&next.dataset.preview==='true'){
+   next.append(read);markPreview(next);
+   if(code){code.scrollTop=top;code.scrollLeft=left}
+  }
+  list.scrollTop=y;list.scrollLeft=x
+ }
+}
+function markPreview(box){
+ const key=$('.fileRead',box)?.dataset.key;
+ for(const row of $$('.fileLine',box)){
+  const button=$('.fileNode',row),on=!!key&&button.dataset.go==='localPreview:'+key;
+  row.classList.toggle('active',on);
+  if(on)button.setAttribute('aria-current','true');else button.removeAttribute('aria-current')
+ }
+}
+async function openFilePreview(s,key){
+ const root=localRoot(s),box=$('.localFiles[data-preview="true"]');
+ if(!root||!box||remoteUI.current()||!agentOn(s)||desktop.child)return;
+ const file=decodeURIComponent(key),read=document.createElement('section');
+ read.className='fileRead col';read.dataset.key=key;
+ read.innerHTML='<div class="readTitle row">'+ic('FileCode2',14)+'<b class="cut grow" title="'+esc(file)+'">'+esc(file)+'</b>'+
+  ib('localMention:'+key,'AtSign','대화에 경로 추가','flatIc',14)+ib('localPreviewBack','X','미리보기 닫기','flatIc',14)+'</div>'+
+  '<pre tabindex="0" aria-label="파일 내용" class="filePreview scroll" aria-busy="true">불러오는 중…</pre>';
+ const old=$('.fileRead',box),prev=$('.filePreview',box),same=old?.dataset.key===key;
+ const y=same?prev.scrollTop:0,x=same?prev.scrollLeft:0;
+ if(old)old.replaceWith(read);else box.append(read);
+ markPreview(box);
+ const code=$('.filePreview',read);
+ try{
+  const text=await sourceApi('preview_text',{project:root.id,file});
+  if(!read.isConnected||cur().uid!==s.uid||localRoot(cur())?.id!==root.id||remoteUI.current())return;
+  const ext=file.split('.').pop().toLowerCase();
+  const languages=new Map(Object.entries({ts:'TypeScript',tsx:'TSX',js:'JavaScript',jsx:'JSX',cjs:'JavaScript',mjs:'JavaScript',rs:'Rust',json:'JSON',py:'Python',sql:'SQL',md:'Markdown',html:'HTML',css:'CSS',sh:'Shell'}));
+  const lines=text.replace(/\r\n?/g,'\n').replace(/\n$/,'').split('\n');
+  if(lines.length<=4000){
+   const syntax=languages.has(ext)&&ext!=='md'&&text.length<60000;
+   code.innerHTML=lines.map((line,i)=>'<span class="srcLine" data-no="'+(i+1)+'">'+(syntax&&line.length<2000?highlightCode(line):esc(line))+'</span>').join('\n')
+  }else code.textContent=text;
+  read.insertAdjacentHTML('beforeend','<div class="readFoot row"><span>'+(languages.get(ext)||'텍스트')+'</span><span class="end">'+(text?lines.length:0)+'줄</span></div>');
+  code.scrollTop=y;code.scrollLeft=x
+ }catch(e){
+  code.classList.add('red');code.textContent=String(e);code.setAttribute('role','alert')
+ }finally{code.removeAttribute('aria-busy')}
+}
 function projectFiles(s){
 
  const r=localRoot(s);
  if(!r)return '<div class="pad small">프로젝트 등록 해제됨</div>';
- return '<div class="pad localFiles">'+(agentOn(s)?'':'<p class="small">선택한 파일만 보냅니다.</p>')+fileTree(s)+'</div>'
+ return '<div class="pad localFiles" data-owner="'+esc(JSON.stringify([s.uid,r.id,agentOn(s)]))+'" data-preview="'+(agentOn(s)&&!desktop.child)+'">'+fileTree(s)+'</div>'
 }
 function fileTree(s){
  const r=localRoot(s);
@@ -340,15 +406,17 @@ function renderFileTree(name,t,load,mention,chosen,prefix){
     return btn(prefix+'Dir:'+encodeURIComponent(e.path),'<span class="fileCheck">'+ic(open?'ChevronDown':'ChevronRight',12)+'</span>'+ic(open?'FolderOpen':'Folder',13)+'<span class="cut">'+esc(e.name)+'</span>',
      'treeItem fileNode',e.path,'aria-expanded="'+open+'"')+(open?'<div class="branch">'+level(e.path)+'</div>':'')
    }
-   if(mention){const link=btn(prefix+'Mention:'+encodeURIComponent(e.path),'<span class="fileCheck"></span>'+ic('FileText',13)+'<span class="cut">'+esc(e.name)+'</span>','treeItem fileNode','메시지에 경로 참조 · '+e.path);
-    return prefix==='local'&&!desktop.child?'<div class="row fileLine">'+link+ib('localPreview:'+encodeURIComponent(e.path),'Eye',e.name+' 미리보기','flatIc',13)+'</div>':link
+   if(mention){
+    const key=encodeURIComponent(e.path),preview=prefix==='local'&&!desktop.child;
+    const link=btn((preview?'localPreview':prefix+'Mention')+':'+key,'<span class="fileCheck"></span>'+ic('FileText',13)+'<span class="cut">'+esc(e.name)+'</span>','treeItem fileNode',(preview?'미리보기 · ':'메시지에 경로 참조 · ')+e.path);
+    return preview?'<div class="row fileLine">'+link+ib('localMention:'+key,'AtSign',e.name+' 대화에 경로 추가','flatIc',14)+'</div>':link
    }
    const on=chosen.has(e.path);
    return btn('localFile:'+encodeURIComponent(e.path),'<span class="fileCheck">'+(on?ic('Check',12):'')+'</span>'+ic('FileText',13)+'<span class="cut">'+esc(e.name)+'</span>',
     'treeItem fileNode'+(on?' picked':''),(on?'선택 해제 · ':'이번 요청에 포함 · ')+e.path,'aria-pressed="'+on+'"')
   })+(d.truncated?note('처음 400개만 표시'):'')
  };
- return pane(ic('Folder',13)+' <span class="cut">'+esc(name)+'</span>','<div class="fileTree" role="group" aria-label="'+esc(name)+' 파일">'+level('')+'</div>',
+ return pane(ic('Folder',13)+' <span class="cut">'+esc(name)+'</span>',(mention?'':'<p class="small">선택한 파일만 보냅니다.</p>')+'<div class="fileTree" role="group" aria-label="'+esc(name)+' 파일">'+level('')+'</div>',
   (mention?'':'<span class="projectCount" title="선택한 파일 / 최대">'+chosen.size+'/8</span>')+ib('filterFiles','Search','펼친 파일 검색','flatIc',13)+ib(prefix+'Refresh','RefreshCw','파일 목록 새로고침','flatIc',12))
 }
 // Only what this request carries: the chosen files, or Codex's question.
@@ -468,6 +536,7 @@ function agentActivity(m){
 const questionText={answered:'답함',skipped:'건너뜀',cancel:'취소됨',expired:'응답 없음'};
 // Questions Codex asks in plan mode wait above the composer, one panel per run.
 function pendingQuestion(s){
+ if(!approvalIds.size)return;
  for(const m of s.messages)for(const a of m.activity||[])if(a.questions&&!a.status&&approvalIds.has(a.id))return a;
  return null
 }
@@ -580,7 +649,7 @@ const permissionLevels=[
  {name:'승인 요청',note:'에이전트가 요청하는 명령과 파일 변경을 직접 검토합니다.'},
  {name:'편집 허용',note:'폴더 안 파일 변경은 바로 반영하고, 명령은 승인합니다.'},
  {name:'자동 승인',note:'일반 작업을 자동으로 처리합니다. 공급자 정책에 따라 추가 확인이 필요할 수 있습니다.'},
- {name:'전체 액세스',note:'샌드박스와 승인 없이 이 PC에서 무엇이든 실행합니다.'}
+ {name:'전체 액세스',get note(){return '샌드박스와 승인 없이 '+remoteUI.machine()+'에서 무엇이든 실행합니다.'}}
 ];
 const levelName=root=>permissionLevels[root?.level||0].name;
 // The ceiling is raised from the composer, where the mode is chosen; here it
@@ -590,7 +659,7 @@ function levelPicker(root,s){
   const l=permissionLevels[n];
   const on=root.level===n,above=n>root.level;
   return btn('localLevel:'+n,'<span class="fileCheck">'+(on?ic('Check',12):'')+'</span><span class="grow"><b>'+esc(l.name)+(n===mode?' <span class="fg3">· 이 대화</span>':'')+'</b><small>'+
-   esc(l.note)+'</small></span>','treeItem levelRow'+(on?' selected':''),above?'입력창의 실행 모드에서 올립니다':'','role="radio" aria-checked="'+on+'"'+(above?' disabled':''))
+   esc(l.note)+'</small></span>','treeItem levelRow'+(on?' selected':''),above?'입력창의 실행 모드에서 올립니다':'','role="radio" aria-checked="'+on+'" tabindex="'+(on?0:-1)+'"'+(above?' disabled':''))
  });
  // The ceiling and this conversation's mode stay visible; the permissions unfold to change it.
  const head='<span class="grow cut">'+esc(levelName(root))+'</span>'+
@@ -615,6 +684,14 @@ function changeSummary(m,scope='chat'){
  function body(){
   return rows()+(total>d.rows.length?'<small>외 '+(total-d.rows.length)+'개</small>':'')+'<small>'+note+'</small>'
  }
+}
+function taskHeader(title,status,host,branch,goal,settings='',repo=''){
+ const context=(icon,value)=>value?'<span class="row" title="'+esc(value)+'">'+ic(icon,13)+'<span class="cut">'+esc(value)+'</span></span>':'';
+ return '<header class="taskHead"><div class="row"><strong>'+esc(title)+'</strong><small class="end">'+esc(status)+'</small></div>'+
+  '<div class="row taskMeta">'+context('Monitor',host)+context('Folder',repo)+context('GitBranch',branch)+settings+'</div>'+goal+'</header>'
+}
+function taskRequest(go,title,context,status){
+ return btn(go,ic('ShieldCheck',16)+'<span class="grow">'+esc(title)+'<small>'+esc(context)+'</small></span><span>'+esc(status)+'</span>'+ic('ChevronRight',13),'taskRequest',[title,context,status,'대화에서 확인'].join(' · '))
 }
 function inspectorStep(title,detail,time='',tone=''){
  return '<li class="taskStep"><i class="stepDot '+tone+'"></i><div class="row"><span class="cut" title="'+esc(title)+'">'+esc(title)+'</span><small class="end">'+esc(time)+'</small></div>'+
@@ -666,6 +743,15 @@ function inspectorAction(action){
  const room=remoteUI.current(),page=inspectorPage(room||cur());
  const [key,op]=action.split(':');
  if(key==='workerGit')return gitView.reviewWorker(op);
+ if(key==='showFlow'){
+  const flow=$('.liveInspector .taskFlow')?.closest('details');
+  if(flow){
+   flow.open=true;
+   flow.querySelector('summary').focus({preventScroll:true});
+   flow.scrollIntoView({block:'nearest'})
+  }
+  return
+ }
  if(key==='goal')page.goal=!page.goal;
  else if(['flow','changes'].includes(key)){
   page[key]=op==='latest'?0:op==='close'?-1:Math.max(0,page[key]+(op==='older'?1:-1))
@@ -708,7 +794,7 @@ function inspectorHistory(owner,key,items,draw){
    (n>0?control('newer','다음 '+size+'건'):'')+(n>1?control('latest','최신'):''):'')+'</div>';
  if(n<0)return nav;
  const rows=items.slice(start,end).map(draw).join('');
- return changes?nav+rows:group('flow-'+(owner.uid||owner.key),'작업 흐름','<ol class="taskFlow">'+rows+'</ol>'+(total>size?nav:''))
+ return changes?nav+rows:group('flow-'+(owner.uid||owner.key),'작업 기록 · '+total,'<ol class="taskFlow">'+rows+'</ol>'+(total>size?nav:''))
 }
 function refreshInspector(){
  refreshRequests();
@@ -729,13 +815,15 @@ function projectInspector(goalSlot){
 
  const s=cur(),root=localRoot(s),g=projectFor(s),main=state.sessions[topId()];
  const team=main.team, members=team?.members||[],ids=children(topId()).filter(i=>members.includes(state.sessions[i].uid)||running(state.sessions[i]));
+ let done=0;
  const jobs=each(ids,i=>{
   const t=state.sessions[i],repo=localRoot(t)?.name||'등록 해제됨';
   const before=(t.needs||[]).map(index=>state.sessions.findIndex(x=>x.uid===members[index])).filter(id=>id>=0);
   const note=before.length?before.map(tag).join(', ')+' → ':'';
   const label=workerState(t),warn=['질문 대기','승인 대기','실패','중단'].includes(label);
   const last=t.messages.findLast(m=>!m.me);
-  const summary=agentMark(t)+'<span class="mono">'+tag(i)+'</span><span class="cut grow" title="'+esc(t.name)+'">'+esc(t.name)+'</span><small class="'+(warn?'gold':statusColor(label))+'">'+esc(label)+'</small>';
+  if(label==='완료')done++;
+  const summary=agentMark(t)+'<span class="mono">'+tag(i)+'</span><span class="cut grow" title="'+esc(t.name)+'">'+esc(t.name)+'</span><small class="'+(warn?'gold':statusColor(label))+'">'+(label==='완료'?ic('Check',12):'')+esc(label)+'</small>';
   const detail='<div class="jobInfo"><small>'+esc(note+tag(i)+' · '+agentLabel(t)+' · '+repo)+'</small>'+
    '<p>'+esc((last?.text||t.assignment||t.name).slice(0,240))+'</p>'+
    btn('session:'+i,tag(i)+' 대화 열기 '+ic('ArrowUpRight',12),'flatBtn accent',t.name)+
@@ -749,11 +837,25 @@ function projectInspector(goalSlot){
  const recent=s.messages.slice(Math.max(0,start));
  const request=currentTeam?team.goal:s.messages.findLast(m=>m.me)?.text;
  const status=(currentTeam&&teamPhases[team.phase])||workerState(s);
- const open=[...new Set([state.current,topId(),...ids])].filter(i=>['승인 대기','질문 대기'].includes(workerState(state.sessions[i])));
- const needs=each(open,i=>btn('session:'+i,ic('ShieldCheck',14)+esc((tag(i)||'메인')+' · '+workerState(state.sessions[i]))+ic('ArrowUpRight',12),'flatBtn gold','대화에서 요청 확인'));
+ const scope=new Set([state.current,topId(),...ids]);
+ const requests=localSessionRequests(scope);
+ const needs=each(requests,({go,i,item,kind})=>{
+  const target=state.sessions[i],repo=localRoot(target)?.name;
+  const name=(tag(i)||'메인')+' · '+target.name;
+  const context=[remoteUI.machine(),repo,!item.questions&&kind!=='승인 대기'?kind:''].filter(Boolean).join(' · ');
+  return taskRequest(go,name,context,item.questions?'답변 대기':'승인 대기')
+ });
  const review=desktop.child?'':s.messages.filter(m=>m.changes?.some(c=>!c.status&&reviewIds.has(c.id))).map(m=>sourceButtons(m)).join('');
- const alert=(currentTeam&&team.error?'<p class="gold">'+esc(team.error)+'</p>':'')+needs+review;
- const current=pane('현재 작업',inspectorGoal(s,request||'새 대화',goalSlot)+(currentTeam&&teamBusy(main)?'':'<div class="row small">'+dot(statusColor(status))+esc(status)+'</div>'),desktop.child?ib('dock','PanelRight','도킹하여 설정 열기','flatIc',14):g?ib('localEdit:'+g.id,'Settings','프로젝트 설정','flatIc',14):'');
+ const unresolved=each([...scope],i=>{
+  const t=state.sessions[i],st=workerState(t);
+  if(requests.some(req=>req.i===i)||!['질문 대기','승인 대기'].includes(st))return '';
+  return taskRequest('session:'+i,sessionTitle(i),[remoteUI.machine(),localRoot(t)?.name].filter(Boolean).join(' · '),st)
+ });
+ const alert=(currentTeam&&team.error?'<p class="gold">'+esc(team.error)+'</p>':'')+needs+unresolved+review;
+ const settings=desktop.child?ib('dock','PanelRight','도킹하여 설정 열기','flatIc end',14):g?ib('localEdit:'+g.id,'Settings','프로젝트 설정','flatIc end',14):'';
+ const progress=ids.length&&currentTeam?done+' / '+ids.length+' 완료':status;
+ const current=taskHeader(sessionTitle(state.current),progress,remoteUI.machine(),s.worktree?s.branch:root?.branch,
+  inspectorGoal(s,request||'새 대화',goalSlot)+(progress!==status&&status!=='완료'?'<div class="row small">'+dot(statusColor(status))+esc(status)+'</div>':''),settings);
  const steps=[],commands=[];
  for(const m of recent){
   for(const a of m.activity||[]){
@@ -785,7 +887,7 @@ function projectInspector(goalSlot){
   pane('선택 파일만 사용','<div class="row">'+each([0,1],n=>btn('localModeSet:'+n,permissionLevels[n].name,'softBtn'+(modeOf(s)===n?' selected':''),permissionLevels[n].note))+'</div>')+
   pane('권한 상한 · 폴더의 모든 대화',levelPicker(root,s))):'';
  return '<div class="pad liveInspector">'+(s.parent!==null?btn('parent','메인 대화로 돌아가기','link'):'')+
-  (alert?pane('확인 필요',alert):'')+current+(jobs?pane('워커',jobs,String(ids.length)) :'')+
+  current+alert+(jobs?pane('워커',jobs,timeline?btn('inspect:showFlow','워커 흐름 '+ic('ArrowUpRight',12),'flatBtn','작업 기록 펼치기'):String(ids.length)):'')+
   (files||previous?pane('변경 파일',files+previous,root?btn('mode:3','Git 검토','link accent'):''):'')+timeline+(logs?group('commands-'+s.uid,'실행 명령 · '+commands.length,logs):'')+permissions+'</div>'
 }
 function changePreview(data){
@@ -809,7 +911,8 @@ async function localAction(action,key,repoId){
   const g=projectCatalog().find(x=>x.id===key);
   if(action==='localWorkers'){
    const i=Number(key),main=state.sessions[i],fold='workers-'+main.uid;
-   state.folds[fold]=!(state.folds[fold]??children(i).includes(state.current));save();return render()
+   state.folds[fold]=!(state.folds[fold]??children(i).includes(state.current));save();
+   return main.localId&&localRoot(main)?remoteUI.repaintTree():render()
   }
   if(action==='localCreate'||action==='localEdit'){
    projectEdit={testCommand:g?.testCommand||'',integration:g?.integration||'',caps:{},roles:{...g?.roles},id:g?.id||crypto.randomUUID(),name:g?.name||'',ids:g?g.roots.map(x=>x.id):[],editing:!!g};
@@ -929,7 +1032,7 @@ async function localAction(action,key,repoId){
     return modal('raiseLevel',root.name+' · 권한 올리기','<p class="sourcePath">'+esc(root.path)+'</p><p><b>상한 '+esc(permissionLevels[level].name)+'</b></p><p>'+esc(permissionLevels[level].note)+'</p>'+
      (scope?'<p>'+esc(scope)+'</p>':'')+
      (level===5?'<p class="gold">폴더 밖 파일 수정, 네트워크 접근, 삭제가 승인 없이 일어날 수 있습니다.</p>':'')+
-     (level>=2?'<p>에이전트가 이 폴더의 파일을 직접 읽을 수 있고, 읽은 내용은 에이전트 공급자에게 전달됩니다. 읽기는 프로젝트 폴더로 제한되지 않습니다. 비밀 파일이 있는 폴더라면 올리지 마세요.</p><p>이 PC의 에이전트 설정(규칙·훅·플러그인·MCP 서버)이 그대로 적용됩니다. 설정의 허용 규칙에 맞는 명령은 승인 요청 없이 실행될 수 있습니다.</p><p class="gold">승인한 명령은 이 PC에서 실제로 실행되고, 승인한 파일 변경은 바로 디스크에 반영됩니다. 명령 실행으로 바뀐 파일은 휴지통으로 되돌릴 수 없습니다.</p>':
+     (level>=2?'<p>에이전트가 이 폴더의 파일을 직접 읽을 수 있고, 읽은 내용은 에이전트 공급자에게 전달됩니다. 읽기는 프로젝트 폴더로 제한되지 않습니다. 비밀 파일이 있는 폴더라면 올리지 마세요.</p><p>'+esc(remoteUI.machine())+'의 에이전트 설정(규칙·훅·플러그인·MCP 서버)이 그대로 적용됩니다. 설정의 허용 규칙에 맞는 명령은 승인 요청 없이 실행될 수 있습니다.</p><p class="gold">승인한 명령은 '+esc(remoteUI.machine())+'에서 실제로 실행되고, 승인한 파일 변경은 바로 디스크에 반영됩니다. 명령 실행으로 바뀐 파일은 휴지통으로 되돌릴 수 없습니다.</p>':
       '<p>이 폴더의 모든 대화에서 입력창의 실행 모드로 변경 제안을 고를 수 있습니다. 변경은 승인하기 전까지 디스크에 반영되지 않습니다.</p>')+
      '<div class="row">'+btn(repoId?'localBack':'close','취소','softBtn')+btn('localRaise:'+level+(repoId?':'+repoId:''),'권한 올리기','primary act end')+'</div>')
    }
@@ -954,7 +1057,12 @@ async function localAction(action,key,repoId){
    t.open.has(key)?t.open.delete(key):t.open.add(key);
    return render()
   }
-  if(action==='localRefresh')return refreshFileTree(s.localId)
+  if(action==='localRefresh'){
+   const path=$('.localFiles .fileRead')?.dataset.key;
+   refreshFileTree(s.localId);
+   if(path)await openFilePreview(s,path);
+   return
+  }
   if(action==='localFile'){
    // One request at a time keeps the native token in step with the view.
    if(picking)return;
@@ -971,19 +1079,14 @@ async function localAction(action,key,repoId){
    }finally{picking=false}
    return render()
   }
-  if(action==='localPreview'){
-   const root=localRoot(s),box=$('.localFiles');
-   if(!root||!box||remoteUI.current()||!agentOn(s)||desktop.child)return;
-   const file=decodeURIComponent(key);
-   const text=await sourceApi('preview_text',{project:root.id,file});
-   if(!box.isConnected||s!==cur()||localRoot(s)?.id!==root.id||remoteUI.current())return;
-   box.innerHTML='<div class="row sectionLabel">'+ib('localPreviewBack','ArrowLeft','파일 목록','flatIc')+
-    '<b class="grow cut" title="'+esc(file)+'">'+esc(file)+'</b>'+ib('localMention:'+key,'Paperclip','대화에 경로 추가','flatIc')+
-    '</div><pre class="filePreview"></pre>';
-   box.querySelector('pre').textContent=text;
-   box.querySelector('button').focus();return
+  if(action==='localPreview')return openFilePreview(s,key);
+  if(action==='localPreviewBack'){
+   const box=$('.localFiles[data-preview="true"]');
+   if(!box)return;
+   const target=$('.fileLine.active .fileNode',box);
+   $('.fileRead',box)?.remove();markPreview(box);
+   (target?.offsetWidth?target:$('.fileSearch,[data-go="filterFiles"]',box))?.focus({preventScroll:true});return
   }
-  if(action==='localPreviewBack')return render();
   if(action==='localMention'){
    if(!localRoot(s)||!agentOn(s))return;
    s.draft+=(s.draft&&!/\s$/.test(s.draft)?' ':'')+'@'+JSON.stringify(decodeURIComponent(key))+' ';
@@ -1063,7 +1166,7 @@ async function localAction(action,key,repoId){
   }
   update();toast(change.name+' · '+change.status)
  }catch(err){
-  if(dialog.open)dialog.querySelector('.dialogContent').insertAdjacentHTML('afterbegin','<p class="red">'+esc(String(err))+'</p>');
+  if(dialog.open)(dialog.querySelector('.settingsBody')||dialog.querySelector('.dialogContent')).insertAdjacentHTML('afterbegin','<p class="red">'+esc(String(err))+'</p>');
   else toast(String(err))
  }
 }

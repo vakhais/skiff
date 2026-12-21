@@ -5,24 +5,39 @@ const appUpdate=(()=>{
  const auto=()=>localStorage.getItem('skiff-update-auto')!=='off';
  const enabled=()=>desktop.enabled&&!desktop.child;
  const badge=()=>target?'<span class="rdot" title="Skiff '+esc(target)+' 업데이트">↑</span>':'';
- function body(){
-  const details=busy||message||(target?'새 버전 '+target+'을 설치할 수 있습니다.':'GitHub Releases에서 이 컴퓨터용 새 버전을 확인합니다.');
-  return field('현재 버전','<b>Skiff '+esc(current||'…')+'</b>')+
-   field('새 버전 자동 확인<small>시작 후와 6시간마다 확인합니다.</small>','<input type="checkbox" id="autoUpdate" aria-label="새 버전 자동 확인" '+(auto()?'checked':'')+'>')+
-   '<p role="status">'+esc(details)+'</p>'+
-   (target?'<p class="small">작업과 승인을 마치고 터미널과 분리 창을 닫아 주세요. 설치하면 Skiff와 데몬이 자동으로 다시 시작됩니다.</p>':'')+
-   '<div class="row wrap">'+btn('upgrade:check','업데이트 확인','softBtn','',busy?'disabled':'')+
-   (target?btn('upgrade:apply',(ready?'설치':'업데이트')+' 후 재시작 · '+esc(target),'primary act end','',busy?'disabled':''):'')+'</div>'
+ function state(){
+  const op=target&&(ready||!message)?'apply':'check';
+  const title=busy||message||(target?'새 버전이 있어요':'Skiff 업데이트');
+  const label=busy?'처리 중…':op==='apply'?'설치 후 재시작':message&&target?'다시 확인':'업데이트 확인';
+  return {op,title,label}
  }
- const view=()=>'<div id="updateInfo">'+body()+'</div>';
+ function view(){
+  const {op,title,label}=state();
+  return '<div id="updateInfo"><div class="row wrap updateMain"><div class="grow">'+
+   '<b id="updateStatus" role="status" aria-atomic="true">'+esc(title)+'</b>'+
+   '<small id="updateVersion">Skiff '+esc(current||'…')+(target?' → '+esc(target):'')+'</small></div>'+
+   '<button type="button" id="updateAction" class="primary act" data-go="upgrade:'+op+'" aria-disabled="'+!!busy+'" aria-describedby="updateVersion updateHint">'+ic('Download',14)+'<span>'+esc(label)+'</span></button></div>'+
+   '<p class="small" id="updateHint"'+(target?'':' hidden')+'>작업과 승인을 마치고 터미널과 분리 창을 닫아 주세요. 설치가 끝나면 Skiff와 데몬이 다시 시작됩니다.</p>'+
+   field('<span>새 버전 자동 확인<small>앱 시작 시와 이후 6시간마다 확인합니다.</small></span>','<input type="checkbox" role="switch" id="autoUpdate" aria-label="새 버전 자동 확인" '+(auto()?'checked':'')+'>')+'</div>'
+ }
  function paint(){
   const tab=$('#updateInfo');
-  if(tab)tab.innerHTML=body();
+  if(tab){
+   // Keep the same focusable control through check, prepare, install and retry.
+   const {op,title,label}=state(),button=$('#updateAction',tab);
+   $('#updateStatus',tab).textContent=title;
+   $('#updateVersion',tab).textContent='Skiff '+(current||'…')+(target?' → '+target:'');
+   $('#updateHint',tab).hidden=!target;
+   button.dataset.go='upgrade:'+op;
+   button.setAttribute('aria-disabled',String(!!busy));
+   $('span',button).textContent=label
+  }
   const nav=$('.rail [data-go="settings"]');
   if(nav){nav.querySelector('.rdot')?.remove();nav.insertAdjacentHTML('beforeend',badge());nav.title=target?'설정 · 업데이트 '+target:'설정'}
  }
  async function action(op){
   if(!enabled()||busy)return;
+  message='';
   try{
    if(op==='check'){
     busy='새 버전 확인 중…';paint();
@@ -46,7 +61,12 @@ const appUpdate=(()=>{
     }catch(e){await trace(phase+'_failed');throw e}
     await call('install',target)
    }
-  }catch(e){message=String(e)}
+  }catch(e){
+   const reason=e?.message||String(e);
+   message=op==='check'?reason+' 연결 상태를 확인하고 다시 시도하세요.':
+    ready?'설치 보류 · '+reason+' 원인을 해결한 뒤 다시 설치하세요.':
+    reason+' 새 버전을 다시 확인하세요. 문제가 계속되면 설치를 중단하고 업데이트 로그를 확인하세요.'
+  }
   finally{busy='';paint()}
  }
  async function start(){

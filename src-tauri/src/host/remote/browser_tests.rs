@@ -126,6 +126,13 @@ fn browser_requires_device_profile_and_current_room() {
     let rows = list().unwrap();
     assert_eq!(rows["connections"].as_array().unwrap().len(), 1);
     assert!(!rows.to_string().contains("127.0.0.1"));
+    let resolve = |origin: &str| call(&h, "mac", &json!({
+        "session":"s","start":42,"action":"resolve","origin":origin
+    }));
+    assert_eq!(resolve("http://127.0.0.1:51179").unwrap()["matches"], rows["connections"]);
+    for other in ["https://127.0.0.1:51179", "http://127.0.0.1:51178", "http://127.0.0.1:51179/x"] {
+        assert_eq!(resolve(other).unwrap()["matches"], json!([]));
+    }
     assert!(call(&h, "other", &a).is_err());
     assert!(call(
         &h,
@@ -134,6 +141,7 @@ fn browser_requires_device_profile_and_current_room() {
     )
     .is_err());
     permit(&h, "mac", false);
+    assert!(resolve("http://127.0.0.1:51179").is_err());
     assert!(list().is_err());
     permit(&h, "mac", true);
     assert!(tools::browser_peer(&h, &a, grant).is_err());

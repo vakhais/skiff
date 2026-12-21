@@ -303,9 +303,12 @@ const skiffMenus=(()=>{
    from(row.querySelector('[data-go^="explorer:start:"],[data-go^="newProjectSession:"]'),'새 대화');
    from(row.querySelector('[data-go^="localEdit:"]'));
    from(row.querySelector('[data-go^="explorer:links:"]'),'그룹화 설정')
-  }else if(on?.classList.contains('fileNode')&&/^local(Dir|File|Mention):/.test(go)){
+  }else if(on?.classList.contains('fileNode')&&/^local(Dir|File|Mention|Preview):/.test(go)){
    const path=decodeURIComponent(go.split(':')[1]);
-   from(on,go.startsWith('localDir:')?(on.ariaExpanded==='true'?'폴더 접기':'폴더 열기'):go.startsWith('localMention:')?'메시지에 경로 추가':on.getAttribute('aria-pressed')==='true'?'선택 해제':'이번 요청에 포함');
+   if(go.startsWith('localPreview:')){
+    from(on,'미리보기');
+    from(on.closest('.fileLine').querySelector('[data-go^="localMention:"]'),'메시지에 경로 추가')
+   }else from(on,go.startsWith('localDir:')?(on.ariaExpanded==='true'?'폴더 접기':'폴더 열기'):go.startsWith('localMention:')?'메시지에 경로 추가':on.getAttribute('aria-pressed')==='true'?'선택 해제':'이번 요청에 포함');
    add('상대 경로 복사',()=>copy(path));
    add('이름 복사',()=>copy(path.split(/[\\/]/).pop()))
   }else if(on?.hasAttribute('data-tab')){

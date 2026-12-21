@@ -98,6 +98,40 @@
   const s=cur();check(s.localId===front.id&&s.uid,'local recipient');
   s.draft=draft;render();click('tool:2');
   await wait(()=>button('hostTools:list:browser'),'browser picker');
+  if(!live&&devPort!=='shots'){
+   const enter=(field,value,composing=false)=>{
+    field.focus();field.value=value;field.dispatchEvent(new Event('input',{bubbles:true}));
+    field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:composing,bubbles:true,cancelable:true}))
+   };
+   const address='http://127.0.0.1:'+phase;
+   await wait(()=>$('[data-new-address]'),'address ready');
+   const bar=$('[data-new-address]');
+   document.dispatchEvent(new KeyboardEvent('keydown',{key:'l',ctrlKey:true,bubbles:true,cancelable:true}));
+   check(document.activeElement===bar,'focus shortcut');
+   enter(bar,address,true);
+   check(!dialog.open,'address IME');
+   bar.setSelectionRange(3,7);render();
+   const restored=$('[data-new-address]');
+   check(restored.value===address&&document.activeElement===restored&&restored.selectionStart===3,'address edit after render');
+   enter(restored,address+'/tasks?test=1#sample');
+   await wait(()=>$('#choiceApply'),'register from address');
+   check(!$('#choiceDescription').textContent.includes('test=1'),'origin only');
+   $('#choiceApply').click();
+   await wait(()=>$('.pageView')&&!button('page:capture').disabled,'open from new address');
+   await wait(()=>$('[data-page-url]').value.endsWith('/tasks?test=1#sample'),'initial path, query and hash');
+   const saved=await catalog(),quick=saved.profiles.find(row=>row.profile.port===Number(phase));
+   check(quick&&!quick.profile.peerBrowser&&!quick.profile.main&&!quick.profile.workers&&!quick.profile.automation&&quick.profile.repos.length===1&&!JSON.stringify(quick).includes('test=1'),'personal address');
+   click('page:close:'+$('.pageView').dataset.pageId);
+   await wait(()=>$('[data-new-address]'),'new tab after close');
+   enter($('[data-new-address]'),'127.0.0.1:'+phase);
+   await wait(()=>dialog.open&&$('#choiceApply')||$('.pageView'),'known address');
+   $('#choiceApply')?.click();
+   await wait(()=>$('.pageView')&&!button('page:capture').disabled,'reopen known address');
+   click('page:close:'+$('.pageView').dataset.pageId);
+   await localHost().command('tools',{op:'remove',owner:saved.owner,id:quick.id,revision:quick.revision});
+   toolSurface.invalidate();await wait(()=>$('[data-new-address]'),'address reset');
+   await note('address IME, edit, registration, scope and reopen')
+  }
   click('hostTools:list:browser');
   await wait(()=>$('.hostToolTabs'),'host tools');
   click('hostTools:new');
@@ -136,7 +170,7 @@
    tab:$('.pageView')?.dataset.pageId||crypto.randomUUID(),source,action,...opts}});
   const denied=async(fn,label)=>{let ok=false;try{await fn()}catch{ok=true}check(ok,label)};
   await denied(()=>control('open',{bounds:[1,1,30,30]}),'missing confirmation');
-  liveBrowser.action('preview',p.id);await wait(()=>$('#choiceApply'),'confirm');$('#choiceApply').click();
+  liveBrowser.action('preview',p.id);await wait(()=>dialog.open&&$('#choiceApply'),'confirm');$('#choiceApply').click();
   await note('open permission',{hidden:document.hidden});
   await wait(()=>$('.pageView')&&button('page:capture')&&!button('page:capture').disabled,'open',22);
   let probe={};

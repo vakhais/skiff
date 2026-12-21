@@ -12,7 +12,7 @@ const hostTools=(()=>{
  const status={unknown:'확인 전',disabled:'사용 중지',checking:'확인 중',reachable:'TCP 응답',authenticated:'접속 확인됨',unreachable:'응답 없음',local:'경로 확인됨'};
  const native=()=>desktop.enabled&&!desktop.child;
  const shortcut=kind=>native()&&(kind==='all'||localRoot(cur()))?
-  btn('hostTools:list:'+kind,ic('Cable',14)+'이 PC 연결'+(kind==='all'?' · 에이전트 권한':' 관리')+ic('ChevronRight',12,'end'),'softBtn wide hostShortcut'):'';
+  btn('hostTools:list:'+kind,ic('Cable',14)+esc(remoteUI.machine())+' 연결'+(kind==='all'?' · 에이전트 권한':' 관리')+ic('ChevronRight',12,'end'),'softBtn wide hostShortcut'):'';
  // Do not queue a password or a live request in the reconnect buffer.
  const command=async(op,args={})=>{
   if(!Object.hasOwn(args,'dbPassword')&&op!=='database')return localHost().command('tools',{op,...args});
@@ -73,6 +73,7 @@ const hostTools=(()=>{
    (project?pane(title,each(here,line)||'<p class="small">이 프로젝트에 연결한 '+(filter==='all'?'도구':kinds[filter])+'가 없어요.</p>'):'')+
    (others.length||!project?pane(project?'그 외 연결':title,each(others,line)||'<p class="small">이 컴퓨터에 등록한 연결이 없어요.</p>'):'')+
    '<p class="small">DB 접속 확인은 읽기 전용 계정으로 SELECT 1을 실행합니다. TCP 확인은 포트 응답만 검사합니다.</p>'+
+   (filter==='browser'&&$('.pagePanel [data-new-address]')?btn('webExample','예시 페이지','flatBtn'):'')+
    '<div id="hostFeedback" class="small" role="status"></div>';
   modal('hostTools',esc(remoteUI.machine())+' 연결',body,true)
  }
@@ -98,8 +99,8 @@ const hostTools=(()=>{
    '<label>환경'+choices('environment',envs,env)+'</label></div>'+
    '<div class="row formCols"><label>종류'+choices('driver',names,initial)+'</label><label id="hostPort">포트<input name="port" type="number" min="1" max="65535" required value="'+(p?.port||d.port||'')+'"></label></div>'+
    '<div id="hostAddress">'+input('address','호스트 이름 또는 IP',p?.address,'maxlength="253" required')+'</div>'+
-   '<div id="hostAccount" class="row formCols">'+input('login','사용자 이름 (선택)',p?.login,'maxlength="128"')+
-   input('database','데이터베이스 (선택)',p?.database,'maxlength="80"')+'</div>'+
+   '<div id="hostAccount" class="row formCols">'+input('login','<span id="loginCaption">사용자 이름 (선택)</span>',p?.login,'maxlength="128"')+
+   input('database','<span id="databaseCaption">데이터베이스 (선택)</span>',p?.database,'maxlength="80"')+'</div>'+
    '<div id="dbAccess">'+
    '<div class="row formCols"><label>비밀번호<input id="dbSecret" type="password" maxlength="1024" autocomplete="new-password" spellcheck="false"></label>'+
    '<label class="row dbEncryption">'+toggle('tls',p?.tls)+'TLS 인증서 검증</label></div>'+
@@ -110,9 +111,10 @@ const hostTools=(()=>{
    '<input type="file" id="dbCertFile" aria-label="공개 CA 인증서 가져오기" accept=".pem,.crt,.cer">'+
    '<textarea name="caPem" rows="3" maxlength="32768" spellcheck="false" aria-label="공개 CA 인증서" placeholder="-----BEGIN CERTIFICATE-----">'+esc(p?.caPem||'')+'</textarea></details></div>'+
    '<small id="connectionHint"></small>'+
-   '<details open><summary>'+ic('ChevronRight',12)+'사용 범위</summary><label class="row">'+toggle('computerWide',p?.computerWide??!eligible.length)+'기기 단위로 사용</label><small>프로젝트 등록 없이 허용한 기기에서 사용합니다. 로컬 명령은 별도 작업 폴더에서 실행됩니다.</small><div class="hostRepoList scroll">'+(repoList||'<p class="small">기기 단위 사용에는 레포가 필요하지 않습니다.</p>')+'</div>'+
+   '<details id="hostScope" open><summary>'+ic('ChevronRight',12)+'사용 범위<small id="scopeSummary" class="end"></small></summary><label class="row">'+toggle('computerWide',p?.computerWide??!eligible.length)+'기기 단위로 사용</label><small>프로젝트 등록 없이 허용한 기기에서 사용합니다. 로컬 명령은 별도 작업 폴더에서 실행됩니다.</small><div class="hostRepoList scroll">'+(repoList||'<p class="small">기기 단위 사용에는 레포가 필요하지 않습니다.</p>')+'</div>'+
    (missing.length?'<p class="gold small">등록 해제되었거나 권한이 바뀐 레포 '+missing.length+'개는 저장 시 연결에서 빠집니다.</p>':'')+'</details>'+
    field('연결 사용',toggle('enabled',p?.enabled??true))+
+   '<details id="hostAdvanced" open><summary>'+ic('ChevronRight',12)+'고급 설정 · 권한<small id="accessSummary" class="end"></small></summary>'+
    '<div class="row wrap hostActors"><b>에이전트 접근</b><label>'+toggle('main',p?.main)+'메인</label><label>'+toggle('workers',p?.workers)+'워커</label>'+
    '<label id="webAccess">'+toggle('automation',p?.automation)+'브라우저 조작</label>'+
    '<label id="pgAccess">'+toggle('queries',p?.queries)+'스키마·SQL 조회</label></div>'+
@@ -126,7 +128,7 @@ const hostTools=(()=>{
 
    '<label class="row" id="commandAccess">'+toggle('commands',p?.commands)+'에이전트 셸 명령 허용</label>'+
    '<small id="commandNote">실행 호스트의 계정 권한으로 실행합니다. 프로젝트 밖에도 영향을 줄 수 있습니다. 명령과 결과가 대화에 포함될 수 있습니다.</small>'+
-   '<details><summary>'+ic('ChevronRight',12)+'작업별 권한</summary><div id="toolPolicies"></div><small>에이전트의 직접 연결 확인은 기본 차단입니다. 허용하면 등록한 대상의 TCP 응답이나 로컬 경로를 검사할 수 있습니다.</small></details>'+
+   '<details><summary>'+ic('ChevronRight',12)+'작업별 권한</summary><div id="toolPolicies"></div><small>에이전트의 직접 연결 확인은 기본 차단입니다. 허용하면 등록한 대상의 TCP 응답이나 로컬 경로를 검사할 수 있습니다.</small></details></details>'+
    '<span class="red small" role="alert" id="hostFeedback"></span>'+
    '<div class="row wrap hostSave">'+(row?button('remove:'+row.id,'연결 삭제','flatBtn red'):'')+'<span class="grow"></span>'+button('back','취소')+submit+'</div></form>';
   modal('hostTools',(row?'연결 설정 · ':'연결 등록 · ')+esc(remoteUI.machine()),html,true);
@@ -151,7 +153,7 @@ const hostTools=(()=>{
    secret.placeholder=same?'저장됨 · 변경할 때만 입력':legacy?'비우면 pgpass 사용':'이 컴퓨터에만 저장';
    $('#dbHint').textContent=[
     forced?'TLS 필수':'루프백 연결',mac?'macOS 키체인':'Windows 자격 증명 관리자',
-    row?.hasPassword&&!same?'저장하면 이전 대상의 비밀번호를 지웁니다.':legacy&&!same?'비워 두면 이 PC의 pgpass를 사용합니다.':'SQL 조회에는 사용자 이름, DB 이름과 조회 전용 비밀번호가 필요합니다.'
+    row?.hasPassword&&!same?'저장하면 이전 대상의 비밀번호를 지웁니다.':legacy&&!same?remoteUI.machine()+'의 pgpass를 사용합니다.':'SQL 조회에는 사용자 이름, DB 이름과 조회 전용 비밀번호가 필요합니다.'
    ].join(' · ')
   };
   el.tls.dataset.choice=p?.tls?'yes':'no';
@@ -170,10 +172,15 @@ const hostTools=(()=>{
   const sync=reset=>{
    const spec=driver(el.driver.value);
    const sql=supportsSQL(spec.id);
+   const requirement=sql?' (SQL 조회 시 필수)':' (선택)';
+   $('#loginCaption').textContent='사용자 이름'+requirement;
+   $('#databaseCaption').textContent='데이터베이스'+requirement;
+   $('#hostAdvanced').open=!sql||!!row;
+   $('#hostScope').open=!sql||!!missing.length;
    el.address.placeholder=sql?'db.example.com 또는 127.0.0.1':'localhost';
    $('#connectionHint').textContent=sql?'':
     spec.kind==='database'?'현재 이 종류는 연결 설정과 TCP 응답 확인만 지원합니다.':
-    spec.kind==='terminal'?'현재 실행 레포에서 이 PC의 기본 셸을 엽니다.':'비밀번호나 개인 키는 입력하지 마세요. 이 PC에는 연결 설정만 저장합니다.';
+    spec.kind==='terminal'?remoteUI.machine()+'의 기본 셸을 엽니다.':'비밀번호나 개인 키는 입력하지 마세요. '+remoteUI.machine()+'에는 연결 설정만 저장합니다.';
    display($('#hostPort'),!!spec.port);display($('#hostAddress'),!!spec.port);
    display($('#hostAccount'),['ssh','database'].includes(spec.kind));
    display(el.database.parentElement,spec.kind==='database');
@@ -209,9 +216,16 @@ const hostTools=(()=>{
     actors+'에게 연결 정보만 표시합니다. SQL을 실행하려면 스키마·SQL 조회를 켜세요.';
    el.shared.disabled=!el.main.checked&&!el.workers.checked;
    if(el.shared.disabled)el.shared.checked=false;
-   $('#hostToolAudience').hidden=!el.shared.checked
+   $('#hostToolAudience').hidden=!el.shared.checked;
+   $('#accessSummary').textContent=[
+    actors?actors+(sql?(el.queries.checked?' SQL 조회':' 정보만'):''):'사용자만',el.shared.checked?'공유 에이전트':'',
+    !el.peerUser.disabled&&el.peerUser.checked?'원격 사용자 실행':''
+   ].filter(Boolean).join(' · ');
+   $('#scopeSummary').textContent=[el.computerWide.checked?'기기 단위':'',
+    ...$$('input[name=repo]:checked',f).map(i=>eligible.find(r=>r.id===i.value)?.name)
+   ].filter(Boolean).join(' · ')||'선택 필요'
   };
-  el.main.onchange=el.workers.onchange=el.queries.onchange=el.automation.onchange=el.shared.onchange=audience;
+  f.addEventListener('change',audience);
   el.driver.onchange=()=>sync(true);
   el.environment.onchange=()=>{
    tlsOptions();
@@ -229,7 +243,7 @@ const hostTools=(()=>{
   const permission=key=>'<span class="'+(key==='deny'?'red':key==='ask'?'gold':'fg2')+'">'+rules[key]+'</span>';
   const rows=each(policy.user,({id},i)=>'<tr><th scope="row">'+ops[id]+'</th>'+each(columns,key=>'<td>'+permission(policy[key][i].policy)+'</td>')+'</tr>');
   modal('hostTools',esc(row.profile.name)+' · 작업별 권한',
-   '<p class="small">이 PC / '+esc(repo.name)+' · '+envs[row.profile.environment]+(planSessions.has(cur().uid)?' · 계획 모드':'')+'</p>'+
+   '<p class="small">'+esc(remoteUI.machine())+' / '+esc(repo.name)+' · '+envs[row.profile.environment]+(planSessions.has(cur().uid)?' · 계획 모드':'')+'</p>'+
    '<table class="hostPolicies"><thead><tr><th>작업</th><th>사용자</th><th>메인</th><th>워커</th></tr></thead><tbody>'+rows+'</tbody></table>'+
    '<p class="small">현재 모드의 정책입니다. 터미널·SSH, 읽기 전용 DB 조회와 독립 브라우저를 지원합니다. 브라우저는 페이지 읽기와 이동이 모두 허용돼야 열 수 있습니다. DB 쓰기와 파일 업로드는 지원하지 않습니다.</p>'+
    '<div class="row">'+button('back','목록')+button('edit:'+row.id,'설정 수정','softBtn end')+'</div>',true)
@@ -261,7 +275,7 @@ const hostTools=(()=>{
   const row=find(id);if(!row)return;
   if(op==='edit')return form(row);
   if(op==='remove')return modal('hostTools','연결 삭제',
-   '<p>'+esc(row.profile.name)+' 연결 설정을 이 PC에서 삭제할까요?</p><p class="small">해당 연결은 모든 프로젝트와 에이전트에서 사용할 수 없게 됩니다.</p>'+
+   '<p>'+esc(row.profile.name)+' 연결 설정을 '+esc(remoteUI.machine())+'에서 삭제할까요?</p><p class="small">해당 연결은 모든 프로젝트와 에이전트에서 사용할 수 없게 됩니다.</p>'+
    '<div class="row">'+button('edit:'+id,'취소')+button('delete:'+id,'삭제','softBtn red end')+'</div>');
   return request(async valid=>{
    if(op==='delete')return save('remove',target(row),valid);
@@ -299,7 +313,7 @@ const hostTools=(()=>{
   const data=await command('catalog');
   liveBrowser.checkCatalog(data);
   if(!valid())return;
-  catalog=data;list(filter);feedback(receipt.warning||(op==='remove'?'연결을 삭제했어요.':'이 PC에 저장했어요.'))
+  catalog=data;list(filter);feedback(receipt.warning||(op==='remove'?'연결을 삭제했어요.':remoteUI.machine()+'에 저장했어요.'))
  }
  async function submit(f){
   if(!editing||!catalog||ui.modal!=='hostTools'||f!==$('#hostConnection'))return;

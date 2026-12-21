@@ -64,7 +64,7 @@ function termNode(n,focus){
 function terminalActions(n){
  if(n.live)return liveTerm.actions(n);
  const id=n.server;
- if(id==='local')return `<span class="small">로컬 · ${toolHost()}</span>${btn('termClip',ic('AtSign',14)+'출력 첨부','miniBtn end')}`;
+ if(id==='local')return `<span class="small">로컬 · ${esc(toolHost())}</span>${btn('termClip',ic('AtSign',14)+'출력 첨부','miniBtn end')}`;
  const r=profileOf('서버',id);
  return `<div class="row wrap wide">${envBadge(r)}<span class="small cut">${esc(id)}</span>${ib('perms','ShieldCheck','연결 권한 설정')}${btn('termClip',ic('AtSign',14)+'출력 첨부','miniBtn end')}</div>
  ${each(actions['서버'],(op,j)=>btn('termOp:'+j,op+' '+badge(state.perms['서버'][id][j]),'miniBtn'))}`
@@ -77,8 +77,10 @@ function termPanel(){
  ${native&&!real?hostTools.shortcut('terminal'):''}
  <div class="termStrip row">
  <div class="termTabs row">${each(t.tabs,(entry,i)=>{
-  const name=termName(leaves(entry.root)[0]),count=leaves(entry.root).length;
-  return `<div class="row tabPair${selected(t.index===i)}">${btn('termTab:'+i,ic('SquareTerminal',14)+'<span class="cut">'+esc(name)+'</span>'+(count>1?badge(count):''),'',name+' · 탭 '+(i+1))}${innerButtons(3,i,'터미널 탭 '+(i+1),'termDrop')}</div>`
+  const panes=leaves(entry.root),name=termName(panes[0]),count=panes.length;
+  const title=name+' · 탭 '+(i+1)+(count>1?' · '+count+'개 분할':'');
+  const label=ic('SquareTerminal',14)+'<span class="tabNum">'+(i+1)+'</span><span class="cut">'+esc(name)+'</span>'+(count>1?badge(count):'');
+  return `<div class="row tabPair${selected(t.index===i)}">${btn('termTab:'+i,label,'',title,'aria-pressed="'+(t.index===i)+'"')}${innerButtons(3,i,'터미널 탭 '+(i+1),'termDrop')}</div>`
  })}${innerReturns(3)}</div>
  <div class="row connHead">${real?'':'<h2>터미널</h2>'+badge(esc(toolHost())+' · 모의 연결')}<span class="push grow"></span>
  ${real&&!native?'<small>새 셸은 메인 창에서 열 수 있습니다.</small>':

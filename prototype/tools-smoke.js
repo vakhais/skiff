@@ -215,8 +215,16 @@
    await wait(()=>$('.resultGrid tbody tr'),'direct SQL');
    const pairs=$$('.resultGrid tbody tr').map(tr=>[tr.cells[0].textContent,tr.cells[1].textContent]);
    check(pairs.length===5,'top five');
+   const editor=$('#sqlText'),priorGrid=$('.resultGrid');
+   click('pg:run');await wait(()=>ui.modal==='pgAsk','repeat SQL approval');click('pg:confirm');
+   check(editor.isConnected&&priorGrid.isConnected,'repeat query blanked editor or result');
+   await wait(()=>!pgPanel.busy()&&$$('.resultGrid tbody tr').length===5,'repeat query');
    click('pg:schema');
    await wait(()=>$('.pgTable'),'schema');
+   const gridBeforeReload=$('.resultGrid'),sqlBeforeReload=$('#sqlText');
+   click('pg:reload');
+   await wait(()=>!pgPanel.busy()&&$('.pgTable'),'schema refresh');
+   check(gridBeforeReload.isConnected&&sqlBeforeReload.isConnected,'schema refresh replaced SQL workspace');
    const table=$$('.pgTable').find(row=>row.textContent.includes('tasks'));
    table.querySelector('[data-go^="pg:table:"]').click();
    check($('.pgTree').textContent.includes('owner_id')&&$$('.resultGrid tbody tr').length===5,'schema replaced result');

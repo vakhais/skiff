@@ -125,18 +125,33 @@
   }
   return remoteUI.current()
  }
- async function manual(mode){
+ async function manual(mode,port){
   const expire=mode==='expiry';
   const room=await open('manual');
   check(find('show-0').dataset.open==='new','isolated manual');
-  await click('show-0');
+  if(port){
+   const bar=$('[data-web-address]');
+   document.dispatchEvent(new KeyboardEvent('keydown',{key:'l',metaKey:true,bubbles:true,cancelable:true}));
+   check(document.activeElement===bar,'remote address shortcut');
+   bar.value='http://127.0.0.1:'+port+'/tasks';
+   bar.dispatchEvent(new Event('input',{bubbles:true}));
+   bar.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,isComposing:true}));
+   check(bar.isConnected&&!find('close'),'IME guard');
+   bar.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+   await wait(()=>ready()&&find('close'),'open from address');
+  }else await click('show-0');
   await note('manual-login',await decoded());
   check($('#peerTools .toolMachine').textContent.includes(room.host),'browser execution computer');
   const field=$('[data-web-address]');
   check(field&&!field.readOnly&&field.value.startsWith('Browser Lab/'),'relative address');
-  field.value='/tasks';
+  if(port){
+   check(field.value.endsWith('/tasks'),'initial remote path');
+   field.focus();field.value='http://127.0.0.1:'+port+'/';
+   await delay(2300);
+   check(document.activeElement===field&&field.value.endsWith(port+'/'),'input survived frame');
+  }else field.value='/tasks';
   field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
-  await wait(()=>ready()&&field.value.endsWith('/tasks')&&!find('back').disabled,'navigate');
+  await wait(()=>ready()&&field.value.endsWith(port?'Lab/':'/tasks')&&!find('back').disabled,'navigate');
   await click('back');await click('forward');await click('back');
   await note('address-history');
   check(!!find('close')&&!find('release')&&!find('surface')&&!$('[data-page-actor]')&&$('[data-page-mode]').textContent==='탭 열림','personal page');
@@ -364,7 +379,8 @@
   if(phase.startsWith('draft-'))await recovery(phase);
   else if(phase.startsWith('localmark@'))await markedLocal(Number(phase.split('@')[1]),phase.split('@').slice(2));
   else for(const name of phase.split('@')){
-   if(['manual','expiry','outage'].includes(name))await manual(name);
+   if(name.startsWith('manual-'))await manual('manual',Number(name.slice(7)));
+   else if(['manual','expiry','outage'].includes(name))await manual(name);
    else if(name.startsWith('mark-'))await markedRemote(name.slice(5));
    else if(name.startsWith('reuse-'))await agent(name.slice(6),true);
    else if(/^(codex|claude|antigravity)(-worker)?$/.test(name))await agent(name);

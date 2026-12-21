@@ -314,17 +314,39 @@ const gitView=(()=>{
   const head='<div class="gitPath row"><span class="cut grow" title="'+esc(f.path)+'">'+esc(f.path)+'</span>'+totals+
    icon('mention:file','AtSign','파일을 대화에 참조')+icon('mention:diff','FileDiff','변경 내용을 대화에 참조')+'</div>';
   if(p.binary||!raw)return head+empty(p.binary?'바이너리 파일입니다.':'내용 차이가 없습니다.');
-  const body=large?'<pre>'+esc(raw)+'</pre>':each(result.rows,row=>'<div class="gitLine '+(row.cls||'')+'"><i>'+ (row.a||'')+'</i><i>'+(row.b||'')+'</i><code>'+esc(row.line)+'</code></div>');
+  // Keep rename, mode and no-newline markers alongside the actual hunks.
+  const rows=result?.rows.filter(row=>row.cls!=='meta'||!/^(diff --git |index [0-9a-f]+\.\.|--- |\+\+\+ )/.test(row.line));
+  const body=large?'<pre>'+esc(raw)+'</pre>':each(rows,row=>'<div class="gitLine '+(row.cls||'')+'"><i>'+ (row.a||'')+'</i><i>'+(row.b||'')+'</i><code>'+esc(row.line)+'</code></div>');
   return head+(p.clipped?empty('앞부분 192 KiB만 표시합니다.'):'')+'<div class="gitPatch scroll" tabindex="0" aria-label="파일 변경 내용" data-git-scroll="diff"><div>'+body+'</div></div>'
+ }
+ function adjacent(v,step){
+  const log=v.choice==='log',items=log?v.commits:files(v);
+  let i=(log?v.selected:v.file)+step;
+  while(items[i]?.locked)i+=step;
+  return items[i]?i:-1
+ }
+ function stack(v,log,list){
+  const items=log?v.commits:files(v),ix=log?v.selected:v.file,name=log?'커밋':'파일';
+  const move=(step,arrow,label)=>btn('vcs:step:'+step,ic(arrow,15),'flatIc',label+' '+name,
+   v.loading||adjacent(v,step)<0?'disabled':'');
+  const bar='<div class="row gitDetailBar"><strong>'+name+' 상세</strong><small class="end">'+
+   (ix+1)+' / '+items.length+'</small>'+move(-1,'ChevronUp','이전')+move(1,'ChevronDown','다음')+'</div>';
+  const info=log?'<div class="gitInfo col">'+summary(v)+changed(v)+'</div>':'';
+  return '<div class="gitStack '+(log?'log':'changes')+'"><div class="gitList col">'+list+'</div>'+
+   (items[ix]?'<div class="gitDetails col">'+bar+'<div class="gitDetailBody">'+info+
+    '<div class="gitPreview col">'+delta(v)+'</div></div></div>':'')+'</div>'
  }
  function panel(v){
   const review=v.review&&!desktop.child&&!ui.expanded;
   const log=v.choice==='log',treesTab=v.choice==='trees';
   const narrowDetail=v.page==='detail'&&!review;
   const list=!v.base?'':log?history(v):treesTab?trees(v):v.choice==='compare'?compare(v):changed(v);
+
+  const head=header(v)+(v.problem?'<div role="alert" class="gitNote gold">'+esc(v.problem)+'</div>':'')+
+    (v.loading?'<div role="status" class="gitWait">Git 조회 중…</div>':'');
+  if(v.base&&!review&&(log||v.choice==='changes'))return head+stack(v,log,list);
   const selection=log&&v.selected>=0?summary(v)+changed(v):'';
-  return header(v)+(v.problem?'<div role="alert" class="gitNote gold">'+esc(v.problem)+'</div>':'')+
-    (v.loading?'<div role="status" class="gitWait">Git 조회 중…</div>':'')+
+  return head+
     '<div class="gitColumns'+(narrowDetail?' detailOpen':'')+(review?' forReview':'')+(treesTab?' treesOnly':'')+'">'+
     '<div class="gitList col">'+list+'</div>'+
     (treesTab?'':(review&&log?'<div class="gitSelected col">'+selection+'</div>':review?'':
@@ -338,12 +360,20 @@ const gitView=(()=>{
    if(box.dataset.gitPaint===token)continue;
    const old=document.activeElement,focused=box.contains(old),go=focused&&old.dataset.go;
    const edit=focused&&old.hasAttribute('data-git-query')?[old.selectionStart,old.selectionEnd]:null;
+   const previousRow=box.querySelector('.gitStack>.gitList .selected')?.dataset.go;
    box.dataset.gitPaint=token;
    const back=center?'<div class="reviewBar row">'+btn('mode:0',ic('ChevronLeft',13)+'대화','flatBtn accent','대화로 돌아가기')+'<strong>변경 검토</strong><small class="cut end">'+esc(v?.repos.find(r=>r.id===v.id)?.name||'')+'</small></div>':'';
    box.innerHTML=back+(!v||v.uid!==(shared()?.key||cur().uid)?empty('Git 저장소를 불러오는 중…'):v.error?empty(v.error):center?
     (v.choice==='trees'?empty('워크트리를 선택하면 변경 내용이 여기에 표시됩니다.'):delta(v)):panel(v));
    for(const node of box.querySelectorAll('[data-git-scroll]')){
     const [y,x]=positions.get(node.dataset.gitScroll)||[0,0];node.scrollTop=y;node.scrollLeft=x
+   }
+   const row=box.querySelector('.gitStack>.gitList .selected');
+   if(row&&previousRow&&previousRow!==row.dataset.go){
+    const list=row.closest('[data-git-scroll]');
+    const rect=row.getBoundingClientRect(),bounds=list.getBoundingClientRect();
+    list.scrollTop+=Math.min(0,rect.top-bounds.top)||Math.max(0,rect.bottom-bounds.bottom);
+    positions.set(list.dataset.gitScroll,[list.scrollTop,list.scrollLeft])
    }
    if(edit){
     const input=$('[data-git-query]',box);
@@ -386,7 +416,12 @@ const gitView=(()=>{
   if(!currentView(v)||!open())return;
   remember();
   if(v.loading&&action!=='repo'&&action!=='refresh'&&action!=='root')return;
-  const n=Number(index);
+  let n=Number(index);
+  if(action==='step'){
+   if(!v.base||!['log','changes'].includes(v.choice)||Math.abs(n)!==1)return;
+   n=adjacent(v,n);
+   action=v.choice==='log'?'commit':'file'
+  }
   if(action==='repo'&&v.repos[n]){
    v.id=v.repos[n].id;v.worker='';v.input=v.query=v.ref=v.refName=v.from=v.to='';v.autoWorker=null;v.base=null;positions.clear();return load(v)
   }

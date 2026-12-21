@@ -111,5 +111,5 @@ const toolSurface=(()=>{
    s.draft=next;ui.mobileTool=false;ui.expanded=false;render();focusDraft()
   }
  }
- return {live,repo,mainOnly,entries,catalogState,settings,heading,panel,unavailable,invalidate,terminal,browser,webAddress,draft}
+ return {reload:read,live,repo,mainOnly,entries,catalogState,settings,heading,panel,unavailable,invalidate,terminal,browser,webAddress,draft}
 })();

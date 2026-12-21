@@ -275,7 +275,10 @@ function render(end=false){
   selector:active.dataset.peer?'[data-peer="'+active.dataset.peer+'"]':active.id?'#'+active.id:'[data-tid="'+active.closest('.termLeaf').dataset.tid+'"] input',
   sid:$('#history')?.dataset.sid,range:[active.selectionStart,active.selectionEnd]
  }:null;
+ const restoreAddress=liveBrowser.rememberAddress();
+ const restoreFiles=rememberFilePanel();
  const retained=mountWorkspace();
+ restoreFiles?.();restoreAddress?.();
  paint();
  if(retained){
   // The editor, focus, scroll containers and tabs are still connected.
@@ -522,7 +525,7 @@ function filterCommands(q){
  });
  if(canCloseSession())items.push(['closeSession','대화 닫기','X']);
  if(nativeProjects())items.push(['host','컴퓨터 관리','Monitor'],['localCreate','프로젝트 추가','Folder'],['settings:4','에이전트 설정','Bot']);
- if(toolSurface.repo())items.push(['hostTools:list:all','이 PC 연결 관리','Cable']);
+ if(toolSurface.repo())items.push(['hostTools:list:all',remoteUI.machine()+' 연결 관리','Cable']);
  if(!projectHome()&&!remoteUI.current()&&$('.work')?.clientWidth)items.push(['expandTool',keyNames.expandTool,ui.expanded?'Minimize2':'Maximize2']);
  const matches=items.filter(a=>a[1].toLowerCase().includes(q.trim().toLowerCase()));
  $('#commands').innerHTML=each(matches,(a,i)=>menuItem(a[0],a[2],a[1],state.keys[a[0]]?displayKey(state.keys[a[0]]):'',i===0))||'<div class="empty">일치하는 명령이 없습니다.</div>';
@@ -531,7 +534,7 @@ function filterCommands(q){
 function changeKey(k,combo){
  if(combo==='Ctrl+Enter'){
   ui.record='';settings(1);
-  $('.dialogContent').insertAdjacentHTML('afterbegin','<p role="alert" class="red">SQL 실행에 예약된 키예요. 다른 조합을 선택하세요.</p>');return
+  $('.settingsBody').insertAdjacentHTML('afterbegin','<p role="alert" class="red">SQL 실행에 예약된 키예요. 다른 조합을 선택하세요.</p>');return
  }
  const dup=combo&&Object.keys(state.keys).find(key=>state.keys[key]===combo&&key!==k);
  if(dup){
@@ -658,7 +661,7 @@ function perform(go,locked=false){
  case 'expandTool':return toggleTool();
  case 'refreshTools':return toolSurface.invalidate();
  case 'webAddress':return toolSurface.webAddress(v);
- case 'webExample':ui.webExample=cur().uid;break;
+ case 'webExample':closeModal();ui.webExample=cur().uid;break;
  case 'webIndex':finishMark();break;
  case 'close':return closeModal();
  case 'botHit':{
@@ -1046,7 +1049,7 @@ document.addEventListener('submit',e=>{
   return exclusive(()=>{if(changeQueue(s,'edit',m,text||(m.live&&m.refs?.length?imageOnlyPrompt:'')))update()})
  }
  case 'saveLayout':if(t){state.saved.push({name:t,layout:structuredClone(lay())});save();layoutModal()}break;
- case 'saveTheme':if(t){state.custom.push({name:t,values:{...state.theme}});save();settings(0)}break;
+ case 'saveTheme':if(t){state.custom.push({name:t,values:{...state.theme}});save();e.target.reset();settings(0)}break;
  case 'botProfile':return storeBot(form,v);
  case 'routine':return storeRoutine(form);
  case 'linkForm':return saveLink(form,v);
@@ -1114,6 +1117,16 @@ document.addEventListener('keydown',e=>{
  if(e.isComposing||e.keyCode===229)return;
  const key=e.code==='Backquote'?'Backquote':/^Key[A-Z]$/.test(e.code)?e.code.slice(3):e.key.length===1?e.key.toUpperCase():e.key;
  const combo=[(e.metaKey||e.ctrlKey)&&'Ctrl',e.altKey&&'Alt',e.shiftKey&&'Shift',key].filter(Boolean).join('+');
+ // Move focus without applying a permission change. Enter/Space still use the existing confirmation flow.
+ const levels=e.target.closest?.('.levels[role=radiogroup]');
+ if(levels&&['ArrowUp','ArrowLeft','ArrowDown','ArrowRight','Home','End'].includes(combo)){
+  const items=$$('button[role=radio]:enabled',levels),i=items.indexOf(e.target);
+  if(i>=0){
+   e.preventDefault();
+   const next=combo==='Home'?0:combo==='End'?items.length-1:(i+(['ArrowUp','ArrowLeft'].includes(combo)?-1:1)+items.length)%items.length;
+   items[next].focus();return
+  }
+ }
  if(dialog.open){
  if(ui.record){
  e.preventDefault();if(['Control','Meta','Alt','Shift'].includes(e.key))return;

@@ -107,7 +107,7 @@ async function viewer(x,{cmd}){
   }
  });
  const first=recovery?await run('draft-ready'):null;
- const checks=await run(recovery?'draft-restart':cases.map(k=>mark?'mark-'+k:reuse?'reuse-'+k:k).join('@'));
+ const checks=await run(recovery?'draft-restart':cases.map(k=>k==='manual'&&!mark&&!reuse?'manual-'+port:mark?'mark-'+k:reuse?'reuse-'+k:k).join('@'));
  if(recovery)assert.deepEqual(checks.find(c=>c.stage==='draft-restored').pixels,first.find(c=>c.stage==='draft-ready').pixels);
  for(const k of names)assert.ok(checks.some(c=>c.stage===k+'-ok'),k+' result');
  await until(async()=>!(await list()).pages.length,10,'browser reclamation');

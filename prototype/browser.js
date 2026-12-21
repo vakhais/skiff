@@ -1,6 +1,30 @@
 'use strict';
 // Private, on-demand native pages. The workspace owns only IDs for explicitly
 // attached stills. Navigation state and unfinished marks live in this window.
+// Only HTTP(S). Never turn a URL containing credentials into a saved profile.
+function webLocation(raw,base){
+ const text=raw.trim();
+ if(!text||/[\x00-\x1f\\]/.test(text)||text.startsWith('//'))throw Error('웹 주소를 확인하세요.');
+ const relative=base&&(/^[/?#]/.test(text)||/^\.\.?\//.test(text));
+ const absolute=/^https?:\/\//i.test(text)&&!relative;
+ if(!relative&&!absolute&&(/^[a-z][\w+.-]*:(?!\d+(?:[/?#]|$))/i.test(text)||text.startsWith('/')))throw Error('HTTP 또는 HTTPS 주소를 입력하세요.');
+ const host=text.split(/[/?#]/)[0];
+ const local=/^(?:localhost|127(?:\.\d+){3}|\[::1\]|0\.0\.0\.0)(:\d+)?$/i.test(host);
+ let url;
+ try{
+  url=relative?new URL(text,base):new URL(absolute?text:(local?'http':'https')+'://'+text)
+ }catch{throw Error('웹 주소를 확인하세요.')}
+ if(!/^https?:$/.test(url.protocol)||url.username||url.password||url.port==='0'||url.pathname.startsWith('//'))throw Error('계정 정보가 없는 HTTP 또는 HTTPS 주소를 입력하세요.');
+ const path=url.pathname+url.search+url.hash;
+ return {url,path,implicit:!absolute&&!relative}
+}
+function focusWebAddress(e){
+ if(dialog.open||e.isComposing||e.keyCode===229||e.altKey||e.shiftKey||!(e.ctrlKey||e.metaKey)||e.key.toLowerCase()!=='l')return;
+ const field=$$('[data-new-address],[data-page-url],[data-web-address]').find(x=>x.offsetWidth);
+ if(!field)return;
+ e.preventDefault();e.stopImmediatePropagation();field.focus();field.select()
+}
+window.addEventListener('keydown',focusWebAddress,true);
 const liveBrowser=(()=>{
  const tabs=new Map(),selectedTab=new Map();
  const key=()=>cur()?.uid?cur().uid+'|'+toolSurface.repo():'';
@@ -16,18 +40,32 @@ const liveBrowser=(()=>{
  const control=(action,icon,title,off=false,on=false)=>btn('page:'+action,ic(icon,14),'icon flatIc'+selected(on),title,
   (off?'disabled ':'')+(action.startsWith('pen:')?'aria-pressed="'+on+'"':''));
  const same=(p,ref)=>p.enabled&&p.ref.id===ref.id&&p.ref.revision===ref.revision&&p.ref.owner===ref.owner;
- function picker(rows,inline=false){
+ function rememberAddress(){
+  const input=$('[data-new-address],[data-page-url]');
+  if(!input||!toolSurface.live())return;
+  const owner=key(),tab=selectedTab.get(owner),text=input.value,focused=document.activeElement===input;
+  const start=input.selectionStart,end=input.selectionEnd;
+  return ()=>{
+   if(input.isConnected||owner!==key()||tab!==selectedTab.get(owner)||!toolSurface.live())return;
+   const next=$(input.hasAttribute('data-new-address')?'[data-new-address]':'[data-page-url]');
+   if(!next)return;
+   if(focused||input.hasAttribute('data-new-address'))next.value=text;
+   if(focused&&!dialog.open){next.focus({preventScroll:true});next.setSelectionRange(start,end)}
+  }
+ }
+ function picker(rows){
   const choices=each(rows,p=>{
    const info=[p.enabled?p.env:'사용 중지',origin(p),p.actors].filter(Boolean).join(' · ');
+   const label=!p.enabled?'사용 중지':(p.prod?p.env+' · ':'')+origin(p).replace(/^https?:\/\//,'');
    return '<div class="pageConnection row">'+
-    btn('page:open:'+p.ref.id,webEntry(p.name,info),'webEntry grow',p.name+' 열기 · '+info,p.enabled?'':'disabled')+
+    btn('page:open:'+p.ref.id,webEntry(p.name,label,false,p.prod),'webEntry grow',p.name+' 열기 · '+info,
+     'aria-label="'+esc(p.name+' 열기 · '+info)+'"'+(p.enabled?'':' disabled'))+
     ib('webAddress:'+p.ref.id,'Copy','주소 복사','flatIc',14)+
     control('import:'+p.ref.id,'Camera','Chrome · Edge에서 기존 탭 가져오기',!p.enabled||p.rules.capture==='deny')+'</div>'
   });
-  const content='<div class="row pageBar webAddressBar">'+ic('Globe',14)+'<input data-new-address class="grow" placeholder="등록한 주소 또는 연결 이름" aria-label="등록한 웹 주소" list="webOrigins" autocomplete="off" spellcheck="false"><datalist id="webOrigins">'+each(rows.filter(p=>p.enabled),p=>'<option value="'+esc(origin(p))+'">'+esc(p.name)+'</option>')+'</datalist></div><div class="webShortcuts">'+(choices||'<p>실행 레포에 웹 주소를 등록하면 여기서 바로 열 수 있어요.</p>')+
-   '</div><div class="serviceFoot row wrap">'+btn('hostTools:list:browser',ic('Settings',13)+'웹 연결 관리','flatBtn')+
-   btn('webExample','예시 페이지','flatBtn')+'</div>';
-  return inline?'<div class="servicePanel">'+content+'</div>':toolSurface.panel('browser',content)
+  const content='<div class="row pageBar webAddressBar"><input data-new-address class="grow" placeholder="URL 또는 연결 이름" aria-label="웹 주소" autocomplete="off" spellcheck="false"></div><div class="webShortcuts">'+(choices||'<p>주소를 입력하고 Enter를 누르세요.</p>')+
+   '</div>';
+  return '<div class="servicePanel">'+content+'</div>'
  }
  function drawing(m,recipient=cur().name){
   const tools=[['pen','PenLine','펜'],['box','Square','사각형'],['arrow','ArrowUpRight','화살표'],['element','MousePointer2','요소 선택'],['erase','Eraser','마킹 하나 지우기']];
@@ -107,7 +145,7 @@ const liveBrowser=(()=>{
    const box=strip.closest('.pagePanel').querySelector('#peerBrowser');
    if(tab&&box){
     const closed=()=>{if(valid()){selectedTab.delete(k);redraw()}};
-    peerBrowser.mount(box,{key:k,start:0,local:true,tab,host:'이 PC',name:'이 PC',browserAccess:true,closed,
+    peerBrowser.mount(box,{key:k,start:0,local:true,tab,host:remoteUI.machine(),name:remoteUI.machine(),browserAccess:true,closed,
      recipient:cur().name,attach:async data=>{
       const s=cur();
       if(!valid()||!agentOn(s)||canAskMain(s))throw Error('첨부할 작업 대화를 확인하세요.');
@@ -126,7 +164,7 @@ const liveBrowser=(()=>{
      if(!valid())return;
      const html=each(pages,p=>'<div class="row pageTab'+selected(p.page===tab)+'">'+
       btn('page:live:'+p.page,ic('Globe',13)+'<span class="cut">'+esc(p.name)+(p.offered?' · 입력 대기':'')+'</span>',
-       'grow',p.name+' · 이 PC','aria-pressed="'+(tab===p.page)+'"')+'</div>');
+       'grow',p.name+' · '+remoteUI.machine(),'aria-pressed="'+(tab===p.page)+'"')+'</div>');
      if(strip.rendered!==html){strip.innerHTML=html;strip.rendered=html}
     }catch{if(valid())strip.replaceChildren();strip.rendered=null}
     if(valid())setTimeout(refreshTabs,1600)
@@ -148,13 +186,13 @@ const liveBrowser=(()=>{
     ${control('close:'+p.id,'X',p.name+' 탭 닫기')}</div>`)}</div>
     ${control('list','Plus','새 브라우저 탭')+toolSurface.settings('browser')}</div>`;
   if(tab)return '<div class="pagePanel col" data-service="browser">'+strip+'<div id="peerBrowser" class="col" role="region" aria-label="브라우저"></div></div>';
-  if(!t)return '<div class="pagePanel col" data-service="browser">'+strip+'<div class="scroll">'+picker(rows,true)+'</div></div>';
+  if(!t)return '<div class="pagePanel col" data-service="browser">'+strip+'<div class="scroll">'+picker(rows)+'</div></div>';
   const buttons=control('back','ChevronLeft','뒤로',!t.back)+control('forward','ChevronRight','앞으로',!t.forward)+control('reload','RefreshCw','새로고침');
   return `<div class="pagePanel col" data-service="browser">
     ${strip}
     ${t.mark?drawing(t.mark):`<div class="row pageBar">
      ${buttons}
-     <input type="text" class="grow" data-page-url placeholder="경로 입력" spellcheck="false" autocomplete="off" aria-label="등록한 주소 내에서 이동" value="${esc(t.edit??t.url)}">
+     <input type="text" class="grow" data-page-url placeholder="경로 입력" spellcheck="false" autocomplete="off" aria-label="웹 주소 또는 경로" value="${esc(t.edit??t.url)}">
      ${control('capture','SquareMousePointer','현재 화면 마킹',!t.ready||t.loading||t.busy||t.policy.capture==='deny')}
     </div>`}
     <div class="pageView" data-page-id="${id}">${t.mark?'<div class="markFrame'+(t.mark.zoom?' zoomed':'')+'"><canvas tabindex="0" aria-label="마킹할 화면"'+(t.mark.zoom?' style="width:'+t.mark.viewport[0]*t.mark.zoom+'px"':'')+'></canvas></div>':'<span class="small">페이지 여는 중…</span>'}</div>
@@ -287,7 +325,7 @@ const liveBrowser=(()=>{
  function ask(title,desc,button,apply){
   confirmChoice(title,desc,button,()=>{closeModal();apply().catch(e=>toast(String(e)))})
  }
- async function open(id,nativeOnly=false,path="/"){
+ async function open(id,nativeOnly=false,path="/",approvedRevision=null){
   const p=toolSurface.entries('browser').find(p=>p.ref.id===id&&p.enabled);
   if(!p||!cur().uid)return;
   const session=cur().uid,owner=key();
@@ -314,7 +352,7 @@ const liveBrowser=(()=>{
       selectedTab.set(owner,'live-'+v.page);redraw()
      };
      if(conn.navigate==='deny')throw Error('페이지 이동이 제한된 연결입니다.');
-     if(conn.navigate==='ask'&&!grant.ask)return ask('웹 연결 열기',p.name+' · 이 PC · '+p.env+' · '+grant.origin,'열기',start);
+     if(conn.navigate==='ask'&&!grant.ask)return ask('웹 연결 열기',p.name+' · '+remoteUI.machine()+' · '+p.env+' · '+grant.origin,'열기',start);
      return start()
     }
     throw Error('웹 연결의 조회 및 캡처 권한을 확인하세요.')
@@ -330,7 +368,7 @@ const liveBrowser=(()=>{
     t.ready=true;refresh(t,info);schedule()
    }catch(e){close(t);redraw();throw e}
   };
-  if(grant.ask)return ask('웹 연결 열기',p.name+' · 이 PC · '+p.env+' · '+grant.origin+
+  if(grant.ask&&approvedRevision!==p.ref.revision)return ask('웹 연결 열기',p.name+' · '+remoteUI.machine()+' · '+p.env+' · '+grant.origin+
    ' 에서 이 탭을 닫을 때까지 직접 이동, 클릭, 입력, 양식 제출을 허용합니다.','이 탭에서 허용',launch);
   return launch()
  }
@@ -345,7 +383,7 @@ const liveBrowser=(()=>{
   if(key()!==t.key||dialog.open)return;
   if(t.policy.capture==='deny')throw Error('이 연결은 캡처가 제한되어 있어요.');
   modal('browserImport','Chrome · Edge 탭 가져오기',
-   '<p>'+esc(p.name+' · 이 PC · '+p.env+' · '+t.policy.origin)+'</p>'+
+   '<p>'+esc(p.name+' · '+remoteUI.machine()+' · '+p.env+' · '+t.policy.origin)+'</p>'+
    '<p>별도 개발용 브라우저에서 직접 허용한 로컬 디버깅 포트를 입력하세요. 등록한 주소와 일치하는 탭만 표시합니다.</p>'+
    '<form class="row" id="externalPages"><label class="grow row">127.0.0.1 <input type="number" class="text grow" required min="1025" max="65535" placeholder="포트" aria-label="로컬 개발용 브라우저 포트"></label><button class="softBtn" type="submit">탭 목록 확인</button></form>'+
    '<div id="externalTargets" aria-live="polite"></div>'+
@@ -491,13 +529,55 @@ const liveBrowser=(()=>{
   if(!['navigate','reload','back','forward'].includes(op))return;
   let opts={};
   if(op==='navigate'){
-   let u;
-   try{u=new URL(arg.trim(),t.url)}catch{throw Error('이동할 경로를 확인하세요.')}
-   if(u.username||u.password||u.origin!==new URL(t.policy.origin).origin)throw Error('등록된 주소 안에서만 이동할 수 있어요.');
+   const text=arg.trim();
+   const relative=/^[^.:/?#]+(?:[/?#]|$)/.test(text)&&!/^localhost(?:[/?#]|$)/i.test(text);
+   const u=relative?new URL(text,t.url):webLocation(text,t.url).url;
+   if(u.origin!==new URL(t.policy.origin).origin){
+    delete t.edit;
+    const field=viewport(t).parentElement.querySelector('[data-page-url]');
+    if(field)field.value=t.url;
+    return visit(text)
+   }
    opts.url=u.href
   }
   delete t.edit;
   refresh(t,await native(t,op,opts))
+ }
+ async function visit(text){
+  const repo=toolSurface.repo(),owner=key(),rows=toolSurface.entries('browser');
+  const named=rows.filter(p=>p.name===text);
+  if(named.length===1&&named[0].enabled)return open(named[0].ref.id);
+  if(named.length)throw Error('연결 목록에서 사용할 항목을 선택하세요.');
+  const {url,path,implicit}=webLocation(text);
+  const matches=rows.filter(p=>{
+   const candidate=implicit?new URL(p.driver+'://'+text):url;
+   return new URL(origin(p)).origin===candidate.origin
+  });
+  if(matches.length){
+   const active=matches.filter(p=>p.enabled);
+   if(active.length!==1)throw Error(active.length?'같은 주소의 연결이 여러 개예요. 목록에서 선택하세요.':'사용 중지된 웹 연결입니다.');
+   return open(active[0].ref.id,false,path)
+  }
+  if(!repo||!owner||!toolSurface.live())return;
+  const driver=url.protocol.slice(0,-1),address=url.hostname.replace(/^\[|\]$/g,''),port=Number(url.port)||(driver==='http'?80:443);
+  const name=(address.replaceAll(':','-').slice(0,70)+' '+port).trim();
+  const valid=()=>key()===owner&&toolSurface.repo()===repo&&!!$('[data-service="browser"]')&&!browserComputer.selected();
+  ask('새 웹 연결 열기',url.origin+' · '+remoteUI.machine()+' / '+localRoot(cur()).name+'에 개발 환경(사용자 전용)으로 저장하고 이 탭의 이동·입력·제출을 허용합니다.','등록하고 열기',async()=>{
+   if(!valid())return;
+   const data=await localHost().command('tools',{op:'catalog'});
+   if(!valid())return;
+   if(data.profiles.some(({profile:p})=>p.repos.includes(repo)&&['http','https'].includes(p.driver)&&new URL(origin(p)).origin===url.origin)){
+    toolSurface.invalidate();throw Error('연결 목록이 바뀌었습니다. 다시 선택하세요.')
+   }
+   const id=crypto.randomUUID();
+   const receipt=await localHost().command('tools',{op:'save',owner:data.owner,id,revision:0,
+    profile:{name,driver,address,port,environment:'development',enabled:true,repos:[repo],peerBrowser:false}});
+   if(!valid())return;
+   await toolSurface.reload(repo);
+   if(valid()&&toolSurface.entries('browser').some(p=>p.ref.id===id&&p.ref.revision===receipt.revision&&new URL(origin(p)).origin===url.origin)){
+    return open(id,false,path,receipt.revision)
+   }
+  })
  }
  const action=(...args)=>command(...args).catch(e=>toast(String(e)));
  dialog.addEventListener('close',()=>{
@@ -511,25 +591,15 @@ const liveBrowser=(()=>{
  });
  document.addEventListener('keydown',e=>{
   if(e.isComposing||e.keyCode===229||dialog.open)return;
-  if(e.target.matches('[data-new-address]')&&e.key==='Enter'){
+  if(e.target.matches('[data-new-address]')&&['Enter','Escape'].includes(e.key)){
    e.preventDefault();e.stopPropagation();
-   const text=e.target.value.trim(),rows=toolSurface.entries('browser').filter(p=>p.enabled);
-   const targets=rows.filter(p=>p.name===text||origin(p)===text);
-   let url;
-   if(!targets.length)for(const p of rows){
-    try{
-     const candidate=new URL(text.includes('://')?text:p.driver+'://'+text);
-     if(!candidate.username&&!candidate.password&&candidate.origin===new URL(origin(p)).origin){targets.push(p);url=candidate}
-    }catch{}
-   }
-   if(targets.length!==1)return toast('목록에서 사용할 웹 연결을 선택하세요.');
-   const path=url?url.pathname+url.search+url.hash:'/';
-   if(path.startsWith('//'))return toast('경로를 확인하세요.');
-   open(targets[0].ref.id,false,path).catch(err=>toast(String(err)));return
+   if(e.key==='Escape'){e.target.value='';return}
+   if(!e.repeat)visit(e.target.value.trim()).catch(err=>toast(String(err)));return
   }
   const t=current();if(!active(t))return;
   if(e.target.matches('[data-page-url]')&&['Enter','Escape'].includes(e.key)){
    e.preventDefault();e.stopPropagation();
+   if(e.repeat)return;
    if(e.key==='Enter')action('navigate',e.target.value);
    else{delete t.edit;e.target.value=t.url}
    e.target.blur()
@@ -538,7 +608,7 @@ const liveBrowser=(()=>{
    e.preventDefault();e.stopPropagation();action(e.shiftKey?'redo':'undo')
   }
  },true);
- return {syncView:schedule,panel,drawing,action,preview,discard,checkSources,checkCatalog,checkRoots}
+ return {rememberAddress,syncView:schedule,panel,drawing,action,preview,discard,checkSources,checkCatalog,checkRoots}
 })();
 
 // Session-local pin. Never copy the viewer's grant or the host's cookies to another session.

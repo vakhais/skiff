@@ -62,7 +62,19 @@
   ensure($('.fileLine[hidden]'),'file search');
   click('localPreview:package.json');
   await until(()=>$('.filePreview')?.textContent.includes('name'),'file preview');
+  ensure($('.fileTree')&&$('.fileLine.active .fileNode')?.getAttribute('aria-current')==='true','preview beside tree');
+  render();
+  ensure($('.fileSearch')?.value==='package'&&$('.filePreview')?.textContent.includes('name'),'preview survives render');
+  const panel=$('.fileTree').closest('.work'),flex=panel.style.flex;
+  for(const width of [240,353,620]){
+   panel.style.flex='0 0 '+width+'px';
+   const tree=$('.fileTree').getBoundingClientRect(),code=$('.filePreview').getBoundingClientRect();
+   ensure(code.height>60&&tree.height>60&&($('.localFiles').clientWidth>=600?code.left>=tree.right:code.top>=tree.bottom),'preview layout '+width);
+   ensure($('.localFiles').scrollWidth<=$('.localFiles').clientWidth,'files overflow '+width)
+  }
+  panel.style.flex=flex;
   click('localPreviewBack');
+  ensure(!$('.filePreview')&&$('.fileSearch')?.value==='package','close preview only');
   ensure(s.draft==='완료한 업무도 검색할 수 있게 해 줘.','preview preserves draft');
   click('tool:1');
   await until(()=>complete()&&$$('.gitCommit').length===6&&$('.gitPatch'),'git panel');
@@ -77,7 +89,11 @@
    ensure(cur()===s&&$('#draft').value===s.draft&&s.draft.startsWith(draft)&&s.draft.includes('"git":"'+kind+'"')&&!s.draft.includes('mineOnly'),'git reference '+kind)
   }
   $('#draft').value=s.draft=draft;
-  click('vcs:back');
+  ensure($('.gitCommit').clientHeight&&$('.gitPatch').clientHeight,'history and patch visible together');
+  click('vcs:step:1');
+  await until(()=>complete()&&$('.gitCommit.selected')?.dataset.go==='vcs:commit:1','next commit');
+  click('vcs:step:-1');
+  await until(()=>complete()&&$('.gitPatch')?.textContent.includes('mineOnly'),'previous commit');
   click('expandTool');
   await until(()=>$('.gitPatch')?.clientWidth>300,'expanded');
   ensure($('.toolContext').textContent==='Skiff Lab'&&$('.toolMachine').textContent===remoteUI.machine()&&$('.toolMachine').offsetWidth>0,'active host and project');

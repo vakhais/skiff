@@ -487,7 +487,7 @@ const remoteUI=(()=>{
   gitView.mount()
  }
  const titleOf=r=>r.session&&!r.untitled?r.name:titles.get(keyOf(r))||r.name;
- const heading=r=>[r.group||r.host,titleOf(r),r.peer?r.host:'이 PC'].join(' / ');
+ const heading=r=>[r.group||r.host,titleOf(r),r.peer?r.host:machine()].join(' / ');
  const delivery=r=>r.scope?.startsWith('b:')?'대화 전용':r.worktree?'독립 워크트리 · 조회 중':
   r.limited?'선택 파일 · 조회 중':r.blocked?'팀 작업 중':r.plan?'계획 먼저 · 승인 요청':'승인 요청';
  const readOnlyRoom=r=>r.worktree||r.limited||r.blocked;
@@ -573,13 +573,18 @@ const remoteUI=(()=>{
  function sharedTasks(room,rows){
   const live=rows.filter(t=>t.streaming),last=rows.findLast(t=>!t.worker);
   const latest=rows.slice(Math.max(0,rows.lastIndexOf(last)));
-  const needs=each([...(room.pending||[])],([i,{a,label}])=>button('locate:'+i,esc(label)+' · '+(a.questions?'답변 대기':'승인 대기')+' ↗','flatBtn gold'));
+  const needs=each([...(room.pending||[])],([i,{a,label}])=>taskRequest('peer:locate:'+i,label,
+   [room.host,room.repo||room.name].filter(Boolean).join(' · '),a.questions?'답변 대기':'승인 대기'));
   const waiting=room.browserWaiting&&room.browserAccess&&!room.offline;
-  return (waiting?pane('브라우저',button('tool:browser','입력 대기 · 탭 열기 ↗','softBtn gold')):'')+
-   (room.offline?pane('읽기 전용','<p class="gold">연결 중단 · 마지막 동기화 '+esc(room.synced)+'</p>'):'')+
-   (needs&&!room.offline?pane('확인 필요',needs):'')+
-   pane('현재 작업',inspectorGoal(room,last?.prompt||'새 대화')+'<small>'+esc(live.length?'진행 중 '+live.length+'건':last?turnLabel(last):'대기')+'</small>')+
-   inspectorHistory(room,'flow',latest,t=>inspectorStep(t.worker?.label||providerNames[t.provider||room.provider]||room.provider,turnLabel(t),'',t.open.size?'warn':t.error?'err':t.streaming?'':'ok'))+
+  const workers=rooms.filter(r=>r.peer===room.peer&&r.parent===room.id);
+  const jobs=each(workers,r=>btn('peer:room:'+keyOf(r),providerMark(r.provider)+'<span class="mono">'+esc(r.worker||'')+'</span>'+
+   '<span class="grow">'+esc(titleOf(r))+'</span><small class="'+statusColor(r.status)+'">'+esc(r.status||'')+'</small>','remoteJob',titleOf(r)+' · 대화 열기'));
+  const status=room.offline?'읽기 전용':live.length?'진행 중 '+live.length+'건':last?turnLabel(last):'대기';
+  return taskHeader(titleOf(room),status,room.host,'',inspectorGoal(room,last?.prompt||'새 대화'),'',room.repo)+
+   (room.offline?'<p class="gold">연결 중단 · 마지막 동기화 '+esc(room.synced)+'</p>':needs)+
+   (waiting?taskRequest('peer:tool:browser','브라우저 열기',room.host,'입력 대기'):'')+
+   (jobs?pane('워커',jobs,String(workers.length)):'')+
+   inspectorHistory(room,'flow',latest,t=>inspectorStep(t.worker?.label||providerNames[t.provider||room.provider]||room.provider,turnLabel(t),t.replyTime||t.time||'',t.open.size?'warn':t.error?'err':t.streaming?'':'ok'))+
    group('scope-'+room.key,'공유 범위','<p class="small">'+esc(room.host)+' · '+esc(room.name)+'</p>')
  }
  function refreshTasks(){
@@ -653,7 +658,7 @@ const remoteUI=(()=>{
   refreshTasks();
   room.run=live?live.run:null;
   const readOnly=readOnlyRoom(room);
-  $('#peerControl').innerHTML=room.offline?'':live?button('cancel','작업 중단'):readOnly?'<small>실행 컴퓨터에서 관리</small>':button('send','전송','primary act');
+  $('#peerControl').innerHTML=room.offline?'':live?button('cancel','작업 중단'):readOnly?'<small>실행 컴퓨터에서 관리</small>':btn('peer:send',ic('ArrowUp',15),'sendIcon','원격 대화에 전송 · Enter');
   $('#peerDraft').readOnly=!!(room.offline||readOnly);
   refreshTail(scroll,!!rows.length,editing)
  }
