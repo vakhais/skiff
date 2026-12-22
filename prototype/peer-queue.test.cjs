@@ -72,6 +72,17 @@ test('queued messages follow one completed turn at a time and survive a restart'
  assert.deepEqual(h.ran,['첫 요청','둘','셋']);assert.equal(b.disk.size,0)
 });
 
+test('a first message refused by a turn this device never saw still runs once',async()=>{
+ const h=host(),a=device(h);await a.poll();
+ h.begin('먼저 시작한 글');
+ assert.ok(a.queue.busy('같은 세션의 실행이 진행 중입니다.')&&!a.queue.busy(OFF));
+ await a.add('늦은 글');await a.queue.advance(a.room,true);await settle();
+ assert.deepEqual(h.ran,['먼저 시작한 글']);assert.deepEqual(a.list(),['늦은 글']);
+ // That turn ends before this device reads anything.
+ h.end();a.later.shift()();await settle();
+ assert.deepEqual(h.ran,['먼저 시작한 글','늦은 글']);assert.deepEqual(a.list(),[])
+});
+
 test('a failed or stopped turn holds the queue until the user goes on',async()=>{
  for(const why of ['실행 실패','stopped']){
   const h=host(),d=device(h);h.begin('첫 요청');await d.poll();await d.add('다음');

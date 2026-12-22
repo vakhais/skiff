@@ -11,6 +11,7 @@ const provider=win?process.argv[2]||'codex':process.argv[3];
 // both explorers, open conversations and name changes without a model turn.
 // sessions verifies both directions in real windows. reopen sends through the
 // same peer protocol with both windows closed, then resumes both profiles.
+// resume walks twelve ways to continue on the other computer, in three starts.
 const mode=win?process.argv[3]||'':process.argv[4]||'';
 check(['codex','claude','antigravity'].includes(provider),'unknown provider');
 // lid and wifi wait for a real interruption. pause suspends two disposable
@@ -18,7 +19,7 @@ check(['codex','claude','antigravity'].includes(provider),'unknown provider');
 const physical=mode==='lid'||mode==='wifi';
 const wakeMode=physical||['roam','pause','backlog','inflight'].includes(mode);
 const autoWorkers=mode==='autoworkers'||mode==='autoback';
-check(wakeMode||autoWorkers||['','room','project','delegate','groups','catalog','git','backui','backops','crossops','sqlops','directops','liveops','workerops','tools','workertools','sessions','reopen','relay','relayback','watch','reconnect','multi'].includes(mode),'unknown mode');
+check(wakeMode||autoWorkers||['','room','project','delegate','groups','catalog','git','backui','backops','crossops','sqlops','directops','liveops','workerops','tools','workertools','sessions','reopen','resume','relay','relayback','watch','reconnect','multi'].includes(mode),'unknown mode');
 const cross=['backui','backops','crossops'].includes(mode);
 const ops=cross||['directops','liveops','workerops','sqlops'].includes(mode);
 const toolMode=ops||mode==='tools'||mode==='workertools';
@@ -89,6 +90,7 @@ async function run(){
  if(cross){const cwd=path.join(base,'terminal-workspace');fs.mkdirSync(cwd);fs.copyFileSync(path.join(dir,'check.cjs'),path.join(cwd,'check.cjs'))}
  fs.writeFileSync(path.join(dir,'step1.cjs'),"require('fs').appendFileSync('order','1');console.log('"+name+"_S1')");
  fs.writeFileSync(path.join(dir,'step2.cjs'),"require('fs').appendFileSync('order','2');console.log('"+name+"_S2')");
+ fs.writeFileSync(path.join(dir,'slow.cjs'),"setTimeout(()=>console.log('"+name+"_SLOW'),12000)");
  let mac,folder=process.argv[2],remoteDone,app,listener,contacts=0,bytes=0,cleanupSql,sqlFailure;
  const phases=['history','settings','owner','offline','back','empty','newchat','renamed','winlabel','maclabel','pinned','changed','follow','private','returned'];
  const deliver=value=>{
@@ -145,10 +147,10 @@ async function run(){
  function launch(step){
  const phase=name+'-'+provider+(step?'-'+step:'')+(listener?'-'+listener.address().port:'')+(pg?'-'+pg.port+'-'+pg.login:'');
  output='';
- app=cp.spawn(exe,[],{windowsHide:true,env:{...process.env,...(pg?{PGPASSFILE:path.resolve('../panel.pgpass')}:{}),SKIFF_RESTART_TEST:id,SKIFF_DAEMON_TEST:'1',SKIFF_TEST_BACKGROUND:!win&&['backops','backui'].includes(mode)?'0':'1',SKIFF_TEST_PHASE:phase,WEBVIEW2_USER_DATA_FOLDER:path.join(base,'webview')},stdio:['ignore','pipe','pipe']});
+ app=cp.spawn(exe,[],{windowsHide:true,env:{...process.env,...(pg?{PGPASSFILE:path.resolve('../panel.pgpass')}:{}),SKIFF_RESTART_TEST:id,SKIFF_DAEMON_TEST:'1',SKIFF_TEST_PEER_PORT:String(45464+['codex','claude','antigravity'].indexOf(provider)),SKIFF_TEST_BACKGROUND:!win&&['backops','backui'].includes(mode)?'0':'1',SKIFF_TEST_PHASE:phase,WEBVIEW2_USER_DATA_FOLDER:path.join(base,'webview')},stdio:['ignore','pipe','pipe']});
  for(const stream of [app.stdout,app.stderr])stream.on('data',b=>{output+=b;for(const line of b.toString().split('\n'))if(/^(CHECK |SKIFF )/.test(line)&&(!win||!stamp(line)))log(line)});
  const exited=new Promise(r=>app.on('exit',r));
- const watchdog=setTimeout(()=>app.kill(),mode==='backops'?310000:physical?1050000:wakeMode?360000:autoWorkers||['delegate','sessions','reopen','relay','relayback','watch','multi'].includes(mode)?420000:200000);exited.then(()=>clearTimeout(watchdog));
+ const watchdog=setTimeout(()=>app.kill(),mode==='resume'?900000:mode==='backops'?310000:physical?1050000:wakeMode?360000:autoWorkers||['delegate','sessions','reopen','relay','relayback','watch','multi'].includes(mode)?420000:200000);exited.then(()=>clearTimeout(watchdog));
  return exited
  }
  const link=()=>Object.entries(os.networkInterfaces()).filter(([key])=>/^en\d+$/.test(key))
@@ -194,6 +196,15 @@ async function run(){
    if(step==='offline')fs.unlinkSync(flag);
    deliver(step)
   }
+ }
+ if(mode==='resume'){
+  // Fault only the disposable test listener, on both computers.
+  for(let i=0;!output.includes('CHECK "cut"');i++){guard();check(i<3200,'no outage step');await pause(250)}
+  const flag=path.join(base,'registry.offline');
+  signal('cut');await wait(()=>other('cut'),'both ready for the outage');
+  fs.writeFileSync(flag,'drop',{flag:'wx'});
+  try{await pause(9000)}finally{fs.unlinkSync(flag)}
+  log('dropped test connections for 9 s')
  }
  if((mode==='backlog'||mode==='inflight')&&win){
   for(const step of mode==='backlog'?['history','privacy']:['running','stopped']){
@@ -264,7 +275,26 @@ async function run(){
    log(grant?'Git allowed':'Git disabled')
   }
  }
- const exitStatus=await exited;
+ // A failure on one side ends the other at once instead of at its time limit.
+ const abort=mode==='resume'&&setInterval(()=>{let gone=true;try{gone=!!other('abort')}catch{}if(gone)app.kill()},10000);
+ if(abort)abort.unref();
+ let exitStatus=await exited;
+ for(const step of mode==='resume'?['app','cold']:[]){
+  check(exitStatus===0&&output.includes('SKIFF "passed"'),'native checks before '+step);
+  signal('closed'+step);await wait(()=>other('closed'+step),'both windows closed');
+  const pid=info().pid;
+  if(step==='cold'){
+   // This endpoint belongs to the run's own private folder.
+   check(Number.isSafeInteger(pid)&&pid>1&&path.basename(base)==='skiff-restart-'+id,'disposable daemon only');
+   process.kill(pid,'SIGTERM');
+   await wait(()=>{try{process.kill(pid,0);return false}catch{return true}},'daemon stop');
+   signal('stopped');await wait(()=>other('stopped'),'both daemons stopped')
+  }
+  exitStatus=await launch('resume'+step);
+  check(step==='cold'?info().pid!==pid:info().pid===pid,'daemon after '+step);
+  log(step==='cold'?'started with a new daemon':'started again beside the same daemon')
+ }
+ clearInterval(abort);
  if(mode==='sessions'){
   check(exitStatus===0&&output.includes('CHECK "closing after final edit"'),'native close');
   const st=await local({op:'status'});
@@ -326,12 +356,21 @@ async function run(){
   if(mode==='inflight')check(!fs.existsSync(path.join(dir,'order')),'stopped command was executed');
   if(physical&&!win)log('local IPv4 interface changed='+!!(initialLink&&link()&&link()!==initialLink));
   log('verified execution on Windows only')
- }else if(!toolMode&&!autoWorkers&&!['delegate','groups','catalog','git','relay','relayback','watch','reconnect','multi'].includes(mode))check(fs.readFileSync(path.join(dir,'count'),'utf8')==='1','command count');
+ }else if(!toolMode&&!autoWorkers&&!['delegate','groups','catalog','git','relay','relayback','watch','reconnect','multi','resume'].includes(mode))check(fs.readFileSync(path.join(dir,'count'),'utf8')==='1','command count');
  function signal(tag){
   if(win)ssh('touch '+folder+'/win'+tag);else fs.writeFileSync(folder+'/mac'+tag,'1')
  }
  function other(tag){if(win&&mac?.exitCode!=null&&mac.exitCode!==0)throw Error('peer stopped');if(tag!=='abort'&&(win?ssh('test -f '+folder+'/macabort && echo yes || true'):fs.existsSync(folder+'/winabort')))throw Error('peer aborted');return win?ssh('test -f '+folder+'/mac'+tag+' && echo yes || true'):fs.existsSync(folder+'/win'+tag)}
 
+ if(mode==='resume'){
+  // What the provider reported, not what the window shows.
+  const db=new (require('node:sqlite').DatabaseSync)(path.join(base,'host-test.db'),{readOnly:true});
+  try{
+   const found=db.prepare("SELECT session,count(DISTINCT run) AS runs,count(DISTINCT json_extract(body,'$.thread')) AS threads,sum(json_type(body,'$.prompt')='text') AS prompts,sum(json_type(body,'$.done')='object') AS done FROM events WHERE json_type(body,'$.prompt')='text' OR json_type(body,'$.done')='object' OR json_type(body,'$.thread')='text' GROUP BY session ORDER BY runs DESC").all();
+   check(found.length===2&&found.every(r=>r.threads===1&&r.prompts===r.runs&&r.done===r.runs),'provider conversations '+JSON.stringify(found.map(({session,...r})=>r)));
+   log('main '+found[0].runs+' turns, worker '+found[1].runs+' turns, one provider conversation each')
+  }finally{db.close()}
+ }
  const st=await local({op:'status'});
  const device=Object.keys(st.devices)[0];
  const items=(await local({op:'rpc',id:joined.id,request:{op:'list'}})).rooms;
@@ -422,7 +461,7 @@ async function run(){
  }
  if(win&&remoteDone){
   const code=await remoteDone();
-  ssh('cd '+folder+' && rm -f report exit win-marker mac-marker win mac win.tmp mac.tmp winabort macabort winscope macscope winchecked macchecked windone macdone winrevoked macrevoked winpassed macpassed winfilesready macfilesready wingitready macgitready wingitread macgitread winclosed macclosed winasked macasked winwatching macwatching '+phases.map(step=>'win'+step+' mac'+step).join(' ')+' && rmdir '+folder);
+  ssh('cd '+folder+' && rm -f report exit win-marker mac-marker win mac win.tmp mac.tmp winabort macabort winscope macscope winchecked macchecked windone macdone winrevoked macrevoked winpassed macpassed winfilesready macfilesready wingitready macgitready wingitread macgitread winclosed macclosed winasked macasked winwatching macwatching '+['cut','closedapp','closedcold','stopped'].map(t=>'win'+t+' mac'+t).join(' ')+' '+phases.map(step=>'win'+step+' mac'+step).join(' ')+' && rmdir '+folder);
   check(code===0,'mac test failed')
  }
  if(sqlFailure)throw sqlFailure

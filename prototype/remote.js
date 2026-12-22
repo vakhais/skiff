@@ -74,7 +74,7 @@ const remoteUI=(()=>{
     provider:s.provider,model:modelOf(s)||null,prior:s.run?.providerSessionId||null,
     parent:main===s?null:main.uid,worktree:!!s.worktree,blocked:teamBusy(main)||!!s.workerWaiting,
     limited:modeOf(s)<2,plan:planSessions.has(s.uid),queuePending:!!s.queue.length,
-    status:main===s&&teamBusy(s)?'실행 중':s.team?.phase==='done'&&workerState(s)==='대기'?'완료':workerState(s),time:sessionTime(s),position,worker:main===s?null:tag(position)})
+    status:main===s?mainState(s):workerState(s),time:sessionTime(s),position,worker:main===s?null:tag(position)})
   }
   let changed=false;
   for(const p of profiles){
@@ -1243,6 +1243,15 @@ const remoteUI=(()=>{
     try{result=await rpc(r.peer,request)}catch(e){
      if(isOffline(e)||/공유 권한|공유 범위|호스트 키/.test(String(e)))connectionFailure(r,e);
      else if(r.peer&&feeds.has(r.peer))refreshPeer(feeds.get(r.peer));
+     if(op==='send'&&!isOffline(e)){
+      // The host keeps refusing this id, so the next try needs a new one.
+      unsent.delete(r.key);
+      if(queues(r)&&queue.busy(e)&&box.value===draft&&screens.get(r.key)?.items===items){
+       // Another turn got in first. The message waits behind it.
+       await sendLater(r,box);
+       return void queue.advance(active?.key===r.key?active:r,true)
+      }
+     }
      throw e
     }
     if(op==='answer'&&active===r){
@@ -1298,6 +1307,12 @@ const remoteUI=(()=>{
    if(imports.get(s.uid)===chain)imports.delete(s.uid)
   });
   return chain
+ }
+ // What the owner's own list shows, so a team that waits or failed says so here.
+ function mainState(s){
+  if(teamBusy(s))return s.team.phase==='decision'?'판단 대기':testDecisions.has(s.team)?'승인 대기':'실행 중';
+  const state=workerState(s);
+  return state==='대기'&&{done:'완료',failed:'실패'}[teamResult(s)]||state
  }
  let localSeq=0,catching=Promise.resolve();
  function catchUp(){

@@ -33,6 +33,7 @@ function createPeerQueue(io){
   return same(item.scope,scope(room))?'':'수신자, 모델 또는 권한이 달라 대기 중입니다.'
  }
  const locked=r=>r.worktree||r.limited||r.blocked;
+ const busy=e=>/실행 중입니다|실행이 진행 중/.test(String(e));
  // One being confirmed stays first, then the ones a turn gave back.
  const front=q=>{const i=q.items.findIndex(x=>!x.sending&&!x.back);return i<0?q.items.length:i};
  async function add(room,{text,refs=[],shots=null,id=io.id()},first=false){
@@ -142,7 +143,8 @@ function createPeerQueue(io){
     if(io.offline(e))return io.failed(room,e);
     // Refused before it started, so the next try is a new request.
     Object.assign(item,{sending:false,rev:undefined,sentAt:undefined,id:io.id()});
-    if(/실행 중입니다|실행이 진행 중/.test(String(e)))io.later(()=>advance(io.current(key)||room));
+    // Without a turn to wait for, only trying again tells when it is free.
+    if(busy(e))io.later(()=>advance(io.current(key)||room,!q.after));
     else{q.after=null;io.failed(room,e);io.notify(e)}
     await keep(key);return
    }
@@ -204,6 +206,6 @@ function createPeerQueue(io){
    finally{room.reading=false}
   }
  }
- return {ready,items,notes,setNotes,add,interrupt,steer,advance,change,clear,prune,dropShots,tick,reason}
+ return {ready,items,notes,setNotes,add,interrupt,steer,advance,change,clear,prune,dropShots,tick,reason,busy}
 }
 if(typeof module!=='undefined'&&module.exports)module.exports={createPeerQueue};

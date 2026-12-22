@@ -20,6 +20,18 @@ mod lifecycle;
 const PORT: u16 = 45463;
 #[cfg(feature="smoke")]
 const PORT: u16 = 45464;
+#[cfg(not(feature = "smoke"))]
+fn port() -> u16 {
+    PORT
+}
+/// Test runs side by side each take their own port.
+#[cfg(feature = "smoke")]
+fn port() -> u16 {
+    std::env::var("SKIFF_TEST_PEER_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(PORT)
+}
 const DENY: &str = "페어링과 공유 권한을 확인하세요.";
 type Ws = WebSocket<TcpStream>;
 fn err(e: impl std::fmt::Display) -> String {
@@ -280,7 +292,7 @@ fn listen(h: &Arc<Host>, r: &mut Remote) -> R<()> {
         return Ok(());
     }
     let ip = address()?;
-    let server = TcpListener::bind((ip, PORT)).map_err(err)?;
+    let server = TcpListener::bind((ip, port())).map_err(err)?;
     server.set_nonblocking(true).map_err(err)?;
     r.ip = Some(ip);
     r.epoch += 1;
@@ -510,14 +522,14 @@ fn call(peer: &Value, key: SigningKey, args: Value) -> R<Value> {
     let id = text(peer, "id")?;
     let pk = text(peer, "pk")?;
     let sock =
-        TcpStream::connect_timeout(&(ip, PORT).into(), Duration::from_secs(3))
+        TcpStream::connect_timeout(&(ip, port()).into(), Duration::from_secs(3))
             .map_err(|e| format!("remote_offline: {e}"))?;
     if !matches!(sock.local_addr(),Ok(SocketAddr::V4(v)) if tail(*v.ip())) {
         return Err(DENY.into());
     }
     io(&sock)?;
     let (mut ws, _) =
-        tungstenite::client::client_with_config(format!("ws://{ip}:{PORT}/"), sock, Some(config()))
+        tungstenite::client::client_with_config(format!("ws://{ip}:{}/", port()), sock, Some(config()))
             .map_err(|e|match e {
                 tungstenite::HandshakeError::Failure(e)=>transport_error(e),
                 _=>"remote_offline: handshake interrupted".into()

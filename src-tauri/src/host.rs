@@ -943,6 +943,13 @@ impl Host {
                 let _=store.finish(id,&reply);
                 return reply;
             }
+            // Told apart from another conversation in the same folder, so the
+            // window can queue the message behind the turn it did not know of.
+            if store.db.query_row("SELECT EXISTS(SELECT 1 FROM active_turns WHERE session=?1)",[&session],|r|r.get(0)).unwrap_or(false){
+                let reply=json!({"error":"같은 세션의 실행이 진행 중입니다."});
+                let _=store.finish(id,&reply);
+                return reply;
+            }
             let mut running = self.running.lock().unwrap();
             let mut locks = self.checkout_locks.lock().unwrap();
             if let Some(ref project) = lock {
@@ -1252,6 +1259,12 @@ mod tests {
         host.checkout_locks.lock().unwrap().insert("projA".into(), "hold".into());
         let direct = host.command(&id(), "turn", json!({"provider":"none","run":"overlap","session":"s-overlap","prompt":"x","workspace":ws("s-overlap","projA",false,4,false)}), "local");
         assert!(direct["error"].as_str().unwrap().contains("다른 에이전트"));
+        // A second turn in the same conversation is told apart from that, so
+        // its message can wait behind the turn already running.
+        host.store.lock().unwrap().db.execute("INSERT INTO active_turns VALUES('hold','s-hold','held')", []).unwrap();
+        let second = host.command(&id(), "turn", json!({"provider":"none","run":"second","session":"s-hold","prompt":"x","workspace":ws("s-hold","projA",false,4,false)}), "local");
+        assert_eq!(second["error"], "같은 세션의 실행이 진행 중입니다.");
+        host.store.lock().unwrap().db.execute("DELETE FROM active_turns WHERE run='hold'", []).unwrap();
         // Different project or isolated worktree is allowed immediately.
         let iso = host.command(&id(), "turn", json!({"provider":"none","run":"iso","session":"s-iso","prompt":"x","workspace":ws("s-iso","projA",true,4,false)}), "local");
         assert_eq!(iso["accepted"], true);
