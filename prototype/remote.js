@@ -757,9 +757,8 @@ const remoteUI=(()=>{
  function inline(){
   const r=active;if(!r)return '';
   const recipient=esc(providerNames[r.provider]||r.provider||'에이전트');
-  const provider='<span class="runPill" title="'+recipient+'">'+providerMark(r.provider)+'<span class="mono">'+recipient+'</span></span>';
   return '<div class="desk '+(ui.botPage?'botDesk':lay().hidden?'noTree':'')+'">'+rail()+(ui.botPage?botSide():sideTree()+'<div class="split treeSplit" data-split="tree"></div>')+
-   '<div class="stage col"><header class="appbar row" data-tauri-drag-region>'+ib(ui.botPage?'botList':'tree','PanelLeft','목록','flatIc',15)+'<span id="peerTitle" class="cut">'+esc(heading(r))+'</span>'+provider+'<span class="dragSpacer grow" data-tauri-drag-region></span><small id="peerNetwork">연결 중</small>'+(ui.botPage?button('back','닫기'):ib('peer:back','X','대화 닫기','flatIc',14))+desktop.controls()+'</header>'+
+   '<div class="stage col"><header class="appbar row" data-tauri-drag-region>'+ib(ui.botPage?'botList':'tree','PanelLeft','목록','flatIc',15)+'<span id="peerTitle" class="cut">'+esc(heading(r))+'</span><span class="dragSpacer grow" data-tauri-drag-region></span><small id="peerNetwork">연결 중</small>'+(ui.botPage?button('back','닫기'):ib('peer:back','X','대화 닫기','flatIc',14))+desktop.controls()+'</header>'+
    '<div class="pair sharedPair"><main class="chat col"><div class="scroll dialogue" id="history"><div class="historyInner" id="peerLog"></div></div>'+
    peerDock(r)+'</main>'+
    '<div class="split" data-split="tools"></div><aside id="peerTools" class="work col" aria-label="공유 작업">'+sharedTools(r)+'</aside></div></div></div>'

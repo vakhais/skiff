@@ -28,7 +28,7 @@
    check(ui.modal==='model'&&state.sessions.length===count,'unlinked conversation from home');closeModal();
    $('#history .welcomeActions [data-go^="session:"]').click();
    check(!projectHome()&&$('#draft').value==='초안'&&cur().run.providerSessionId===ids[0]&&!liveRuns.size,'reopen after restart');
-   $('.sideHead [data-go="new"]').click();
+   $('.sideNav [data-go="new"]').click();
    check(ui.modal==='model'&&state.sessions.length===count,'unlinked conversation from explorer');closeModal();
    return await emit('smoke-result','passed')
   }

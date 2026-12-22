@@ -241,10 +241,10 @@ function explorerAction(go){
  modal('projectLinks','프로젝트 표시 설정','<p class="small">탐색기에 함께 표시할 프로젝트를 선택하세요. 실행 컴퓨터와 접근 권한은 그대로 유지됩니다.</p>'+form+btn('explorer:save','저장','primary act'))
 }
 function explorerRow(go,mark,title,host,detail,on,status='',remote=false,time='',privateChat=false,extra=''){
- const activity=status&&status!=='완료'?status:'';
- const badge=activity?'<small class="sessionState '+statusColor(activity)+'">'+esc(activity)+'</small>':'';
+ const activity=/^(?:완료|대기)$/.test(status)?'':status||'';
+ const badge=activity==='실행 중'?'<i class="spin" role="img" aria-label="실행 중"></i>':activity?'<small class="sessionState '+statusColor(activity)+'">'+esc(activity)+'</small>':'';
  const lock=privateChat?ic('Lock',12,'gold'):'';
- const label='<span class="row sessionHost">'+ic(remote?'Server':'Monitor',12)+'<span class="cut">'+esc(host)+'</span></span>';
+ const label=remote?'<span class="row sessionHost"><span class="cut">'+esc(host)+'</span></span>':'';
  return btn(go,'<span class="row sessionLine">'+mark+'<span class="cut grow">'+esc(title)+'</span>'+lock+badge+extra+
    (!activity&&time?'<small class="sessionTime">'+esc(time)+'</small>':'')+'</span>'+
    '<span class="row sessionExtra">'+label+'<span class="cut">'+esc(detail)+'</span></span>',
@@ -256,7 +256,7 @@ function sessionTime(s){
 function liveTreeRow(i,cursor){
  const t=state.sessions[i],on=i===cursor&&!projectHome()&&!remoteUI.current();
  if(t.parent!==null)return btn('session:'+i,dot(statusColor(t.status))+agentMark(t)+'<span class="workerTag">'+tag(i)+'</span><span class="cut">'+esc(t.name)+'</span><small class="end">'+esc(workerState(t))+'</small>','treeItem childWorker'+selected(on),agentLabel(t)+' · '+t.name,on?'aria-current="true"':'');
- const root=localRoot(t),detail=[root?.name,root?.branch||agentLabel(t)].filter(Boolean).join(' · ');
+ const root=localRoot(t),detail=[root?.name,root?root.branch:agentLabel(t)].filter(Boolean).join(' · ');
  const hidden=remoteUI.isPrivate(t);
  return explorerRow('session:'+i,agentMark(t),t.name,remoteUI.machine(),detail+(hidden?' · 비공개':''),on,
   teamBusy(t)?(t.team.phase==='decision'?'판단 대기':'실행 중'):workerState(t),false,sessionTime(t),hidden)
@@ -275,7 +275,7 @@ function localTree(cursor=state.current){
   const suggest=g.members.some(model.suggested);
   const hasPeers=g.members.some(p=>p.peer);
   const row=r=>explorerRow('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider),remoteUI.title(r),r.peer?r.host:remoteUI.machine(),
-    [r.repo||r.name,providerNames[r.provider]||r.provider].join(' · '),peer?.key===remoteUI.keyOf(r),
+    [r.repo||r.name,r.branch].filter(Boolean).join(' · '),peer?.key===remoteUI.keyOf(r),
     r.status,!!r.peer,r.time);
   const branch=r=>{
    const kids=rooms.filter(k=>k.peer===r.peer&&k.parent===r.id&&k.status!=='완료');

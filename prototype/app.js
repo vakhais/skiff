@@ -33,7 +33,7 @@ function paint(){
  const key=JSON.stringify([state.theme,state.appearance]);
  if(paintedTheme===key&&!$('#accentHelp'))return sizeLayout();
  paintedTheme=key;
- const t=state.theme,css=document.documentElement.style,theme=themes[t.id]||themes[slateId],colors=theme[2].split(' ');
+ const t=state.theme,css=document.documentElement.style,theme=themes[t.id]||themes[neutralId],colors=theme[2].split(' ');
  const dark=theme[1]==='dark';
  css.colorScheme=theme[1];
  variables.forEach((v,i)=>css.setProperty('--'+v,'#'+colors[i]));

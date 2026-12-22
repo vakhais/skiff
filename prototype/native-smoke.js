@@ -151,7 +151,7 @@
     if(document.body.dataset.space!==String(space))throw Error('conversation layout');
    }
    closeModal();
-   click('theme');click('appearance:1');click('appearance:0');
+   click('settings');click('appearance:1');click('appearance:0');
    closeModal();
    if($('#draft').value!=='native draft'||$('#sqlText').value!=='SELECT 731 AS n;')throw Error('appearance changed editor input');
    click('detach');click('detach');
@@ -465,14 +465,14 @@
     for(const [provider,name] of Object.entries({codex:'Codex',claude:'Claude Code',antigravity:'Antigravity'})){
      const t={...newSession('Label',2,null,cur().p,0,'로컬 대화'),provider,uid:crypto.randomUUID()};
      state.sessions.push(t);state.current=state.sessions.length-1;render();
-     if(!$('.runPill .mono')?.textContent.includes(name)||!$('.welcome h2')?.textContent.includes(name)||!$('#draft')?.placeholder.includes(name))throw Error(provider+' header');
+     if(!$('.dockContext .mark-'+provider)||!$('.welcome h2')?.textContent.includes(name)||!$('#draft')?.placeholder.includes(name))throw Error(provider+' header');
      t.messages.push({model:2,text:'## 결과\n\n~~~js\nconst value = "<button>";\n~~~\n\n![image](https://example.invalid/a)\n\n<button data-go="stop">test</button>',time:'12:00'});render();
      const md=$('#history .markdown');
      if(!md?.querySelector('h2')||!md.querySelector('.hljs-keyword')||md.querySelector('img,[data-go="stop"]')||
         md.querySelector('code').textContent!=='const value = "<button>";\n')throw Error('markdown safety or code text');
      click('wrapCode');
      if(!md.querySelector('.mdCode.wrapped'))throw Error('code wrap');
-     if(!$('.runPill .mark-'+provider)||!$('#history .sender .mark-'+provider)||!$('.compHead .mark-'+provider)||$('#history .sender b')?.textContent!==name)throw Error(provider+' sender');
+     if(!$('#history .sender .mark-'+provider)||!$('.compHead .mark-'+provider)||$('#history .sender b')?.textContent!==name)throw Error(provider+' sender');
      state.current=original;state.sessions.pop()
     }
     render()

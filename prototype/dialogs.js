@@ -96,7 +96,7 @@ function search(reset=true){
  <div class="row wrap filters">
  ${select('project',['모든 프로젝트',...groups.map(g=>g.label)],ui.project+1)}
  <select aria-label="세션 범위" data-select="session"><option value="-1">모든 세션</option>${each(all,({s,i})=>`<option value="${i}" ${ui.session===i?'selected':''}>${esc(s.name)}</option>`)}</select>
- ${btn('search','초기화','link end')}</div>
+ ${btn('commands','명령 팔레트','link end')}${btn('search','초기화','link')}</div>
  <div id="hits"></div><div id="searchActions"></div>`,true);
  updateHits();$('#query').focus();$('#query').setSelectionRange(ui.filter.length,ui.filter.length);
 }
@@ -204,7 +204,7 @@ function settings(tab=ui.settings){
  const toggle=key=>`<input type="checkbox" data-theme="${key}" ${t[key]?'checked':''}>`;
  const body=[
  ()=>` ${field('패널 외관',each(['Seamless','Tiled'],(n,i)=>btn('appearance:'+i,n,'softBtn'+selected(state.appearance===n),n,'aria-pressed="'+(state.appearance===n)+'"')))}
- <div class="themeGrid">${each([...accents.map((_,i)=>i+slateId),...themes.slice(0,slateId).map((_,i)=>i)],i=>{
+ <div class="themeGrid">${each([neutralId,...accents.map((_,i)=>i+slateId).filter(i=>i!==neutralId),...themes.slice(0,slateId).map((_,i)=>i)],i=>{
  const [name,_,colors]=themes[i];
  const c=colors.split(' ');
  return btn('color:'+i,`<i aria-hidden="true" style="--t0:#${c[0]};--t1:#${c[1]};--t2:#${c[2]};--t3:#${c[6]}"><em></em></i>${name}${t.id===i?ic('Check',14,'end'):''}`,'softBtn'+selected(t.id===i),'','aria-pressed="'+(t.id===i)+'"')

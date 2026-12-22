@@ -29,7 +29,7 @@ async function catalogSmoke({s,root,provider,name,other,log,check,until}){
   row(title).click();
   await found(()=>$('#peerLog .markdown')?.textContent.includes('A '+title),'history '+id);
   const line=$('#peerLog .sender');
-  check($('.appbar .runPill .mark-'+id)&&$('.dockContext .mark-'+id)&&$('#peerDraft').placeholder.includes(providerNames[id]),'header and input '+id);
+  check($('.dockContext .mark-'+id)&&$('#peerDraft').placeholder.includes(providerNames[id]),'header and input '+id);
   check(line?.querySelector('.mark-'+id)&&line.textContent.includes(providerNames[id])&&
    line.textContent.includes('23초 작업 완료')&&line.querySelector('time')?.textContent==='09:21'&&
    line.querySelector('.copy')&&$('#peerLog .mine .stamp')?.textContent==='09:20','reply mark, time, copy '+id);

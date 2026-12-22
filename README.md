@@ -28,7 +28,7 @@ Skiff는 여러 AI 코딩 세션을 한 작업 공간에서 관리하기 위한 
 
 Windows와 macOS 네이티브 앱에서는 Codex, Claude Code, Antigravity로 시작한 요청이 창을 닫아도 로컬 데몬에서 계속 실행됩니다. 같은 프로필로 다시 열면 응답과 유효한 승인 요청이 원래 대화에 복원됩니다. 새 멀티 레포 독립 워크트리 작업은 최초 승인과 준비가 끝나 워커 실행 중으로 바뀌면 창을 닫아도 데몬에서 후속 워커 분배, 통합 테스트, 병합과 결과 종합까지 진행합니다. 충돌이나 추가 승인 요청은 앱에서 처리하세요. 배포할 때는 Skiff와 skiffd를 같은 폴더에 두세요. [실행 안내](desktop-guide.md) · [검증 범위](docs/19-remote.md)
 
-- 통합 작업, 변경 검토, 워커 대화, 대화 집중을 전환합니다. 전체 배치에서 워커 흐름과 브라우저 분할도 선택할 수 있습니다.
+- 대화, 변경 검토, 워커 대화, 대화 집중을 전환합니다. 전체 배치에서 워커 흐름과 브라우저 분할도 선택할 수 있습니다.
 - 워커 한 명에게 직접 지시하거나 두 명을 비교합니다. 대기열을 편집하고 오류 원문과 선행 작업을 확인합니다.
 - 브라우저 미리보기에 펜으로 표시하고 대화에 첨부합니다.
 - Windows에서 도구 패널, 셸 탭, SQL 편집기를 각각 새 창으로 분리하고 다시 도킹합니다.
@@ -93,4 +93,4 @@ Node.js, Rust와 Cargo, 대상에 맞는 Windows 빌드 도구, Edge WebView2 �
 - [Claude Code](CLAUDE.md) · [Antigravity / Gemini](GEMINI.md)
 - [개발 세션 시작 지침](AGENTS.md) · [현재 구현과 다음 작업](docs/HANDOFF.md)
 
-아이콘은 [Lucide 라이선스](prototype/LICENSE-lucide.txt)를 따릅니다. 내장 sql.js의 MIT 라이선스와 저자 목록은 [배포 소스](prototype/vendor-sql.js)에 있습니다.
+아이콘은 [Lucide 라이선스](prototype/LICENSE-lucide.txt)를 따릅니다. 내장 sql.js의 MIT 라이선스와 저자 목록은 [배포 소스](prototype/vendor-sql.js)에 있습니다. 내장 글꼴 [Pretendard](prototype/fonts/LICENSE-pretendard.txt)와 [JetBrains Mono](prototype/fonts/LICENSE-jetbrains-mono.txt)는 SIL Open Font License 1.1을 따릅니다.
