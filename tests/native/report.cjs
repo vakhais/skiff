@@ -5,26 +5,16 @@ const fs=require('node:fs'),path=require('node:path');
 const MiB=1048576;
 const round=v=>Math.round(v*100)/100;
 const fmt=bytes=>round(bytes/MiB);
-function analyze(csv,log){
- const lines=csv.replace(/^\uFEFF/,'').trim().split(/\r?\n/);
- // A follow-up uses a second process and newly restored worktrees.
- // Report the original run separately for pre/post comparisons.
- if(/^PROFILE /m.test(log)&&/"stage":"follow"/.test(log)){
-  const appPids=new Set();
-  const split=lines.findIndex(line=>{
-   const m=line.match(/^"\d+","(\d+)","\d+","skiff",/);
-   if(m)appPids.add(m[1]);
-   return appPids.size===2
-  });
-  if(split>0){
-   const firstMs=lines[split].split(',')[0];
-   const first=lines.findIndex(line=>line.startsWith(firstMs+','));
-   const run=analyze(lines.slice(0,first).join('\n'),log);
-   const follow=analyze([lines[0],...lines.slice(first)].join('\n'),'');
-   run.summary.followMiB=follow.summary.privateMiB;
-   return run
-  }
- }
+const labels=['Skiff','WebView2','daemon','watcher','Codex','Claude Code','AGY','other'];
+// watch.cjs shares these groups so its peaks stay comparable with older runs.
+function groupOf(raw,parent){
+ const name=raw.toLowerCase(),from=parent?.toLowerCase();
+ if(name.startsWith('com.apple.webkit.'))return 'WebView2';
+ // Agents start skiffd again as a stdio tool bridge. It is not the host.
+ if(name==='skiffd')return from==='skiffd'?'watcher':!from||from==='skiff'?'daemon':'other';
+ return ({skiff:'Skiff',msedgewebview2:'WebView2',codex:'Codex',claude:'Claude Code',agy:'AGY'})[name]||'other'
+}
+function parse(lines){
  if(lines.shift()?.replaceAll('"','')!=='ms,id,parent,name,privateBytes,workingSet,cpuSeconds')throw Error('Unexpected sample columns');
  const processes=new Map(),times=new Map(),instances=[];
  let incomplete=0;
@@ -48,11 +38,29 @@ function analyze(csv,log){
   if(!times.has(t))times.set(t,[]);
   times.get(t).push({p,bytes,working,cpu})
  }
- const group=p=>{
-  const name=p.name.toLowerCase();
-  return name==='skiffd'?(processes.get(p.parent)?.name==='skiffd'?'watcher':'daemon'):
-   ({skiff:'Skiff',msedgewebview2:'WebView2',codex:'Codex',claude:'Claude Code',agy:'AGY'})[name]||'other'
- };
+ return {processes,times,instances,incomplete}
+}
+function analyze(csv,log){
+ const lines=csv.replace(/^\uFEFF/,'').trim().split(/\r?\n/);
+ // A follow-up uses a second process and newly restored worktrees.
+ // Report the original run separately for pre/post comparisons.
+ if(/^PROFILE /m.test(log)&&/"stage":"follow"/.test(log)){
+  const appPids=new Set();
+  const split=lines.findIndex(line=>{
+   const m=line.match(/^"\d+","(\d+)","\d+","skiff",/);
+   if(m)appPids.add(m[1]);
+   return appPids.size===2
+  });
+  if(split>0){
+   const firstMs=lines[split].split(',')[0];
+   const first=lines.findIndex(line=>line.startsWith(firstMs+','));
+   const run=analyze(lines.slice(0,first).join('\n'),log);
+   const follow=analyze([lines[0],...lines.slice(first)].join('\n'),'');
+   run.summary.followMiB=follow.summary.privateMiB;
+   return run
+  }
+ }
+ const {processes,times,instances,incomplete}=parse(lines);
  const hasRunner=new Set(instances.filter(p=>p.name==='skiff').map(p=>p.parent));
  for(const p of instances){
   // Exclude the node test runner's conhost and executable identity checks.
@@ -60,13 +68,12 @@ function analyze(csv,log){
   const parent=processes.get(p.parent);
   p.excluded=!parent&&['conhost','powershell','pwsh'].includes(p.name.toLowerCase())&&
    hasRunner.has(p.parent);
-  p.group=group(p)
+  p.group=groupOf(p.name,parent?.name)
  }
  const included=instances.filter(p=>!p.excluded);
  const sum=(items,fn)=>items.reduce((a,x)=>a+fn(x),0);
  const max=(items,fn)=>items.reduce((a,x)=>Math.max(a,fn(x)),0);
  const peak=items=>items.reduce((a,x)=>!a||x.bytes>a.bytes?x:a,null);
- const labels=['Skiff','WebView2','daemon','watcher','Codex','Claude Code','AGY','other'];
  const samples=[...times].map(([ms,list])=>{
   list=list.filter(v=>!v.p.excluded);
   const named=key=>list.filter(v=>v.p.group===key);
@@ -121,7 +128,7 @@ function analyze(csv,log){
   name,group,id,parent,first,last,privateMiB:fmt(m),workingSetMiB:fmt(w),cpuSeconds:round(cpu)
  }))}
 }
-module.exports={analyze};
+module.exports={analyze,parse,groupOf,labels};
 if(require.main===module){
  const read=name=>fs.readFileSync(path.join(process.argv[2],name),'utf8');
  const {summary,processes}=analyze(read('samples.csv'),read('result.log'));
