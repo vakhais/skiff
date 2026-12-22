@@ -6,7 +6,7 @@
 
 ### UI 개편 1~6단계 · 2026-12-22 · 브랜치 `ui/neutral-redesign` (배포 전)
 
-설치판과 GitHub 배포본은 v0.3.9 그대로다. 1·2단계는 `e02d6c6`, 3~6단계는 그다음 커밋에 있다. `main`에 병합하거나 푸시하지 않았다. [화면과 사용 흐름](09-ui-ux.md) · [디자인 기준](design/DESIGN_SYSTEM.md)
+설치판과 GitHub 배포본은 v0.3.9 그대로다. 1·2단계는 `e02d6c6`, 3~6단계는 `48aa93b`에 있다. 원격에 푸시했고 `main` 대상 PR로 검토한다. 아직 병합하지 않았다. [화면과 사용 흐름](09-ui-ux.md) · [디자인 기준](design/DESIGN_SYSTEM.md)
 
 - **1·2단계 · 색, 글꼴, 화면 정리** · 새 프로필의 기본 테마는 Neutral이고 Slate는 테마 목록에 남겼다. Pretendard와 JetBrains Mono를 앱에 포함하고 본문 14px, 버튼·목록 13px, 보조 글자 12px로 맞췄다. 통합 보기의 이름은 **대화**로 바꾸고 대화 목록은 두 줄로 표시한다.
 - **3단계 · 확인할 대화** · [attention.js](../prototype/attention.js)가 답을 기다리는 대화와 안 읽은 결과를 모은다. 읽음 표시는 보고 있는 컴퓨터에만 저장한다. `Ctrl+Shift+U`로 다음 대화를 연다.
@@ -27,6 +27,21 @@
 - 설치된 앱에서 알림의 실제 모양과 클릭 후 대화 열기. 창을 닫고 데몬만 실행할 때는 알리지 않는다.
 - 3~6단계의 실제 앱 대화, 페어링한 기기, macOS 빌드와 화면. macOS에서는 OS 알림을 지원하지 않는다.
 - 두 기기용 실연결 스크립트(`session-smoke.js`, `remote-smoke.js`, `session-resume-smoke.js`, `tests/native/ux.cjs`)는 바뀐 이름과 새 대화 흐름에 맞추고 문법만 검사했다.
+
+#### 이어서 작업할 때
+
+이후 작업은 Codex가 맡는다. 미커밋 변경은 없다. 남은 순서는 [다음 작업](#next) 0번이다.
+
+- 사용자가 정한 것: Neutral 기본 테마, 글자 크기 14·13·12px, 두 줄 대화 목록, 보기 이름 **대화**, 좁은 창에서 탐색기 접기, 실행 중 전송 기본값 대기열. 동작을 설명하는 안내 문구는 화면에 추가하지 않는다.
+- Windows에서 `cargo`를 직접 실행하려면 [desktop.ps1](../desktop.ps1) 앞부분처럼 `CARGO_HOME`, `RUSTUP_HOME`, `CARGO_TARGET_DIR`과 `PATH`를 `SkiffBuild` 캐시로 지정한다.
+- 실연결 검사는 구독 한도를 쓴다. 필요한 하나만 지정한다.
+
+~~~powershell
+cargo test --locked --offline --manifest-path src-tauri/Cargo.toml -- --ignored --exact --nocapture claude::tests::live_steer
+~~~
+
+- `live_steer`는 임시 폴더에서 6초짜리 명령을 실행하고 지시를 두 번 보낸다. 상태가 `delivered`인 지시의 단어만 최종 답변에 있어야 한다.
+- 창 검사(`-Test`, `-ExitTest`, `git.cjs`)는 하나씩 실행하고 그동안 소스와 번들을 바꾸지 않는다.
 
 ### v0.3.9 · 2026-12-22 · 페어링한 기기에서 같은 입력창과 대화 설정 사용
 
