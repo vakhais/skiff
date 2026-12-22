@@ -20,10 +20,11 @@
   const [name,provider,given,localPort,pgPort,pgLogin]=(await sourceApi('local_projects',{action:'restartPhase'})).split('-');
   const mode=given||(provider==='codex'?'room':'project');
   const other=name==='Windows'?'Mac':'Windows';
+  const autoWorkers=mode==='autoworkers'||mode==='autoback';
   if(mode!=='git')await until(()=>agentProviders.some(p=>p.id===provider&&p.ready),provider+' login');
   await refreshRoots();
   const root=localRoots.find(r=>r.name==='daemon-test');
-  await sourceApi('local_projects',{action:'level',id:root.id,level:2});await refreshRoots();
+  await sourceApi('local_projects',{action:'level',id:root.id,level:autoWorkers||['catalog','sessions'].includes(mode)?4:2});await refreshRoots();
   if(mode==='multi'){
    const uiRoot=localRoots.find(r=>r.name==='ui-test');
    await sourceApi('local_projects',{action:'level',id:uiRoot.id,level:2});await refreshRoots();
@@ -97,9 +98,8 @@
   await remoteUI.publish(true);await log('listening');
   let peer;
   await until(async()=>{const st=await api('status');peer=Object.keys(st.peers)[0];return peer&&Object.keys(st.devices).length===1},'pair');
-  if(mode==='reopen'||mode==='delegate'&&name==='Mac'){
-   // Close Mac's desktop window immediately after pairing so the daemon alone
-   // plans and runs the delegated workers requested by Windows!
+  if(mode==='reopen'||(mode==='delegate'||autoWorkers)&&name===(mode==='autoback'?'Windows':'Mac')){
+   // Close the execution window. The paired client only talks to the daemon.
    await save();await hostStore.flush();
    await log('host window closing for headless peer');
    return emit('smoke-result','passed')
@@ -505,7 +505,7 @@
    await save();await hostStore.flush();
    return emit('smoke-result','passed')
   }
-  if(mode==='delegate'||relay){
+  if(mode==='delegate'||autoWorkers||relay){
    check(rooms.some(r=>r.scope?.startsWith('p:'))&&rooms.some(r=>r.scope?.startsWith('b:')),'computer catalog');
    const marker=crypto.randomUUID().slice(0,12);
    const direct=async prompt=>{
@@ -523,6 +523,15 @@
    await log('main conversation established');
    const prompt='Delegate to 2 workers in order:\n- Worker 1: Run exactly node step1.cjs once in this directory. Do not run anything else or edit files. Reply with its output only.\n- Worker 2 '+(provider==='claude'?'using Codex ':'')+'(depends on Worker 1): Run exactly node step2.cjs once in this directory. Do not run anything else or edit files. Reply with its output only.';
    await remoteUI.view(room);
+   if(autoWorkers){
+    const active=remoteUI.current();
+    check(active.composer.mode===2&&active.composer.cap===4,'host starts in approval mode');
+    $('.compFoot [data-go="peer:dockModes"]').click();
+    const auto=$$('.selectMenu .menuRows button').find(b=>b.textContent.startsWith('자동 승인'));
+    check(auto&&!auto.disabled,'paired mode available');auto.click();
+    await until(()=>!active.setting&&active.composer.mode===4,'headless mode change');
+    await log('composer: selected automatic for headless workers')
+   }
    const original=localHost().command;
    let id;
    localHost().command=(kind,args)=>{
@@ -534,42 +543,45 @@
    localHost().command=original;
    check(id&&!$('#peerDraft').value,'delegate send');
    check((await request('turn',{prompt,id})).repeated,'delegate duplicate');
-   await until(()=>$('#peerLog .approval')?.innerText.includes('node step1.cjs')&&$('#peerLog .approval [data-go$=":accept"]'),'worker 1 approval UI');
-   closeModal();
-   const replay={...room,seq:0,events:[]};
-   const rows1=await sync(replay);
-   const w1=rows1.find(r=>r.worker?.index===1);
-   check(w1&&!rows1[0].worker,'worker 1 replay structure');
-   const apr1=[...w1.open.values()][0];
-   check(apr1?.command?.includes('step1.cjs')&&!apr1.escalate,'worker 1 approval scope');
-   await remoteUI.view(replay);
-   const clickAccept=async(label)=>{
-    const btn=$('#peerLog .approval [data-go$=":accept"]');
-    check(btn,label+' button');
-    const orig=localHost().command;
-    let ans=null,ansErr=null,sentReq=null;
-    localHost().command=(kind,args)=>{
-     if(args?.request?.op==='answer')sentReq=args.request;
-     const p=orig(kind,args);
-     if(args?.request?.op==='answer')p.then(r=>ans=r,e=>ansErr=String(e));
-     return p
+   if(!autoWorkers){
+    await until(()=>$('#peerLog .approval')?.innerText.includes('node step1.cjs')&&$('#peerLog .approval [data-go$=":accept"]'),'worker 1 approval UI');
+    closeModal();
+    const replay={...room,seq:0,events:[]};
+    const rows1=await sync(replay);
+    const w1=rows1.find(r=>r.worker?.index===1);
+    check(w1&&!rows1[0].worker,'worker 1 replay structure');
+    const apr1=[...w1.open.values()][0];
+    check(apr1?.command?.includes('step1.cjs')&&!apr1.escalate,'worker 1 approval scope');
+    await remoteUI.view(replay);
+    const clickAccept=async(label)=>{
+     const btn=$('#peerLog .approval [data-go$=":accept"]');
+     check(btn,label+' button');
+     const orig=localHost().command;
+     let ans=null,ansErr=null,sentReq=null;
+     localHost().command=(kind,args)=>{
+      if(args?.request?.op==='answer')sentReq=args.request;
+      const p=orig(kind,args);
+      if(args?.request?.op==='answer')p.then(r=>ans=r,e=>ansErr=String(e));
+      return p
+     };
+     try{await remoteUI.action(btn.dataset.go.slice(5))}finally{localHost().command=orig}
+     if(ansErr)throw Error(label+' rpc err: '+ansErr+' req='+JSON.stringify(sentReq));
+     check(ans?.ok,label+' not sent or rejected: '+JSON.stringify(ans)+' go='+btn.dataset.go+' toast='+($('#toast')?.textContent||''))
     };
-    try{await remoteUI.action(btn.dataset.go.slice(5))}finally{localHost().command=orig}
-    if(ansErr)throw Error(label+' rpc err: '+ansErr+' req='+JSON.stringify(sentReq));
-    check(ans?.ok,label+' not sent or rejected: '+JSON.stringify(ans)+' go='+btn.dataset.go+' toast='+($('#toast')?.textContent||''))
-   };
-   await clickAccept('worker 1 approval');
-   await log('approved worker 1 on peer');
-   if(!relay){
-   await until(()=>$('#peerLog .approval')?.innerText.includes('node step2.cjs')&&$('#peerLog .approval [data-go$=":accept"]'),'worker 2 approval UI');
-   await clickAccept('worker 2 approval');
-   await log('approved worker 2 on headless host');
+    await clickAccept('worker 1 approval');
+    await log('approved worker 1 on peer');
+    if(!relay){
+    await until(()=>$('#peerLog .approval')?.innerText.includes('node step2.cjs')&&$('#peerLog .approval [data-go$=":accept"]'),'worker 2 approval UI');
+    await clickAccept('worker 2 approval');
+    await log('approved worker 2 on headless host');
+    }
    }
    const tail={...room,seq:0,events:[]};
    await until(async()=>{
     const curRows=await sync(tail);
     const main=curRows.filter(r=>!r.worker).at(-1);
     const workers=curRows.filter(r=>r.worker);
+     if(autoWorkers)check(!curRows.some(row=>row.open?.size),'unexpected worker approval');
     if(main?.error)throw Error('delegate main error '+main.error);
     const bad=workers.find(w=>w.error);
     if(bad)throw Error('delegate worker error '+bad.error);

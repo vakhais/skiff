@@ -1,0 +1,181 @@
+use super::*;
+
+fn request(r: &Remote, id: &str, field: &str, value: Value) -> Value {
+    let room = &r.rooms[id];
+    json!({"session":id,"start":access(r,room,"peer"),"field":field,"value":value,
+        "composerRevision":room["composer"]["rev"]})
+}
+
+#[test]
+fn paired_turn_uses_displayed_settings_not_the_viewer_workspace() {
+    let (tmp, h, mut c) = fixture();
+    let mut r = h.remote.lock().unwrap();
+    let sid = text(&c["items"][0], "id").unwrap().to_owned();
+    let item = &mut c["items"][0];
+    item["mode"] = json!(4);
+    item["model"] = json!("host-model");
+    item["branch"] = json!("main");
+    item["context"] = json!({"used":24,"limit":100,"raw":"internal"});
+    catalog(&h, &mut r, &c).unwrap();
+    let room = &r.rooms[&sid];
+    let view = summary(&r, &sid, room, "peer");
+    assert_eq!(view["composer"]["mode"], 4);
+    assert_eq!(view["composer"]["model"], "host-model");
+    assert_eq!(view["branch"], "main");
+    assert_eq!(view["composer"]["context"], json!({"used":24,"limit":100}));
+    assert!(!view.to_string().contains("local thread"));
+    assert!(view["root"].is_null());
+    let mut a = request(&r, &sid, "mode", json!(5));
+    a["workspace"] = json!({"project":"web","tier":5,"plan":true});
+    let ws = composer::turn_workspace(&h, room, &a).unwrap();
+    assert_eq!(ws["project"], "app");
+    assert_eq!(ws["tier"], 4);
+    assert_eq!(ws["plan"], false);
+    assert_eq!(
+        composer::turn_workspace(&h, room, &json!({})).unwrap()["tier"],
+        2
+    );
+    assert!(composer::change(&h, &mut r, &a, "peer").is_err());
+    r.devices.get_mut("peer").unwrap()["gitRead"] = json!(false);
+    assert!(summary(&r, &sid, &r.rooms[&sid], "peer")["branch"].is_null());
+    configure(&h, tmp.path(), 2);
+    assert!(composer::turn_workspace(&h, &r.rooms[&sid], &a).is_err());
+    catalog(&h, &mut r, &c).unwrap();
+    assert_eq!(r.rooms[&sid]["composer"]["mode"], 2);
+    assert!(composer::turn_workspace(&h, &r.rooms[&sid], &a).is_err());
+}
+
+#[test]
+fn pending_changes_survive_a_stale_owner_and_reject_stale_peers() {
+    let (_tmp, h, mut c) = fixture();
+    let mut r = h.remote.lock().unwrap();
+    let sid = text(&c["items"][0], "id").unwrap().to_owned();
+    c["items"][0]["mode"] = json!(2);
+    catalog(&h, &mut r, &c).unwrap();
+    let a = request(&r, &sid, "mode", json!(4));
+    composer::change(&h, &mut r, &a, "peer").unwrap();
+    assert!(composer::change(&h, &mut r, &a, "peer").is_err());
+    assert!(composer::turn_workspace(&h, &r.rooms[&sid], &a).is_err());
+    let plan = request(&r, &sid, "plan", json!(true));
+    composer::change(&h, &mut r, &plan, "peer").unwrap();
+    let model = request(&r, &sid, "model", json!("new-model"));
+    assert!(composer::change(&h, &mut r, &model, "peer").is_err());
+    let available = || composer::ModelList::new(vec![("new-model".into(), "new".into())]);
+    r.models.insert("claude".into(), available());
+    assert!(composer::change(&h, &mut r, &model, "peer").is_err());
+    r.models.insert("codex".into(), available());
+    let next = composer::change(&h, &mut r, &model, "peer").unwrap();
+    catalog(&h, &mut r, &c).unwrap();
+    let room = &r.rooms[&sid];
+    assert_eq!(room["composer"], next);
+    assert_eq!(room["workspace"]["plan"], true);
+    assert_eq!(room["model"], "new-model");
+    assert_eq!(room["pendingComposer"], true);
+    assert!(summary(&r, &sid, room, "peer")["pendingComposer"].is_null());
+    c["items"][0]["composerAck"] = next["rev"].clone();
+    c["items"][0]["model"] = next["model"].clone();
+    c["items"][0]["mode"] = next["mode"].clone();
+    c["items"][0]["plan"] = next["plan"].clone();
+    catalog(&h, &mut r, &c).unwrap();
+    assert!(r.rooms[&sid]["pendingComposer"].is_null());
+    assert_eq!(r.rooms[&sid]["composer"], next);
+    c["items"][0]["mode"] = json!(2);
+    catalog(&h, &mut r, &c).unwrap();
+    assert_ne!(r.rooms[&sid]["composer"]["rev"], next["rev"]);
+    assert_eq!(r.rooms[&sid]["composer"]["mode"], 2);
+}
+
+#[test]
+fn edits_respect_scope_busy_state_and_explicit_restrictions() {
+    let (_tmp, h, mut c) = fixture();
+    let mut r = h.remote.lock().unwrap();
+    let sid = text(&c["items"][0], "id").unwrap().to_owned();
+    catalog(&h, &mut r, &c).unwrap();
+    let a = request(&r, &sid, "mode", json!(4));
+    assert!(composer::change(&h, &mut r, &a, "other").is_err());
+    r.private.insert(sid.clone());
+    assert!(composer::change(&h, &mut r, &a, "peer").is_err());
+    r.private.remove(&sid);
+    let mut stale = a.clone();
+    stale["start"] = json!(-1);
+    assert!(composer::change(&h, &mut r, &stale, "peer").is_err());
+    for k in ["limited", "blocked", "worktree"] {
+        c["items"][0][k] = json!(true);
+        catalog(&h, &mut r, &c).unwrap();
+        let edit = request(&r, &sid, "mode", json!(4));
+        assert!(composer::change(&h, &mut r, &edit, "peer").is_err());
+        c["items"][0][k] = json!(false);
+    }
+    catalog(&h, &mut r, &c).unwrap();
+    for n in [0, 1, 3, 5, 6] {
+        let bad = request(&r, &sid, "mode", json!(n));
+        assert!(composer::change(&h, &mut r, &bad, "peer").is_err());
+    }
+    h.store
+        .lock()
+        .unwrap()
+        .db
+        .execute(
+            "INSERT INTO active_turns(run,session,command) VALUES(?1,?2,?3)",
+            params![id(), sid, id()],
+        )
+        .unwrap();
+    let active = request(&r, &sid, "mode", json!(4));
+    assert!(composer::change(&h, &mut r, &active, "peer")
+        .unwrap_err()
+        .contains("응답"));
+}
+
+#[test]
+fn a_surviving_window_cannot_republish_stale_full_access_after_daemon_restart() {
+    let (tmp, h, mut c) = fixture();
+    configure(&h, tmp.path(), 5);
+    let sid = text(&c["items"][0], "id").unwrap().to_owned();
+    c["items"][0]["mode"] = json!(5);
+    let mut r = h.remote.lock().unwrap();
+    catalog(&h, &mut r, &c).unwrap();
+    let full = request(&r, &sid, "plan", json!(true));
+    drop(r);
+    drop(h);
+
+    let h = host(tmp.path());
+    let mut r = h.remote.lock().unwrap();
+    catalog(&h, &mut r, &c).unwrap();
+    let reset = &r.rooms[&sid];
+    assert_eq!(reset["composer"]["mode"], 4);
+    assert_eq!(reset["pendingComposer"], true);
+    assert!(composer::turn_workspace(&h, reset, &full).is_err());
+
+    c["items"][0]["composerAck"] = reset["composer"]["rev"].clone();
+    c["items"][0]["mode"] = json!(4);
+    catalog(&h, &mut r, &c).unwrap();
+    assert!(r.rooms[&sid]["pendingComposer"].is_null());
+    let fresh = request(&r, &sid, "mode", json!(5));
+    assert!(composer::change(&h, &mut r, &fresh, "peer").is_ok());
+}
+
+#[test]
+fn new_session_defaults_to_auto_and_full_access_does_not_survive_restart() {
+    let (tmp, h, c) = fixture();
+    configure(&h, tmp.path(), 5);
+    let mut r = h.remote.lock().unwrap();
+    catalog(&h, &mut r, &c).unwrap();
+    let a = json!({"id":id(),"target":c["targets"][0]["id"],"provider":"codex","composer":true});
+    let created = create(&h, &mut r, &a, "peer").unwrap();
+    let sid = text(&created, "id").unwrap();
+    assert_eq!(created["composer"]["mode"], 4);
+    let full = request(&r, sid, "mode", json!(5));
+    let selected = composer::change(&h, &mut r, &full, "peer").unwrap();
+    assert_eq!(selected["mode"], 5);
+    let turn = request(&r, sid, "plan", json!(false));
+    assert_eq!(
+        composer::turn_workspace(&h, &r.rooms[sid], &turn).unwrap()["tier"],
+        5
+    );
+    drop(r);
+    drop(h);
+    let h = host(tmp.path());
+    let r = h.remote.lock().unwrap();
+    assert_eq!(r.rooms[sid]["composer"]["mode"], 4);
+    assert!(composer::turn_workspace(&h, &r.rooms[sid], &turn).is_err());
+}

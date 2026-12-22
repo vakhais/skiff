@@ -17,14 +17,15 @@ check(['codex','claude','antigravity'].includes(provider),'unknown provider');
 // processes. Other outage cases only affect the temporary test listener.
 const physical=mode==='lid'||mode==='wifi';
 const wakeMode=physical||['roam','pause','backlog','inflight'].includes(mode);
-check(wakeMode||['','room','project','delegate','groups','catalog','git','backui','backops','crossops','sqlops','directops','liveops','workerops','tools','workertools','sessions','reopen','relay','relayback','watch','reconnect','multi'].includes(mode),'unknown mode');
+const autoWorkers=mode==='autoworkers'||mode==='autoback';
+check(wakeMode||autoWorkers||['','room','project','delegate','groups','catalog','git','backui','backops','crossops','sqlops','directops','liveops','workerops','tools','workertools','sessions','reopen','relay','relayback','watch','reconnect','multi'].includes(mode),'unknown mode');
 const cross=['backui','backops','crossops'].includes(mode);
 const ops=cross||['directops','liveops','workerops','sqlops'].includes(mode);
 const toolMode=ops||mode==='tools'||mode==='workertools';
 const file=path.join(base,'registry.daemon.json');
 const info=()=>JSON.parse(fs.readFileSync(file));
 async function wait(fn,label){
- for(let i=0;i<(['delegate','relay','relayback'].includes(mode)?1200:480);i++){const v=fn();if(v)return v;await pause(250)}
+ for(let i=0;i<(autoWorkers||['delegate','relay','relayback'].includes(mode)?1200:480);i++){const v=fn();if(v)return v;await pause(250)}
  throw Error(label)
 }
 async function local(args,retry=0){
@@ -64,6 +65,8 @@ async function run(){
  }
  const registry={sample:path.toNamespacedPath(fs.realpathSync.native(dir))};
  if(mode==='catalog'){
+  fs.mkdirSync(path.join(dir,'docs'));
+  fs.writeFileSync(path.join(dir,'docs','참조 파일.txt'),'not sent');
   const lab=path.join(base,'lab'),repos=['api','web'].map(folder=>({path:folder}));
   for(const repo of repos){
    const sub=path.join(lab,repo.path);fs.mkdirSync(sub,{recursive:true});
@@ -87,7 +90,7 @@ async function run(){
  fs.writeFileSync(path.join(dir,'step1.cjs'),"require('fs').appendFileSync('order','1');console.log('"+name+"_S1')");
  fs.writeFileSync(path.join(dir,'step2.cjs'),"require('fs').appendFileSync('order','2');console.log('"+name+"_S2')");
  let mac,folder=process.argv[2],remoteDone,app,listener,contacts=0,bytes=0,cleanupSql,sqlFailure;
- const phases=['history','empty','newchat','renamed','winlabel','maclabel','pinned','changed','follow','private','returned'];
+ const phases=['history','settings','owner','offline','back','empty','newchat','renamed','winlabel','maclabel','pinned','changed','follow','private','returned'];
  const deliver=value=>{
   const file=path.join(base,'catalog.test');
   check(!fs.existsSync(file),'unconsumed test input');
@@ -145,7 +148,7 @@ async function run(){
  app=cp.spawn(exe,[],{windowsHide:true,env:{...process.env,...(pg?{PGPASSFILE:path.resolve('../panel.pgpass')}:{}),SKIFF_RESTART_TEST:id,SKIFF_DAEMON_TEST:'1',SKIFF_TEST_BACKGROUND:!win&&['backops','backui'].includes(mode)?'0':'1',SKIFF_TEST_PHASE:phase,WEBVIEW2_USER_DATA_FOLDER:path.join(base,'webview')},stdio:['ignore','pipe','pipe']});
  for(const stream of [app.stdout,app.stderr])stream.on('data',b=>{output+=b;for(const line of b.toString().split('\n'))if(/^(CHECK |SKIFF )/.test(line)&&(!win||!stamp(line)))log(line)});
  const exited=new Promise(r=>app.on('exit',r));
- const watchdog=setTimeout(()=>app.kill(),mode==='backops'?310000:physical?1050000:wakeMode?360000:['delegate','sessions','reopen','relay','relayback','watch','multi'].includes(mode)?420000:200000);exited.then(()=>clearTimeout(watchdog));
+ const watchdog=setTimeout(()=>app.kill(),mode==='backops'?310000:physical?1050000:wakeMode?360000:autoWorkers||['delegate','sessions','reopen','relay','relayback','watch','multi'].includes(mode)?420000:200000);exited.then(()=>clearTimeout(watchdog));
  return exited
  }
  const link=()=>Object.entries(os.networkInterfaces()).filter(([key])=>/^en\d+$/.test(key))
@@ -183,7 +186,13 @@ async function run(){
  if(mode==='catalog'){
   for(const step of phases){
    await wait(()=>{guard();return output.includes('CHECK "barrier '+step+'"')},'catalog '+step);
-   signal(step);await wait(()=>other(step),'both observed '+step);deliver(step)
+   // Fault only the disposable test listener. Existing production sockets
+   // and both operating systems' network settings stay untouched.
+   const flag=path.join(base,'registry.offline');
+   if(step==='owner')fs.writeFileSync(flag,'drop',{flag:'wx'});
+   signal(step);await wait(()=>other(step),'both observed '+step);
+   if(step==='offline')fs.unlinkSync(flag);
+   deliver(step)
   }
  }
  if((mode==='backlog'||mode==='inflight')&&win){
@@ -317,7 +326,7 @@ async function run(){
   if(mode==='inflight')check(!fs.existsSync(path.join(dir,'order')),'stopped command was executed');
   if(physical&&!win)log('local IPv4 interface changed='+!!(initialLink&&link()&&link()!==initialLink));
   log('verified execution on Windows only')
- }else if(!toolMode&&!['delegate','groups','catalog','git','sessions','relay','relayback','watch','reconnect','multi'].includes(mode))check(fs.readFileSync(path.join(dir,'count'),'utf8')==='1','command count');
+ }else if(!toolMode&&!autoWorkers&&!['delegate','groups','catalog','git','relay','relayback','watch','reconnect','multi'].includes(mode))check(fs.readFileSync(path.join(dir,'count'),'utf8')==='1','command count');
  function signal(tag){
   if(win)ssh('touch '+folder+'/win'+tag);else fs.writeFileSync(folder+'/mac'+tag,'1')
  }
@@ -361,14 +370,16 @@ async function run(){
    }
   }finally{db.close()}
  }
- if(((mode==='delegate'||mode==='relay')&&!win)||mode==='relayback'&&win){
+ if(autoWorkers && win!==(mode==='autoback'))check(!fs.existsSync(path.join(dir,'order')),'workers ran on viewer');
+ if((autoWorkers&&win===(mode==='autoback'))||((mode==='delegate'||mode==='relay')&&!win)||mode==='relayback'&&win){
   check(fs.readFileSync(path.join(dir,'order'),'utf8')==='12','delegated worker order');
   const db=new (require('node:sqlite').DatabaseSync)(path.join(base,'host-test.db'),{readOnly:true});
   try{
    const workers=db.prepare("SELECT count(DISTINCT run) AS n FROM events WHERE json_extract(body,'$.worker.index') IS NOT NULL").get().n;
    const approved=db.prepare("SELECT count(*) AS n FROM approvals WHERE decision='\"accept\"'").get().n;
    check(workers===2,'delegated worker count '+workers);
-   check(approved>=2,'delegated approvals '+approved);
+   if(autoWorkers)check(db.prepare('SELECT count(*) AS n FROM approvals').get().n===0,'unexpected manual decision');
+   else check(approved>=2,'delegated approvals '+approved);
    log(mode+' host verified 2 delegated workers (order=12, approvals='+approved+')')
   }finally{db.close()}
  }

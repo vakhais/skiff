@@ -12,6 +12,7 @@ use std::{
 use tungstenite::{protocol::WebSocketConfig, Message, WebSocket};
 
 type R<T> = Result<T, String>;
+mod composer;
 mod sessions;
 mod lifecycle;
 // Disposable two-device runs must not compete with the user's listener.
@@ -118,6 +119,8 @@ pub(super) struct Remote {
     pub(super) peers: BTreeMap<String, Value>,
     rooms: BTreeMap<String, Value>,
     targets: BTreeMap<String, Value>,
+    // Only models enumerated by this machine's CLI can be selected by a peer.
+    models: BTreeMap<String, composer::ModelList>,
     private: std::collections::BTreeSet<String>,
     // Signed archive revision. Zero is a durable deletion tombstone.
     lifecycle: BTreeMap<String, i64>,
@@ -173,6 +176,9 @@ impl Remote {
                 }
             }
             r.rooms = serde_json::from_value(v["rooms"].clone()).map_err(err)?;
+            for room in r.rooms.values_mut() {
+                composer::on_restart(room);
+            }
             if let Some(targets)=v.get("targets"){r.targets=serde_json::from_value(targets.clone()).map_err(err)?;}
             if let Some(private)=v.get("private"){r.private=serde_json::from_value(private.clone()).map_err(err)?;}
             r.generation=v["generation"].as_i64().unwrap_or(0);
@@ -404,6 +410,30 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
         if a["op"] == "conversation" {
             return lifecycle::manage(&h,&mut r,a,client);
         }
+        if a["op"] == "setComposer" {
+            return composer::change(&h, &mut r, a, client);
+        }
+        if a["op"] == "models" {
+            let provider = composer::editable(&h, &r, a, client)?.to_owned();
+            if let Some(list) = r.models.get(&provider).filter(|m| m.recent()) {
+                return Ok(list.view());
+            }
+            // Discovering models may start a provider process. Keep other
+            // sessions responsive and recheck the grant after the lookup.
+            drop(r);
+            let models = list_provider_models(&provider)
+                .map_err(|_| "실행 컴퓨터에서 모델 목록을 불러오지 못했어요.")?;
+            r = h.remote.lock().unwrap();
+            if r.ip.is_none() || r.epoch != epoch
+                || !r.devices.get(client).is_some_and(|d| d["ip"] == ip.to_string())
+                || composer::editable(&h, &r, a, client)? != provider {
+                return Err(DENY.into());
+            }
+            let models = composer::ModelList::new(models);
+            let result = models.view();
+            r.models.insert(provider, models);
+            return Ok(result);
+        }
         let watch=a["op"]=="sync" && a["wait"]==true;
         if watch || a["op"] == "list" && a["since"].is_u64() {
             // Never hold the catalog while waiting. Re-authorize on wake,
@@ -507,7 +537,7 @@ fn call(peer: &Value, key: SigningKey, args: Value) -> R<Value> {
             json!({"type":"skiff-request-v1","host":id,"challenge":challenge,"args":args}),
         ),
     )?;
-    if args["op"]=="browser" {
+    if args["op"]=="browser" || args["op"]=="models" {
         ws.get_mut().set_read_timeout(Some(Duration::from_secs(32))).map_err(err)?;
     }
     if args["op"]=="agentTool" || args["op"]=="projectTool" {
@@ -1109,13 +1139,15 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
             if room["blocked"]==true || room["worktree"]==true {
                 return Err("호스트에서 진행 중인 팀 작업 또는 독립 워크트리를 확인하세요.".into());
             }
+            let workspace = composer::turn_workspace(h, room, a)?;
             let (prior, notes) = main_context(&store, sid, sessions::floor(room), text(room, "provider")?)?;
             if room["workspace"]["agent"] == true
                 && room["workspace"]["tier"] == 2
                 && room["workspace"]["plan"] != true
                 && room["parent"].is_null() && wants_delegation(prompt)
             {
-                let room = room.clone();
+                let mut room = room.clone();
+                room["workspace"] = workspace;
                 let prompt = prompt.to_owned();
                 let prior = prior.or_else(|| room["prior"].as_str().map(str::to_owned));
                 drop(store);
@@ -1131,7 +1163,7 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
                     message.insert_str(0, &context);
                 }
             }
-            json!({"remote":true,"display":prompt,"provider":room["provider"],"model":room["model"],"session":sid,"workspace":room["workspace"],"run":uuid::Uuid::new_v4().to_string(),"prior":prior.or_else(||room["prior"].as_str().map(str::to_owned)),"prompt":message})
+            json!({"remote":true,"display":prompt,"provider":room["provider"],"model":room["model"],"session":sid,"workspace":workspace,"run":uuid::Uuid::new_v4().to_string(),"prior":prior.or_else(||room["prior"].as_str().map(str::to_owned)),"prompt":message})
         }
         "answer" | "cancel" => {
             let run = text(a, "run")?;
@@ -1542,8 +1574,9 @@ fn delegate_turn(
     let provider = text(&room, "provider")?.to_owned();
     let model = room["model"].as_str().map(str::to_owned);
     let project = text(&room["workspace"], "project")?.to_owned();
-    // Re-check disk project registry at level >= 2 and pin tier to 2 (승인 요청).
-    let pinned_workspace = json!({"session": sid, "project": project, "agent": true, "tier": 2, "worktree": false, "plan": false});
+    // Snapshot the host's validated session mode for this delegation.
+    let tier = room["workspace"]["tier"].as_u64().ok_or(DENY)?;
+    let pinned_workspace = json!({"session": sid, "project": project, "agent": true, "tier": tier, "worktree": false, "plan": false});
     crate::project::agent_root(&h.registry, &pinned_workspace)?;
     let main_run = uuid::Uuid::new_v4().to_string();
     {
@@ -1593,7 +1626,7 @@ fn delegate_turn(
     std::thread::spawn(move || {
         let is_cancelled = || host.cancelled_workers.lock().unwrap().contains(&run_id);
         let plan_prompt = format!(
-            "Decide whether to delegate this user message. Return ONLY JSON. For ordinary conversation or a single task best done yourself return []. For explicit delegation (even one worker) or separable work return 1-5 objects in order as [{{\"task\":\"standalone instruction in user language\",\"provider\":null,\"model\":null,\"dependsOn\":[]}}]. Add a plan field to the FIRST object with a concise one or two sentence Korean explanation for the user of what you will do and in which order, without raw task prompts or internal details. Respect requested count and dependencies using 1-based task numbers in dependsOn. Keep all restrictions. Only if user explicitly assigns a provider use codex, claude or antigravity. Only for explicit model selection copy the literal model substring exactly from user, never invent it. Otherwise use null for both. All workers run in the same shared project folder under approval-required mode; do not tell workers to commit, merge, or push. No tools. User message: {}",
+            "Decide whether to delegate this user message. Return ONLY JSON. For ordinary conversation or a single task best done yourself return []. For explicit delegation (even one worker) or separable work return 1-5 objects in order as [{{\"task\":\"standalone instruction in user language\",\"provider\":null,\"model\":null,\"dependsOn\":[]}}]. Add a plan field to the FIRST object with a concise one or two sentence Korean explanation for the user of what you will do and in which order, without raw task prompts or internal details. Respect requested count and dependencies using 1-based task numbers in dependsOn. Keep all restrictions. Only if user explicitly assigns a provider use codex, claude or antigravity. Only for explicit model selection copy the literal model substring exactly from user, never invent it. Otherwise use null for both. All workers run in the same shared project folder with the same execution mode as this conversation. Do not tell workers to commit, merge, or push. No tools. User message: {}",
             json!(prompt)
         );
         let plan_run = uuid::Uuid::new_v4().to_string();
@@ -1665,7 +1698,7 @@ fn delegate_turn(
                     let intro = specs[0]
                         .plan
                         .clone()
-                        .unwrap_or_else(|| format!("{total}개 워커로 나눠 승인 요청 모드에서 진행합니다."));
+                        .unwrap_or_else(|| format!("워커 {total}명에게 작업을 맡깁니다."));
                     host.publish(&session, &run_id, json!({"delta": format!("{intro}\n")}));
                     let mut replies: Vec<Option<String>> = vec![None; total];
                     let mut reports = Vec::with_capacity(total);
@@ -1729,7 +1762,7 @@ fn delegate_turn(
                             "session": worker_sid,
                             "project": project,
                             "agent": true,
-                            "tier": 2,
+                            "tier": tier,
                             "worktree": false,
                             "plan": false,
                         });

@@ -302,10 +302,10 @@ function addressedSend(action,id){
  return btn(action,ic('ArrowUp',15),'sendIcon'+(isWorker?' workerSend':''),who+'에게 보내기 · Enter')
 }
 
-function composerContext({recipient,host,repo,branch,delivery,worker,remote}){
+function composerContext({recipient,host,repo,branch,delivery,worker,workerTitle,remote}){
  const part=(icon,value)=>value?'<span class="row dockPart"'+(icon==='Server'||icon==='Monitor'?' data-dock-host':'')+' title="'+esc(value)+'">'+ic(icon,12)+'<span class="cut">'+esc(value)+'</span></span>':'';
  return '<div class="compHead dockContext'+(worker?' workerHead':'')+'">'+
-  (recipient?'<span class="row recvLabel"'+(worker?' title="'+esc(sessionTitle(state.current)+' · 직접 지시')+'"':'')+'>'+recipient+'</span>':'')+part(remote?'Server':'Monitor',host)+
+  (recipient?'<span class="row recvLabel"'+(worker?' title="'+esc(workerTitle||sessionTitle(state.current)+' · 직접 지시')+'"':'')+'>'+recipient+'</span>':'')+part(remote?'Server':'Monitor',host)+
   part('Folder',repo)+part('GitBranch',branch)+'<span id="delivery">'+esc(delivery)+'</span></div>'
 }
 function composer(){

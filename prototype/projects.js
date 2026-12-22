@@ -495,24 +495,15 @@ function sourceBar(s){
   (modeOf(s)===1?' 변경은 파일별로 승인하기 전까지 디스크에 반영되지 않습니다.':'')+'</small></div>'
 }
 const modeIcons=['Eye','PenLine','ShieldCheck','SquarePen','Bot','ShieldAlert'];
-// Composer controls left of the input's end: files, run mode, plan.
 function localTools(s){
  const root=localRoot(s);
  if(!root)return '';
- const n=modeOf(s),name=permissionLevels[n].name,picked=pickedFiles.get(s.uid);
- return (agentOn(s)?ib('localPick','Paperclip','파일 선택 · 메시지에 경로 참조','cIc',15)+ib('tool:5','AtSign','파일 탭에서 메시지에 경로 참조','cIc',15):ib('localPick','Paperclip',picked?'파일 다시 선택 · 탐색기 트리에서도 선택 · 최대 8개':'파일 선택 · 탐색기 트리에서도 선택 · 최대 8개','flatIc',15))+
-  (agentOn(s)&&!desktop.child?ib('mark','PenLine','브라우저 화면 마킹 · 이 대화에 첨부','cIc',15):'')+
-  // The higher-risk modes keep the warning color.
-  btn('localModes',ic(modeIcons[n],12)+'<span>'+esc(name)+'</span>'+ic('ChevronDown',12),'cPill'+(n===5?' gold':''),'이 대화의 실행 모드 · '+name+' · 폴더 상한 '+levelName(root),'aria-haspopup="listbox" aria-expanded="false"')+
-  (agentOn(s)?btn('localPlan',ic('ListChecks',12)+'<span>계획 먼저</span>','cPill'+(planSessions.has(s.uid)?' gold':''),'계획 먼저 · 에이전트가 질문하고 계획만 세웁니다. 파일을 바꾸지 않습니다.','aria-pressed="'+planSessions.has(s.uid)+'"'):'')
+ const agent=agentOn(s),picked=pickedFiles.get(s.uid);
+ return (agent?liveFileTools('localPick','tool:5',!desktop.child&&'mark'):ib('localPick','Paperclip',picked?'파일 다시 선택 · 탐색기 트리에서도 선택 · 최대 8개':'파일 선택 · 탐색기 트리에서도 선택 · 최대 8개','flatIc',15))+
+  liveModeTools(modeOf(s),planSessions.has(s.uid),levelName(root),'localModes',agent&&'localPlan')
 }
-// A dropdown anchored to the mode pill, like the mention list.
 function modeMenu(s,anchor){
- const root=localRoot(s),n=modeOf(s);
- skiffMenus.list(anchor,executionModes.map(m=>({
-  go:'localModeSet:'+m,icon:modeIcons[m],label:permissionLevels[m].name,
-  description:(m>root.level?'권한 변경 필요 · ':'')+permissionLevels[m].note
- })),{name:'이 대화의 실행 모드',width:330,selected:executionModes.indexOf(n)})
+ liveModeMenu(anchor,modeOf(s),localRoot(s).level)
 }
 // Each change says what approval will do to the disk.
 const changeKinds={
@@ -708,13 +699,14 @@ function endApprovals(pending){
 }
 // Project ceiling for every session in the folder. 2–5 are the usual ADE
 // agent tiers, run through Codex's sandbox and approval settings.
+const fullAccessNote=host=>'샌드박스와 승인 없이 '+host+'에서 무엇이든 실행합니다.';
 const permissionLevels=[
  {name:'읽기 전용',note:'선택한 파일을 읽고 답합니다.'},
  {name:'변경 제안',note:'수정·새 파일·삭제를 제안하고 파일별로 승인합니다.'},
  {name:'승인 요청',note:'에이전트가 요청하는 명령과 파일 변경을 직접 검토합니다.'},
  {name:'편집 허용',note:'폴더 안 파일 변경은 바로 반영하고, 명령은 승인합니다.'},
  {name:'자동 승인',note:'일반 작업을 자동으로 처리합니다. 공급자 정책에 따라 추가 확인이 필요할 수 있습니다.'},
- {name:'전체 액세스',get note(){return '샌드박스와 승인 없이 '+remoteUI.machine()+'에서 무엇이든 실행합니다.'}}
+ {name:'전체 액세스',get note(){return fullAccessNote(remoteUI.machine())}}
 ];
 const levelName=root=>permissionLevels[root?.level||0].name;
 // The ceiling is raised from the composer, where the mode is chosen; here it

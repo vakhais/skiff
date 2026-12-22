@@ -181,17 +181,13 @@ function liveComposer(s){
  const target=worker?tag(state.current)+' · '+s.name+' (직접 지시)':provider;
  const waiting=!asking&&(liveBlocked(s)||s.queue.length);
  const delivery=isArchived(s)?'보관됨 · 전송 시 복원':asking?(running(s)?'메인 답변 중':'메인에게 질문 · 작업 변경 없음'):waiting?'대기열에 추가':s.workerInbox?.length?'워커 결과 포함':s.run?.providerSessionId?'이전 대화 이어서':'새 대화';
- return `<div class="composer liveComposer">${teamBar(s)}<div id="pendingQueue">${pendingQueue(s.queue)}</div><div class="entry compDock${worker?' workerMode':''}">
- ${s.localId?sourceBar(s):''}
- ${s.refs.length?'<div class="refList">'+each(s.refs,refHtml)+'</div>':''}
- <textarea id="draft" rows="2" aria-describedby="delivery" aria-label="${esc(target)} 메시지" placeholder="${esc(worker?tag(state.current):provider)}에게 메시지 입력…">${esc(s.draft)}</textarea>
- <div class="row inputBar compFoot">${s.localId?localTools(s):''}<span class="grow"></span>
- ${worker?ib('parent','CornerUpLeft','메인 대화로 돌아가기','cIc',14):''}
- ${contextGauge(s,null,'컨텍스트 사용량 미확인 · 첫 응답 뒤 표시됩니다')}
- ${btn('codexModel',agentMark(s)+'<span class="cut">'+esc(modelName(s))+'</span>'+ic('ChevronDown',12),'cPill dockModel','모델 · '+modelName(s),'aria-haspopup="listbox" aria-expanded="false"')}
- ${busy?ib('stop','Square','응답 중단','cIc',15):''}
- ${asking&&running(s)||s.team?.phase==='planning'?'':btn('send',ic(waiting?'ListPlus':'ArrowUp',15),'sendIcon'+(worker?' workerSend':''),target+(waiting?' 대기열에 추가':'에게 보내기')+' · Enter')}</div></div>
- ${composerContext({recipient:agentMark(s)+esc(target),host:remoteUI.machine(),repo:root?.name||(s.localId?'등록 해제됨':''),branch:s.worktree?s.branch:root?.branch,delivery,worker})}</div>`
+ const actions=(busy?ib('stop','Square','응답 중단','cIc',15):'')+
+  (asking&&running(s)||s.team?.phase==='planning'?'':liveSend('send',target,worker,waiting));
+ return liveDock({id:'draft',target,placeholder:worker?tag(state.current):provider,draft:s.draft,
+  before:teamBar(s)+'<div id="pendingQueue">'+pendingQueue(s.queue)+'</div>',
+  attachments:(s.localId?sourceBar(s):'')+(s.refs.length?'<div class="refList">'+each(s.refs,refHtml)+'</div>':''),
+  bar:liveDockBar({tools:s.localId?localTools(s):'',parent:worker?'parent':'',usage:s,provider:s.provider,model:modelName(s),modelGo:'codexModel',actions}),
+  context:{recipient:agentMark(s)+esc(target),host:remoteUI.machine(),repo:root?.name||(s.localId?'등록 해제됨':''),branch:s.worktree?s.branch:root?.branch,delivery,worker}})
 }
 // Models come from each provider once per app run. Older saves kept the
 // Codex choice in codexModel.
@@ -200,13 +196,7 @@ const modelOf=s=>s.agentModel||(s.provider==='codex'&&s.codexModel)||state.agent
 const modelName=s=>(Array.isArray(agentModels[s.provider])&&agentModels[s.provider].find(m=>m.id===modelOf(s))?.name)||modelOf(s);
 function modelMenu(s,anchor){
  const id=s.provider,now=modelOf(s),models=agentModels[id];
- if(Array.isArray(models)){
-  const available=models.some(m=>m.id===now)?models:[{id:now,name:now,description:'현재 대화의 모델'},...models];
-  return skiffMenus.list(anchor,available.map(m=>({
-   go:'codexModelSet:'+m.id,icon:'Bot',label:m.name||m.id,
-   description:[m.description,m.default?providerOf(s).name+' 기본':''].filter(Boolean).join(' · ')
-  })),{name:'모델',width:340,search:available.length>9,selected:available.findIndex(m=>m.id===now)})
- }
+ if(Array.isArray(models))return showModelList(anchor,models,now,providerOf(s).name);
  skiffMenus.list(anchor,[{label:models?.error||'모델 목록을 불러오는 중…',disabled:true}],{name:'모델',width:300});
  if(models!==undefined)return;
  agentModels[id]='loading';
@@ -294,7 +284,7 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent){
    if(e.startupRetry){
     pending.startupRetry=s.run.startupRetry=e.startupRetry;
     save();
-    if(cur()===s&&!ui.botPage&&!dialog.open)render();
+    if(cur()===s&&!ui.botPage&&!dialog.open&&!remoteUI.current())render();
     else if(s.parentUid===cur().uid){refreshWorkerStrip();refreshInspector()}
     return
    }
@@ -313,7 +303,7 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent){
     const ctx=measuredContext(e.usage,args?.model||s.run.requestModel||modelOf(s));
     if(!ctx)return;
     s.context=s.run.context=ctx;save();
-    const g=cur()===s&&document.querySelector('.compFoot .ctxPill');
+    const g=cur()===s&&document.querySelector('#draft ~ .compFoot .ctxPill');
     if(g)g.outerHTML=contextGauge(s,null);
     return
    }
@@ -361,7 +351,8 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent){
   if(s.parent!==null)reportWorker(s,pending,prompt);
   save();
   requestUsage(s.provider);
-  if(!ui.botPage&&!dialog.open)render();
+  if(remoteUI.current())remoteUI.repaintTree();
+  else if(!ui.botPage&&!dialog.open)render();
   if(pending.outcome==='completed'&&!s.batchRunning)afterLiveTurn(s);
   else{readyQueues.delete(s);retryReadyQueues()}
  }

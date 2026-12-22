@@ -423,6 +423,9 @@ fn entry(db: &Path, project: &str) -> Result<Entry> {
 fn root(db: &Path, project: &str) -> Result<PathBuf> {
     Ok(entry(db, project)?.path)
 }
+pub(crate) fn agent_ceiling(db: &Path, project: &str) -> Result<u8> {
+    Ok(entry(db, project)?.level)
+}
 /// The project folder and step for an agent run, if the stored step allows
 /// the one requested (`tier`, 2 when absent).
 pub fn agent_root(db: &Path, request: &Value) -> Result<(PathBuf, u8)> {

@@ -163,8 +163,8 @@ pub(super) fn check_root(h: &Host, r: &Remote, room: &Value) -> R<()> {
         .map_err(|_| DENY.into())
 }
 
-// Target ids are opaque on the client. A peer can never submit a path,
-// an arbitrary provider/model, a resume token or a desired permission tier.
+// Target ids are opaque on the client. Tool grants bind to this base
+// workspace. Only the owner's composer can supply a turn's execution mode.
 fn session(target: &Value, sid: &str, choice: &Value, start: i64) -> R<Value> {
     Ok(json!({
         "session":true,"target":target["id"],"scope":target["scope"],"group":target["group"],
@@ -203,6 +203,7 @@ pub(super) fn create(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<Val
     let sid = uuid::Uuid::new_v4().to_string();
     let mut v = session(&target, &sid, choice, next_generation(r))?;
     check_root(h, r, &v)?;
+    composer::initialize(&mut v, &target, a["composer"] == true);
     v["untitled"] = json!(true);
     v["createdBy"] = json!(device);
     v["createKey"] = json!(key);
@@ -236,7 +237,14 @@ pub(super) fn summary(r: &Remote, id: &str, v: &Value, device: &str) -> Value {
         ] {
             item[key] = v[key].clone();
         }
+        if v["composer"].is_object() {
+            item["composer"] = v["composer"].clone();
+            if item["gitRead"] == true {
+                item["branch"] = v["branch"].clone();
+            }
+        }
         if device == "local" {
+            item["pendingComposer"] = v["pendingComposer"].clone();
             item["root"] = v["workspace"]["project"].clone();
             item["model"] = v["model"].clone();
             item["pending"] = v["pending"].clone();
@@ -365,14 +373,14 @@ pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
         if !scope.starts_with("p:") {
             return Err(DENY.into());
         }
-        let ws = json!({"session":id,"project":text(t,"root")?,"agent":true,"tier":2});
-        if crate::project::agent_root(&h.registry, &ws).is_ok() {
+        if let Some(cap) = crate::project::agent_ceiling(&h.registry, text(t, "root")?).ok().filter(|c| *c >= 2) {
             let date = dates.entry(scope.to_owned()).or_insert_with(|| {
                 t["registeredAt"].as_i64().filter(|at| *at > 0)
                     .or_else(|| legacy_dates.get(scope).copied())
                     .unwrap_or_else(|| now() * 1000)
             });
             let mut stored = t.clone();
+            stored["cap"] = json!(cap);
             stored["registeredAt"] = json!(*date);
             targets.insert(id.to_string(), stored);
         }
@@ -474,7 +482,7 @@ pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
         ] {
             v[key] = item[key].clone()
         }
-        v["workspace"]["plan"] = json!(item["plan"] == true);
+        composer::publish(&mut v, target, item, if same { &old } else { &Value::Null });
         if same {
             for key in ["createdBy", "createKey", "floor"] {
                 v[key] = old[key].clone()

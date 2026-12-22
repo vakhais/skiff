@@ -987,6 +987,7 @@ footer .small{font-size:11px}
 .webEntry small:not(.gold){color:var(--fg2)}
 .webEntry>.ic{flex:none}
 .peerPages p{line-height:1.55}
+#peerControl{display:contents}
 #peerScreens:empty{display:none}
 #peerScreens:not(:empty){gap:5px;padding:6px 8px}
 #peerScreens img{display:block;width:74px;height:44px;object-fit:contain;background:var(--code);border-radius:var(--radius)}

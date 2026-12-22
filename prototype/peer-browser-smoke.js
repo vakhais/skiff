@@ -269,9 +269,12 @@
   await note(name+'-ok')
  }
  const question='Look only at the attached screenshot. Where is the center of the large bright magenta outline rectangle? Reply with exactly one quadrant code: NW (upper left), NE (upper right), SW (lower left), SE (lower right). Do not use any tools.';
- async function markScreen(attach=true){
+ async function markScreen(attach=true,fromDock=false){
   await wait(()=>ready()&&find('mark')&&$('.peerImage img')?.naturalWidth,'markable page');
-  await click('mark');
+  if(fromDock){
+   const pen=$('.compFoot [data-go="peer:dockMark"]');
+   check(pen,'composer mark control');pen.click()
+  }else await click('mark');
   await click('draw-pen:box');
   const ink=panel().querySelector('[data-page-ink]');
   ink.value='#ff00ff';ink.dispatchEvent(new Event('input',{bubbles:true}));
@@ -331,10 +334,15 @@
   const room=await open(name);
   await remoteUI.action('tool:browser');
   await click('show-0');
-  const expected=await markScreen();
+  const expected=await markScreen(true,true);
   await wait(()=>$('#peerScreens img')?.naturalWidth,'attached');
   await note(name+'-marked');
-  $('#peerDraft').value=question;await remoteUI.action('send');
+  const draft=$('#peerDraft');
+  draft.value=question;draft.dispatchEvent(new Event('input'));
+  const sending=remoteUI.action('send');
+  draft.value='다음 질문 초안';draft.dispatchEvent(new Event('input'));
+  await sending;
+  check($('#peerDraft').value==='다음 질문 초안'&&!$('#peerScreens img'),'new draft survived image send');
   await wait(()=>room.run||room.rows?.length,'run '+$('#notice')?.textContent);
   await wait(()=>!room.run&&room.rows?.length&&!room.rows.at(-1).streaming,'reply',125);
   const text=$('#peerLog .reply:last-child')?.textContent||'';

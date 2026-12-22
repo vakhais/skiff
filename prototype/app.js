@@ -1208,9 +1208,13 @@ function selectPeer(slot,id){
  (lay().peers??={})[state.sessions[topId()].uid]=ids.map(j=>state.sessions[j].uid);
  update()
 }
+// WebKit can omit isComposing on the key that confirms a candidate.
+const composingFields=new WeakSet();
+document.addEventListener('compositionstart',e=>composingFields.add(e.target),true);
+document.addEventListener('compositionend',e=>composingFields.delete(e.target),true);
 document.addEventListener('keydown',e=>{
  if(e.defaultPrevented)return;
- if(e.isComposing||e.keyCode===229)return;
+ if(e.isComposing||e.keyCode===229||composingFields.has(e.target))return;
  const key=e.code==='Backquote'?'Backquote':/^Key[A-Z]$/.test(e.code)?e.code.slice(3):e.key.length===1?e.key.toUpperCase():e.key;
  const combo=[(e.metaKey||e.ctrlKey)&&'Ctrl',e.altKey&&'Alt',e.shiftKey&&'Shift',key].filter(Boolean).join('+');
  // Move focus without applying a permission change. Enter/Space still use the existing confirmation flow.
@@ -1266,6 +1270,11 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();if(!e.repeat)toggleTool();return
  }
  if(e.target.form?.dataset.shell)return;
+ if(e.target.id==='peerDraft'&&key==='Enter'&&!e.shiftKey&&!e.altKey){
+  e.preventDefault();
+  if(!e.repeat&&$('#peerControl [data-go="peer:send"]'))remoteUI.action('send');
+  return
+ }
  const act=Object.keys(state.keys).find(k=>state.keys[k]===combo);
  if(act){e.preventDefault();perform(act);return}
  if(!ui.botPage&&!e.ctrlKey&&!e.shiftKey&&e.altKey&&['ArrowLeft','ArrowRight'].includes(key)){
