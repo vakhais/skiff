@@ -44,6 +44,11 @@ function submitLive(s){
   if(running(s)||mainReplies.has(s.team))return toast('앞선 메인 답변을 기다려 주세요.');
   return sendCodex(s)
  }
+ if(choosesWay(s)){
+  const way=sendWay(s);
+  if(way==='Steer')return steerLive(s);
+  if(way==='Interrupt')return interruptLive(s)
+ }
  if(!liveBlocked(s)&&!s.queue.length)return sendCodex(s);
  if(s.team?.phase==='planning')return toast('작업을 나누는 중입니다. 분배가 끝나면 보낼 수 있어요.');
  const refs=turnRefs(s);
@@ -107,7 +112,7 @@ async function drainLiveQueue(s,automatic=false){
     const previous=s.run?.id,team=s.team;
     await sendCodex(s,null,false,item);
     if(pendingItems(s)[0]?.id===item.id)break;
-    if(previous!==s.run?.id?s.run.phase!=='completed':s.team===team||s.team?.phase!=='done')break;
+    if(previous!==s.run?.id?!queueGoesOn(s):s.team===team||s.team?.phase!=='done')break;
     if(editingQueue()){if(s.queue.length)readyQueues.add(s);break}
    }
   }finally{
@@ -117,8 +122,9 @@ async function drainLiveQueue(s,automatic=false){
  if(navigator.locks)return navigator.locks.request('skiff-live-queue-'+s.uid,{ifAvailable:true},lock=>lock&&drain());
  return drain()
 }
-// Only a successful completion can arm automatic dispatch. A stopped or
-// failed turn keeps the queue on hold, including after opening the app.
+// Only a successful completion, or a stop made to send a message, can arm
+// automatic dispatch. Any other stopped or failed turn keeps the queue on
+// hold, including after opening the app.
 const editingQueue=()=>dialog.open&&['edit','queue'].includes(ui.modal);
 let queueTick;
 function retryReadyQueues(){

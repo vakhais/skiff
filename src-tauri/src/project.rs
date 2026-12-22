@@ -2,6 +2,7 @@
 pub(crate) mod changes;
 mod manifest;
 pub(crate) mod history;
+pub(crate) mod review;
 pub(crate) mod team;
 use serde_json::{json, Value};
 use std::{

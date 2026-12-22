@@ -52,9 +52,13 @@ const variables = ['base','surface','bar','code','fg','dim','tone','action','on'
 const auroraId=themes.findIndex(t=>t[0]==='오로라');
 const defaultTheme = {id:neutralId,accent:'',font:'기본',size:14,density:'보통',radius:5,opacity:100,blur:false,bg:false,scenery:false};
 const defaultKeys = {search:'Ctrl+K',commands:'Ctrl+Shift+P',parent:'Alt+ArrowUp',term:'Ctrl+Backquote',mark:'Ctrl+Shift+M',inbox:'Ctrl+Shift+A',...Object.fromEntries(Array.from({length:9},(_,i)=>['slot'+i,'Ctrl+'+(i+1)]))};
-const keyNames = {search:'통합 검색',commands:'명령 팔레트',parent:'상위 대화로 돌아가기',term:'터미널',mark:'브라우저 마킹',inbox:'승인함',...Object.fromEntries(Array.from({length:9},(_,i)=>['slot'+i,'세션 '+(i+1)]))};
+const keyNames = {search:'통합 검색',commands:'명령 팔레트',parent:'상위 대화로 돌아가기',term:'터미널',mark:'브라우저 마킹',inbox:'확인할 대화',...Object.fromEntries(Array.from({length:9},(_,i)=>['slot'+i,'세션 '+(i+1)]))};
 defaultKeys.expandTool='Ctrl+Shift+Enter';
 keyNames.expandTool='도구 전체 화면 전환';
+defaultKeys.nextAttention='Ctrl+Shift+U';
+keyNames.nextAttention='다음 확인할 대화';
+defaultKeys.new='Ctrl+N';
+keyNames.new='새 대화';
 const displayKey = v => v?v.replace('Ctrl',mac?'⌘':'Ctrl').replace('Alt',mac?'⌥':'Alt').replace('ArrowUp','↑').replace('Backquote',String.fromCharCode(96)):'미지정';
 const patches = [
  ['scripts/deploy.sh',18,['  PREV=$(current_tag)','- deploy latest','+ deploy "$TAG"','+ healthcheck --tries 3 || rollback "$PREV"']],
@@ -145,7 +149,11 @@ function changeQueue(s,action,item,edit){
    localStorage.setItem(prefix,'1')
   }
   const rows=pendingItems(s),index=rows.findIndex(x=>x.id===item?.id);
-  if(action==='append'){
+  // 'insert' puts the item before the row at the index in edit.
+  const after=action==='insert'&&rows[edit],before=after&&rows[edit-1];
+  if(after){
+   writeItem(s,{...item,id:crypto.randomUUID(),rank:before?(before.rank+after.rank)/2:after.rank-1024})
+  }else if(action==='append'||action==='insert'){
    writeItem(s,{...item,id:crypto.randomUUID(),rank:Math.max(Date.now(),(rows.at(-1)?.rank||0)+1024)})
   }else{
    const current=rows[index];
@@ -249,7 +257,7 @@ function syncRequests(remote){
   else if(existing.status==='대기')Object.assign(existing,r)
  }
 }
-state.keys.expandTool??=Object.values(state.keys).includes(defaultKeys.expandTool)?'':defaultKeys.expandTool;
+for(const key of ['expandTool','nextAttention','new'])state.keys[key]??=Object.values(state.keys).includes(defaultKeys[key])?'':defaultKeys[key];
 // Keep pre-Aurora theme indices stable for saved presets and imported JSON.
 state.theme.scenery??=state.theme.id===auroraId;
 state.appearance??='Seamless';

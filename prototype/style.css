@@ -155,11 +155,14 @@ kbd{font:12px/16px var(--mono);white-space:nowrap;background:var(--bg-elev);bord
 @media (hover:hover){.rail button:hover{color:var(--fg);background:var(--bg-hover)}}
 .rail button.selected{color:var(--fg);background:var(--sel)}
 .rdot{
- position:absolute;top:2px;right:2px;min-width:12px;height:12px;padding:0 3px;
- border-radius:6px;background:var(--warn);color:var(--on);
- font-size:9px;font-weight:700;display:grid;place-items:center;line-height:1;
+ position:absolute;top:0;right:0;min-width:16px;height:16px;padding:0 4px;
+ border-radius:8px;background:var(--warn);color:var(--on);
+ font-size:12px;font-weight:700;display:grid;place-items:center;line-height:1;
 }
 .rdot[hidden]{display:none}
+/* The explorer row already shows this count while it is on screen. */
+@media(min-width:1051px){.desk:not(.noTree,.botDesk) .bell{display:none}}
+body.wideCompare .desk:has(.pair:not(.vertical):not(.multiDock) .comparing) .bell:not([hidden]){display:grid}
 .railFoot{margin-top:auto;display:flex;flex-direction:column;gap:6px}
 
 /* Full-Height Explorer Sidebar */
@@ -174,6 +177,9 @@ kbd{font:12px/16px var(--mono);white-space:nowrap;background:var(--bg-elev);bord
 .sideNav{padding:0 var(--inset) 8px;flex:none}
 .navRow{width:100%;height:32px;padding:0 8px;gap:10px;border-radius:6px;font-size:13px;color:var(--fg2)}
 @media (hover:hover){.navRow:hover{background:var(--bg-hover);color:var(--fg)}}
+.navRow.attn{color:var(--fg)}
+.navRow.attn :is(.ic,b){color:var(--warn)}
+.navRow b{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
 .navRow kbd{margin-left:auto;font:inherit;font-size:12px;background:none;border:0;padding:0}
 .sideBody{padding:0 var(--inset) 20px}
 .sideBody .treeItem{min-height:calc(32px + var(--density));font-size:13px;gap:8px}
@@ -213,6 +219,8 @@ details[open]>summary .foldCurrent{display:none}
 .sessionLine>.grow{min-width:0}
 .tree .sessionEntry .providerMark{flex:none;width:16px;height:16px}
 .sessionTime{color:var(--fg3);font-size:12px;font-weight:400;flex:none;font-variant-numeric:tabular-nums}
+.sessionEntry.strong .sessionLine>.grow{font-weight:600;color:var(--fg)}
+.unreadDot{width:7px;height:7px;border-radius:50%;background:var(--tone);flex:none}
 .sessionExtra{min-width:0;gap:4px;padding-left:26px;font-size:12px;line-height:18px;font-weight:400;color:var(--fg3)}
 .sessionHost{min-width:0;max-width:49%;flex:none}
 .sessionEntry.selected .sessionExtra{color:var(--fg2)}
@@ -350,6 +358,32 @@ details[open]>summary .foldCurrent{display:none}
 .m2{background:#497dbe;color:#fff}
 
 .historyInner:has(.welcome){min-height:100%;justify-content:center}
+/* The start screen shares the dock of an open conversation. */
+.historyInner:has(.newChat){min-height:100%;justify-content:center;padding-inline:0}
+.newChat.composer{max-width:748px;padding-bottom:12%}
+#newChatBar{gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.newPick{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;max-width:230px;min-width:0;border:1px solid var(--border);border-radius:6px;font-size:13px;color:var(--fg);position:relative}
+.newPick>.ic{color:var(--fg3);flex:none}
+.newPick.plain{border-color:transparent;padding-inline:4px;color:var(--fg2)}
+label.newPick{padding:0;cursor:default}
+label.newPick>.ic{position:absolute;left:10px;pointer-events:none}
+label.newPick select{height:28px;padding-block:0;line-height:28px;padding-left:30px;border:0;background-color:transparent;min-width:0;max-width:100%;font-size:13px;border-radius:5px}
+@media (hover:hover){button.newPick:hover,label.newPick:hover{background:var(--bg-hover)}}
+.newPick.gold,.newPick.gold>.ic{color:var(--warn)}
+.newChat #newChatText{min-height:92px}
+#newChatNote{min-height:20px;margin:8px 4px 0;font-size:12px;color:var(--warn)}
+.newChat .sendIcon:disabled{opacity:.45}
+.newChat .sendIcon .spin{border-color:color-mix(in srgb,var(--surface),transparent 55%);border-top-color:var(--surface)}
+.liveComposer .dockAgent{max-width:34%}
+.work.bare{display:none}
+.newGit{padding:16px 14px}
+.newGit h3{font-size:12px;font-weight:600;color:var(--fg2);margin:0 0 8px}
+.newGit h3:not(:first-child){margin-top:22px}
+.newGitRow{min-height:30px;gap:8px;font-size:13px}
+.newGitRow .ic{color:var(--fg3);flex:none}
+.newGitRow small,.newGitRow .mono{font-size:12px;color:var(--fg3);flex:none}
+.newGitRow .good{color:var(--ok)}.newGitRow .red{color:var(--err)}.newGitRow .gold{color:var(--warn)}
+.navRow.selected{background:var(--sel);color:var(--fg)}
 .welcome{text-align:center;margin:0 auto 6%;max-width:100%;line-height:1.6}
 .welcome>svg{color:var(--tone);max-width:95%;margin-bottom:6px}
 .welcomeActions{justify-content:center;flex-wrap:wrap;gap:6px;margin-top:12px}
@@ -659,9 +693,6 @@ summary>.end,.traceRow>.end{white-space:nowrap;flex-shrink:0}
 .teamForm p{margin:0;overflow-wrap:anywhere}
 .teamForm select{max-width:100%}
 .teamForm label{min-width:0;gap:6px}
-.teamForm .startField{display:grid;grid-template-columns:6em minmax(0,1fr);align-items:center;gap:10px}
-.startField select{width:100%;min-width:0;text-overflow:ellipsis}
-#startCheckout{min-width:0}
 .teamStrip{padding:6px 2px;font-size:12px;color:var(--fg2);min-width:0}
 .teamChips{overflow:auto;gap:6px;margin-top:4px;padding-bottom:2px}
 .teamChip{flex:none;background:var(--bg-elev);border-radius:var(--radius);gap:0}
@@ -686,8 +717,14 @@ summary>.end,.traceRow>.end{white-space:nowrap;flex-shrink:0}
 .liveComposer .cPill[aria-pressed=true]{background:var(--bg-hover);border-color:var(--border)}
 @media (hover:hover){.liveComposer .cPill:hover{background:var(--bg-hover);border-color:var(--border)}}
 .liveComposer .dockModel{max-width:40%}
+.sendWays{gap:2px;padding:6px 8px;border-top:1px solid var(--border-sub);font-size:12px}
+.sendWays button{height:26px;padding:0 10px;border-radius:6px;color:var(--fg3);flex:none}
+.sendWays button.selected{background:var(--bg-hover);color:var(--fg)}
+.sendWays button:disabled{opacity:.5}
 .liveComposer .providerMark{width:14px;height:14px;flex:none}
 
+/* Stop and send have to stay side by side while a turn runs. */
+@container(max-width:600px){.compDock:has(.sendWays) .ctxLabel{display:none}}
 @container(max-width:540px){
 
  .liveComposer .compFoot .sendIcon{margin-left:auto}
@@ -714,12 +751,12 @@ summary>.end,.traceRow>.end{white-space:nowrap;flex-shrink:0}
 @media (hover:hover){.ref .icon:hover{opacity:1}}
 
 textarea{width:100%;resize:vertical;display:block}
-#draft,#botDraft,#peerDraft{
+#draft,#botDraft,#peerDraft,#newChatText{
  outline:none;padding:12px 14px 4px;font-size:calc(var(--size) - 1px);
  height:46px;min-height:46px;resize:none;line-height:1.55;color:var(--fg);
 }
 @supports (field-sizing:content){
- #draft,#botDraft,#peerDraft{field-sizing:content;height:auto;max-height:clamp(64px,20vh,180px)}
+ #draft,#botDraft,#peerDraft,#newChatText{field-sizing:content;height:auto;max-height:clamp(64px,20vh,180px)}
 }
 .compFoot{min-height:42px;padding:0 8px 7px;gap:3px;flex-wrap:wrap}
 .composer .cIc{width:30px;height:30px;color:var(--fg2)}
@@ -1068,8 +1105,7 @@ footer .small{font-size:12px}
 .gitWait{padding:4px 12px}
 .gitLive>.gitNote.gold{max-height:30%;overflow:auto}
 .gitColumns{display:flex;flex:1;min-height:0;flex-direction:column;overflow:hidden}
-.gitColumns>.gitList,.gitColumns>.gitDetails,.gitColumns>.gitSelected{min-height:0;overflow:hidden;flex:1}
-.gitColumns.forReview>.gitSelected{border-top:1px solid var(--border);flex:0 0 40%}
+.gitColumns>.gitList,.gitColumns>.gitDetails{min-height:0;overflow:hidden;flex:1}
 .gitColumns:not(.detailOpen)>.gitDetails,.gitColumns.detailOpen>.gitList{display:none}
 .gitLive .gitCommit,.gitLive .gitFile{width:100%;border-radius:0;gap:8px;text-align:left;color:var(--fg2);padding:0 10px}
 .gitLive .gitCommit{height:48px;min-height:48px}
@@ -1141,11 +1177,10 @@ footer .small{font-size:12px}
  .gitSearch>.row{flex-basis:100%}
  .gitStack .gitPath>.grow{font-size:12px}
 }
-.gitReview .reviewBar{border-bottom:1px solid var(--border);padding:0 10px}
 @container git (min-width:660px){
- .gitColumns:not(.forReview,.treesOnly){display:grid;grid-template-columns:clamp(285px,36%,535px) minmax(0,1fr)}
- .gitColumns:not(.forReview,.treesOnly)>.gitList{display:flex;border-right:1px solid var(--border)}
- .gitColumns:not(.forReview)>.gitDetails{display:flex}
+ .gitColumns:not(.treesOnly){display:grid;grid-template-columns:clamp(285px,36%,535px) minmax(0,1fr)}
+ .gitColumns:not(.treesOnly)>.gitList{display:flex;border-right:1px solid var(--border)}
+ .gitColumns>.gitDetails{display:flex}
  .gitBack{display:none}
  .gitTop select{max-width:420px}
  .gitTop>[data-go="vcs:refresh"]{margin-left:auto}
@@ -1159,6 +1194,60 @@ footer .small{font-size:12px}
  .gitPath button{padding-inline:3px}
  .gitLine i{min-width:3ch}
 }
+
+/* Reviewing local changes: files stacked in the centre, list and comments beside. */
+.reviewLive,.reviewSide{flex:1;min-height:0;min-width:0;container:review/inline-size}
+.rvBar{flex:none;min-height:46px;padding:5px 24px;gap:10px;border-bottom:1px solid var(--border-sub);font-size:13px}
+.rvBar .seg button{height:26px}
+.rvTotal{gap:6px;color:var(--fg2);white-space:nowrap}
+.rvBar .flatBtn.selected{background:var(--sel);color:var(--fg)}
+.rvFiles{flex:1;min-height:0;padding:12px 24px 24px;position:relative}
+.rvFiles>article{border:1px solid var(--border);border-radius:8px;margin-bottom:12px;overflow:clip;background:var(--base)}
+.rvFiles>article>header{position:sticky;top:-12px;z-index:1;min-height:38px;padding:0 12px 0 6px;gap:10px;background:var(--comp-head)}
+.rvFiles>article>header small{color:var(--fg3);font-size:12px;flex:none}
+.rvName{display:flex;align-items:center;gap:7px;min-width:0;min-height:30px;padding:0 6px;font-size:13px;color:var(--fg)}
+.rvSum{display:inline-flex;gap:8px;font-size:12px;flex:none}
+.rvSeen{margin-left:auto;gap:7px;font-size:12px;color:var(--fg2);flex:none}
+.rvCode{border-top:1px solid var(--border-sub);font:13px/1.6 var(--mono);letter-spacing:0;font-variant-ligatures:none;user-select:text;tab-size:4;padding-bottom:2px}
+.rvLine{display:grid;grid-template-columns:44px 44px 22px minmax(0,1fr);min-width:0}
+.rvNum{text-align:right;padding-right:8px;color:var(--fg3);user-select:none;font-size:12px;line-height:21px;position:relative}
+.rvSign{font-style:normal;text-align:center;color:var(--fg3);user-select:none}
+.rvLine code{font:inherit;color:var(--fg);white-space:pre-wrap;overflow-wrap:anywhere;padding-right:12px}
+.rvLine.add{background:var(--diff-add-bg)}.rvLine.add .rvSign{color:var(--ok)}
+.rvLine.remove{background:var(--diff-del-bg)}.rvLine.remove .rvSign{color:var(--err)}
+.rvLine.none{background:var(--bg-hover)}
+.rvLine.active{box-shadow:inset 2px 0 var(--tone)}
+.rvHunk{padding:3px 14px;color:var(--fg3);font-size:12px;background:var(--bg-hover)}
+.rvPair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.rvPair>.rvLine{grid-template-columns:44px 20px minmax(0,1fr)}
+.rvPair>.rvLine+.rvLine{border-left:1px solid var(--border-sub)}
+@media (hover:hover){
+ .rvNum:hover{color:transparent}
+ .rvNum:hover::after{content:'+';position:absolute;right:6px;top:2px;width:17px;height:17px;line-height:16px;text-align:center;border-radius:4px;background:var(--action);color:var(--on);font-weight:600}
+}
+.rvNote{margin:6px 16px 8px 62px;max-width:620px;padding:10px 12px;border:1px solid var(--border-strong);border-radius:8px;background:var(--comp-bg);font:13px/1.55 var(--font),sans-serif}
+.rvNote p{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.rvNote .row{gap:4px;margin-top:6px;min-height:28px}
+.rvNote small{color:var(--fg3);font-size:12px}
+.rvNote textarea{outline:none;color:var(--fg);font-size:13px;line-height:1.55;resize:none;field-sizing:content;min-height:42px;max-height:200px;user-select:text}
+.rvNote.writing:focus-within{border-color:var(--accent-border)}
+.rvTop{flex:none;gap:7px;min-height:38px;padding:0 8px 0 12px;border-bottom:1px solid var(--border-sub);font-size:13px}
+.rvTop select{height:28px;min-width:0;border-color:transparent;background-color:transparent;font-weight:600;font-size:13px}
+.rvSide{flex:1;min-height:0;padding:6px 8px 16px}
+.rvSide h3{font-size:12px;font-weight:600;color:var(--fg2);padding:0 6px;min-height:32px;display:flex;align-items:center}
+.rvSide h3:not(:first-child){margin-top:14px}
+.rvSide h3 small{font-size:12px;font-weight:400}
+.rvFile{width:100%;min-height:30px;border-radius:6px;padding:0 6px;gap:9px;font-size:13px;color:var(--fg);text-align:left}
+.rvFile>button{flex:1;min-width:0;min-height:30px;gap:8px;text-align:left;color:inherit;font-size:13px}
+.rvFile>button>.cut:first-child{flex:0 1 auto}
+.rvFile small{color:var(--fg3);font-size:12px;min-width:0}
+.rvLock{width:15px;color:var(--fg3)}
+@media (hover:hover){.rvFile:hover{background:var(--bg-hover)}}
+.rvChip{background:var(--bg-elev);border:1px solid var(--border);border-radius:6px;max-width:260px;min-width:0;gap:0}
+.rvChip>button:first-child{gap:6px;min-width:0;height:26px;padding:0 2px 0 8px;font-size:12px;color:var(--fg)}
+.reviewCount{gap:6px;font-size:13px}
+.reviewCount .ic{color:var(--fg3)}
+@container review (max-width:680px){.rvBar{padding-inline:12px;flex-wrap:wrap;gap:6px}.rvFiles{padding-inline:12px}.rvBar .flatBtn>span,.rvFilesCount{display:none}.rvNote{margin-left:16px}.rvLine{grid-template-columns:34px 34px 18px minmax(0,1fr)}}
 
 .workerRow{margin-bottom:2px;border-radius:4px;min-height:calc(26px + var(--density))}
 .progressBox{padding:10px 12px;background:var(--surface)}
@@ -1369,6 +1458,8 @@ dialog.wideModal.settingsDialog[open]{display:flex;flex-direction:column;width:m
 .menuItem{width:100%;padding:9px 10px;gap:10px;line-height:1.5;border-radius:5px}
 .menuItem small{margin-top:2px}
 @media (hover:hover){.menuItem:hover{background:var(--sel)}}
+.attention+.attention{margin-top:12px}
+.attention h3{margin:0 0 4px;padding:0 10px;font-size:12px;font-weight:600;color:var(--fg2)}
 #pop{display:none;position:fixed;z-index:15;padding:8px;overflow:auto}
 .choices,#hits{max-height:min(42vh,390px);overflow-y:auto}
 #commands{max-height:min(50vh,420px);overflow-y:auto;overscroll-behavior:contain;margin-top:9px}

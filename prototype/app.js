@@ -256,7 +256,30 @@ function switchConversation(prev,panel,frame){
  else refreshRequests();
  return true
 }
+// A sibling with the same data-keep stays attached; its owner updates it.
+function replaceSiblings(parent,old,next,end){
+ for(const node of next){
+  const i=node.dataset?.keep?old.findIndex(el=>el.dataset?.keep===node.dataset.keep):-1;
+  if(i<0)parent.insertBefore(node,old[0]||end);
+  else for(const el of old.splice(0,i+1).slice(0,-1))el.remove()
+ }
+ for(const el of old)el.remove()
+}
+// Replace everything around one element without detaching it or its ancestors,
+// so scrolling, focus and a composition in progress survive a redraw.
+function replaceAround(retained,fresh,root){
+ while(retained!==root){
+  for(const a of [...retained.attributes])if(!fresh.hasAttribute(a.name))retained.removeAttribute(a.name);
+  for(const a of fresh.attributes)if(retained.getAttribute(a.name)!==a.value)retained.setAttribute(a.name,a.value);
+  const parent=retained.parentNode,source=fresh.parentNode,old=[...parent.childNodes],next=[...source.childNodes];
+  const at=old.indexOf(retained),to=next.indexOf(fresh);
+  replaceSiblings(parent,old.slice(0,at),next.slice(0,to),retained);
+  replaceSiblings(parent,old.slice(at+1),next.slice(to+1),null);
+  retained=parent;fresh=source
+ }
+}
 function mountWorkspace(){
+ chatMarks.sync();
  const root=$('#app');
  const prev=$('#history>.historyInner[data-session]',root);
  const frame=cur().provider&&!desktop.child&&!desktop.out&&!ui.botPage&&!ui.drawer&&!remoteUI.current()&&
@@ -274,6 +297,7 @@ function mountWorkspace(){
  const shell=document.createElement('template');
  shell.innerHTML=html;
  const next=$('#history>.historyInner[data-session]',shell.content);
+ const start=$('#newChatText',shell.content),typing=$('#newChatText',root);
  if(prev)delete prev.frame;
  const route=el=>{
   const tags=[];
@@ -282,18 +306,12 @@ function mountWorkspace(){
  };
  if(next&&prev&&next.dataset.session===prev.dataset.session&&route(next)===route(prev)){
   // Both shells use the same ancestor chain, even for vertical and multi-dock.
-  let retained=prev.parentElement,fresh=next.parentElement;
-  while(retained!==root){
-   for(const a of [...retained.attributes])if(!fresh.hasAttribute(a.name))retained.removeAttribute(a.name);
-   for(const a of fresh.attributes)if(retained.getAttribute(a.name)!==a.value)retained.setAttribute(a.name,a.value);
-   const parent=retained.parentNode,source=fresh.parentNode;
-   while(parent.firstChild!==retained)parent.firstChild.remove();
-   while(parent.lastChild!==retained)parent.lastChild.remove();
-   while(source.firstChild!==fresh)parent.insertBefore(source.firstChild,retained);
-   while(source.lastChild!==fresh)parent.append(fresh.nextSibling);
-   retained=parent;fresh=source
-  }
+  replaceAround(prev.parentElement,next.parentElement,root);
   updateHistory(cur(),prev)
+ }else if(start&&typing&&route(start)===route(typing)){
+  const value=start.value;
+  replaceAround(typing,start,root);
+  if(typing.value!==value)typing.value=value
  }else{
   root.replaceChildren(shell.content);
   if(next&&prev&&cur().provider&&next.dataset.session!==prev.dataset.session)switchingHistory(next);
@@ -317,7 +335,7 @@ function render(end=false){
  rememberHistory();
  const toolY=new Map($$('.work').map(el=>[el.dataset.active,$('.workBody',el).scrollTop]));
  const side=$('.sideBody'),sideY=side&&{bot:!!ui.botPage,y:side.scrollTop};
- const edit=active.matches('#sqlText,.terminalInput input,#draft,#peerDraft,[data-peer]')?{
+ const edit=active.matches('#sqlText,.terminalInput input,#draft,#peerDraft,#newChatText,[data-peer]')?{
   selector:active.dataset.peer?'[data-peer="'+active.dataset.peer+'"]':active.id?'#'+active.id:'[data-tid="'+active.closest('.termLeaf').dataset.tid+'"] input',
   sid:$('#history')?.dataset.sid,range:[active.selectionStart,active.selectionEnd]
  }:null;
@@ -356,7 +374,7 @@ function render(end=false){
  if(sideY&&sideY.bot===!!ui.botPage&&$('.sideBody'))$('.sideBody').scrollTop=sideY.y;
  if(edit&&edit.sid===$('#history')?.dataset.sid&&!dialog.open){
   const field=$(edit.selector);
-  if(field?.offsetWidth){field.focus({preventScroll:true});field.setSelectionRange(...edit.range)}
+  if(field?.offsetWidth&&field!==document.activeElement){field.focus({preventScroll:true});field.setSelectionRange(...edit.range)}
  }
  for(const box of $$('.termOutput'))box.scrollTop=box.scrollHeight;
  pgPanel.restore();
@@ -365,6 +383,7 @@ function render(end=false){
 }
 function update(end=false){closeModal();closePop();render(end)}
 function focusDraft(){
+ if(newChat.active()&&projectHome())return newChat.focus();
  if(projectHome())return $('#history .welcomeActions button')?.focus({preventScroll:true});
  if($("#peerDraft"))return $("#peerDraft").focus();
  if(ui.expanded)toggleTool();
@@ -437,6 +456,7 @@ function openSession(i,travel=false){
  // deduplicated read before closing tools and mounting the new shell.
  chatMemory.prepare(state.sessions[i]);
  const fromHome=projectHome();
+ newChat.close();
  if(nativeProjects()){
   setClosedView(null);
   ui.showExample=!state.sessions[i].provider
@@ -509,7 +529,7 @@ function approveOrRun(kind,target,op,extra={},sid=state.current){
  if(policy==='Deny')return '차단 · '+target+' '+title+' 권한이 없어요.';
  if(policy==='Ask'){
   state.approvals.unshift({uid:crypto.randomUUID(),...extra,toolScope:toolProject(state.sessions[sid]),revision:profileOf(kind,target).revision,title,kind,target,op,sid,status:'대기',table,desc:target+' · '+title+(kind==='DB'?' · '+tables[table]:'')});
-  return '승인 대기 · '+target+' '+title+' 요청을 승인함에 보냈어요.'
+  return '승인 대기 · '+target+' '+title+' 요청을 확인할 대화에 올렸어요.'
  }
  return outcome(kind,target,op,table)
 }
@@ -560,7 +580,9 @@ function send(sid=state.current){
  if(projectHome()&&sid===state.current)return focusDraft();
  const peer=sid!==state.current;
  if(peer&&(lay().mode!==4||!peerIds().includes(sid)))return;
- const s=state.sessions[sid],text=s.draft.trim(),mode=s.sendMode;
+ const s=state.sessions[sid];
+ reviewView.attach(s);
+ const text=s.draft.trim(),mode=s.sendMode;
  if(!text&&!s.refs.length)return peer?null:focusDraft();
  if(s.provider){
   if(isArchived(s)||chatMemory.offset(s)&&s.messages.length<chatMemory.PAGE)return resumeBeforeSend(s);
@@ -595,10 +617,10 @@ async function resumeBeforeSend(s){
   return await submitLive(s)
  }catch(e){toast(String(e))}finally{resumingChat.delete(s.uid)}
 }
-const commands=[['search','통합 검색','Search'],['new','새 대화','SquarePen'],['bots','봇','Bot'],['routines','전체 루틴','Workflow'],['worker','워커 추가','Plus'],['parent',keyNames.parent,'Infinity'],['layouts','레이아웃 관리','PanelsTopLeft'],['theme','테마 변경','Palette'],['inbox','승인함','Inbox'],['settings:1','단축키 편집','Keyboard'],...toolNames.map((n,i)=>['tool:'+i,n,toolIcons[i]]),...modes.map((n,i)=>['mode:'+i,n,layoutIcons[i]])];
+const commands=[['search','통합 검색','Search'],['new','새 대화','SquarePen'],['bots','봇','Bot'],['routines','전체 루틴','Workflow'],['worker','워커 추가','Plus'],['parent',keyNames.parent,'Infinity'],['layouts','레이아웃 관리','PanelsTopLeft'],['theme','테마 변경','Palette'],['inbox','확인할 대화','Inbox'],['nextAttention',keyNames.nextAttention,'ChevronRight'],['settings:1','단축키 편집','Keyboard'],...toolNames.map((n,i)=>['tool:'+i,n,toolIcons[i]]),...modes.map((n,i)=>['mode:'+i,n,layoutIcons[i]])];
 function filterCommands(q){
  const items=commands.filter(([id])=>{
-  if(projectHome()&&(/^(worker|parent|tool:|mode:|layouts)/.test(id)||id==='new'&&!canStartChat(cur())))return false;
+  if(projectHome()&&(/^(worker|parent|tool:|mode:|layouts)/.test(id)||id==='new'&&!canStartChat(cur())&&!newChat.any()))return false;
   if(id==='worker')return !cur().provider&&!ui.botPage&&!remoteUI.current();
   if(id==='parent')return cur().parent!==null&&!ui.botPage&&!remoteUI.current();
   if(remoteUI.current())return !/^(?:tool:|mode:|layouts|new)/.test(id);
@@ -670,9 +692,10 @@ function perform(go,locked=false){
  if(go.startsWith('webComputer:'))return browserComputer.action(go.slice(12));
  if(go.startsWith('inspect:'))return inspectorAction(go.slice(8));
  if(go.startsWith('explorer:'))return explorerAction(go);
+ if(go.startsWith('newChat:'))return newChat.action(go.slice(8)).catch(e=>toast(String(e)));
  if(go==='new'&&remoteUI.current()&&!ui.botPage){
   const g=explorerModel().forRoom(remoteUI.current());
-  if(g)return startProjectSession(g,explorerHost);
+  if(g)return newChat.open(g,explorerHost);
   return toast('연결 상태를 확인해 주세요.')
  }
  if(/^(projects|bots|routines|agentNew|botProject|session|thread|bot)(:|$)/.test(go))remoteUI.leave();
@@ -689,6 +712,7 @@ function perform(go,locked=false){
   update(true);focusDraft();return
  }
  if(go.startsWith('page:'))return liveBrowser.action(...go.split(':').slice(1));
+ if(go.startsWith('review:'))return reviewView.act(go.slice(7));
  if(go.startsWith('vcs:'))return gitView.act(...go.split(':').slice(1));
  if(go.startsWith('pg:'))return pgPanel.action(...go.split(':').slice(1));
  if(go.startsWith('hostTools:'))return hostTools.action(...go.split(':').slice(1));
@@ -915,17 +939,17 @@ function perform(go,locked=false){
   state.sessions[r.sid].messages.push({time:now(),text:msg,model:state.sessions[r.sid].model});render();return inbox(i,true)
  }
  case 'inbox':return openRequests();
+ case 'nextAttention':return openNextChat();
  case 'moreHits':return updateHits(true);
  case 'copyHits':return Promise.all(ui.checked.map(id=>{const [sid,index]=id.split('-');return chatMemory.at(state.sessions[sid],+index)}))
   .then(rows=>skiffMenus.copy(rows.map(m=>m.text).filter(Boolean).join('\n\n'))).catch(e=>toast(String(e)));
  case 'new':{
-  if(nativeProjects()&&s.provider){
-   const project=explorerModel().forLocal(projectFor(s)?.id);
-   if(project)return startProjectSession(project,explorerHost);
-   if(!s.localId)return modal('model','새 대화',agentChoices());
-   return localAction('localCreate')
+  if(newChat.active()&&projectHome())return newChat.focus();
+  if(nativeProjects()&&(s.provider||projectHome())){
+   // A conversation without a project starts another one like it.
+   if(s.provider&&!s.localId)return modal('model','새 대화',agentChoices());
+   return newChat.any()?newChat.open(newChat.suggested(),explorerHost):localAction('localCreate')
   }
-  if(projectHome())return localAction('localCreate');
   return startChat(s.p,v===undefined?s.h:i)
  }
  case 'worker':if(!s.provider)return workerForm();return;
@@ -937,6 +961,7 @@ function perform(go,locked=false){
  case 'parent':return openSession(topId());
  case 'sendMode':return modal('sendMode','메시지 처리 방식',each(['Queue','Steer','Interrupt'],(m,j)=>menuItem('setMode:'+j,['ListPlus','CornerUpLeft','CircleStop'][j],deliveryLabel(m),['현재 작업 뒤에 실행','현재 작업에 바로 반영','현재 작업 중단 후 실행'][j],s.sendMode===m)));
  case 'setMode':s.sendMode=['Queue','Steer','Interrupt'][i];update();return focusDraft();
+ case 'sendWay':return setSendWay(s,sendWays[i]);
  case 'agentNew':return newAgentChat(v,localRoot(s));
  case 'agentHandoff':return handoff(s,v,b);
  case 'model':
@@ -1104,6 +1129,7 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('change',e=>{
  const el=e.target,k=el.dataset.select;
+ if(el.dataset.notice)return notices.set(el.dataset.notice,el.checked);
  if(el.dataset.hit){ui.checked=el.checked?[...ui.checked,el.dataset.hit]:ui.checked.filter(v=>v!==el.dataset.hit);searchActions()}
  if(!k)return;
  if(k==='project'||k==='session'){
@@ -1270,6 +1296,10 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();if(!e.repeat)toggleTool();return
  }
  if(e.target.form?.dataset.shell)return;
+ if(e.target.id==='newChatText'&&key==='Enter'&&!e.shiftKey&&!e.altKey){
+  e.preventDefault();if(!e.repeat)perform('newChat:send');return
+ }
+ if(key==='Escape'&&newChat.active()&&projectHome()){e.preventDefault();return newChat.leave()}
  if(e.target.id==='peerDraft'&&key==='Enter'&&!e.shiftKey&&!e.altKey){
   e.preventDefault();
   if(!e.repeat&&$('#peerControl [data-go="peer:send"]'))remoteUI.action('send');
@@ -1362,6 +1392,7 @@ const workspaceReady=(async()=>{
  if(main){
   refreshRoots().then(()=>{recoverMulti();if(localRoots.length)render();return remoteUI.restore()}).catch(e=>toast(String(e)));
   appUpdate.start().catch(e=>console.warn(String(e)));
+  notices.start().catch(e=>console.warn(String(e)));
   hostStore.show()
  }
 })();

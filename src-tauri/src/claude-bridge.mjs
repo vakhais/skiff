@@ -2,21 +2,42 @@
 // Skiff tools folder. It drives the user's own installed, signed-in Claude
 // Code (never a bundled one) and handles no credentials. One JSON object per
 // line each way; Skiff's native side keeps every decision.
-//   in:  {start:{...}} | {models:{claude}} | {usage:{claude}} | {answer:{id,result}} | {stop:true}
-//   out: {msg} | {ask:{id,...}} | {context:{used,limit}} | {models} | {usage} | {done} | {error}
+//   in:  {start:{...}} | {models:{claude}} | {usage:{claude}} | {answer:{id,result}} | {steer:{id,text}} | {stop:true}
+//   out: {msg} | {ask:{id,...}} | {steer:{id,status}} | {context:{used,limit}} | {models} | {usage} | {done} | {error}
 import {query} from '@anthropic-ai/claude-agent-sdk';
 import {createInterface} from 'node:readline';
 
 const out=o=>process.stdout.write(JSON.stringify(o)+'\n');
 const waiting=new Map();
 let current=null,stopped=false,nextId=0;
+// Instructions added to the running turn that Claude Code has not read yet.
+const steering=new Set(),pickedUp=new Set();
+let addSteer=null;
 
-// The prompt stays open until the turn's result so permission requests work.
-function promptOnce(text,done){
+// The prompt stays open until the turn's result so permission requests work
+// and more instructions can be added. 'next' is read at the next tool call.
+function promptStream(text,done){
+ const more=[];let wake;
+ addSteer=({id,text})=>{steering.add(id);more.push({...user(text),uuid:id,priority:'next'});wake?.()};
  return (async function*(){
-  yield {type:'user',message:{role:'user',content:text},parent_tool_use_id:null,session_id:''};
-  await done;
+  yield user(text);
+  for(let open=true;open;){
+   while(more.length)yield more.shift();
+   open=await Promise.race([done.then(()=>false),new Promise(r=>wake=()=>r(true))]);
+  }
  })();
+}
+const user=text=>({type:'user',message:{role:'user',content:text},parent_tool_use_id:null,session_id:''});
+const settle=(id,status)=>{if(steering.delete(id))out({steer:{id,status}})};
+// What the turn did not read is taken back out of Claude Code's queue. One
+// that cannot be taken back was already picked up and gets a turn of its own.
+async function takeBack(q){
+ for(const id of [...steering]){
+  const cancelled=await q.cancelAsyncMessage?.(id).catch(()=>null);
+  if(cancelled)settle(id,'returned');
+  else if(cancelled===false)pickedUp.add(id)
+ }
+ return steering.size>0
 }
 function canUseTool(toolName,input,o){
  const id='a'+(++nextId);
@@ -38,6 +59,8 @@ async function start(s){
  const extra=s.mode==='agent'?{
   // The user's own Claude Code settings, hooks and MCP servers apply, as in other ADEs.
   settingSources:['user','project','local'],permissionMode:s.permissionMode,canUseTool,includePartialMessages:true,
+  // Claude Code repeats a user message when it reads it.
+  extraArgs:{'replay-user-messages':null},
   ...(s.skiffTools?{mcpServers:{skiff_connections:s.skiffTools}}:{}),
   ...(s.permissionMode==='bypassPermissions'?{allowDangerouslySkipPermissions:true}:{}),
   ...(s.rules?{appendSystemPrompt:s.rules}:{})}:{
@@ -46,11 +69,18 @@ async function start(s){
   ...(s.schema?{outputFormat:{type:'json_schema',schema:s.schema}}:{}),
   ...(s.rules?{appendSystemPrompt:s.rules}:{})};
  if(s.resume)extra.resume=s.resume;
- const q=query({prompt:promptOnce(s.prompt,done),options:options(s,extra)});
+ const q=query({prompt:promptStream(s.prompt,done),options:options(s,extra)});
  current=q;
+ let last;
  try{
   for await(const m of q){
+   clearTimeout(last);
+   if(m.type==='user'&&m.isReplay){settle(m.uuid,'delivered');continue}
    if(m.type==='result'){
+    if(steering.size&&await takeBack(q)){
+     out({msg:m});last=setTimeout(finish,8000);continue
+    }
+    addSteer=null;
     try{const c=await q.getContextUsage({detail:'summary'});out({context:{used:c.totalTokens,limit:c.maxTokens}})}catch{}
     out({msg:m});finish();break;
    }
@@ -62,6 +92,8 @@ async function start(s){
    if(m.type==='system'&&m.subtype!=='init')continue;
    out({msg:m});
   }
+  // Sending these again would repeat them.
+  for(const id of [...steering])if(pickedUp.has(id))settle(id,'delivered');
   out({done:true});
  }catch(e){out(stopped?{done:true}:{error:String(e?.message||e).slice(0,2000)})}
  finally{finish();process.exit(0)}
@@ -81,6 +113,7 @@ createInterface({input:process.stdin}).on('line',line=>{
  else if(m.models)inspect(m.models,async q=>({models:await q.supportedModels()}));
  else if(m.usage)inspect(m.usage,async q=>{if(typeof q[usageCall]!=='function')throw new Error('usage unsupported');const u=await q[usageCall]({skipBehaviors:true});return {usage:{plan:u.subscription_type,available:u.rate_limits_available,limits:u.rate_limits}}});
  else if(m.answer){const r=waiting.get(m.answer.id);if(r){waiting.delete(m.answer.id);r(m.answer.result)}}
+ else if(m.steer){if(addSteer)addSteer(m.steer);else out({steer:{id:m.steer.id,status:'returned'}})}
  else if(m.stop){stopped=true;for(const [,r] of waiting)r({behavior:'deny',message:'Stopped by the user.',interrupt:true});waiting.clear();
   Promise.resolve(current?.interrupt?.()).catch(()=>{}).finally(()=>{current?.close?.();setTimeout(()=>process.exit(0),500)})}
 }).on('close',()=>{current?.close?.();process.exit(0)});

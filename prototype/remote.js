@@ -106,6 +106,11 @@ const remoteUI=(()=>{
   return btn('peer:privacy:'+id,ic(hidden?'Lock':available?'Link2':'Monitor',13)+(hidden?'<span>비공개</span>':available?'<span>공유 중</span>':''),'flatBtn sessionPrivacy'+(hidden?' gold':''),label,
    'aria-pressed="'+hidden+'" '+(!status||privacyBusy.has(id)?'disabled':''))
  }
+ // Would a new conversation in this repository be visible on paired computers?
+ function sharesLocal(root){
+  const g=projectCatalog().find(g=>g.ids.includes(root.id));
+  return !!(status?.computer&&status.ip&&g&&!status.excluded.includes('p:'+g.id)&&root.level>=2)
+ }
  async function makePrivate(session){
   const result=await api('privacy',{session,private:true});
   privateIds=new Set(result.private)
@@ -125,6 +130,7 @@ const remoteUI=(()=>{
   }finally{privacyBusy.delete(id);render()}
  }
  function repaintTree(){
+  chatMarks.sync();
   const intro=$('#landingIntro');
   if(intro)patchLiveContent(intro,landingIntro(),true);
   const archive=$('.conversationArchive');
@@ -146,6 +152,7 @@ const remoteUI=(()=>{
    el.renderedTree=html;el.renderedDom=el.innerHTML;
    if(go)$$('[data-go]',el).find(n=>n.dataset.go===go)?.focus({preventScroll:true})
   }
+  refreshRequests()
  }
  function reconcile(){
   syncProjectOwners();
@@ -337,16 +344,27 @@ const remoteUI=(()=>{
  });
  const keyOf=r=>r.peer+'/'+r.id+'/'+r.start;
  const targets=()=>[...feeds.values()].flatMap(f=>f.targets);
- async function create(peer,target,provider){
+ // start() comes from the new-conversation screen: the same id makes a retry
+ // reopen the conversation it already created, and here() keeps a late reply
+ // from replacing what the user opened meanwhile.
+ async function start(peer,target,provider,{id,text,here,opened}){
+  const item=await create(peer,target,provider,{id,here,opened:key=>{if(text)drafts.set(key,text);opened()}});
+  if(item&&text&&active?.key===keyOf(item))await action('send');
+  return item
+ }
+ async function create(peer,target,provider,{id=rpcId(),here,opened}={}){
   const feed=feeds.get(peer);
   if(!feed||feed.offline||!feed.targets.some(t=>t.id===target&&t.choices.includes(provider)))
    throw Error('실행 컴퓨터와 저장소 연결을 다시 확인하세요.');
-  const request={op:'create',target,provider,id:rpcId(),composer:true};
+  const request={op:'create',target,provider,id,composer:true};
   const room=await rpc(peer,request);
   await refreshPeer(feed);
   const item=rooms.find(r=>r.peer===peer&&r.id===room.id&&r.start===room.start&&r.target===target);
   if(!item||feeds.get(peer)!==feed||feed.offline)throw Error('대화를 만들었어요. 다시 연결한 뒤 프로젝트 목록에서 열어 주세요.');
-  await view(item);$('#peerDraft')?.focus()
+  if(here&&!here()){toast('대화를 만들었어요. 프로젝트 목록에서 열 수 있어요.');return null}
+  opened?.(keyOf(item));
+  await view(item);$('#peerDraft')?.focus();
+  return item
  }
  function tree(bot){
   if(!bot)return localTree();
@@ -913,6 +931,7 @@ const remoteUI=(()=>{
  }
  function view(item){
   if(!item)return;
+  newChat.close();
   if(dialog.open)closeModal();
   leave();active={...item,key:keyOf(item),nextId:0};ui.projectCollapsed=false;
   explorerFolds.delete(explorerModel().forRoom(item)?.id);
@@ -1144,5 +1163,5 @@ const remoteUI=(()=>{
   if(status?.sessionSync===2)await catchUp()
  }
  return {earlier,restoreDirect,forget:uid=>cursors.delete(uid),reloadPeer:peer=>refreshPeer(feeds.get(peer)),
-  machine,registeredAt,offline,pendingPeer,mountDirect,peers:()=>status?.peers||{},changed,flushPending,hostEvent,repaintTree,makePrivate,isPrivate,privacyButton,targets,title:titleOf,rooms:()=>rooms,current:()=>active,keyOf,inline,tree,leave,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
+  machine,registeredAt,start,sharesLocal,offline,pendingPeer,mountDirect,peers:()=>status?.peers||{},changed,flushPending,hostEvent,repaintTree,makePrivate,isPrivate,privacyButton,targets,title:titleOf,rooms:()=>rooms,current:()=>active,keyOf,inline,tree,leave,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
 })();

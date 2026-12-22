@@ -150,7 +150,7 @@ async function catalogSmoke({s,root,provider,name,other,log,check,until}){
  check(project('New '+other).querySelector('.projectCount').textContent==='0','new group has no placeholder');
  await barrier('empty');
  await localAction('localNew',added.id);
- await stamp('newchat');await localAction('localStart',provider);
+ await stamp('newchat');newChat.choose('agent',provider);await newChat.create();
  const created=cur();
  check(added.ids.includes(created.localId),'new chat on owner');
  writeTurn(created,name+' added');await save();
@@ -364,16 +364,13 @@ async function sessionSmoke({s,root,provider,name,other,log,check,until}){
  await barrier(4);
  const target=remoteUI.targets().find(t=>t.peer===peer);
  check(target?.choices.includes(provider),'requested host provider');
- const key='peer:create:'+peer+':'+target.id+':'+provider;
  const merged=explorerModel().groups[0];
  explorerAction('explorer:start:'+encodeURIComponent(merged.key));
- const computer=$('#startComputer');
- if(computer){
-  computer.selectedIndex=merged.members.findIndex(m=>m.peer===peer);
-  computer.dispatchEvent(new Event('change',{bubbles:true}))
- }
- check(dialog.querySelector('[data-go="'+key+'"]'),'create control');
- await remoteUI.action(key.slice(5));
+ newChat.choose('startComputer',merged.members.find(m=>m.peer===peer).key);
+ newChat.choose('startRepo',target.id);
+ newChat.choose('agent',provider);
+ check(newChat.view().root?.id===target.id&&newChat.view().provider===provider,'create control');
+ await newChat.create();
  const created=remoteUI.current();
  check(created?.session&&created.id!==again.id&&created.provider===provider,'create on remote');
  await until(()=>state.sessions.length>count,'local import of peer-created session');
@@ -463,8 +460,9 @@ async function watchSmoke({s,root,provider,name,other,log,check,until,multi=fals
  const first=makeChild(s,'first worker'),second=makeChild(s,'second worker');
  if(multi)second.localId=project.roots[1].id;
  projectStart(project);
- $('#privateSession').checked=true;
- await localAction('localStart',provider);
+ newChat.choose('agent',provider);
+ await newChat.action('private');
+ await newChat.create();
  const hidden=cur();
  check(hidden!==s&&remoteUI.isPrivate(hidden),'private from creation');
  hidden.name=name+' private';hidden.awaitingTitle=false;

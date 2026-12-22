@@ -294,6 +294,7 @@ pub(crate) fn exchange(
     cancelled: impl Fn() -> bool,
     mut event: impl FnMut(Value) -> bool,
     mut decide: impl FnMut(&str) -> Option<Value>,
+    mut steer: impl FnMut() -> Option<(String, String)>,
 ) -> Result<String, String> {
     let (dir, start) = match &mode {
         Mode::Agent { root, plan, tier, .. } => (
@@ -361,6 +362,11 @@ pub(crate) fn exchange(
                 return stop(&mut input, &rx);
             }
         }
+        // The bridge holds back what arrives after the turn's result.
+        while thread {
+            let Some((id, text)) = steer() else { break };
+            send(&mut input, json!({"steer":{"id":id,"text":text}}))?;
+        }
         let line = match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(x) => x,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -373,6 +379,12 @@ pub(crate) fn exchange(
         }
         if v["done"] == true {
             return outcome.unwrap_or_else(|| Err("Claude가 응답 없이 종료했습니다.".into()));
+        }
+        if v["steer"].is_object() {
+            if !event(json!({"steer":v["steer"]})) {
+                return stop(&mut input, &rx);
+            }
+            continue;
         }
         if let Some(c) = v.get("context") {
             let (used, limit) = (c["used"].as_u64().unwrap_or(0), c["limit"].as_u64().unwrap_or(0));
@@ -469,7 +481,11 @@ pub(crate) fn exchange(
                 } else if !m["structured_output"].is_null() {
                     outcome = Some(Ok(m["structured_output"].to_string()));
                 } else {
-                    let reply = m["result"].as_str().map(str::to_owned).unwrap_or_else(|| text.clone());
+                    let mut reply = m["result"].as_str().map(str::to_owned).unwrap_or_else(|| text.clone());
+                    // An instruction that arrived at the very end got its own answer.
+                    if let Some(Ok(first)) = outcome.take() {
+                        reply = format!("{first}\n\n{reply}");
+                    }
                     outcome = Some(Ok(match plan_text.take() {
                         Some(p) if !reply.contains(p.trim()) => format!("{}\n\n{}", p.trim(), reply.trim()).trim().to_owned(),
                         _ => reply,
@@ -503,8 +519,15 @@ mod tests {
             let seen = seen.borrow();
             let ask = seen.iter().find(|e| e["approval"]["id"] == id || e["question"]["id"] == id)?;
             Some(if ask["question"].is_object() { json!({"answers":{"q0":[ask["question"]["questions"][0]["options"][0]["label"]]}}) } else { json!(answer) })
-        });
+        }, || None);
         (reply, seen.into_inner())
+    }
+    #[test]
+    #[ignore = "uses the Claude Code sign-in on a temporary fixture"]
+    fn live_steer() {
+        crate::agent::live_steer(|mode, prompt, event, steer| {
+            exchange("haiku", prompt, &[], mode, None, 0, || false, event, |_| None, steer)
+        });
     }
     #[test]
     #[ignore = "uses the Claude Code sign-in on a temporary fixture"]

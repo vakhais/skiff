@@ -527,6 +527,7 @@ impl Host {
         let reply = match kind {
             "turn" => return self.turn(id, args, room),
             "answer" => self.answer(args, device),
+            "steer" if device=="local" => self.steer(&args),
             "put" => self.put(&args, device),
             "git" if device=="local" => match crate::project::team::step(&self.registry, &args["request"]) {
                 Ok(v) => json!({"value":v}),
@@ -611,6 +612,25 @@ impl Host {
         let writer = args["writer"].as_str().filter(|v| uuid::Uuid::parse_str(v).is_ok());
         self.publish("", "", json!({"doc":{"keys":keys,"rev":rev,"device":device,"writer":writer}}));
         json!({"rev":rev})
+    }
+    /// Adds an instruction to a running turn. Its outcome is an event: the
+    /// provider took it, or it comes back unused when the turn ends.
+    fn steer(&self, args: &Value) -> Value {
+        let (Some(run), Some(key), Some(text)) = (args["run"].as_str(), args["id"].as_str(), args["text"].as_str()) else {
+            return json!({"error":"요청을 확인해 주세요."});
+        };
+        if let Err(e) = agent::steerable(run) {
+            return json!({"error":e});
+        }
+        let session = self.store.lock().unwrap().db.query_row(
+            "SELECT session FROM active_turns WHERE run=?1", [run], |r| r.get::<_, String>(0));
+        let Ok(session) = session else { return json!({"error":"실행이 종료됐습니다."}) };
+        // Saved first: the outcome must never arrive before the text.
+        self.publish(&session, run, json!({"steer":{"id":key,"text":text,"status":"sent"}}));
+        if agent::steer(run, key, text).is_err() {
+            self.publish(&session, run, json!({"steer":{"id":key,"status":"returned"}}));
+        }
+        json!({"ok":true})
     }
     fn answer(&self, args: Value, device: &str) -> Value {
         let (Some(run), Some(key)) = (args["run"].as_str(), args["id"].as_str()) else {

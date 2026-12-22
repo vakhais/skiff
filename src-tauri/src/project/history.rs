@@ -9,14 +9,23 @@ use std::{
 };
 
 const PAGE: usize = 80;
-const PATCH_LIMIT: usize = 192 * 1024;
+pub(super) const PATCH_LIMIT: usize = 192 * 1024;
 const FILE_LIMIT: usize = 600;
-struct Output {
-    data: Vec<u8>,
-    clipped: bool,
+pub(super) struct Output {
+    pub(super) data: Vec<u8>,
+    pub(super) clipped: bool,
 }
 
-fn git(dir: &Path, args: &[&str], cap: usize) -> Result<Output> {
+pub(super) fn git(dir: &Path, args: &[&str], cap: usize) -> Result<Output> {
+    git_with(dir, args, cap, &[], None)
+}
+pub(super) fn git_with(
+    dir: &Path,
+    args: &[&str],
+    cap: usize,
+    env: &[(&str, PathBuf)],
+    input: Option<Vec<u8>>,
+) -> Result<Output> {
     let exe = crate::agent::find_on_path("git", &[]).ok_or("Git을 찾지 못했습니다.")?;
     let mut cmd = Command::new(exe);
     #[cfg(windows)]
@@ -57,10 +66,18 @@ fn git(dir: &Path, args: &[&str], cap: usize) -> Result<Output> {
             "submodule.recurse=false",
         ])
         .args(args)
-        .stdin(Stdio::null())
+        .envs(env.iter().map(|(k, v)| (k, crate::agent::plain(v))))
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stderr(Stdio::null())
         .stdout(Stdio::piped());
     let mut child = cmd.spawn().map_err(|_| "Git 실행 실패")?;
+    if let Some(data) = input {
+        let mut pipe = child.stdin.take().unwrap();
+        // Git may exit early; its status reports the failure.
+        thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut pipe, &data);
+        });
+    }
     let mut out = child.stdout.take().unwrap().take((cap + 1) as u64);
     let reader = thread::spawn(move || {
         let mut data = Vec::new();
@@ -92,10 +109,10 @@ fn git(dir: &Path, args: &[&str], cap: usize) -> Result<Output> {
     data.truncate(cap);
     Ok(Output { data, clipped })
 }
-fn valid_id(s: &str) -> bool {
+pub(super) fn valid_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
-fn readable(path: &str) -> bool {
+pub(super) fn readable(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
         && !path.contains(['\0', '\\'])
@@ -113,7 +130,7 @@ fn path_row(rows: &mut Vec<Value>, name: &[u8], kind: &str, change: &str) {
     };
     rows.push(json!({"path":file,"kind":kind,"change":change,"locked":!readable(file)}))
 }
-fn working_files(dir: &Path) -> Result<(String, Vec<Value>, bool)> {
+pub(super) fn working_files(dir: &Path) -> Result<(String, Vec<Value>, bool)> {
     let out = git(
         dir,
         &[
@@ -555,6 +572,11 @@ fn read_scoped(db: &Path, r: &Value, shared: bool) -> Result<Value> {
         Some("compare") => comparison(&dir, r),
         Some("commit") => commit(&dir, r["id"].as_str().unwrap_or("")),
         Some("patch") => patch(&dir, r),
+        // Local only: these include files Git does not track yet.
+        Some("review" | "reviewPatch") if !shared => review::read(db, &dir, &folder.path, r),
+        Some("remember") if !shared => {
+            review::remember(db, r["session"].as_str().unwrap_or(""), &dir).map(|_| json!({}))
+        }
         _ => Err("지원하지 않는 Git 조회입니다.".into()),
     }?;
     let _lock = STORE.lock().map_err(|_| "프로젝트 잠금 오류")?;

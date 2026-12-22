@@ -9,6 +9,7 @@ mod codex;
 mod env_path;
 mod update;
 mod host;
+mod notice;
 mod project;
 use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 #[tauri::command]
@@ -167,7 +168,7 @@ fn main() {
             Ok(())
         });
     builder
-        .invoke_handler(tauri::generate_handler![update::desktop_update, open_tools, focus_workspace, dock_point, instance_id, agent::agent_providers, agent::agent_auth, agent::agent_usage, agent::agent_login, agent::agent_models, host::host_connect, host::host_command,
+        .invoke_handler(tauri::generate_handler![update::desktop_update, notice::notice, open_tools, focus_workspace, dock_point, instance_id, agent::agent_providers, agent::agent_auth, agent::agent_usage, agent::agent_login, agent::agent_models, host::host_connect, host::host_command,
             browser::browser_view, project::local_projects, project::history::git_history, project::pick_sources, project::list_tree, project::preview_text, project::select_sources, project::review_source])
         .on_window_event(|window, event| {
             // Tauri defers a close to the registered JS listener. A suspended

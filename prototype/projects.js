@@ -105,7 +105,7 @@ function projectEditor(){
 // distinct. Resolve the machine *before* showing its repositories/providers.
 function projectStart(g){
  const project=explorerModel().forLocal(g.id);
- if(project)startProjectSession(project,'local')
+ if(project)newChat.open(project,'local')
 }
 const ownerStorage='skiff.explorer.owners.'+storageKey;
 let knownOwners={};
@@ -120,56 +120,7 @@ function syncProjectOwners(){
   knownOwners=next;
   try{localStorage.setItem(ownerStorage,encoded)}catch{}
  }
- if(dialog.open&&ui.modal==='projectStart')$('#startCheckout')?.syncCheckout?.(model)
-}
-function startProjectSession(project,filter){
- const members=project.members.filter(m=>!filter||filter===(m.peer||'local'));
- if(!members.length)return toast('표시 중인 컴퓨터에 이 프로젝트가 없어요.');
- const previous=knownOwners[project.id];
- if(!filter&&previous&&remoteUI.pendingPeer(previous)){
-  members.unshift({peer:previous,host:remoteUI.peers()[previous]?.name||'기본 컴퓨터',pending:true})
- }
- const machine=m=>m.host||remoteUI.machine();
- const picker=members.length>1?'<label class="startField">실행 컴퓨터<select id="startComputer">'+
-  each(members,(m,i)=>'<option value="'+i+'">'+esc(machine(m))+(i===0?' · 기본':'')+'</option>')+'</select></label>':
-  '<span class="row small">'+ic(members[0].peer?'Server':'Monitor',14)+esc(machine(members[0]))+'</span>';
- modal('projectStart',esc(project.name)+' · 새 대화','<div class="teamForm">'+picker+'<div id="startCheckout" class="teamForm"></div></div>');
- const host=$('#startComputer'),box=$('#startCheckout');
- function renderCheckout(){
-  const m=members[host?.selectedIndex??0],roots=m.local?m.roots:m.targets||[];
-  const offline=remoteUI.offline(m.peer);
-  box.dataset.registration=m.key||'';
-  const waiting=m.pending||offline;
-  box.syncCheckout=model=>{
-   if(!m.peer)return;
-   const updated=model.groups.find(g=>g.id===project.id);
-   const match=updated?.members.find(t=>t.peer===m.peer&&(m.pending||t.key===m.key));
-   if(waiting&&match&&!remoteUI.offline(m.peer)){
-    if(m.pending)return startProjectSession(updated,filter);
-    members[host?.selectedIndex??0]=match;return renderCheckout()
-   }
-   if(remoteUI.offline(m.peer)!==offline)return renderCheckout();
-   if(!match&&!remoteUI.pendingPeer(m.peer))box.textContent='이 컴퓨터의 프로젝트 공유가 변경됐어요. 새 대화를 다시 열어 주세요.'
-  };
-  if(waiting){
-   box.textContent=offline?machine(m)+' 연결이 끊겼어요.':machine(m)+' 연결 확인 중…';return
-  }
-  const legacy=m.rooms.filter(r=>r.peer&&!r.session);
-  box.innerHTML=(roots.length?'<label class="startField">시작 레포<select id="startRepo">'+each(roots,r=>
-   '<option value="'+esc(r.id)+'">'+esc(r.name)+(m.local?' · '+esc(levelName(r)):'')+'</option>')+'</select></label>':'')+
-   (m.local?'<label class="row setting"><input type="checkbox" id="privateSession"> 비공개 · 이 대화와 워커는 이 컴퓨터에서만</label>':'')+
-   '<div id="startProviders"></div>'+each(legacy,r=>btn('peer:room:'+remoteUI.keyOf(r),esc(r.name)+' · 공유 대화 열기','treeItem'));
-  if(!roots.length)return;
-  const repo=$('#startRepo'),providers=$('#startProviders');
-  function choices(){
-   const t=roots[repo.selectedIndex];
-   providers.innerHTML=m.local?agentChoices().replaceAll('agentNew:','localStart:'):
-    each(t.choices,p=>btn('peer:create:'+m.peer+':'+t.id+':'+p,providerMark(p)+'새 '+esc(providerNames[p]||p)+' 대화','menuItem'))||'<small>사용 가능한 에이전트가 없어요.</small>'
-  }
-  repo.onchange=choices;choices()
- }
- if(host)host.onchange=renderCheckout;
- renderCheckout()
+ newChat.refresh()
 }
 function workerToggle(action,open,states){
  const pending=states.filter(v=>['승인 대기','질문 대기','실패'].includes(v)).length;
@@ -227,7 +178,7 @@ function explorerAction(go){
   localStorage.setItem(ruleStorage,JSON.stringify(rules));closeModal();syncProjectOwners();return render()
  }
  const g=model.groups.find(g=>g.key===key);if(!g)return;
- if(op==='start')return startProjectSession(g,explorerHost);
+ if(op==='start')return newChat.open(g,explorerHost);
  const rules=explorerRules();
  const form=each(g.members.filter(m=>m.peer),p=>{
   const option=(v,t)=>'<option value="'+esc(v)+'"'+(rules[p.key]===v?' selected':'')+'>'+esc(t)+'</option>';
@@ -240,15 +191,15 @@ function explorerAction(go){
  });
  modal('projectLinks','프로젝트 표시 설정','<p class="small">탐색기에 함께 표시할 프로젝트를 선택하세요. 실행 컴퓨터와 접근 권한은 그대로 유지됩니다.</p>'+form+btn('explorer:save','저장','primary act'))
 }
-function explorerRow(go,mark,title,host,detail,on,status='',remote=false,time='',privateChat=false,extra=''){
+function explorerRow(go,mark,title,host,detail,on,status='',remote=false,time='',privateChat=false,unread=false,extra=''){
  const activity=/^(?:완료|대기)$/.test(status)?'':status||'';
  const badge=activity==='실행 중'?'<i class="spin" role="img" aria-label="실행 중"></i>':activity?'<small class="sessionState '+statusColor(activity)+'">'+esc(activity)+'</small>':'';
  const lock=privateChat?ic('Lock',12,'gold'):'';
+ const tail=unread?'<i class="unreadDot" role="img" aria-label="안 읽은 결과"></i>':!activity&&time?'<small class="sessionTime">'+esc(time)+'</small>':'';
  const label=remote?'<span class="row sessionHost"><span class="cut">'+esc(host)+'</span></span>':'';
- return btn(go,'<span class="row sessionLine">'+mark+'<span class="cut grow">'+esc(title)+'</span>'+lock+badge+extra+
-   (!activity&&time?'<small class="sessionTime">'+esc(time)+'</small>':'')+'</span>'+
+ return btn(go,'<span class="row sessionLine">'+mark+'<span class="cut grow">'+esc(title)+'</span>'+lock+badge+extra+tail+'</span>'+
    '<span class="row sessionExtra">'+label+'<span class="cut">'+esc(detail)+'</span></span>',
-   'treeItem sessionEntry'+selected(on),[title,host,detail,activity,time].filter(Boolean).join(' · '),on?'aria-current="true"':'')
+   'treeItem sessionEntry'+(unread||asksUser(activity)?' strong':'')+selected(on),[title,host,detail,activity,unread?'안 읽은 결과':'',time].filter(Boolean).join(' · '),on?'aria-current="true"':'')
 }
 function sessionTime(s){
  return s.messages.findLast(m=>m.time)?.time||s.storedTime||''
@@ -259,7 +210,7 @@ function liveTreeRow(i,cursor){
  const root=localRoot(t),detail=[root?.name,root?root.branch:agentLabel(t)].filter(Boolean).join(' · ');
  const hidden=remoteUI.isPrivate(t);
  return explorerRow('session:'+i,agentMark(t),t.name,remoteUI.machine(),detail+(hidden?' · 비공개':''),on,
-  teamBusy(t)?(t.team.phase==='decision'?'판단 대기':'실행 중'):workerState(t),false,sessionTime(t),hidden)
+  teamBusy(t)?(t.team.phase==='decision'?'판단 대기':testDecisions.has(t.team)?'승인 대기':'실행 중'):workerState(t),false,sessionTime(t),hidden,chatMarks.unread(t.uid))
 }
 function localTree(cursor=state.current){
  if(!nativeProjects())return '';
@@ -276,7 +227,7 @@ function localTree(cursor=state.current){
   const hasPeers=g.members.some(p=>p.peer);
   const row=r=>explorerRow('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider),remoteUI.title(r),r.peer?r.host:remoteUI.machine(),
     [r.repo||r.name,r.branch].filter(Boolean).join(' · '),peer?.key===remoteUI.keyOf(r),
-    r.status,!!r.peer,r.time);
+    r.status,!!r.peer,r.time,false,chatMarks.unread(remoteUI.keyOf(r)));
   const branch=r=>{
    const kids=rooms.filter(k=>k.peer===r.peer&&k.parent===r.id&&k.status!=='완료');
    if(!kids.length)return row(r);
@@ -303,8 +254,8 @@ function conversationArchive(){
  const loose=explorerHost&&explorerHost!=='local'?[]:state.sessions.map((t,i)=>t.parent===null&&(t.localId?!localRoot(t)||archived.has(t.uid):t.provider)?i:-1).filter(i=>i>=0);
  const here=!projectHome()&&!remoteUI.current()&&loose.includes(topId())?'<span class="foldCurrent cut">'+esc(cur().name)+'</span>':'';
  const examples=explorerHost?'':group('examples','예시 프로젝트',each(projects,(_,p)=>projectNode(p)));
- return group('archive',ic('Inbox',14)+'대화 보관함'+here+'<span class="end projectCount">'+(loose.length+peers.length)+'</span>',
-  '<div class="sessionList">'+each(loose,i=>sessionBranch(i))+each(peers,r=>explorerRow('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider),remoteUI.title(r),r.host,r.repo,remoteUI.current()?.key===remoteUI.keyOf(r),r.status,true,r.time))+examples+'</div>',false,'conversationArchive')
+ return group('archive',ic('Archive',14)+'대화 보관함'+here+'<span class="end projectCount">'+(loose.length+peers.length)+'</span>',
+  '<div class="sessionList">'+each(loose,i=>sessionBranch(i))+each(peers,r=>explorerRow('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider),remoteUI.title(r),r.host,r.repo,remoteUI.current()?.key===remoteUI.keyOf(r),r.status,true,r.time,false,chatMarks.unread(remoteUI.keyOf(r))))+examples+'</div>',false,'conversationArchive')
 }
 // Folder listings carry names only. File contents leave the PC only when a
 // message is sent with the session's selection.
@@ -688,9 +639,11 @@ function agentEvent(s,pending,e){
  if(pending.streaming&&!e.approval&&!e.question&&!e.resolved)return showActivity(s,pending);
  save();
  if(!ui.botPage&&!dialog.open){
-  if(cur()===s)render();
-  else if(s.parentUid===cur().uid){refreshWorkerStrip();refreshInspector()}
+  if(cur()===s&&!remoteUI.current())return render();
+  if(s.parentUid===cur().uid){refreshWorkerStrip();refreshInspector()}
  }
+ // A request in another conversation still has to reach the explorer and count.
+ remoteUI.repaintTree()
 }
 function endApprovals(pending){
  for(const a of pending.activity||[])if((a.kind||a.questions)&&(!a.status||a.status==='응답 전달 중')){
@@ -980,22 +933,6 @@ async function localAction(action,key,repoId){
    return projectEditor()
   }
   if(action==='localBack'&&projectEdit)return projectEditor();
-  if(action==='localStart'&&ui.modal==='projectStart'){
-   const root=localRoots.find(x=>x.id===$('#startRepo')?.value);
-   const registration=()=>projectCatalog().some(p=>'local/'+p.id===$('#startCheckout')?.dataset.registration&&p.ids.includes(root?.id));
-   if(!registration())return toast('프로젝트와 저장소 등록을 다시 확인하세요.');
-   if(root){
-    const id=crypto.randomUUID(),form=$('#privateSession');
-    if(form?.checked){
-     if(form.disabled)return;
-     form.disabled=true;
-     try{await remoteUI.makePrivate(id)}finally{form.disabled=false}
-     if(!form.isConnected||!dialog.open||!registration()||$('#startRepo')?.value!==root.id)return
-    }
-    closeModal();newAgentChat(key,root,id)
-   }
-   return
-  }
   if(action==='localOpen'||action==='localNew'){
    if(!g)return;
    if(action==='localOpen'){

@@ -134,6 +134,7 @@ function repositoryPlan(s,goal){
 async function dispatchMain(s,goal,queued=null){
  const defaults={...(state.workerDefaults||{provider:s.provider,model:modelOf(s)})};
  const scope=teamScope(s),team=s.team={goal,phase:'planning'},refs=turnRefs(s,queued);
+ reviewView.beforeTeam(s);
  teamPaint();
  try{
   const plan=repositoryPlan(s,goal);
