@@ -1,4 +1,172 @@
 'use strict';
+// A real invitation form and two separate native WebViews. File barriers carry
+// only the one-use invite and step names. After pairing we never force a list
+// refresh on the observer. All assertions read the currently mounted explorer.
+async function catalogSmoke({s,root,provider,name,other,log,check,until}){
+ const receive=async()=>{
+  let value;
+  await until(async()=>!!(value=await sourceApi('local_projects',{action:'fixtureCatalog'})),'fixture input');
+  return value
+ };
+ const barrier=async step=>{await log('barrier '+step);check(await receive()===step,'step '+step)};
+ const stamp=event=>log(event+' '+Date.now());
+ const project=title=>$$('.liveProjects .projectLink').find(el=>el.title===title);
+ const entries=(area='.liveProjects')=>$$(area+' .sessionEntry[data-go^="peer:room:"]');
+ const row=(title,area)=>entries(area).find(el=>el.querySelector('.sessionLine .cut')?.textContent===title);
+ const found=async(fn,label)=>{
+  const start=performance.now();
+  while(!fn()&&performance.now()-start<10000)await new Promise(r=>setTimeout(r,35));
+  check(fn(),label+' (no manual refresh)')
+ };
+ const writeTurn=(t,title)=>{
+  const runId=crypto.randomUUID();
+  setMode(t,2);t.name=title;t.awaitingTitle=false;t.draft='draft-'+name;
+  t.messages.push({me:true,text:'Q '+title,time:'09:20',runId},
+   {text:'**A** '+title,time:'09:21',runId,elapsedMs:23000,model:providerIndex(t.provider),outcome:'completed'})
+ };
+ const reveal=async(title,id)=>{
+  check(row(title)?.querySelector('.mark-'+id),'explorer mark '+id);
+  row(title).click();
+  await found(()=>$('#peerLog .markdown')?.textContent.includes('A '+title),'history '+id);
+  const line=$('#peerLog .sender');
+  check($('.appbar .runPill .mark-'+id)&&$('.dockContext .mark-'+id)&&$('#peerDraft').placeholder.includes(providerNames[id]),'header and input '+id);
+  check(line?.querySelector('.mark-'+id)&&line.textContent.includes(providerNames[id])&&
+   line.textContent.includes('23초 작업 완료')&&line.querySelector('time')?.textContent==='09:21'&&
+   line.querySelector('.copy')&&$('#peerLog .mine .stamp')?.textContent==='09:20','reply mark, time, copy '+id);
+  check($('#peerLog .mine .utter').textContent==='Q '+title&&!$('#peerDraft').value,'wrong message or leaked draft');
+  check($('#peerLog .utter').getBoundingClientRect().left>line.getBoundingClientRect().left,'right user bubble')
+ };
+ const old='Original '+other,existing=other+' existing',fresh=other+' added';
+ state.repoGroups=[{id:crypto.randomUUID(),name:'Original '+name,ids:[root.id]}];
+ writeTurn(s,name+' existing');
+ await save();await hostStore.flush();
+ const archived=crypto.randomUUID();
+ newAgentChat(provider,root,archived);writeTurn(cur(),name+' archive');
+ await save();await hostStore.flush();
+ check(await conversations.archive(cur(),false),'archive before pairing');
+ const secret=crypto.randomUUID();
+ await remoteUI.makePrivate(secret);newAgentChat(provider,root,secret);writeTurn(cur(),name+' private');
+ await save();await hostStore.flush();
+ openSession(state.sessions.indexOf(s));
+ await remoteUI.action('enable');check($('#inviteCode')?.value,'sharing form');closeModal();
+ await log('listening');
+ const invitation=await receive();
+ await remoteUI.action('add');
+ const input=$('#peerCode');input.value=invitation;input.dispatchEvent(new Event('input'));
+ await stamp('join');$('#peerConnect').click();
+ await found(()=>$('#peerRooms')?.textContent.includes('개 대화'),'join form');
+ await stamp('joined');await log('paired form');closeModal();
+ await found(()=>project(old)&&row(existing)&&row(other+' archive','.conversationArchive'),'existing project, conversation and archive');
+ await stamp('existing');
+ check(!row(other+' archive')&&!remoteUI.rooms().some(t=>t.peer&&t.name===other+' private'),'archive/private isolation');
+ await reveal(existing,provider);
+ const peer=remoteUI.current().peer;
+ await barrier('history');
+ await localAction('localCreate');
+ loadProjectManifest(projectEdit,await sourceApi('local_projects',{action:'fixtureManifest'}));
+ await stamp('register');await localAction('localSave');closeModal();
+ const added=projectCatalog().find(g=>g.name==='New '+name);
+ check(added?.roots.length===2&&added.roots.every(r=>r.level>=2),'new registration');
+ await found(()=>project('New '+other)&&remoteUI.targets().filter(t=>t.peer===peer&&t.group==='New '+other).length===2,'peer empty project');
+ await stamp('visible');
+ check(project('New '+other).querySelector('.projectCount').textContent==='0','new group has no placeholder');
+ await barrier('empty');
+ await localAction('localNew',added.id);
+ await stamp('newchat');await localAction('localStart',provider);
+ const created=cur();
+ check(added.ids.includes(created.localId),'new chat on owner');
+ writeTurn(created,name+' added');await save();
+ await found(()=>row(fresh),'new conversation');await stamp('chatvisible');
+ await reveal(fresh,provider);
+ check(entries().length===2&&entries('.conversationArchive').length===1,'no duplicate conversations');
+ // Real, disposable connection profiles. Stop at the first click on each
+ // form. The command and query are never executed or sent to the host.
+ const {owner}=await localHost().command('tools',{op:'catalog'});
+ for(const config of [{driver:'local',commands:true},{driver:'postgres',queries:true,address:'127.0.0.1',port:1,database:'example',login:'example'}]){
+  await localHost().command('tools',{op:'save',owner,id:crypto.randomUUID(),revision:0,profile:{
+   ...config,name:'Example '+config.driver,environment:'development',repos:[created.localId],
+   main:true,workers:false,shared:true,peerUser:true,enabled:true
+  }})
+ }
+ await barrier('newchat');
+ await localAction('localEdit',added.id);$('#projectTitle').value='Renamed '+name;
+ await stamp('rename');await localAction('localSave');closeModal();
+ await found(()=>project('Renamed '+other)&&!project('New '+other)&&row(fresh),'project rename');await stamp('renamed');
+ if(!remoteUI.current())await reveal(fresh,provider);
+ const draft='peer draft '+name,box=$('#peerDraft'),view=remoteUI.current();
+ box.value=draft;box.dispatchEvent(new Event('input'));
+ const editors=new Map();
+ if(name==='Mac'){
+  for(const [kind,text] of [['shell','echo example'],['sql','SELECT 1']]){
+   await remoteUI.action('tool:'+kind);
+   await found(()=>$('#peerToolForm textarea'),'open '+kind);
+   const editor=$('#peerToolForm textarea');
+   editor.value=text;editor.dispatchEvent(new Event('input'));
+   $('#peerToolForm .pgActions .primary').click();
+   check($('#peerToolForm [data-peer-name]')?.textContent===view.host,'first click confirms '+kind);
+   editors.set(kind,{text,editor})
+  }
+  await remoteUI.action('tool:browser');
+  // A hidden WebView deliberately does not request frames or render page chrome.
+  await found(()=>$('#peerTools .browserComputer .toolMachine .cut')?.textContent===view.host,'browser host');
+  if(!document.hidden)await found(()=>$('.peerPageHead .cut')?.title.startsWith(view.host),'visible page title');
+  browserComputer.action('choose')
+ }
+ await barrier('renamed');
+ const alias=async(label,id,keepOpen=false)=>{
+  const suffix=id?':'+id:'';
+  await remoteUI.action('alias'+suffix);
+  $('#machineName').value=label;await stamp('labelchange');
+  await remoteUI.action('saveAlias'+suffix);if(!keepOpen)closeModal()
+ };
+ const verify=async(label,keep=false)=>{
+  await found(()=>row(fresh)?.querySelector('.sessionHost')?.textContent===label&&
+   $('#peerTitle')?.textContent.endsWith(' / '+label)&&$('#peerTools .toolMachine .cut')?.textContent===label&&
+   $('#peerTasks .taskMeta .cut')?.textContent===label&&$('[data-dock-host] .cut')?.textContent===label&&
+   row(other+' archive','.conversationArchive')?.querySelector('.sessionHost')?.textContent===label,'alias all surfaces');
+  await stamp('labelvisible');
+  check(view===remoteUI.current()&&$('#peerDraft').value===draft&&(!keep||box===$('#peerDraft')),'rename changed open session, focus or draft')
+ };
+ if(name==='Windows')await alias('Desk '+name);
+ else{
+  const label='Desk '+other;
+  await found(()=>$('#peerTools .browserComputer .toolMachine .cut')?.textContent===label&&
+   $('[data-go="webComputer:device:browser:'+peer+'"] [data-peer-name]')?.textContent===label,'browser name and open picker');
+  if(!document.hidden)await found(()=>$('.peerPageHead .cut')?.title.startsWith(label),'updated page title');
+  await log('execution picker and '+(document.hidden?'hidden':'visible')+' web view');
+  closeModal();
+  for(const [kind,{text,editor}] of editors){
+   await remoteUI.action('tool:'+kind);
+   check($('#peerToolForm textarea')===editor&&editor.value===text&&
+    $('#peerToolForm .pgActions .softBtn')?.disabled,'input kept and previous confirmation discarded '+kind);
+   $('#peerToolForm .pgActions .primary').click();
+   check($('#peerToolForm [data-peer-name]')?.textContent===label,'confirmation target '+kind)
+  }
+  await remoteUI.action('tool:tasks');await verify(label,true)
+ }
+ await barrier('winlabel');
+ if(name==='Mac')await alias('Desk '+name);else await verify('Desk '+other);
+ await barrier('maclabel');
+ await alias('My '+other,peer);await verify('My '+other);
+ await barrier('pinned');
+ await alias('Updated '+name,null,true);
+ await found(()=>remoteUI.peers()[peer]?.sharedName==='Updated '+other,'new owner name under override');
+ await found(()=>$('[data-device-name]')?.textContent==='Updated '+other&&
+  $('[data-peer-name]')?.textContent==='My '+other,'connected devices and local label');
+ closeModal();
+ await verify('My '+other);await barrier('changed');
+ await remoteUI.action('alias:'+peer);
+ check(!!$('[data-go="peer:followAlias:'+peer+'"]'),'follow shared label');
+ await remoteUI.action('followAlias:'+peer);closeModal();await verify('Updated '+other);
+ await barrier('follow');
+ await remoteUI.action('privacy:'+created.uid);
+ await found(()=>!row(fresh)&&!!project('Renamed '+other)&&!remoteUI.current(),'private conversation withdrawn');
+ await barrier('private');
+ await remoteUI.action('privacy:'+created.uid);
+ await found(()=>!!row(fresh)&&entries().length===2,'shared conversation returned once');
+ await barrier('returned')
+}
+
 // Loaded only by the isolated remote smoke bundle. Both hosts execute the
 // same sequence. Barrier counter is visible only in the disposable test tree.
 async function sessionSmoke({s,root,provider,name,other,log,check,until}){

@@ -281,7 +281,7 @@ const skiffMenus=(()=>{
    from(code.querySelector('[data-go="wrapCode"]'),code.classList.contains('wrapped')?'줄바꿈 끄기':'줄바꿈 켜기')
   }
   if(reply){
-   const button=reply.querySelector('[data-go^="copyMsg:"]');
+   const button=reply.querySelector('[data-go^="copyMsg:"],[data-go^="peer:copyReply:"]');
    if(button)from(button);
    else add('답변 복사',()=>copy((reply.querySelector('.markdown')||reply).innerText))
   }

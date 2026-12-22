@@ -244,6 +244,16 @@ pub async fn local_projects(
         return manifest::prepare(&db,&db.with_file_name("lab").join("skiff.project.json"));
     }
     #[cfg(feature = "smoke")]
+    if action == "fixtureCatalog" && std::env::var_os("SKIFF_RESTART_TEST").is_some()
+        && std::env::var("SKIFF_TEST_PHASE").is_ok_and(|v| v.ends_with("-catalog")) {
+        // Single-use fixture input for the normal pairing form and test barriers.
+        let path = db.with_file_name("catalog.test");
+        if !path.is_file() {return Ok(Value::Null)}
+        let value = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+        return Ok(json!(value));
+    }
+    #[cfg(feature = "smoke")]
     if action.starts_with("fixture") && (std::env::var_os("SKIFF_TREE_TEST").is_some() || ["SKIFF_AGENT_TEST", "SKIFF_TEAM_TEST"].iter().any(|key| std::env::var(key).as_deref() == Ok("1"))) {
         static TEMP: Mutex<Option<tempfile::TempDir>> = Mutex::new(None);
         let mut temp = TEMP.lock().unwrap();

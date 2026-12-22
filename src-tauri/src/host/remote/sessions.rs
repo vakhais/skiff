@@ -325,7 +325,8 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
             item["name"] = json!(title);
         }
     }
-    Ok(json!({"rooms":rows,"targets":targets,"revision":revision,"sessionSync":2}))
+    Ok(json!({"rooms":rows,"targets":targets,"revision":revision,"sessionSync":2,
+        "machine":r.display_name()}))
 }
 
 // One stable priority per registration. Older catalogs had no creation date.
@@ -549,12 +550,7 @@ fn save_history(
                 if !t["prompt"].is_string() && !t["text"].is_string() {
                     continue;
                 }
-                let mut row = json!({"run":run});
-                for key in ["prompt", "text", "time", "replyTime", "error", "outcome"] {
-                    if let Some(value) = t[key].as_str() {
-                        row[key] = json!(value)
-                    }
-                }
+                let row = transcript::public_turn(run,t);
                 total += put
                     .execute(params![sid, run, row.to_string()])
                     .map_err(err)?;

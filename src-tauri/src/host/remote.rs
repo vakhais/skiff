@@ -162,6 +162,16 @@ impl Remote {
             for d in r.devices.values_mut() { computer_defaults(d); }
             r.alias = v["alias"].as_str().unwrap_or_default().to_owned();
             r.peers = serde_json::from_value(v["peers"].clone()).map_err(err)?;
+            // Older pairings stored one name for both the invitation and a
+            // local override. A reciprocal pairing also kept the original
+            // device label. Preserve a distinct local name when we know it.
+            for p in r.peers.values_mut() {
+                if p.get("namePinned").is_none() {
+                    if let Some(d) = p["pk"].as_str().and_then(|k| r.devices.get(k)) {
+                        p["namePinned"] = json!(d["name"].is_string() && d["name"] != p["name"]);
+                    }
+                }
+            }
             r.rooms = serde_json::from_value(v["rooms"].clone()).map_err(err)?;
             if let Some(targets)=v.get("targets"){r.targets=serde_json::from_value(targets.clone()).map_err(err)?;}
             if let Some(private)=v.get("private"){r.private=serde_json::from_value(private.clone()).map_err(err)?;}
@@ -221,16 +231,43 @@ pub(super) fn resume(h: &Arc<Host>) {
     });
 }
 fn machine() -> String {
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .ok()
-        .or_else(|| {
-            std::process::Command::new("hostname")
-                .output()
-                .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        })
-        .unwrap_or_else(|| "Skiff".into())
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .ok()
+            .or_else(|| {
+                Command::new("hostname").output().ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            })
+            .unwrap_or_else(|| "Skiff".into())
+    }).clone()
+}
+fn valid_name(v: &Value) -> Option<&str> {
+    v.as_str().map(str::trim).filter(|s|
+        !s.is_empty() && s.chars().count() <= 48 && !s.chars().any(char::is_control))
+}
+// Identity and permissions never depend on a display label. An in-flight
+// delegated tool still has to match the exact registered key, host and IP.
+fn same_endpoint(a: &Value, b: &Value) -> bool {
+    ["id", "pk", "ip"].iter().all(|k| a[*k].is_string() && a[*k] == b[*k])
+}
+fn learn_name(p: &mut Value, name: &str) {
+    // Older installations could also have paired the two directions at
+    // different times. A matching owner name rules out a distinct override.
+    if p.get("sharedName").is_none() && p["name"] == name {
+        p["namePinned"] = json!(false);
+    }
+    if p.get("namePinned").is_none() && p["name"] != name {
+        // A one-way legacy pairing has no provenance. Keep its old value
+        // available locally while following the owner's advertised name.
+        p["previousName"] = p["name"].clone();
+    }
+    p["sharedName"] = json!(name);
+    if p["namePinned"] != true {
+        p["namePinned"] = json!(false);
+        p["name"] = json!(name);
+    }
 }
 fn listen(h: &Arc<Host>, r: &mut Remote) -> R<()> {
     if r.ip.is_some() {
@@ -353,9 +390,13 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
             return Err(DENY.into());
         }
         let persist = now() - d["last"].as_i64().unwrap_or(0) > 60;
+        let renamed = valid_name(&a["clientName"])
+            .filter(|s| a["op"] == "list" && d["name"].as_str() != Some(s));
+        if let Some(name) = renamed { d["name"] = json!(name); }
         d["last"] = json!(now());
-        if persist {
-            r.save(&h)?
+        if persist || renamed.is_some() {
+            r.save(&h)?;
+            if renamed.is_some() { h.publish("", "", json!({"catalogChanged":true})); }
         }
         if a["op"] == "create" {
             return sessions::create(&h, &mut r, a, client);
@@ -485,11 +526,11 @@ pub(super) fn agent_peer(h:&Host, id:&str) -> R<Value> {
 pub(super) fn agent_request(h:&Host, peer:&Value, args:Value) -> R<Value> {
     let key={
         let r=h.remote.lock().unwrap();
-        if r.peers.get(text(peer,"id")?)!=Some(peer){return Err(DENY.into())}
+        if !r.peers.get(text(peer,"id")?).is_some_and(|p|same_endpoint(p,peer)){return Err(DENY.into())}
         r.key.clone().ok_or(DENY)?
     };
     let reply=call(peer,key,args)?;
-    if reply.get("error").is_some() || agent_peer(h,text(peer,"id")?)?!=*peer{return Err(DENY.into())}
+    if reply.get("error").is_some() || !same_endpoint(&agent_peer(h,text(peer,"id")?)?,peer){return Err(DENY.into())}
     Ok(reply)
 }
 fn qr(code: &str) -> R<Value> {
@@ -511,12 +552,13 @@ pub(super) fn local(h: &Arc<Host>, a: Value) -> R<Value> {
     let op = text(&a, "op")?;
     match op {
         "alias" => {
-            let name=text(&a,"name")?.trim();
-            if name.is_empty() || name.chars().count()>48 || name.chars().any(char::is_control){return Err(DENY.into())}
             r.identity(h)?;
             if let Some(id)=a["id"].as_str(){
-                r.peers.get_mut(id).ok_or(DENY)?["name"]=json!(name);
-            }else{r.alias=name.to_owned()}
+                let p = r.peers.get_mut(id).ok_or(DENY)?;
+                let name = valid_name(if a["follow"] == true {&p["sharedName"]} else {&a["name"]}).ok_or(DENY)?.to_owned();
+                p["namePinned"] = json!(p["sharedName"] != name);
+                p["name"] = json!(name);
+            }else{r.alias=valid_name(&a["name"]).ok_or(DENY)?.to_owned()}
             r.save(h)?;
         }
         "localTool" => {
@@ -664,16 +706,22 @@ pub(super) fn local(h: &Arc<Host>, a: Value) -> R<Value> {
                 .chars()
                 .take(48)
                 .collect::<String>();
-            let peer = json!({"id":id,"ip":v["ip"],"pk":v["pk"],"name":name});
+            let mut peer = json!({"id":id,"ip":v["ip"],"pk":v["pk"],"name":name,
+                "namePinned":valid_name(&a["name"]).is_some(),"sharedName":v["machine"]});
             if r.peers.get(&id).is_some_and(|old| old["pk"] != v["pk"]) {
                 return Err("호스트 키 변경 · 기존 등록을 확인하세요.".into());
             }
+            if let Some(old) = r.peers.get(&id).filter(|p| p["namePinned"] == true && peer["namePinned"] == false) {
+                peer["name"] = old["name"].clone();
+                peer["namePinned"] = json!(true);
+            }
+            let device = a["device"].as_str().map(str::to_owned).unwrap_or_else(||r.display_name());
             let key = r.identity(h)?;
             drop(r);
             let reply = call(
                 &peer,
                 key,
-                json!({"op":"pair","code":v["code"],"name":a["device"].as_str().map(str::to_owned).unwrap_or_else(machine)}),
+                json!({"op":"pair","code":v["code"],"name":device}),
             )?;
             if reply["paired"] != true {
                 return Err(DENY.into());
@@ -684,14 +732,33 @@ pub(super) fn local(h: &Arc<Host>, a: Value) -> R<Value> {
             return Ok(json!({"id":id}));
         }
         "rpc" => {
-            let peer = r.peers.get(text(&a, "id")?).ok_or(DENY)?.clone();
+            let id = text(&a, "id")?;
+            let peer = r.peers.get(id).ok_or(DENY)?.clone();
             let key = r.identity(h)?;
+            let mut request = a["request"].clone();
+            let catalog = request["op"] == "list";
+            if catalog { request["clientName"] = json!(r.display_name()); }
             drop(r);
-            let request = &a["request"];
             if request["op"] == "pair" {
                 return Err(DENY.into());
             }
-            return call(&peer, key, request.clone());
+            let mut result = call(&peer, key, request)?;
+            if catalog && result["rooms"].is_array() {
+                // Only learn names from an authenticated catalog. A stale
+                // response cannot overwrite a newer rename or re-pairing.
+                let mut r = h.remote.lock().unwrap();
+                let p = r.peers.get_mut(id).filter(|p|same_endpoint(p,&peer)).ok_or(DENY)?;
+                if p["sharedName"] == peer["sharedName"] {
+                    if let Some(name) = valid_name(&result["machine"]).filter(|s|p["sharedName"].as_str() != Some(s)) {
+                        learn_name(p, name);
+                        r.save(h)?;
+                    }
+                }
+                let p = &r.peers[id];
+                result["peerLabel"] = json!({"name":p["name"],"sharedName":p["sharedName"],
+                    "namePinned":p["namePinned"],"previousName":p["previousName"]});
+            }
+            return Ok(result);
         }
         "share" => {
             let sid = text(&a, "session")?;
@@ -1862,7 +1929,68 @@ mod tests {
         assert!(local(&h,json!({"op":"alias","name":"  "})).is_err());
         let restored = Remote::load(&h.store.lock().unwrap()).unwrap();
         assert_eq!(restored.display_name(), "작업실");
-        assert_eq!(restored.peers["id"], json!({"name":"맥북","pk":"pinned"}));
+        assert_eq!(restored.peers["id"], json!({"name":"맥북","namePinned":true,"pk":"pinned"}));
+    }
+    #[test]
+    fn catalog_name_follows_owner_without_changing_grants_or_explicit_overrides() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = host(tmp.path());
+        let original = json!({"id":"id","name":"Office","ip":"100.64.0.1","pk":"first"});
+        {
+            let mut r = h.remote.lock().unwrap();
+            r.peers.insert("id".into(),original.clone());
+            r.devices.insert("first".into(),json!({"name":"Office","fileRead":false}));
+            r.peers.insert("two".into(),json!({"id":"two","name":"My label","pk":"second"}));
+            r.devices.insert("second".into(),json!({"name":"System"}));
+        }
+        local(&h,json!({"op":"alias","name":"Desk"})).unwrap();
+        let mut r = Remote::load(&h.store.lock().unwrap()).unwrap();
+        let before = r.revision.load(Ordering::Acquire);
+        assert_eq!(sessions::list(&h,&r,&json!({}),"first").unwrap()["machine"],"Desk");
+        learn_name(r.peers.get_mut("id").unwrap(),"Office 2");
+        learn_name(r.peers.get_mut("two").unwrap(),"Laptop");
+        assert_eq!(r.peers["two"]["name"],"My label");
+        assert_eq!(r.peers["id"]["name"],"Office 2");
+        assert!(same_endpoint(&r.peers["id"],&original));
+        assert!(!same_endpoint(&r.peers["two"],&original));
+        assert_eq!(r.devices["first"]["fileRead"],false);
+        *h.remote.lock().unwrap() = r;
+        local(&h,json!({"op":"alias","id":"id","name":"Here"})).unwrap();
+        local(&h,json!({"op":"alias","name":"Desk 2"})).unwrap();
+        {
+            let mut r = h.remote.lock().unwrap();
+            let changed = sessions::list(&h,&r,&json!({"since":before}),"first").unwrap();
+            assert_eq!(changed["machine"],"Desk 2");
+            assert_eq!(sessions::list(&h,&r,&json!({"since":changed["revision"]}),"first").unwrap()["unchanged"],true);
+            let p = r.peers.get_mut("id").unwrap();
+            learn_name(p,"Office 3");
+            assert_eq!(p["name"],"Here");
+        }
+        local(&h,json!({"op":"alias","id":"id","follow":true})).unwrap();
+        let restored = Remote::load(&h.store.lock().unwrap()).unwrap();
+        assert_eq!(restored.peers["id"]["name"],"Office 3");
+        assert_eq!(restored.peers["id"]["namePinned"],false);
+        assert!(same_endpoint(&restored.peers["id"],&original));
+        assert!(valid_name(&json!("no\ncontrol")).is_none());
+    }
+    #[test]
+    fn legacy_labels_follow_the_owner_without_losing_an_unknown_previous_name() {
+        let mut one_way = json!({"name":"Before"});
+        learn_name(&mut one_way, "Office");
+        learn_name(&mut one_way, "Desk");
+        assert_eq!(one_way["name"], "Desk");
+        assert_eq!(one_way["previousName"], "Before");
+
+        let mut reciprocal = json!({"name":"Shared", "namePinned":true});
+        learn_name(&mut reciprocal, "Shared");
+        learn_name(&mut reciprocal, "New shared");
+        assert_eq!(reciprocal["name"], "New shared");
+
+        let mut custom = json!({"name":"Mine", "namePinned":true, "sharedName":"Old"});
+        learn_name(&mut custom, "Mine");
+        learn_name(&mut custom, "New");
+        assert_eq!(custom["name"], "Mine");
+        assert_eq!(custom["sharedName"], "New");
     }
     #[test]
     fn independent_tools_need_no_project_and_never_grant_project_access() {

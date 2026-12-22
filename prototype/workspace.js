@@ -185,12 +185,19 @@ function turnSender(s,m){
  const phase=active?(m.mainChat?'running':s.run.phase):m.outcome;
  const label=m.startupRetry?.waiting?'연결 재시도 '+Number(m.startupRetry.attempt)+'/'+Number(m.startupRetry.limit):phase==='running'?'작업 중':phase==='completed'?'작업 완료':runLabels[phase]||'';
  if(!label)return '<small>'+name+'</small>';
- const time=active?'<span data-turn-start="'+m.startedAt+'">'+turnTime(Date.now()-m.startedAt)+'</span> ':
+ return turnStatus(name,m,active,label+(!active&&m.startupRetry?' · 연결 재시도 '+Number(m.startupRetry.attempt)+'회':''))
+}
+function turnStatus(name,m,active,label){
+ const time=active&&Number.isFinite(m.startedAt)?'<span data-turn-start="'+m.startedAt+'">'+turnTime(Date.now()-m.startedAt)+'</span> ':
   Number.isFinite(m.elapsedMs)?turnTime(m.elapsedMs)+' ':'';
- return '<small title="'+name+'">'+name+' · '+time+label+(!active&&m.startupRetry?' · 연결 재시도 '+Number(m.startupRetry.attempt)+'회':'')+'</small>'
+ return '<small title="'+name+'">'+name+' · '+time+esc(label)+'</small>'
+}
+function replySender(mark,byline,worker,time,copy){
+ return '<div class="row sender">'+mark+byline+(worker?'<span class="mono gold">'+esc(worker)+'</span>':'')+
+  (time?'<time>'+esc(time)+'</time>':'')+(copy?ib(copy,'Copy','답변 복사','flatIc end copy',12):'')+'</div>'
 }
 window.setInterval(()=>{
- if(!liveRuns.size)return;
+ if(!liveRuns.size&&!remoteUI.current()?.run)return;
  for(const el of document.querySelectorAll('#history [data-turn-start]'))
   el.textContent=turnTime(Date.now()-Number(el.dataset.turnStart))
 },1000);
@@ -230,7 +237,7 @@ function message(m,j){
  }
  const warnReply=!!m.error||(s.parent!==null&&lastFailure(s));
  return `<article class="reply${warnReply?' isWarn':''}"><i class="turnNode"></i><div class="col">
-  <div class="row sender">${agentMark(s,m)}${turnSender(s,m)}${s.parent!==null?`<span class="mono gold" style="font-size:11px">${tag(id)}</span>`:''}<time>${m.time}</time>${ib('copyMsg:'+j,'Copy','답변 복사','flatIc end copy',12)}</div>
+  ${replySender(agentMark(s,m),turnSender(s,m),s.parent!==null?tag(id):'',m.time,'copyMsg:'+j)}
   ${renderReply(m,liveRuns.get(s.uid)?.progress)}
   ${s.run?.interrupted&&m.runId===s.run.id&&m.outcome==='stopped'?'<div class="traceRow gold">데몬이 종료돼 작업이 중단됐어요. 이미 실행된 명령이 있을 수 있어요.'+btn('recoverTurn:'+s.run.id,'이어서 작업할 초안 작성','softBtn end')+'</div>':''}
   ${refs?`<div class="refList">${refs}</div>`:''}
@@ -296,7 +303,7 @@ function addressedSend(action,id){
 }
 
 function composerContext({recipient,host,repo,branch,delivery,worker,remote}){
- const part=(icon,value)=>value?'<span class="row dockPart" title="'+esc(value)+'">'+ic(icon,12)+'<span class="cut">'+esc(value)+'</span></span>':'';
+ const part=(icon,value)=>value?'<span class="row dockPart"'+(icon==='Server'||icon==='Monitor'?' data-dock-host':'')+' title="'+esc(value)+'">'+ic(icon,12)+'<span class="cut">'+esc(value)+'</span></span>':'';
  return '<div class="compHead dockContext'+(worker?' workerHead':'')+'">'+
   (recipient?'<span class="row recvLabel"'+(worker?' title="'+esc(sessionTitle(state.current)+' · 직접 지시')+'"':'')+'>'+recipient+'</span>':'')+part(remote?'Server':'Monitor',host)+
   part('Folder',repo)+part('GitBranch',branch)+'<span id="delivery">'+esc(delivery)+'</span></div>'
@@ -444,8 +451,15 @@ function canCloseSession(){
 function canStartChat(s,project=projectFor(s)){
  return !!s.provider&&(!s.localId||!!project)
 }
+function landingIntro(){
+ if(cur().provider||localRoots.length||remoteUI.targets().length||remoteUI.rooms().some(r=>r.peer&&r.scope?.startsWith('p:')))
+  return '<h2>대화를 선택하세요</h2><p>탐색기에서 대화를 열거나 프로젝트 옆 +로 새 대화를 시작하세요.</p>';
+ if(Object.keys(remoteUI.peers()).length)
+  return '<h2>표시할 프로젝트가 없어요</h2><p>연결한 컴퓨터의 공유 범위를 확인하거나 이 컴퓨터에 프로젝트를 추가하세요.</p>';
+ return '<h2>프로젝트로 시작하기</h2><p>이 컴퓨터의 저장소를 추가하거나 공유 컴퓨터에 연결하세요.</p>'
+}
 function projectLanding(){
- const linked=localRoots.length>0||remoteUI.targets().length>0,s=cur(),project=projectFor(s);
+ const s=cur(),project=projectFor(s);
  const actions=s.provider?
   ((canStartChat(s,project)?btn('new',ic('Plus',14)+'새 대화','softBtn'):'')+
    btn('session:'+state.current,ic('History',14)+'이전 대화 열기','flatBtn','이전 대화 열기 · '+s.name)):
@@ -454,8 +468,7 @@ function projectLanding(){
  <div class="stage col"><header class="appbar row" data-tauri-drag-region>
  ${ib('tree','PanelLeft','탐색기 열기','flatIc treeOpen',15)}<span class="cut">${esc(project?projectLabel(s):'프로젝트')}</span><span class="dragSpacer grow" data-tauri-drag-region></span>${desktop.out?desktop.recall():''}${desktop.controls()}</header>
  <div class="pair"><main class="chat col"><div id="history" class="scroll dialogue"><div class="historyInner"><div class="welcome">
- <h2>${linked||s.provider?'대화를 선택하세요':'프로젝트로 시작하기'}</h2>
- <p>${s.provider?'탐색기에서 기존 대화를 선택하면 이어서 작업할 수 있어요.':'이 컴퓨터의 저장소를 추가하거나 공유 컴퓨터에 연결하세요.'}</p>
+ <div id="landingIntro">${landingIntro()}</div>
  <div class="row welcomeActions">${actions}</div>
  </div></div></div></main>
  <aside class="work col" data-active="home"><div class="workBody scroll">

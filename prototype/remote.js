@@ -1,5 +1,8 @@
 'use strict';
 // Peer conversations never replace the local project registry, drafts or tools.
+function computerLabel(peer,name){
+ return peer?'<span data-peer-name="'+esc(peer)+'">'+esc(name)+'</span>':esc(name)
+}
 const remoteUI=(()=>{
  const api=(op,args={})=>localHost().command('remote',{op,...args});
  const rpc=(id,request)=>!id&&request.session?.startsWith('@computer:')?api('localTool',{args:request}):api(id?'rpc':'here',{id,request});
@@ -119,6 +122,8 @@ const remoteUI=(()=>{
   }finally{privacyBusy.delete(id);render()}
  }
  function repaintTree(){
+  const intro=$('#landingIntro');
+  if(intro)patchLiveContent(intro,landingIntro(),true);
   const archive=$('.conversationArchive');
   if(archive){
    const html=conversationArchive();
@@ -153,7 +158,7 @@ const remoteUI=(()=>{
   if(active){
    const room=rooms.find(r=>keyOf(r)===active.key);
    if(room){
-    const before=delivery(active);
+    const before=delivery(active),renamed=active.host!==room.host||active.name!==room.name;
     if(active.browserGeneration!==room.browserGeneration||!room.browserAccess){
      screens.delete(active.key);active.imageScope=null
     }
@@ -163,6 +168,11 @@ const remoteUI=(()=>{
      if(active.rows)paint(active,active.rows)
     }
     const title=$('#peerTitle');if(title)title.textContent=heading(active);
+    if(renamed){
+     const host=$('[data-dock-host]');
+     if(host){host.title=active.host;host.querySelector('.cut').textContent=active.host}
+     refreshTasks()
+    }
     updateTools()
    }else if(!feeds.get(active.peer)?.offline){
     connectionFailure(active,'공유가 중단됐거나 대화가 삭제됐어요.');
@@ -171,12 +181,24 @@ const remoteUI=(()=>{
   }
   repaintTree()
  }
+ // The host name is presentation, never part of a room, tool or draft key.
+ function peerLabel(feed,label){
+  const record=status?.peers[feed.peer];
+  if(!record||!label?.name)return;
+  Object.assign(record,label);
+  if(feed.host===record.name)return;
+  feed.host=record.name;
+  for(const r of [...rooms,...feed.targets])if(r.peer===feed.peer)r.host=record.name;
+  for(const el of $$('[data-peer-name]'))if(el.dataset.peerName===feed.peer)el.textContent=record.name;
+  browserComputer.renamed(feed.peer,record.name)
+ }
  function applyFeed(feed,result){
   if(feeds.get(feed.peer)!==feed)return;
   const reconnected=feed.offline;
   feed.offline=false;feed.loaded=true;
   if(result.unchanged){if(reconnected)reconcile();return}
   feed.rev=result.revision;
+  peerLabel(feed,result.peerLabel);
   const wrap=r=>({...r,peer:feed.peer,host:feed.host});
   feed.targets=(result.targets||[]).map(wrap);
   rooms=rooms.filter(r=>r.peer!==feed.peer).concat(result.rooms.map(wrap).sort((a,b)=>(a.position??Infinity)-(b.position??Infinity)));
@@ -251,17 +273,17 @@ const remoteUI=(()=>{
    const old=catalogKey;await publish();
    if(old!==catalogKey){st=await api('status');status=st;await adopt(st)}
   }else catalogKey='';
+  for(const el of $$('[data-device-name]')){
+   const device=st.devices[el.dataset.deviceName];
+   if(device)el.textContent=device.name
+  }
   for(const [peer,feed] of feeds)if(!st.peers[peer]){
    if(peer)browserDrafts.prune(peer,new Set());
    clearTimeout(feed.timer);feeds.delete(peer);rooms=rooms.filter(r=>r.peer!==peer)
   }
   for(const [peer,p] of Object.entries(st.peers)){
    if(!feeds.has(peer))feeds.set(peer,{peer,host:p.name,order:0,targets:[]});
-   const feed=feeds.get(peer);
-   if(feed.host!==p.name){
-    feed.host=p.name;
-    for(const r of [...rooms,...feed.targets])if(r.peer===peer)r.host=p.name
-   }
+   peerLabel(feeds.get(peer),p)
   }
   rooms=rooms.filter(r=>r.peer).concat(st.rooms.filter(r=>!r.session&&r.scope).map(r=>({...r,peer:'',host:machine()})));
   reconcile();
@@ -340,14 +362,14 @@ const remoteUI=(()=>{
   try{
    const st=await refresh();
    if(!dialog.open||!loading.isConnected)return;
-   const devices=Object.entries(st.devices).map(([id,d])=>field(esc(d.name)+' · '+esc(d.ip),button('scope:'+id,d.computer?'범위 설정':'컴퓨터 공유 허용')+button('revoke:'+id,'연결 해제'))).join('');
+   const devices=Object.entries(st.devices).map(([id,d])=>field('<span data-device-name="'+esc(id)+'">'+esc(d.name)+'</span> · '+esc(d.ip),button('scope:'+id,d.computer?'범위 설정':'컴퓨터 공유 허용')+button('revoke:'+id,'연결 해제'))).join('');
    const local=pane('이 컴퓨터',field(esc(st.machine)+'<small>'+(st.ip?esc(st.ip):'공유 안 함')+'</small>',
     button('alias','별칭')+(st.computer?button('scope','공유 범위'):'')+(st.ip?button('disable','공유 중지'):'')+button(st.computer&&st.ip?'invite':'enable',st.computer&&st.ip?'기기 추가':'공유','primary act'))+
     '<p class="small">연결한 기기는 기본적으로 공유 대화와 워커를 보고 실행·승인하며 Git·파일과 허용된 도구를 사용할 수 있어요. 범위 설정에서 끌 수 있습니다. 대화 우클릭으로 비공개를 설정하세요. 초안과 전송 전 대기열은 이 컴퓨터에만 남습니다.</p>' +btn('hostTools:list:all',ic('Cable',13)+' 이 컴퓨터의 도구 연결','softBtn')+devices+
     st.rooms.filter(r=>!r.scope).map(r=>field(esc(r.name),button('unshare:'+r.id,'개별 공유 해제'))).join(''));
    const peers=Object.entries(st.peers).map(([id,p])=>{
     const list=rooms.filter(r=>r.peer===id);
-    return field(esc(p.name)+' · '+esc(p.ip)+'<small>'+esc(feeds.get(id)?.offline?'연결 끊김':list.filter(r=>!r.scope?.startsWith('b:')).length+'개 대화 · '+list.filter(r=>r.scope?.startsWith('b:')).length+'개 봇 · '+(feeds.get(id)?.targets.length||0)+'개 레포')+'</small>',button('alias:'+id,'별칭')+button('forget:'+id,'목록에서 삭제'))
+    return field(computerLabel(id,p.name)+' · '+esc(p.ip)+'<small>'+esc(feeds.get(id)?.offline?'연결 끊김':list.filter(r=>!r.scope?.startsWith('b:')).length+'개 대화 · '+list.filter(r=>r.scope?.startsWith('b:')).length+'개 봇 · '+(feeds.get(id)?.targets.length||0)+'개 레포')+'</small>',button('alias:'+id,'별칭')+button('forget:'+id,'목록에서 삭제'))
    }).join('')||'<p class="small">다른 컴퓨터에서 Skiff를 공유한 뒤 이곳에서 연결 코드를 입력하세요.</p>';
    modal('peers','컴퓨터',local+pane('연결한 컴퓨터','<div id="peerRooms">'+peers+'</div>',button('home','새로고침')+button('add','컴퓨터 추가','primary act'))+
     '<details><summary>'+ic('ChevronRight',13)+'예시 환경</summary>'+btn('hostSamples','예시 호스트별 대화','softBtn')+'</details>')
@@ -369,9 +391,10 @@ const remoteUI=(()=>{
    const {connections}=await call({action:'list'});
    if(!valid())return;
    const rows=connections.filter(c=>sql?['postgres','mysql','mariadb'].includes(c.driver):['local','ssh'].includes(c.driver));
-   const heading='<div class="row"><b class="cut">'+esc(r.host)+' · '+esc(r.repo||r.name)+'</b>'+button('reloadTools','새로고침','softBtn end')+'</div>';
+   const computer=computerLabel(r.peer,r.host);
+   const heading='<div class="row"><b class="cut">'+computer+' · '+esc(r.repo||r.name)+'</b>'+button('reloadTools','새로고침','softBtn end')+'</div>';
    if(!rows.length){
-    box.innerHTML=heading+'<p>사용할 수 있는 연결이 없습니다. '+esc(r.host)+'의 연결 설정에서 '+(r.independent?'기기 단위 사용':'레포 연결')+(r.peer?'과 원격 직접 실행':'')+'을 확인하세요.</p>';
+    box.innerHTML=heading+'<p>사용할 수 있는 연결이 없습니다. '+computer+'의 연결 설정에서 '+(r.independent?'기기 단위 사용':'레포 연결')+(r.peer?'과 원격 직접 실행':'')+'을 확인하세요.</p>';
     return
    }
    const label=c=>c.name+' · '+c.driver+' · '+c.environment;
@@ -379,7 +402,7 @@ const remoteUI=(()=>{
    box.innerHTML='<div class="row termTop">'+ic(sql?'Database':'SquareTerminal',13)+
     '<select aria-label="원격 연결">'+rows.map(c=>'<option>'+esc(label(c))+'</option>').join('')+'</select>'+
     ib('peer:reloadTools','RefreshCw','연결 새로고침','flatIc',13)+'</div>'+
-    '<section class="pgEditor"><div class="row small cut" title="'+esc(r.host)+'">'+esc(r.repo||r.name)+' · '+(sql?'읽기 전용':'명령마다 새 셸에서 실행')+'</div>'+
+    '<section class="pgEditor"><div class="row small cut">'+esc(r.repo||r.name)+' · '+(sql?'읽기 전용':'명령마다 새 셸에서 실행')+'</div>'+
     '<textarea aria-label="'+(sql?'SQL':'명령')+'" rows="6" spellcheck="false" maxlength="'+(sql?16000:4096)+'" placeholder="'+(sql?'SELECT …':'명령 입력')+'"></textarea>'+
     '<div class="row pgActions"><button type="button" class="softBtn" disabled>취소</button><button type="button" class="primary act end">'+(sql?'조회':'실행')+'</button></div></section>'+
     '<div class="pgResult"><div class="small" role="status"></div><div class="scroll peerOutput"></div></div>';
@@ -402,7 +425,7 @@ const remoteUI=(()=>{
     if(!box.isConnected||!valid()||run.disabled||!edit.value.trim())return;
     const c=rows[select.selectedIndex];
     if(!armed){
-     armed=true;cancel.disabled=false;info.textContent=r.host+' · '+label(c);run.textContent=sql?'이번만 조회':'이번만 실행';return
+     armed=true;cancel.disabled=false;info.innerHTML=computerLabel(r.peer,r.host)+' · '+esc(label(c));run.textContent=sql?'이번만 조회':'이번만 실행';return
     }
     reset();box.querySelector('[data-go]').disabled=run.disabled=edit.disabled=select.disabled=true;
     info.textContent='실행 중…';out.replaceChildren();
@@ -489,6 +512,12 @@ const remoteUI=(()=>{
   if(filter)filterFiles(box.querySelector('.localFiles'),filter,typing);
   if(focus)Array.from(box.querySelectorAll('[data-go]')).find(el=>el.dataset.go===focus)?.focus({preventScroll:true})
  }
+ // SQL and terminal forms stay mounted in memory between tab switches.
+ // An armed confirmation may have missed a rename while detached.
+ function restoreDirect(box,form,r){
+  for(const el of form.querySelectorAll('[data-peer-name]'))if(el.dataset.peerName===r.peer)el.textContent=r.host;
+  box.replaceWith(form)
+ }
  function updateTools(){
   const panel=$('#peerTools'),r=active;
   if(!panel||!r)return;
@@ -499,7 +528,7 @@ const remoteUI=(()=>{
    r.directForms=new Map();r.directStart=r.start;
    if(!r.directTools)r.toolDrafts?.clear()
   }
-  const key=[r.tool||'tasks',browserComputer.selected(r.tool)?.key,!!r.gitRead,!!r.fileRead,!!r.directTools,!!r.browserAccess,r.browserGeneration,r.start,!!r.offline,r.host].join('/');
+  const key=[r.tool||'tasks',browserComputer.selected(r.tool)?.key,!!r.gitRead,!!r.fileRead,!!r.directTools,!!r.browserAccess,r.browserGeneration,r.start,!!r.offline].join('/');
   if(panel.dataset.key!==key){
    peerBrowser.unmount();
    if(r.offline||!r.browserAccess){
@@ -518,7 +547,7 @@ const remoteUI=(()=>{
    const box=$('#peerToolForm');
    if(box){
     const forms=r.directForms??=new Map(),saved=forms.get(key);
-    if(saved?.querySelector('textarea'))box.replaceWith(saved);
+    if(saved?.querySelector('textarea'))restoreDirect(box,saved,r);
     else{forms.set(key,box);mountDirect(r,box)}
    }
   }
@@ -595,11 +624,13 @@ const remoteUI=(()=>{
  }
  function inline(){
   const r=active;if(!r)return '';
+  const recipient=esc(providerNames[r.provider]||r.provider||'에이전트');
+  const provider='<span class="runPill" title="'+recipient+'">'+providerMark(r.provider)+'<span class="mono">'+recipient+'</span></span>';
   return '<div class="desk '+(ui.botPage?'botDesk':lay().hidden?'noTree':'')+'">'+rail()+(ui.botPage?botSide():sideTree()+'<div class="split treeSplit" data-split="tree"></div>')+
-   '<div class="stage col"><header class="appbar row" data-tauri-drag-region>'+ib(ui.botPage?'botList':'tree','PanelLeft','목록','flatIc',15)+'<span id="peerTitle" class="cut">'+esc(heading(r))+'</span><span class="dragSpacer grow" data-tauri-drag-region></span><small id="peerNetwork">연결 중</small>'+(ui.botPage?button('back','닫기'):ib('peer:back','X','대화 닫기','flatIc',14))+desktop.controls()+'</header>'+
+   '<div class="stage col"><header class="appbar row" data-tauri-drag-region>'+ib(ui.botPage?'botList':'tree','PanelLeft','목록','flatIc',15)+'<span id="peerTitle" class="cut">'+esc(heading(r))+'</span>'+provider+'<span class="dragSpacer grow" data-tauri-drag-region></span><small id="peerNetwork">연결 중</small>'+(ui.botPage?button('back','닫기'):ib('peer:back','X','대화 닫기','flatIc',14))+desktop.controls()+'</header>'+
    '<div class="pair sharedPair"><main class="chat col"><div class="scroll dialogue" id="history"><div class="historyInner" id="peerLog"></div></div>'+
-   '<div class="composer"><div class="entry compDock"><div id="peerScreens" class="row wrap" aria-label="첨부 화면"></div><textarea id="peerDraft" aria-label="원격 대화" placeholder="메시지 입력" rows="3"></textarea><div class="row inputBar compFoot"><small>Enter 전송 · Shift + Enter 줄바꿈</small><span class="end" id="peerControl"></span></div></div>'+
-   composerContext({recipient:providerMark(r.provider)+esc(providerNames[r.provider]||r.provider),host:r.host,repo:r.repo||r.name,remote:!!r.peer,delivery:delivery(r)})+'</div></main>'+
+   '<div class="composer liveComposer"><div class="entry compDock"><div id="peerScreens" class="row wrap" aria-label="첨부 화면"></div><textarea id="peerDraft" aria-describedby="delivery" aria-label="'+recipient+' 원격 대화" placeholder="'+recipient+'에게 메시지 입력…" rows="2"></textarea><div class="row inputBar compFoot"><small>Enter 전송 · Shift + Enter 줄바꿈</small><span class="end" id="peerControl"></span></div></div>'+
+   composerContext({recipient:providerMark(r.provider)+recipient,host:r.host,repo:r.repo||r.name,remote:!!r.peer,delivery:delivery(r)})+'</div></main>'+
    '<div class="split" data-split="tools"></div><aside id="peerTools" class="work col" aria-label="공유 작업">'+sharedTools(r)+'</aside></div></div></div>'
  }
  function turnLabel(t){
@@ -671,11 +702,15 @@ const remoteUI=(()=>{
    const existing=target.rendered.get(t);
    // Keep open forms in the request lookup even on an unrelated event.
    if(existing&&existing.revision===t.revision&&!t.open.size)continue;
-   if(!existing&&!t.worker&&t.prompt!=null)target.insertAdjacentHTML('beforeend','<article data-key="user-'+esc(t.run)+'" class="mine row"><div class="userBlock"><div class="utter">'+esc(t.prompt)+'</div>'+(t.time?'<small class="fg3">'+esc(t.time)+'</small>':'')+'</div></article>');
+   if(!existing&&!t.worker&&t.prompt!=null)target.insertAdjacentHTML('beforeend','<article data-key="user-'+esc(t.run)+'" class="mine row"><div class="userBlock"><div class="utter">'+esc(t.prompt)+'</div>'+(t.time?'<div class="stamp row">'+esc(t.time)+'</div>':'')+'</div></article>');
    if(t.userOnly){target.rendered.set(t,{node:null,revision:t.revision});continue}
-   const html='<article data-key="reply-'+esc(t.run)+'" class="reply"><i class="turnNode"></i><div class="col"><small>'+esc((t.worker?t.worker.label+' · ':'')+(providerNames[t.provider||room.provider]||t.provider||room.provider)+' · '+turnLabel(t)+(t.replyTime?' · '+t.replyTime:''))+'</small>'+
+   const provider=t.provider||room.provider;
+   const label=turnLabel(t);
+   const sender=turnStatus(esc(providerNames[provider]||provider||'에이전트'),t,t.streaming,label==='완료'?'작업 완료':label);
+   const html='<article data-key="reply-'+esc(t.run)+'" class="reply'+(t.error?' isWarn':'')+'"><i class="turnNode"></i><div class="col">'+
+   replySender(providerMark(provider),sender,t.worker?.label||room.worker,t.replyTime,t.text?'peer:copyReply:'+encodeURIComponent(t.run):'')+
    (t.worker?'<p class="small">'+esc(t.prompt.slice(0,240))+'</p>':'')+
-   renderReply(t)+(t.error?'<p class="gold">'+esc(t.error)+'</p>':'')+[...t.open.values()].map(a=>{
+   renderReply(t)+(t.error&&t.error!==t.text?'<p class="gold">'+esc(t.error)+'</p>':'')+[...t.open.values()].map(a=>{
     const key=JSON.stringify([t.run,a.id,a.questions?.map(q=>[q.id,q.isSecret])]);
     const i=prior.get(key)??room.nextId++;
     room.pending.set(i,{key,a,run:t.run,label:t.worker?.label||'메인'});
@@ -793,6 +828,13 @@ const remoteUI=(()=>{
   const [op,id,choice]=go.split(':');
   busy=true;
   try{
+   if(op==='copyReply'){
+    const row=active?.turns?.get(decodeURIComponent(id));
+    if(!row?.text)return;
+    try{await navigator.clipboard.writeText(row.text);toast('답변을 복사했어요.')}
+    catch{toast('복사 권한을 확인해 주세요.')}
+    return
+   }
    if(op==='screen'||op==='removeScreen'){
     const r=active,entry=screens.get(r?.key),item=entry?.items[+id];
     if(!item||r.offline||entry.scope!==r.imageScope||!r.browserAccess)return;
@@ -802,17 +844,23 @@ const remoteUI=(()=>{
     unsent.delete(r.key);saveScreens(r,entry.items);paintScreens(r);return
    }
    if(op==='alias'){
-    modal('alias','컴퓨터 별칭',input('machineName','표시 이름')+button('home','취소')+button('saveAlias'+(id?':'+id:''),'저장','primary act'));
-    const el=$('#machineName');el.maxLength=48;el.value=id?status.peers[id].name:machine();el.select();
+    const p=id&&status.peers[id];
+    modal('alias','컴퓨터 별칭',input('machineName',id?'이 기기에서만 쓸 이름':'연결한 기기에 표시할 이름')+
+     (p?.namePinned&&p.sharedName?button('followAlias:'+id,'공유 이름 사용 · '+esc(p.sharedName)):'')+
+     (p?.previousName&&p.previousName!==p.name?button('previousAlias:'+id,'이전 이름 입력 · '+esc(p.previousName)):'')+
+     button('home','취소')+button('saveAlias'+(id?':'+id:''),'저장','primary act'));
+    const el=$('#machineName');el.maxLength=48;el.value=id?p.name:machine();el.select();
     el.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();action('saveAlias'+(id?':'+id:''))}};
     return
    }
-   if(op==='saveAlias'){
-    const name=$('#machineName').value.trim();
+   if(op==='previousAlias'){
+    const el=$('#machineName');el.value=status.peers[id].previousName;el.select();return
+   }
+   if(op==='saveAlias'||op==='followAlias'){
+    const follow=op==='followAlias',name=follow?status.peers[id]?.sharedName:$('#machineName').value.trim();
     if(!name||Object.entries(status.peers).some(([key,p])=>key!==id&&p.name===name)||id&&machine()===name)return toast('서로 다른 컴퓨터 이름을 입력하세요.');
-    await api('alias',{id,name});
-    if(id&&active?.peer===id)active.host=name;
-    await refresh();closeModal();render();return open()
+    await api('alias',{id,name,follow});
+    await reloadLocal();closeModal();if(!id)render();return open()
    }
    if(op==='home')return await open();
    if(op==='privacy')return await privacy(id);
@@ -975,6 +1023,6 @@ const remoteUI=(()=>{
   await tick();
   if(status?.sessionSync===2)await catchUp()
  }
- return {earlier,forget:uid=>cursors.delete(uid),reloadPeer:peer=>refreshPeer(feeds.get(peer)),
+ return {earlier,restoreDirect,forget:uid=>cursors.delete(uid),reloadPeer:peer=>refreshPeer(feeds.get(peer)),
   machine,registeredAt,offline,pendingPeer,mountDirect,peers:()=>status?.peers||{},changed,flushPending,hostEvent,repaintTree,makePrivate,isPrivate,privacyButton,targets,title:titleOf,rooms:()=>rooms,current:()=>active,keyOf,inline,tree,leave,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
 })();

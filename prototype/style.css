@@ -575,7 +575,8 @@ body[data-purpose="5"] .chat .historyInner:has(.inlineFlow){--turn-gap:calc(8px 
 .mdCode .hljs-deletion{color:var(--syn-del)}
 .reply p{color:var(--fg);opacity:.93}
 .sender{min-height:20px;margin-bottom:2px;gap:7px}
-.sender small,.reply>.col>small:first-child{color:var(--fg2);font-weight:500}
+.sender small{color:var(--fg2);font-weight:500}
+.sender .mono{font-size:11px}
 .sender b{font-size:12.5px;color:var(--fg)}
 .sender time{font-size:11px;color:var(--fg2)}
 .copy{opacity:0;width:26px;height:26px}

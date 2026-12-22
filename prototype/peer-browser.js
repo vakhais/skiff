@@ -28,6 +28,9 @@ const peerBrowser=(()=>{
  function unmount(){
   mounted?.stop();mounted=null
  }
+ function renamed(peer,name){
+  if(mounted?.room.peer===peer)mounted.setLabel(name)
+ }
  function forget(s){
   clearTimeout(s.expiry);if(sessions.get(s.key)===s)sessions.delete(s.key)
  }
@@ -56,7 +59,16 @@ const peerBrowser=(()=>{
    const b=el('[data-web=wide]');
    if(b){b.title=b.ariaLabel=on?'대화와 나란히 보기':'패널 확대';b.innerHTML=ic(on?'Minimize2':'Maximize2',14)}
   };
-  const bar=p=>'<div class="pageBar row peerPageHead"><span class="grow cut" title="'+esc([r.host,r.repo||r.name,p?.name].filter(Boolean).join(' / '))+'">'+
+  const pageTitle=(host,p)=>[host,r.repo||r.name,p?.name].filter(Boolean).join(' / ');
+  const screenTitle=(host,p)=>host+' · '+p.name;
+  const controlHint=' 화면 직접 조작. 에이전트의 입력이 멈춥니다.';
+  function setLabel(name){
+   const title=el('.peerPageHead .cut'),image=el('.peerImage img'),surface=el('.peerSurface');
+   if(title)title.title=pageTitle(name,s.page);
+   if(image&&s.page)image.alt=screenTitle(name,s.page);
+   if(surface&&s.page)surface.setAttribute('aria-label',screenTitle(name,s.page)+controlHint)
+  }
+  const bar=p=>'<div class="pageBar row peerPageHead"><span class="grow cut" title="'+esc(pageTitle(r.host,p))+'">'+
    ic('Globe',13)+' '+esc(p?p.name+' · '+env[p.environment]:'새 탭')+'</span>'+
    (p&&p.actor!=='user'?'<small data-page-actor>'+esc(who[p.actor])+'</small>':'')+
    (p?'':icon('reload','RefreshCw','다시 확인'))+(r.local||r.borrowed?'':icon('wide',panel.classList.contains('peerWide')?'Minimize2':'Maximize2',panel.classList.contains('peerWide')?'대화와 나란히 보기':'패널 확대'))+'</div>';
@@ -81,7 +93,7 @@ const peerBrowser=(()=>{
   // Observe only ancestors being replaced, not every streaming text edit.
   const observer=new MutationObserver(()=>{if(!box.isConnected&&mounted?.room===r)unmount()});
   for(let node=box.parentElement;node;node=node.parentElement)observer.observe(node,{childList:true});
-  mounted={room:r,stop(){
+  mounted={room:r,setLabel,stop(){
    observer.disconnect();
    stopped=true;pause();big(false);
    if(s.page?.control||s.page?.receipt)s.expiry=setTimeout(()=>forget(s),30000);
@@ -122,7 +134,7 @@ const peerBrowser=(()=>{
    const rows=el('.peerPages');
    if(!rows)return;
    const html=section('열린 탭',data.pages,0)+section('웹 연결',data.connections,data.pages.length)||
-    '<p class="small">사용할 수 있는 웹 연결이 없습니다. '+esc(r.host)+(r.independent?'에서 기기 단위 웹 연결을 확인하세요.':'에서 이 레포의 웹 연결을 확인하세요.')+'</p>';
+    '<p class="small">사용할 수 있는 웹 연결이 없습니다. '+computerLabel(r.peer,r.host)+(r.independent?'에서 기기 단위 웹 연결을 확인하세요.':'에서 이 레포의 웹 연결을 확인하세요.')+'</p>';
    if(rows.rendered!==html){
     const focus=rows.contains(document.activeElement)?document.activeElement.getAttribute('aria-label'):null;
     rows.innerHTML=html;rows.rendered=html;
@@ -161,10 +173,10 @@ const peerBrowser=(()=>{
   function show(){
    const p=s.page,interactive=!p.control&&p.interact!=='deny';
    selected=null;zoom=false;controls=[];content='';
-   const image='<img alt="'+esc(r.host+' · '+p.name)+'" draggable="false" hidden>';
+   const image='<img alt="'+esc(screenTitle(r.host,p))+'" draggable="false" hidden>';
    box.innerHTML=bar(p)+address(p)+
     '<div class="scroll peerScreen"><div class="peerImage">'+
-    (interactive?button('surface',image,'peerSurface','aria-label="'+esc(r.host+' · '+p.name)+' 화면 직접 조작. 에이전트의 입력이 멈춥니다." disabled'):image)+
+    (interactive?button('surface',image,'peerSurface','aria-label="'+esc(screenTitle(r.host,p)+controlHint)+'" disabled'):image)+
     '<div class="peerTargets"></div></div></div>'+
     '<div class="peerInput" hidden></div><div class="pageBar row peerPageStatus"></div>'+
     '<div class="peerWebNote small" role="status"></div>';
@@ -652,5 +664,5 @@ const peerBrowser=(()=>{
   };
   resume()
  }
- return {mount,leave,unmount,canContinue,opened}
+ return {mount,leave,unmount,renamed,canContinue,opened}
 })();

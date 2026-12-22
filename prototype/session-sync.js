@@ -17,6 +17,7 @@ function sessionHistory(messages,from=0,offset=0){
     if(m.error)existing.error=m.text;
     else Object.assign(existing,{text:m.text,replyTime:m.time,outcome:m.outcome})
    }else rows.push({run,text:m.text,replyTime:m.time,outcome:m.outcome,error:m.error?m.text:undefined})
+   if(Number.isSafeInteger(m.elapsedMs)&&m.elapsedMs>=0)(existing||rows.at(-1)).elapsedMs=m.elapsedMs
   }
  }
  // A streamed pair is published by the host until the final result is saved.
@@ -49,6 +50,7 @@ function projectSessionRows(room,history,events){
   t.archived=true;t.streaming=false;t.open.clear();
   if(item.prompt!==undefined)t.prompt=item.prompt;
   t.time=item.time;t.replyTime=item.replyTime;
+  if(Number.isSafeInteger(item.elapsedMs)&&item.elapsedMs>=0)t.elapsedMs=item.elapsedMs;
   if(item.text!==undefined)t.text=item.text;
   t.error=item.error||(item.outcome==='stopped'?'작업 중단':item.outcome==='failed'?t.error||'실행 실패':null);
   t.userOnly=item.prompt!==undefined&&item.text===undefined&&!t.error;
@@ -57,7 +59,7 @@ function projectSessionRows(room,history,events){
  for(const {body:b,run,at} of events){
   if(typeof b.prompt==='string'&&!turns.has(run)){
    const t=newRow(run,b.prompt,b.provider||null,b.worker||null);
-   if(at)t.time=new Date(at*1000).toTimeString().slice(0,5)
+   if(at){t.startedAt=at*1000;t.time=new Date(t.startedAt).toTimeString().slice(0,5)}
   }
   const t=turns.get(run);if(!t||t.archived)continue;
   t.revision=(t.revision||0)+1;
@@ -69,7 +71,8 @@ function projectSessionRows(room,history,events){
    t.streaming=false;t.open.clear();
    t.text=b.done.result?.text||t.text;
    t.error=b.done.error==='host_interrupted'?'데몬 종료로 중단':b.done.error;
-   if(at)t.replyTime=new Date(at*1000).toTimeString().slice(0,5)
+   if(at)t.replyTime=new Date(at*1000).toTimeString().slice(0,5);
+   if(at&&t.startedAt!=null)t.elapsedMs=Math.max(0,at*1000-t.startedAt)
   }
  }
  return list

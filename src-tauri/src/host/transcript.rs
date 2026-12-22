@@ -15,6 +15,21 @@ pub(super) const DOCUMENT: &str = if cfg!(feature = "smoke") {
 const INVALID: &str = "대화 기록을 확인할 수 없습니다.";
 const CHANGED: &str = "대화 기록이 변경됐습니다. 다시 열어 주세요.";
 type R<T> = Result<T, String>;
+
+// The transcript writer and the catalog publisher expose exactly the same
+// fields. Provider handles, activity and unsent data stay on the owner.
+pub(super) fn public_turn(run: &str, turn: &Value) -> Value {
+    let mut row = json!({"run":run});
+    for k in ["prompt", "text", "time", "replyTime", "error", "outcome"] {
+        if let Some(s) = turn[k].as_str() {
+            row[k] = json!(s);
+        }
+    }
+    if let Some(ms) = turn["elapsedMs"].as_u64() {
+        row["elapsedMs"] = json!(ms);
+    }
+    row
+}
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -152,12 +167,7 @@ fn store_pages(store: &mut Store, a: &Value) -> R<Value> {
             }
             for t in g["turns"].as_array().ok_or(INVALID)? {
                 let run = t["run"].as_str().ok_or(INVALID)?;
-                let mut row = json!({"run":run});
-                for k in ["prompt", "text", "time", "replyTime", "error", "outcome"] {
-                    if let Some(s) = t[k].as_str() {
-                        row[k] = json!(s)
-                    }
-                }
+                let row = public_turn(run,t);
                 if !row["text"].is_string() && !row["prompt"].is_string() {
                     continue;
                 }

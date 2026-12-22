@@ -658,10 +658,10 @@ const browserComputer=(()=>{
    }
    const linked=web?rows:[...byTarget.values()];
    return modal('webComputer',titles[kind]+' 실행 컴퓨터',
-    btn('webComputer:default:'+kind,ic('Monitor')+esc(name)+' · 대화 기본'+(!pin?ic('Check',13,'end'):''),'treeItem')+
-    each(devices(),([id,host])=>btn('webComputer:device:'+kind+':'+id,ic(id?'Server':'Monitor')+esc(host)+'<span class="cut small">기기 연결</span>'+(pin?.independent&&pin.peer===id?ic('Check',13,'end'):''),'treeItem'))+
+    btn('webComputer:default:'+kind,ic('Monitor')+computerLabel(active?.peer,name)+' · 대화 기본'+(!pin?ic('Check',13,'end'):''),'treeItem')+
+    each(devices(),([id,host])=>btn('webComputer:device:'+kind+':'+id,ic(id?'Server':'Monitor')+computerLabel(id,host)+'<span class="cut small">기기 연결</span>'+(pin?.independent&&pin.peer===id?ic('Check',13,'end'):''),'treeItem'))+
     (linked.length?'<details'+(pin&&!pin.independent?' open':'')+'><summary>'+(web?'다른 대화의 브라우저':'프로젝트 연결')+' · '+linked.length+'</summary>'+
-     each(linked,r=>btn('webComputer:'+(web?'':'checkout:'+kind+':')+encodeURIComponent(remoteUI.keyOf(r)),ic('Server')+esc(r.host)+'<span class="cut small">'+esc(r.repo||r.name)+(web?' · '+esc(r.name):'')+'</span>'+(pin?.key===remoteUI.keyOf(r)?ic('Check',13,'end'):''),'treeItem'))+'</details>':'')+
+     each(linked,r=>btn('webComputer:'+(web?'':'checkout:'+kind+':')+encodeURIComponent(remoteUI.keyOf(r)),ic('Server')+computerLabel(r.peer,r.host)+'<span class="cut small">'+esc(r.repo||r.name)+(web?' · '+esc(r.name):'')+'</span>'+(pin?.key===remoteUI.keyOf(r)?ic('Check',13,'end'):''),'treeItem'))+'</details>':'')+
     btn('hostTools:list:all',ic('Cable',13)+esc(remoteUI.machine())+' 연결 관리','flatBtn'))
   }
   if(op==='chat'){
@@ -693,7 +693,7 @@ const browserComputer=(()=>{
    queueMicrotask(()=>{
     const box=$('[data-computer-tool="'+kind+'"]');
     if(!box||source()!==from||pin!==selected(kind)||!resolve(pin))return;
-    if(pin.form?.querySelector('textarea'))box.replaceWith(pin.form);
+    if(pin.form?.querySelector('textarea'))remoteUI.restoreDirect(box,pin.form,pin);
     else {pin.form=box;remoteUI.mountDirect(pin,box)}
    });
    return '<div class="scroll pad" data-computer-tool="'+kind+'"></div>'
@@ -707,7 +707,17 @@ const browserComputer=(()=>{
     return remoteUI.rpc(room.peer,{op:'browser',session:room.id,start:room.start,browserGeneration:room.browserGeneration,...args})
    })
   });
-  return (r.independent?'':'<div class="row pageBar"><span class="grow cut">'+esc(r.repo||r.name)+'</span>'+btn('webComputer:chat',esc(r.host)+' 대화 열기 '+ic('ArrowUpRight',12),'flatBtn')+'</div>')+'<div id="peerBrowser" data-linked-web class="col" role="region" aria-label="다른 컴퓨터의 브라우저"></div>'
+  return (r.independent?'':'<div class="row pageBar"><span class="grow cut">'+esc(r.repo||r.name)+'</span>'+btn('webComputer:chat',computerLabel(r.peer,r.host)+' 대화 열기 '+ic('ArrowUpRight',12),'flatBtn')+'</div>')+'<div id="peerBrowser" data-linked-web class="col" role="region" aria-label="다른 컴퓨터의 브라우저"></div>'
+ }
+ function renamed(peer,name){
+  for(const item of pins.values())if(item.peer===peer)item.host=name;
+  peerBrowser.renamed(peer,name);
+  const active=remoteUI.current();
+  for(const el of $$('.toolHead .toolMachine')){
+   const action=el.closest('.browserComputer')?.dataset.go;
+   const pin=action&&selected(action.split(':')[2]||'browser');
+   if((pin||active)?.peer===peer)patchLiveContent(el,toolMachine(name,pin?!resolve(pin):active?.offline))
+  }
  }
  function reconcile(){
   const pin=selected();
@@ -718,5 +728,5 @@ const browserComputer=(()=>{
   const box=$('[data-computer-tool]'),direct=box&&selected(box.dataset.computerTool);
   if((pin&&$('[data-linked-web]')&&!resolve(pin))||(direct&&!resolve(direct))){peerBrowser.unmount();render()}
  }
- return {selected,button,action,panel,reconcile}
+ return {selected,button,action,panel,reconcile,renamed}
 })();

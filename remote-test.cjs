@@ -7,7 +7,8 @@ const check=(ok,msg)=>{if(!ok)throw Error(msg)};
 const id=randomUUID(),base=path.join(os.tmpdir(),'skiff-restart-'+id),dir=path.join(base,'daemon-test');
 const exe=path.resolve(process.env.CARGO_TARGET_DIR||'src-tauri/target','debug',win?'skiff.exe':'skiff');
 const provider=win?process.argv[2]||'codex':process.argv[3];
-// groups runs the two-device explorer/ownership regression without a model turn.
+// groups checks ownership. catalog uses the real pairing form, then watches
+// both explorers, open conversations and name changes without a model turn.
 // sessions verifies both directions in real windows. reopen sends through the
 // same peer protocol with both windows closed, then resumes both profiles.
 const mode=win?process.argv[3]||'':process.argv[4]||'';
@@ -16,7 +17,7 @@ check(['codex','claude','antigravity'].includes(provider),'unknown provider');
 // processes. Other outage cases only affect the temporary test listener.
 const physical=mode==='lid'||mode==='wifi';
 const wakeMode=physical||['roam','pause','backlog','inflight'].includes(mode);
-check(wakeMode||['','room','project','delegate','groups','git','backui','backops','crossops','sqlops','directops','liveops','workerops','tools','workertools','sessions','reopen','relay','relayback','watch','reconnect','multi'].includes(mode),'unknown mode');
+check(wakeMode||['','room','project','delegate','groups','catalog','git','backui','backops','crossops','sqlops','directops','liveops','workerops','tools','workertools','sessions','reopen','relay','relayback','watch','reconnect','multi'].includes(mode),'unknown mode');
 const cross=['backui','backops','crossops'].includes(mode);
 const ops=cross||['directops','liveops','workerops','sqlops'].includes(mode);
 const toolMode=ops||mode==='tools'||mode==='workertools';
@@ -50,7 +51,7 @@ async function run(){
  fs.mkdirSync(dir,{recursive:true,mode:0o700});
  // Same repository over two transports, without contacting a Git server.
  cp.execFileSync('git',['init','-q',dir],{windowsHide:true});
- cp.execFileSync('git',['-C',dir,'remote','add','origin',cross?'https://git.example/team/'+name:win?'git@git.example:team/sample.git':'https://git.example/team/sample'],{windowsHide:true});
+ cp.execFileSync('git',['-C',dir,'remote','add','origin',cross||mode==='catalog'?'https://git.example/team/'+name:win?'git@git.example:team/sample.git':'https://git.example/team/sample'],{windowsHide:true});
  if(mode==='git'){
   fs.mkdirSync(path.join(dir,'files'));
   fs.writeFileSync(path.join(dir,'files',name+' 한글.txt'),'not sent');
@@ -62,6 +63,15 @@ async function run(){
   fs.writeFileSync(file,name+' tracked change\n')
  }
  const registry={sample:path.toNamespacedPath(fs.realpathSync.native(dir))};
+ if(mode==='catalog'){
+  const lab=path.join(base,'lab'),repos=['api','web'].map(folder=>({path:folder}));
+  for(const repo of repos){
+   const sub=path.join(lab,repo.path);fs.mkdirSync(sub,{recursive:true});
+   cp.execFileSync('git',['-C',sub,'init','-q']);
+   cp.execFileSync('git',['-C',sub,'remote','add','origin','https://git.example/'+name+'/'+repo.path+'.git'])
+  }
+  fs.writeFileSync(path.join(lab,'skiff.project.json'),JSON.stringify({version:1,name:'New '+name,repos}))
+ }
  if(mode==='multi'){
   const ui=path.join(base,'ui-test');
   cp.execFileSync('git',['init','-q',ui],{windowsHide:true});
@@ -77,6 +87,12 @@ async function run(){
  fs.writeFileSync(path.join(dir,'step1.cjs'),"require('fs').appendFileSync('order','1');console.log('"+name+"_S1')");
  fs.writeFileSync(path.join(dir,'step2.cjs'),"require('fs').appendFileSync('order','2');console.log('"+name+"_S2')");
  let mac,folder=process.argv[2],remoteDone,app,listener,contacts=0,bytes=0,cleanupSql,sqlFailure;
+ const phases=['history','empty','newchat','renamed','winlabel','maclabel','pinned','changed','follow','private','returned'];
+ const deliver=value=>{
+  const file=path.join(base,'catalog.test');
+  check(!fs.existsSync(file),'unconsumed test input');
+  fs.writeFileSync(file+'.tmp',value,{flag:'wx',mode:0o600});fs.renameSync(file+'.tmp',file)
+ };
  const ssh=(cmd,input)=>cp.execFileSync('ssh',['skiff-mac',cmd],{input,encoding:'utf8',windowsHide:true,timeout:12000}).trim();
  try{
  if(win){
@@ -156,10 +172,20 @@ async function run(){
  invalid.code=randomUUID();
  const refused=await local({...req,token:Buffer.from(JSON.stringify(invalid)).toString('base64url')});
  check(refused.error?.includes('페어링'),'invalid invite');
- const joined=await local(req);
+ if(mode==='catalog'){
+  deliver(token);
+  await wait(()=>{guard();return output.includes('CHECK "paired form"')},'native pairing form')
+ }
+ const joined=mode==='catalog'?{id:Object.keys((await local({op:'status'})).peers)[0]}:await local(req);
  check(joined.id,'pair failure '+joined.error);
  check((await local(req)).error,'reused code');
  log('one-time invite verified');
+ if(mode==='catalog'){
+  for(const step of phases){
+   await wait(()=>{guard();return output.includes('CHECK "barrier '+step+'"')},'catalog '+step);
+   signal(step);await wait(()=>other(step),'both observed '+step);deliver(step)
+  }
+ }
  if((mode==='backlog'||mode==='inflight')&&win){
   for(const step of mode==='backlog'?['history','privacy']:['running','stopped']){
    const flag=path.join(base,'registry.offline');
@@ -291,7 +317,7 @@ async function run(){
   if(mode==='inflight')check(!fs.existsSync(path.join(dir,'order')),'stopped command was executed');
   if(physical&&!win)log('local IPv4 interface changed='+!!(initialLink&&link()&&link()!==initialLink));
   log('verified execution on Windows only')
- }else if(!toolMode&&!['delegate','groups','git','sessions','relay','relayback','watch','reconnect','multi'].includes(mode))check(fs.readFileSync(path.join(dir,'count'),'utf8')==='1','command count');
+ }else if(!toolMode&&!['delegate','groups','catalog','git','sessions','relay','relayback','watch','reconnect','multi'].includes(mode))check(fs.readFileSync(path.join(dir,'count'),'utf8')==='1','command count');
  function signal(tag){
   if(win)ssh('touch '+folder+'/win'+tag);else fs.writeFileSync(folder+'/mac'+tag,'1')
  }
@@ -385,7 +411,7 @@ async function run(){
  }
  if(win&&remoteDone){
   const code=await remoteDone();
-  ssh('cd '+folder+' && rm -f report exit win-marker mac-marker win mac win.tmp mac.tmp winabort macabort winscope macscope winchecked macchecked windone macdone winrevoked macrevoked winpassed macpassed winfilesready macfilesready wingitready macgitready wingitread macgitread winclosed macclosed winasked macasked winwatching macwatching && rmdir '+folder);
+  ssh('cd '+folder+' && rm -f report exit win-marker mac-marker win mac win.tmp mac.tmp winabort macabort winscope macscope winchecked macchecked windone macdone winrevoked macrevoked winpassed macpassed winfilesready macfilesready wingitready macgitready wingitread macgitread winclosed macclosed winasked macasked winwatching macwatching '+phases.map(step=>'win'+step+' mac'+step).join(' ')+' && rmdir '+folder);
   check(code===0,'mac test failed')
  }
  if(sqlFailure)throw sqlFailure

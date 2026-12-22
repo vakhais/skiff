@@ -59,6 +59,26 @@ test('only sent text, time and outcome cross the project boundary',()=>{
  assert.equal(sessionHistory(msgs,next)[0].prompt,'unfinished');
  assert.equal(sessionCursor(msgs,next),8)
 });
+test('paired messages keep measured durations and provider identity without exposing local metadata',()=>{
+ const r=session(),messages=pair('a');
+ Object.assign(messages[1],{elapsedMs:23456,startedAt:1000,model:0,resume:'private'});
+ const [row]=sessionHistory(messages);
+ assert.equal(row.elapsedMs,23456);
+ assert.doesNotMatch(JSON.stringify(row),/startedAt|model|private/);
+ const [turn]=projectSessionRows(r,[row],[]);
+ assert.equal(turn.provider,'codex');
+ assert.equal(turn.elapsedMs,23456);
+ for(const value of [-1,NaN,'120',undefined]){
+  messages[1].elapsedMs=value;
+  assert.equal(sessionHistory(messages)[0].elapsedMs,undefined)
+ }
+ const legacy=projectSessionRows(r,sessionHistory(pair('old')),[]).at(-1);
+ assert.equal(legacy.elapsedMs,undefined);
+ const worker=projectSessionRows(r,[],[{...event(1,{prompt:'worker',provider:'claude',worker:{label:'W2'}},'w'),at:10}]).at(-1);
+ assert.equal(worker.provider,'claude');assert.equal(worker.startedAt,10000);
+ projectSessionRows(r,[],[{...event(2,{done:{result:{text:'done'}}},'w'),at:17}]);
+ assert.equal(worker.elapsedMs,7000);assert.equal(worker.streaming,false)
+});
 test('an ongoing request folds into one finished turn, including approvals, with no duplicated deltas',()=>{
  const r=session();
  const t=projectSessionRows(r,[],[event(1,{prompt:'질문'}),event(2,{delta:'대'}),event(3,{approval:{id:'permit'}})])[0];

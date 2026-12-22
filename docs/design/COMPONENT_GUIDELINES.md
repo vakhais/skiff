@@ -40,6 +40,8 @@
 
 ## 공급자 이름과 마크
 
+- 로컬과 연결한 컴퓨터의 대화는 같은 `replySender`와 `turnStatus`를 쓴다. 응답의 작성자, 상태, 워커, 시각, 복사 버튼을 같은 순서로 배치한다. 실제 실행 시간이 없는 예전 대화에는 소요 시간을 추정해 넣지 않는다.
+- 공유 대화도 상단과 입력창에서 수신자 마크와 이름을 확인할 수 있어야 한다. 실행 컴퓨터가 이름을 바꿔도 선택한 대화, 도구와 초안을 유지하며 표시만 갱신한다.
 - 실연결 대화는 세션의 provider를 우선한다. 예전 데이터의 숫자 모델 인덱스는 실연결 작성자를 판단하는 데 사용하지 않는다. 데모 대화에서는 메시지별 모델을 우선한다.
 - prototype/codex.js의 agentLabel, agentMark, providerMark를 사용한다. 실행 상태 점은 유지하고 공급자 마크는 상태 색으로 바꾸지 않는다. 응답에서는 16px 마크와 이름을 함께 표시한다.
 - [Lobe Icons](https://github.com/lobehub/lobe-icons)의 @lobehub/icons-static-svg 1.107.0에서 Codex, Claude Code, Antigravity 색상 SVG를 가져왔다. [MIT 고지](../../prototype/marks/LICENSE.txt)와 SVG를 번들에 포함한다. 외부 URL에서 가져오지 않는다.

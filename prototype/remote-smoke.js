@@ -35,6 +35,10 @@
   }
   newAgentChat(provider,localRoots.find(r=>r.id===root.id));
   const s=cur();setMode(s,2);s.name=name+' test';
+  if(mode==='catalog'){
+   await catalogSmoke({s,root,provider,name,other,log,check,until});
+   return emit('smoke-result','passed')
+  }
   if(mode==='reopen'){
    s.draft='unsent '+name;s.awaitingTitle=false;
    if(provider==='claude')s.agentModel='haiku';
