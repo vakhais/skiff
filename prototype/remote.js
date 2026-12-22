@@ -190,10 +190,17 @@ const remoteUI=(()=>{
   repaintTree()
  }
  // The host name is presentation, never part of a room, tool or draft key.
- function peerLabel(feed,label){
+ function peerLabel(feed,label,fromCatalog=false){
   const record=status?.peers[feed.peer];
   if(!record||!label?.name)return;
   Object.assign(record,label);
+  // A pinned display name stays put when the other computer renames itself.
+  // Its authenticated catalog can arrive before the reverse connection updates.
+  const device=status.devices?.[record.pk];
+  if(fromCatalog&&device&&label.sharedName&&device.name!==label.sharedName){
+   device.name=label.sharedName;
+   for(const el of $$('[data-device-name]'))if(el.dataset.deviceName===record.pk)el.textContent=device.name
+  }
   if(feed.host===record.name)return;
   feed.host=record.name;
   for(const r of [...rooms,...feed.targets])if(r.peer===feed.peer)r.host=record.name;
@@ -206,7 +213,7 @@ const remoteUI=(()=>{
   feed.offline=false;feed.loaded=true;
   if(result.unchanged){if(reconnected)reconcile();return}
   feed.rev=result.revision;
-  peerLabel(feed,result.peerLabel);
+  peerLabel(feed,result.peerLabel,true);
   const wrap=r=>({...r,peer:feed.peer,host:feed.host,composer:r.composer??null,branch:r.gitRead?r.branch:null});
   feed.targets=(result.targets||[]).map(wrap);
   rooms=rooms.filter(r=>r.peer!==feed.peer).concat(result.rooms.map(wrap).sort((a,b)=>(a.position??Infinity)-(b.position??Infinity)));
@@ -400,8 +407,10 @@ const remoteUI=(()=>{
   modal('peers','컴퓨터','<p role="status" id="loadingPeers" class="small">연결 상태를 확인하고 있습니다…</p>');
   const loading=$('#loadingPeers');
   try{
-   const st=await refresh();
+   await refresh();
    if(!dialog.open||!loading.isConnected)return;
+   // A catalog event may have replaced the local snapshot while we waited.
+   const st=status;
    const devices=Object.entries(st.devices).map(([id,d])=>field('<span data-device-name="'+esc(id)+'">'+esc(d.name)+'</span> · '+esc(d.ip),button('scope:'+id,d.computer?'범위 설정':'컴퓨터 공유 허용')+button('revoke:'+id,'연결 해제'))).join('');
    const local=pane('이 컴퓨터',field(esc(st.machine)+'<small>'+(st.ip?esc(st.ip):'공유 안 함')+'</small>',
     button('alias','별칭')+(st.computer?button('scope','공유 범위'):'')+(st.ip?button('disable','공유 중지'):'')+button(st.computer&&st.ip?'invite':'enable',st.computer&&st.ip?'기기 추가':'공유','primary act'))+
