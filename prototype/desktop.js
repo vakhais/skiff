@@ -362,7 +362,7 @@ const desktop=(()=>{
      const r=state.approvals[+arg],id=owner(r?.sql?4:r?.termId?3:-1);
      if(id!=null&&(r?.sql||r?.termId)){post(id,'decision',{action,id:r.uid});raise(id).catch(fail);break}
     }
-    if(child&&['direct','jump','session','parent','worker','new','bots','projects','search','commands','settings','inbox','mode','refWorker'].includes(action)){
+    if(child&&['direct','jump','session','parent','worker','new','bots','projects','search','commands','settings','inbox','nextAttention','mode','refWorker'].includes(action)){
      post(-1,'mainAction',{action:go});invoke('focus_workspace').catch(fail);break
     }
     if(child&&['expandTool','collapse'].includes(action)){dock();break}

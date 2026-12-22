@@ -151,7 +151,7 @@
     if(document.body.dataset.space!==String(space))throw Error('conversation layout');
    }
    closeModal();
-   click('theme');click('appearance:1');click('appearance:0');
+   click('settings');click('appearance:1');click('appearance:0');
    closeModal();
    if($('#draft').value!=='native draft'||$('#sqlText').value!=='SELECT 731 AS n;')throw Error('appearance changed editor input');
    click('detach');click('detach');
@@ -196,7 +196,7 @@
    await until('all tools returned',()=>!desktop.out&&document.querySelectorAll('[data-tab]').length===6);
    // Exercise the provider workspace without starting a model or touching a repository.
    {
-    const original=state.current,uid=crypto.randomUUID(),rid=crypto.randomUUID();
+    const original=state.current,uid=crypto.randomUUID(),rid='smoke-docking-files';
     const root={name:'sample',id:rid,branch:'main',level:4,path:'sample'};
     let t={...newSession('Sample',0,null,cur().p,0,root.name),uid,provider:'codex',localId:rid,draft:'draft'};
     const w={...newSession('Docs',1,state.sessions.length,t.p,0,root.name),uid:crypto.randomUUID(),parentUid:uid,provider:'claude',localId:rid,status:'완료'};
@@ -236,8 +236,11 @@
      render();
      if(!projectHome()||t.run!==run||t.status!=='실행 중'||t.messages!==history||t.draft!=='draft')throw Error('closed session run');
      $('#history [data-go="new"]').click();
-     if(ui.modal!=='projectStart'||state.sessions.length!==count)throw Error('close session new chat picker');
-     closeModal();click('session:'+sid);
+     if(dialog.open||!newChat.active()||document.activeElement!==$('#newChatText')||state.sessions.length!==count)throw Error('new chat screen');
+     const typing=$('#newChatText');fill(typing,'first message');render();
+     if($('#newChatText')!==typing||typing.value!=='first message')throw Error('new chat text replaced by a redraw');
+     fill(typing,'');click('session:'+sid);
+     if(newChat.active()||state.sessions.length!==count)throw Error('leaving a new chat');
      if(projectHome()||$('#draft').value!=='draft'||t.run!==run||t.messages!==history||localStorage.getItem(closedViewKey))throw Error('reopen session');
      openSession(sid+1);click('closeSession');
      if(!projectHome()||w.draft!=='worker draft'||t.draft!=='draft')throw Error('close worker');
@@ -262,8 +265,11 @@
     const request=$('.liveInspector .taskRequest');
     if(request?.dataset.go!=='jump:'+(state.current+1)+':0'||!request.textContent.includes('승인 대기')||
        !request.textContent.includes(root.name)||document.activeElement!==row)throw Error('worker request scope or focus');
+    // A worker's request counts once, for its main conversation.
+    if(waitingChats().length!==1||waitingChats()[0].key!==t.uid||$('.navRow.waiting.attn b')?.textContent!=='1')throw Error('waiting conversation count');
     approvalIds.delete(checkId);w.messages.pop();refreshInspector();
     if($('.liveInspector .taskRequest')||!$('.jobRow[open]')||document.activeElement!==row)throw Error('worker request resolved');
+    if(inboxCount()||$('.navRow.waiting.attn'))throw Error('waiting conversation cleared');
     w.status='실행 중';agentEvent(w,{}, {note:'progress'});
     if(document.activeElement!==row||!row.isConnected||!row.textContent.includes('실행 중'))throw Error('worker focus');
     w.status='완료';
@@ -381,9 +387,10 @@
     click('inspect:changes:close');
     if($('.liveInspector .changeSummary'))throw Error('collapsed history retained');
     t=saved;state.sessions[state.current]=t;w.parentUid=t.uid;w.workerWaiting=false;render();
-    treeOf(rid).dirs.set('',{entries:[{path:'README.md',name:'README.md'}]});
     click('tool:5');
     if(!$('.work .fileTree'))throw Error('files not in tool panel');
+    refreshFileTree(rid);
+    await until('refreshed sample tree',()=>$('.work .fileTree [data-go="localMention:README.md"]'));
     click('detach');
     await until('file reference from child',()=>arrived.has('ready5')&&t.draft.includes('README.md'));
     lifecycle.postMessage('return5');
@@ -465,14 +472,14 @@
     for(const [provider,name] of Object.entries({codex:'Codex',claude:'Claude Code',antigravity:'Antigravity'})){
      const t={...newSession('Label',2,null,cur().p,0,'로컬 대화'),provider,uid:crypto.randomUUID()};
      state.sessions.push(t);state.current=state.sessions.length-1;render();
-     if(!$('.runPill .mono')?.textContent.includes(name)||!$('.welcome h2')?.textContent.includes(name)||!$('#draft')?.placeholder.includes(name))throw Error(provider+' header');
+     if(!$('.dockContext .mark-'+provider)||!$('.welcome h2')?.textContent.includes(name)||!$('#draft')?.placeholder.includes(name))throw Error(provider+' header');
      t.messages.push({model:2,text:'## 결과\n\n~~~js\nconst value = "<button>";\n~~~\n\n![image](https://example.invalid/a)\n\n<button data-go="stop">test</button>',time:'12:00'});render();
      const md=$('#history .markdown');
      if(!md?.querySelector('h2')||!md.querySelector('.hljs-keyword')||md.querySelector('img,[data-go="stop"]')||
         md.querySelector('code').textContent!=='const value = "<button>";\n')throw Error('markdown safety or code text');
      click('wrapCode');
      if(!md.querySelector('.mdCode.wrapped'))throw Error('code wrap');
-     if(!$('.runPill .mark-'+provider)||!$('#history .sender .mark-'+provider)||!$('.compHead .mark-'+provider)||$('#history .sender b')?.textContent!==name)throw Error(provider+' sender');
+     if(!$('#history .sender .mark-'+provider)||!$('.compHead .mark-'+provider)||$('#history .sender b')?.textContent!==name)throw Error(provider+' sender');
      state.current=original;state.sessions.pop()
     }
     render()
@@ -523,7 +530,7 @@
     try{
      await refreshRoots();render();click('localCreate');fill($('#projectTitle'),'Mixed');
      for(const r of roots)dialog.querySelector('[data-go="localAttach:'+r.id+'"]').click();
-     fill($('#projectCommand'),'node probe.js');click('localSave');click('localStart:codex');
+     fill($('#projectCommand'),'node probe.js');click('localSave');newChat.choose('agent','codex');newChat.create();
      const s=cur();setMode(s,4);render();
      const goal=s.draft='Verify three separate repository outputs. Whitespace at the end of files is allowed.';
      const slots=['codex','claude','antigravity'],token=crypto.randomUUID().slice(0,10);
@@ -551,7 +558,7 @@
      click('localCreate');fill($('#projectTitle'),'Multi');
      for(const r of roots)dialog.querySelector('[data-go="localAttach:'+r.id+'"]').click();
      fill($('#projectCommand'),'node probe.js');
-     click('localSave');click('localStart:codex');
+     click('localSave');newChat.choose('agent','codex');newChat.create();
      const main=cur();
      if(projectFor(main)?.roots.length!==2)throw Error('multiple repository registration');
      setMode(main,4);render();

@@ -434,16 +434,15 @@
    if(mode==='groups'){
     const launch=()=>explorerAction('explorer:start:'+encodeURIComponent(merged.key));
     launch();
-    const computer=$('#startComputer'),repo=()=>$('#startRepo');
-    check(computer?.options.length===2&&computer.selectedIndex===0,'one new-chat picker');
+    const computer=()=>$('#startComputer');
+    check(!dialog.open&&computer()?.options.length===2&&computer().selectedIndex===0,'one new-chat screen');
     for(const i of [0,1,0]){
-     computer.selectedIndex=i;computer.dispatchEvent(new Event('change',{bubbles:true}));
-     const m=merged.members[i];
-     check(repo().value===(m.peer?m.targets[0]:m.roots[0]).id,'checkout on selected host');
-     const go=m.peer?'peer:create:'+m.peer+':'+repo().value+':':'localStart:';
-     check(dialog.querySelector('[data-go^="'+go+'"]')&&!!$('#privateSession')===!m.peer,'host provider and privacy');
+     computer().selectedIndex=i;computer().dispatchEvent(new Event('change',{bubbles:true}));
+     const m=merged.members[i],v=newChat.view();
+     check(v.root?.id===(m.peer?m.targets[0]:m.roots[0]).id,'checkout on selected host');
+     check(v.provider&&!!$('#newChatPrivate')===!m.peer,'host provider and privacy');
     }
-    closeModal();
+    newChat.leave();
     check(explorerModel().forRoom(room).id===merged.id&&cur()===s,'no implicit session change');
     check(searchIndex().groups.filter(g=>g.local?.id===merged.local.id&&g.rooms.some(r=>r.peer===peer)).length===1,'one search scope');
     await log('single project, both start routes and one search scope passed')
@@ -470,13 +469,11 @@
     // Both routes create empty threads in disposable profiles, never a turn.
     const open=async local=>{
      const g=explorerModel().forLocal(merged.local.id);
-     startProjectSession(g);
-     const select=$('#startComputer');
-     select.selectedIndex=g.members.findIndex(m=>!!m.local===local);
-     select.dispatchEvent(new Event('change',{bubbles:true}));
-     const action=local?'localStart:'+provider:'peer:create:'+peer+':'+$('#startRepo').value+':'+provider;
-     check(dialog.querySelector('[data-go="'+action+'"]'),'provider on selected computer');
-     await perform(action)
+     newChat.open(g);
+     newChat.choose('startComputer',g.members.find(m=>!!m.local===local).key);
+     newChat.choose('agent',provider);
+     check(newChat.view().provider===provider,'provider on selected computer');
+     await newChat.create()
     };
     await open(false);
     const created=remoteUI.current();

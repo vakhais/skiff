@@ -167,7 +167,7 @@ const historyLimits=new Map();
 function replyStamp(s,m){
  if(!s.provider||s.parent!==null||m.streaming||m.error||m.link!=null||m.group||
     m.patch!=null||m.log||m.limit||m.changes?.length||m.activity?.length||
-    m.refs?.length||s.run?.interrupted&&s.run.id===m.runId)return;
+    m.refs?.length||m.steers?.length||s.run?.interrupted&&s.run.id===m.runId)return;
  return [m,m.me,m.text,m.sources,m.time,m.model,m.startedAt,m.outcome,m.elapsedMs,m.runId,
   m.startupRetry?.waiting,m.startupRetry?.attempt,m.workspaceChanges,s.provider,agentLabel(s,m),
   state.folds['files-chat-'+m.runId]]
@@ -211,8 +211,13 @@ function updateHistory(s,inner){
     if(time.textContent!==m.time)time.textContent=m.time??'';
     cached.stamp=stamp;cached.html=null;rows.set(j,cached)
    }else{
+    // Instructions added mid-run read as sent before the finished answer,
+    // but stay in view below the work while it is still going on.
+    const added=m.steers?.length?steerRows(m):[],place=()=>{for(const [id,html] of added)add(j+'/'+id,html)};
+    if(!m.streaming)place();
     add(j,message(m,j));
-    const row=rows.get(j);row.stamp=stamp;row.plain=!!(stamp&&m.me&&!m.sources)
+    const row=rows.get(j);row.stamp=stamp;row.plain=!!(stamp&&m.me&&!m.sources);
+    if(m.streaming)place()
    }
    continue
   }

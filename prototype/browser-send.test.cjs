@@ -30,12 +30,12 @@ function setup(provider,main,multi=false){
   planSessions:new Set(),pickedFiles:new Map(),permissionLevels:{4:{name:'auto'}},cur:()=>s,
   localRoot:()=>roots[0],projectFor:()=>project,now:()=>'',modeOf:()=>4,
   explorerModel:()=>model,remoteUI:{offline:peer=>peer==='lost'},
-  agentOn:()=>true,nameOnFirstSend:noop,localHost:()=>host,toast:v=>notices.push(v),
+  agentOn:()=>true,reviewView:{chips:()=>"",attach:noop,beforeTeam:noop},nameOnFirstSend:noop,localHost:()=>host,toast:v=>notices.push(v),
   save:noop,render:noop,focusDraft:noop,update:noop,beginRun:()=>{s.run={id:crypto.randomUUID()};return s.run.id},
   pendingItems:t=>t.queue,changeQueue:(t,op)=>{assert.equal(op,'next');t.queue.shift();return true},
   setTimeout,clearTimeout,document:{addEventListener:noop}
  });
- for(const file of ['codex','scheduler','team','live-queue']){
+ for(const file of ['codex','scheduler','team','live-queue','steer']){
   vm.runInContext(fs.readFileSync(path.join(__dirname,file+'.js'),'utf8'),env)
  }
  env.teamPaint=noop;

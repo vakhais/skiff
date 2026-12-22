@@ -134,10 +134,13 @@
   ensure(!$('.gitLive').textContent.includes('NEVER_RENDER'),'protected file in panel');
   click('expandTool');
   click('mode:3');
-  await until(()=>complete()&&$('.gitReview .gitPatch'),'real review');
+  const reviewed=()=>$$('.rvFiles>article').map(a=>a.dataset.path);
+  await until(()=>$('.rvFiles .rvLine.add')&&!$('.rvBar .spin'),'real review');
+  ensure(reviewed().includes('src/filters.ts')&&reviewed().includes('src/filter.test.ts'),'reviewed files '+reviewed());
+  ensure(!$('.reviewLive').textContent.includes('NEVER_RENDER')&&!$('.reviewSide').textContent.includes('NEVER_RENDER'),'protected file in review');
   await shot('git-review');
   if(phase==='git'){
-   await until(()=>complete()&&$$('.gitFile').length===5&&$('.gitLive:not(.gitReview)').textContent.includes('outside.ts'),'external file refresh',450);
+   await until(()=>reviewed().includes('src/outside.ts')&&$('.reviewSide').textContent.includes('outside.ts'),'external file refresh',450);
    ensure(s.draft===draft,'background refresh lost draft')
   }
   click('mode:0');click('tool:1');await until(()=>complete()&&$('.gitLive'),'history tab');
@@ -152,9 +155,14 @@
    for(const stage of ['active worker review','retired worker review']){
     click('mode:0');await until(()=>$('[data-go="inspect:workerGit:'+uid+'"]'),'worker action');
     click('inspect:workerGit:'+uid);
-    await until(()=>complete()&&$('.gitReview .gitPatch')?.textContent.includes('lab_marker'),'worker patch');
     const active=stage.startsWith('active');
-    ensure(active?!!$('[data-go="vcs:root"]'):$('.gitCommit')?.textContent.includes('lab worker review'),'worker source '+stage);
+    if(active){
+     await until(()=>$('.rvFiles')?.textContent.includes('lab_marker'),'worker patch');
+     ensure(!!$('[data-go="review:root"]'),'worker source '+stage)
+    }else{
+     await until(()=>complete()&&$('.gitPatch')?.textContent.includes('lab_marker'),'retired worker patch');
+     ensure(lay().mode===0&&$('.gitCommit')?.textContent.includes('lab worker review'),'worker source '+stage)
+    }
     ensure(cur()===s&&s.draft===draft&&t.draft==='워커 전용 초안','worker review stole draft');
     await until(()=>true,stage);
     if(active)await pause(650)

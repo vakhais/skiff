@@ -106,6 +106,11 @@ const remoteUI=(()=>{
   return btn('peer:privacy:'+id,ic(hidden?'Lock':available?'Link2':'Monitor',13)+(hidden?'<span>비공개</span>':available?'<span>공유 중</span>':''),'flatBtn sessionPrivacy'+(hidden?' gold':''),label,
    'aria-pressed="'+hidden+'" '+(!status||privacyBusy.has(id)?'disabled':''))
  }
+ // Would a new conversation in this repository be visible on paired computers?
+ function sharesLocal(root){
+  const g=projectCatalog().find(g=>g.ids.includes(root.id));
+  return !!(status?.computer&&status.ip&&g&&!status.excluded.includes('p:'+g.id)&&root.level>=2)
+ }
  async function makePrivate(session){
   const result=await api('privacy',{session,private:true});
   privateIds=new Set(result.private)
@@ -125,6 +130,7 @@ const remoteUI=(()=>{
   }finally{privacyBusy.delete(id);render()}
  }
  function repaintTree(){
+  chatMarks.sync();
   const intro=$('#landingIntro');
   if(intro)patchLiveContent(intro,landingIntro(),true);
   const archive=$('.conversationArchive');
@@ -146,6 +152,7 @@ const remoteUI=(()=>{
    el.renderedTree=html;el.renderedDom=el.innerHTML;
    if(go)$$('[data-go]',el).find(n=>n.dataset.go===go)?.focus({preventScroll:true})
   }
+  refreshRequests()
  }
  function reconcile(){
   syncProjectOwners();
@@ -183,10 +190,17 @@ const remoteUI=(()=>{
   repaintTree()
  }
  // The host name is presentation, never part of a room, tool or draft key.
- function peerLabel(feed,label){
+ function peerLabel(feed,label,fromCatalog=false){
   const record=status?.peers[feed.peer];
   if(!record||!label?.name)return;
   Object.assign(record,label);
+  // A pinned display name stays put when the other computer renames itself.
+  // Its authenticated catalog can arrive before the reverse connection updates.
+  const device=status.devices?.[record.pk];
+  if(fromCatalog&&device&&label.sharedName&&device.name!==label.sharedName){
+   device.name=label.sharedName;
+   for(const el of $$('[data-device-name]'))if(el.dataset.deviceName===record.pk)el.textContent=device.name
+  }
   if(feed.host===record.name)return;
   feed.host=record.name;
   for(const r of [...rooms,...feed.targets])if(r.peer===feed.peer)r.host=record.name;
@@ -199,7 +213,7 @@ const remoteUI=(()=>{
   feed.offline=false;feed.loaded=true;
   if(result.unchanged){if(reconnected)reconcile();return}
   feed.rev=result.revision;
-  peerLabel(feed,result.peerLabel);
+  peerLabel(feed,result.peerLabel,true);
   const wrap=r=>({...r,peer:feed.peer,host:feed.host,composer:r.composer??null,branch:r.gitRead?r.branch:null});
   feed.targets=(result.targets||[]).map(wrap);
   rooms=rooms.filter(r=>r.peer!==feed.peer).concat(result.rooms.map(wrap).sort((a,b)=>(a.position??Infinity)-(b.position??Infinity)));
@@ -337,16 +351,27 @@ const remoteUI=(()=>{
  });
  const keyOf=r=>r.peer+'/'+r.id+'/'+r.start;
  const targets=()=>[...feeds.values()].flatMap(f=>f.targets);
- async function create(peer,target,provider){
+ // start() comes from the new-conversation screen: the same id makes a retry
+ // reopen the conversation it already created, and here() keeps a late reply
+ // from replacing what the user opened meanwhile.
+ async function start(peer,target,provider,{id,text,here,opened}){
+  const item=await create(peer,target,provider,{id,here,opened:key=>{if(text)drafts.set(key,text);opened()}});
+  if(item&&text&&active?.key===keyOf(item))await action('send');
+  return item
+ }
+ async function create(peer,target,provider,{id=rpcId(),here,opened}={}){
   const feed=feeds.get(peer);
   if(!feed||feed.offline||!feed.targets.some(t=>t.id===target&&t.choices.includes(provider)))
    throw Error('실행 컴퓨터와 저장소 연결을 다시 확인하세요.');
-  const request={op:'create',target,provider,id:rpcId(),composer:true};
+  const request={op:'create',target,provider,id,composer:true};
   const room=await rpc(peer,request);
   await refreshPeer(feed);
   const item=rooms.find(r=>r.peer===peer&&r.id===room.id&&r.start===room.start&&r.target===target);
   if(!item||feeds.get(peer)!==feed||feed.offline)throw Error('대화를 만들었어요. 다시 연결한 뒤 프로젝트 목록에서 열어 주세요.');
-  await view(item);$('#peerDraft')?.focus()
+  if(here&&!here()){toast('대화를 만들었어요. 프로젝트 목록에서 열 수 있어요.');return null}
+  opened?.(keyOf(item));
+  await view(item);$('#peerDraft')?.focus();
+  return item
  }
  function tree(bot){
   if(!bot)return localTree();
@@ -382,8 +407,10 @@ const remoteUI=(()=>{
   modal('peers','컴퓨터','<p role="status" id="loadingPeers" class="small">연결 상태를 확인하고 있습니다…</p>');
   const loading=$('#loadingPeers');
   try{
-   const st=await refresh();
+   await refresh();
    if(!dialog.open||!loading.isConnected)return;
+   // A catalog event may have replaced the local snapshot while we waited.
+   const st=status;
    const devices=Object.entries(st.devices).map(([id,d])=>field('<span data-device-name="'+esc(id)+'">'+esc(d.name)+'</span> · '+esc(d.ip),button('scope:'+id,d.computer?'범위 설정':'컴퓨터 공유 허용')+button('revoke:'+id,'연결 해제'))).join('');
    const local=pane('이 컴퓨터',field(esc(st.machine)+'<small>'+(st.ip?esc(st.ip):'공유 안 함')+'</small>',
     button('alias','별칭')+(st.computer?button('scope','공유 범위'):'')+(st.ip?button('disable','공유 중지'):'')+button(st.computer&&st.ip?'invite':'enable',st.computer&&st.ip?'기기 추가':'공유','primary act'))+
@@ -757,9 +784,8 @@ const remoteUI=(()=>{
  function inline(){
   const r=active;if(!r)return '';
   const recipient=esc(providerNames[r.provider]||r.provider||'에이전트');
-  const provider='<span class="runPill" title="'+recipient+'">'+providerMark(r.provider)+'<span class="mono">'+recipient+'</span></span>';
   return '<div class="desk '+(ui.botPage?'botDesk':lay().hidden?'noTree':'')+'">'+rail()+(ui.botPage?botSide():sideTree()+'<div class="split treeSplit" data-split="tree"></div>')+
-   '<div class="stage col"><header class="appbar row" data-tauri-drag-region>'+ib(ui.botPage?'botList':'tree','PanelLeft','목록','flatIc',15)+'<span id="peerTitle" class="cut">'+esc(heading(r))+'</span>'+provider+'<span class="dragSpacer grow" data-tauri-drag-region></span><small id="peerNetwork">연결 중</small>'+(ui.botPage?button('back','닫기'):ib('peer:back','X','대화 닫기','flatIc',14))+desktop.controls()+'</header>'+
+   '<div class="stage col"><header class="appbar row" data-tauri-drag-region>'+ib(ui.botPage?'botList':'tree','PanelLeft','목록','flatIc',15)+'<span id="peerTitle" class="cut">'+esc(heading(r))+'</span><span class="dragSpacer grow" data-tauri-drag-region></span><small id="peerNetwork">연결 중</small>'+(ui.botPage?button('back','닫기'):ib('peer:back','X','대화 닫기','flatIc',14))+desktop.controls()+'</header>'+
    '<div class="pair sharedPair"><main class="chat col"><div class="scroll dialogue" id="history"><div class="historyInner" id="peerLog"></div></div>'+
    peerDock(r)+'</main>'+
    '<div class="split" data-split="tools"></div><aside id="peerTools" class="work col" aria-label="공유 작업">'+sharedTools(r)+'</aside></div></div></div>'
@@ -914,6 +940,7 @@ const remoteUI=(()=>{
  }
  function view(item){
   if(!item)return;
+  newChat.close();
   if(dialog.open)closeModal();
   leave();active={...item,key:keyOf(item),nextId:0};ui.projectCollapsed=false;
   explorerFolds.delete(explorerModel().forRoom(item)?.id);
@@ -1145,5 +1172,5 @@ const remoteUI=(()=>{
   if(status?.sessionSync===2)await catchUp()
  }
  return {earlier,restoreDirect,forget:uid=>cursors.delete(uid),reloadPeer:peer=>refreshPeer(feeds.get(peer)),
-  machine,registeredAt,offline,pendingPeer,mountDirect,peers:()=>status?.peers||{},changed,flushPending,hostEvent,repaintTree,makePrivate,isPrivate,privacyButton,targets,title:titleOf,rooms:()=>rooms,current:()=>active,keyOf,inline,tree,leave,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
+  machine,registeredAt,start,sharesLocal,offline,pendingPeer,mountDirect,peers:()=>status?.peers||{},changed,flushPending,hostEvent,repaintTree,makePrivate,isPrivate,privacyButton,targets,title:titleOf,rooms:()=>rooms,current:()=>active,keyOf,inline,tree,leave,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
 })();

@@ -57,6 +57,52 @@ fn reserve(active: &mut Turns, turn: Turn) -> Result<(), String> {
 /// Request id → (run, the user's decision once given).
 static DECISIONS: LazyLock<Mutex<HashMap<String, (String, Option<Value>)>>> = LazyLock::new(Default::default);
 
+/// Instructions added while a run is open. Only runs whose provider can take
+/// them have an entry. `sent` holds the ones the provider has not confirmed.
+#[derive(Default)]
+struct Steering { waiting: std::collections::VecDeque<(String, String)>, sent: Vec<String> }
+static STEERING: LazyLock<Mutex<HashMap<String, Steering>>> = LazyLock::new(Default::default);
+
+pub(crate) fn steerable(run: &str) -> Result<(), String> {
+    if !tool_active(run) {
+        return Err("실행이 종료됐습니다.".into());
+    }
+    if !STEERING.lock().unwrap().contains_key(run) {
+        return Err("이 실행에는 지시를 바로 반영할 수 없습니다.".into());
+    }
+    Ok(())
+}
+pub(crate) fn steer(run: &str, id: &str, text: &str) -> Result<(), String> {
+    if uuid::Uuid::parse_str(id).is_err() || text.trim().is_empty() || text.len() > 64000 {
+        return Err("요청을 확인해 주세요. 텍스트는 최대 64KB입니다.".into());
+    }
+    steerable(run)?;
+    let mut all = STEERING.lock().unwrap();
+    let list = all.get_mut(run).ok_or("실행이 종료됐습니다.")?;
+    if list.waiting.len() + list.sent.len() >= 20 {
+        return Err("전달 중인 지시가 너무 많습니다. 잠시 후 다시 보내세요.".into());
+    }
+    list.waiting.push_back((id.into(), text.into()));
+    Ok(())
+}
+fn next_steer(run: &str) -> Option<(String, String)> {
+    let mut all = STEERING.lock().unwrap();
+    let list = all.get_mut(run)?;
+    let next = list.waiting.pop_front()?;
+    list.sent.push(next.0.clone());
+    Some(next)
+}
+fn steer_settled(run: &str, id: &str) {
+    if let Some(list) = STEERING.lock().unwrap().get_mut(run) {
+        list.sent.retain(|x| x != id);
+    }
+}
+/// Closes the run for new instructions and names the ones it never took.
+fn close_steering(run: &str) -> Vec<String> {
+    let list = STEERING.lock().unwrap().remove(run).unwrap_or_default();
+    list.sent.into_iter().chain(list.waiting.into_iter().map(|(id, _)| id)).collect()
+}
+
 // Native tools use the same one-answer channel as the provider. The host
 // owns the immutable request and never accepts a tool payload with an answer.
 pub(crate) fn tool_active(run: &str) -> bool {
@@ -109,6 +155,43 @@ pub(crate) fn with_test_tool_run(run:&str,work:impl FnOnce()) {
     }).unwrap();
     let _guard=TestRun(run.into());
     work()
+}
+
+/// One instruction during a command, one as soon as the answer is written.
+#[cfg(test)]
+pub(crate) fn live_steer(run: impl Fn(Mode, String, &mut dyn FnMut(Value) -> bool, &mut dyn FnMut() -> Option<(String, String)>) -> Result<String, String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::write(root.join("wait.js"), "setTimeout(()=>console.log('done'),6000)\n").unwrap();
+    let seen = std::cell::RefCell::new(Vec::<Value>::new());
+    let begun = std::time::Instant::now();
+    let (mut first, mut last) = (false, false);
+    let reply = run(Mode::Agent { root: root.clone(), plan: false, tier: 5, tools: None },
+        "Run exactly this command in the foreground and wait for it: node wait.js . Then reply with one short sentence containing the word ALPHA.".into(),
+        &mut |v| {
+            if v.get("delta").is_none() { println!("{:>5} ms {v}", begun.elapsed().as_millis()); }
+            seen.borrow_mut().push(v);
+            true
+        },
+        &mut || {
+            let seen = seen.borrow();
+            if !first && seen.iter().any(|e| e["thread"].is_string()) && begun.elapsed().as_secs() > 8 {
+                first = true;
+                return Some(("11111111-1111-4111-8111-111111111111".into(), "Also include the word BRAVO in your final reply.".into()));
+            }
+            if !last && seen.iter().any(|e| e["delta"].is_string()) {
+                last = true;
+                return Some(("22222222-2222-4222-8222-222222222222".into(), "Then reply once more with only the word CHARLIE.".into()));
+            }
+            None
+        });
+    println!("reply: {reply:?}");
+    let seen = seen.into_inner();
+    let state = |n: &str| seen.iter().find(|e| e["steer"]["id"].as_str().is_some_and(|x| x.starts_with(n))).map(|e| e["steer"]["status"].clone());
+    println!("first {:?}, last {:?}", state("1"), state("2"));
+    let reply = reply.unwrap();
+    assert!(reply.contains("BRAVO") == (state("1") == Some(json!("delivered"))), "{reply}");
+    assert!(reply.contains("CHARLIE") == (state("2") == Some(json!("delivered"))), "{reply}");
 }
 
 /// A provider process that is killed when the turn ends, however it ends.
@@ -664,11 +747,15 @@ pub(crate) fn chat_with_images(db: &Path, request: ChatRequest, tools:Option<Val
         None if editing => Mode::Propose,
         None => Mode::Chat,
     };
+    let saved_session = session.clone();
     reserve(&mut ACTIVE.lock().unwrap(), Turn {
         id: run.clone(), session, stopping: false,
         thread: prior.as_ref().map(|sid| (provider.clone(),sid.clone())),
         root: match &mode { Mode::Agent{root,..} => Some(root.clone()), _=>None },
     })?;
+    if matches!(mode, Mode::Agent { .. }) && matches!(p.id, "codex" | "claude") {
+        STEERING.lock().unwrap().insert(run.clone(), Steering::default());
+    }
     let id = run.clone();
     let expected = prior.clone();
     let answer = (|| {
@@ -683,6 +770,9 @@ pub(crate) fn chat_with_images(db: &Path, request: ChatRequest, tools:Option<Val
             }
             if cancelled() && v.get("resolved").is_none() {
                 return false;
+            }
+            if let Some(key) = v["steer"]["id"].as_str() {
+                steer_settled(&id, key);
             }
             // Register before the view can answer.
             if let Some(key) = v["approval"]["id"].as_str().or(v["question"]["id"].as_str()) {
@@ -702,16 +792,21 @@ pub(crate) fn chat_with_images(db: &Path, request: ChatRequest, tools:Option<Val
             all.remove(key);
             Some(decision)
         };
+        let steer = || if cancelled() { None } else { next_steer(&id) };
         if cancelled() { return Err("stopped".into()); }
         use crate::project::changes::Snapshot;
         let before = match &mode {
-            Mode::Agent { root, .. } => Some((root.clone(), Snapshot::capture(root))),
+            Mode::Agent { root, .. } => {
+                // Reviewing the reply is optional. It must not stop the run.
+                let _ = crate::project::review::remember(db, &saved_session, root);
+                Some((root.clone(), Snapshot::capture(root)))
+            }
             _ => None,
         };
         if cancelled() { return Err("stopped".into()); }
         let reply = match p.id {
-            "codex" => crate::codex::exchange_with(&model, prompt, images, mode, prior, retries, cancelled, event, decide),
-            "claude" => crate::claude::exchange(&model, prompt, images, mode, prior, retries, cancelled, event, decide),
+            "codex" => crate::codex::exchange_with(&model, prompt, images, mode, prior, retries, cancelled, event, decide, steer),
+            "claude" => crate::claude::exchange(&model, prompt, images, mode, prior, retries, cancelled, event, decide, steer),
             "antigravity" => crate::antigravity::exchange(&model, prompt, images, mode, prior, retries, cancelled, event, decide),
             _ => Err("연결되지 않은 에이전트입니다.".into()),
         };
@@ -726,6 +821,10 @@ pub(crate) fn chat_with_images(db: &Path, request: ChatRequest, tools:Option<Val
         }
         reply.map(|text| (text, summary))
     })();
+    // Before the run ends, so that the sender can keep them for the next turn.
+    for id in close_steering(&run) {
+        let _ = send(json!({"steer":{"id":id,"status":"returned"}}));
+    }
     DECISIONS.lock().unwrap().retain(|_, (owner, _)| owner != &run);
     let mut active = ACTIVE.lock().unwrap();
     if !active.contains_key(&run) {
@@ -835,6 +934,30 @@ mod tests {
         reserve(&mut turns,make("c",Some("project"))).unwrap();
         for id in ["d","e","f","g"] { reserve(&mut turns,make(id,None)).unwrap(); }
         assert!(reserve(&mut turns,make("h",None)).is_err());
+    }
+
+    #[test]
+    fn instructions_go_only_to_an_open_run_that_takes_them() {
+        let (run, id) = (uuid::Uuid::new_v4().to_string(), || uuid::Uuid::new_v4().to_string());
+        assert!(steer(&run, &id(), "x").is_err());
+        with_test_tool_run(&run, || {
+            // No entry: the provider cannot take instructions mid-run.
+            assert!(steer(&run, &id(), "x").is_err());
+            STEERING.lock().unwrap().insert(run.clone(), Steering::default());
+            let ids = [id(), id(), id()];
+            for (n, x) in ids.iter().enumerate() {
+                steer(&run, x, &format!("{n}")).unwrap();
+            }
+            assert!(steer(&run, "bad", "x").is_err());
+            assert!(steer(&run, &id(), "  ").is_err());
+            assert_eq!(next_steer(&run).unwrap(), (ids[0].clone(), "0".into()));
+            assert_eq!(next_steer(&run).unwrap().0, ids[1]);
+            steer_settled(&run, &ids[0]);
+            // The unconfirmed and the unsent ones both come back, in order.
+            assert_eq!(close_steering(&run), ids[1..]);
+            assert!(steer(&run, &id(), "late").is_err());
+            assert!(next_steer(&run).is_none());
+        });
     }
 
     #[test]

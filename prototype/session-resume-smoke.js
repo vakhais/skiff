@@ -46,8 +46,9 @@
   const create=()=>{
    const before=state.sessions.length;
    click('explorer:start:'+encodeURIComponent('local/'+root.id));
-   check($('#startRepo')?.value===root.id,'project picker');
-   click('localStart:'+provider);
+   newChat.choose('agent',provider);
+   check(newChat.view().root?.id===root.id&&newChat.view().provider===provider,'project picker');
+   newChat.create();
    check(state.sessions.length===before+1&&cur().provider===provider&&cur().localId===root.id,'new chat');
    check(!cur().run?.providerSessionId&&!cur().messages.length&&!$('#draft').value,'clean chat');
    return cur()

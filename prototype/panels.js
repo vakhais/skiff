@@ -34,12 +34,12 @@ function flowState(i){
 
 function failurePanel(i){
  const s=state.sessions[i],m=failureMessage(s),d=m?.diagnostic,diff=diagnosticText(m);
- const sub=flowState(i)==='재시도 중'||s.run?.retry?retryInfo(s):(d?.title?'<small class="fg3" style="font-size:11px">'+esc(d.title)+'</small>':'');
+ const sub=flowState(i)==='재시도 중'||s.run?.retry?retryInfo(s):(d?.title?'<small class="fg3" style="font-size:12px">'+esc(d.title)+'</small>':'');
  const versionHtml=d?.expected&&d?.actual
   ?`<span class="fg3">예상</span><span class="good">${esc(d.expected)}</span><span class="fg3">→</span><span class="red">${esc(d.actual)}</span>`
   :(diff?`<span class="fg2 cut">${esc(diff)}</span>`:'');
  return `<div class="retryCard">
-  <div class="row"><span class="mono gold" style="font-weight:600">${tag(i)}</span><span class="cut" style="font-weight:500;color:var(--fg)">${esc(s.name)}</span><span class="end gold" style="font-size:11px">${esc(flowState(i))}</span></div>
+  <div class="row"><span class="mono gold" style="font-weight:600">${tag(i)}</span><span class="cut" style="font-weight:500;color:var(--fg)">${esc(s.name)}</span><span class="end gold" style="font-size:12px">${esc(flowState(i))}</span></div>
   ${!versionHtml&&m.text?`<div class="cut" title="${esc(m.text)}">${esc(m.text)}</div>`:''}
   ${sub}
   ${flowState(i)==='재시도 중'?btn('stopRetry:'+i,ic('CircleStop',13)+tag(i)+' 재시도 중단','flatBtn gold'):''}
@@ -49,10 +49,10 @@ function failurePanel(i){
 
 function retryInfo(s){
  const r=s.run?.retry;
- if(!r)return '<small class="fg3" style="font-size:11px">재시도 횟수·중단 조건 미확인</small>';
+ if(!r)return '<small class="fg3" style="font-size:12px">재시도 횟수·중단 조건 미확인</small>';
  const count=Number.isInteger(r?.attempt)?r.attempt:'미확인';
  const limit=Number.isInteger(r?.limit)?'최대 '+r.limit+'회':'한도 미확인';
- return '<small class="fg3" style="font-size:11px">재시도 '+count+' · '+limit+' · 중단 조건 '+esc(r?.stopCondition||'미확인')+'</small>'
+ return '<small class="fg3" style="font-size:12px">재시도 '+count+' · '+limit+' · 중단 조건 '+esc(r?.stopCondition||'미확인')+'</small>'
 }
 
 function focusPanel(ids){
@@ -70,16 +70,16 @@ function focusPanel(ids){
     return `<div class="alertBox">
      <div class="row"><span class="alertTitle cut">${esc(r.title)}</span><span class="end alertTag">범위 불일치</span></div>
      <div class="alertSub">${esc(r.target)} · ${esc(principle)}</div>
-     <div class="row alertFoot">${btn('review:'+i,'상세 검토 ›','bevelBtn bevelWarn',r.title+' 검토')}<span class="fg2" style="font-size:11px">직접 승인 불가</span></div>
+     <div class="row alertFoot">${btn('review:'+i,'상세 검토 ›','bevelBtn bevelWarn',r.title+' 검토')}<span class="fg2" style="font-size:12px">직접 승인 불가</span></div>
     </div>`
    }
-   return btn('review:'+i,dot('gold')+`<span class="cut">${esc(r.title)}</span><span class="end mono fg3" style="font-size:11px">${esc(session.branch)} ›</span>`,'approvalMini',r.title+' · '+r.desc)
+   return btn('review:'+i,dot('gold')+`<span class="cut">${esc(r.title)}</span><span class="end mono fg3" style="font-size:12px">${esc(session.branch)} ›</span>`,'approvalMini',r.title+' · '+r.desc)
   })}
  </section>`:'';
 
  const workBlock=`<section class="inspBlock">
   <div class="blkHead"><span>확인할 작업</span><span class="mono fg3">${doneCount}/${ids.length} 완료</span>${ib('worker','Plus','워커 추가','flatIc end',12)}</div>
-  ${each(alerts,id=>failureMessage(state.sessions[id])?failurePanel(id):btn('detail:'+id,`<span class="mono fg3" style="width:22px;font-size:11px;flex:none">${tag(id)}</span><span class="cut fg2">${esc(state.sessions[id].name)}</span><span class="end fg3" style="font-size:11px">${esc(flowState(id))}</span>`,'workerRow',sessionTitle(id)+' 상세'))}
+  ${each(alerts,id=>failureMessage(state.sessions[id])?failurePanel(id):btn('detail:'+id,`<span class="mono fg3" style="width:22px;font-size:12px;flex:none">${tag(id)}</span><span class="cut fg2">${esc(state.sessions[id].name)}</span><span class="end fg3" style="font-size:12px">${esc(flowState(id))}</span>`,'workerRow',sessionTitle(id)+' 상세'))}
   ${alerts.length?'':'<p class="small">현재 확인이 필요한 워커가 없어요.</p>'}
   <div class="row normalToggleRow">
    ${normal.length?btn('toggleNormal',(lay().showNormal?'일반 워커 접기 ▴':'일반 워커 '+normal.length+'명 보기 ▾'),'flatBtn fg3','','aria-expanded="'+!!lay().showNormal+'"'):''}
@@ -104,7 +104,7 @@ const changeList=()=>each(filesForProject().slice(0,3),(i,idx)=>{
 });
 
 function workerList(ids){
- return each(ids,i=>btn('detail:'+i,`<span class="mono fg3" style="width:22px;font-size:11px;flex:none">${tag(i)}</span><span class="grow cut fg2">${esc(state.sessions[i].name)}</span>`+flag(flowState(i)),'workerRow',sessionTitle(i)+' 상세'))
+ return each(ids,i=>btn('detail:'+i,`<span class="mono fg3" style="width:22px;font-size:12px;flex:none">${tag(i)}</span><span class="grow cut fg2">${esc(state.sessions[i].name)}</span>`+flag(flowState(i)),'workerRow',sessionTitle(i)+' 상세'))
 }
 
 function inlineWorkers(){
@@ -154,7 +154,7 @@ function peerPanel(){
   const history=t.messages.slice(start).map(m=>m.me?
    '<div class="mine row"><div class="utter">'+esc(m.text||'첨부 자료')+'</div></div>':
    '<article class="reply'+(m.error?' isWarn':'')+'"><i class="turnNode"></i><div><div class="row sender">'+agentMark(t,m)+'<b>'+esc(agentLabel(t,m))+'</b><time>'+esc(m.time)+'</time></div>'+renderReply(m)+
-    (m.error?(diagnosticText(m)?'<div class="gold mono" style="font-size:11px;margin-top:4px">'+esc(diagnosticText(m))+'</div>':'')+btn('jump:'+i+':'+t.messages.indexOf(m),'오류 원문 보기','link gold'):'')+'</div></article>').join('');
+    (m.error?(diagnosticText(m)?'<div class="gold mono" style="font-size:12px;margin-top:4px">'+esc(diagnosticText(m))+'</div>':'')+btn('jump:'+i+':'+t.messages.indexOf(m),'오류 원문 보기','link gold'):'')+'</div></article>').join('');
   const timing=deliveryText(t);
   return '<section class="peerPane'+(slot===(ui.peerSlot||0)?' writing':'')+'"><div class="row peerHead"><b class="cut">'+name+'</b>'+earlier+flag(flowState(i))+(flowState(i)==='재시도 중'?ib('stopRetry:'+i,'CircleStop',tag(i)+' 재시도 중단','flatIc gold',14):'')+ib('direct:'+i,'ArrowUpRight',name+' 전체 대화','flatIc end',14)+'</div>'+
    '<div class="scroll peerHistory" tabindex="0" data-history="'+i+'">'+(history||'<small>첫 지시 대기</small>')+'</div>'+
@@ -176,7 +176,7 @@ function reviewPanel(){
   return btn('reviewFile:'+i,ic('FileCode2',13,'dim')+'<span class="mono cut">'+esc(path)+'</span><span class="end fileStats"><span class="good">+'+adds+'</span><span class="'+(dels?'red':'fg3')+'">-'+dels+'</span></span>'+diffBar(adds,dels),'fileRow'+selected(i===file))
  }),btn('gitHistory',ic('GitBranch',13)+'커밋 이력','flatBtn accent'))+
  (desktop.child||ui.expanded? pane('변경 내용',patch(file),btn('file:'+file,'파일 열기','link')):'')+
- pane('워크트리',each(treeIds(),i=>btn('session:'+i,ic('GitBranch',13,'dim')+'<span class="mono cut">'+esc(state.sessions[i].branch)+'</span>'+(tag(i)?'<span class="end mono fg3" style="font-size:11px">'+tag(i)+'</span>':''),'treeItem'+selected(i===state.current))))+
+ pane('워크트리',each(treeIds(),i=>btn('session:'+i,ic('GitBranch',13,'dim')+'<span class="mono cut">'+esc(state.sessions[i].branch)+'</span>'+(tag(i)?'<span class="end mono fg3" style="font-size:12px">'+tag(i)+'</span>':''),'treeItem'+selected(i===state.current))))+
  (cur().p?'':pane('테스트 로그',runLog(logLines),btn('tool:3','터미널','flatBtn accent')))+'</div>'
 }
 
@@ -373,6 +373,6 @@ function toolsPanel(tabs=lay().order,active=lay().tool,side=''){
   ${desktop.enabled&&!desktop.child?(toolSurface.mainOnly(active)?'':ib('detach','ExternalLink','현재 탭 분리 · Ctrl + Shift + D','flatIc detach',13))+ib('dockMenu','ChevronDown','탭 배치 및 창 관리','flatIc dockOptions',13):''}
   ${btn('expandTool','','expandTool flatIc','도구 전체 화면')}
   ${side&&!desktop.child&&new Set(desktop.tabs().map(sideOf)).size>1?ib('collapse:'+side,'X','이 분할을 다른 패널에 합치기','flatIc',13):''}</div>
-  <div class="scroll workBody">${cur().provider&&kind&&active!==2&&browserComputer.selected(kind)?browserComputer.panel(kind):cur().provider&&active===1?gitView.slot():cur().localId&&active===5?projectFiles(cur()):cur().provider&&active===0?'<div class="pad liveInspector"></div>':ui.detail!==null&&active===0?workerDetail(ui.detail):[[summaryPanel,tilesPanel,summaryPanel,summaryPanel,peerPanel,compactPanel][l.mode],l.mode===3&&!ui.showHistory?reviewPanel:gitPanel,webPanel,termPanel,dbPanel,filesPanel][active]()}</div>
+  <div class="scroll workBody">${cur().provider&&kind&&active!==2&&browserComputer.selected(kind)?browserComputer.panel(kind):cur().provider&&active===1?(lay().mode===3&&!desktop.child&&!ui.expanded?reviewView.side():gitView.slot()):cur().localId&&active===5?projectFiles(cur()):cur().provider&&active===0?'<div class="pad liveInspector"></div>':ui.detail!==null&&active===0?workerDetail(ui.detail):[[summaryPanel,tilesPanel,summaryPanel,summaryPanel,peerPanel,compactPanel][l.mode],l.mode===3&&!ui.showHistory?reviewPanel:gitPanel,webPanel,termPanel,dbPanel,filesPanel][active]()}</div>
  </aside>`
 }

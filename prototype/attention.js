@@ -1,0 +1,145 @@
+'use strict';
+// Which conversations finished while nobody was looking, and which ones wait
+// for the user. Read marks belong to the viewing computer, like the closed
+// view: never put them in the synced workspace or send them to a peer.
+// A mark is the result that was last on screen, '' while a run is still open.
+function readMarks(saved={}){
+ const marks=new Map(Object.entries(saved)),unread=new Set();
+ // rows: {key, result, visible, quiet}. result is null while the run is open.
+ // A conversation seen for the first time starts as read.
+ function observe(rows){
+  let changed=false;
+  const put=(key,value)=>{if(marks.get(key)!==value){marks.set(key,value);changed=true}};
+  for(const {key,result,visible,quiet} of rows){
+   if(result===null)put(key,'');
+   else if(visible||quiet||!marks.has(key))put(key,result);
+   if(result!==null&&marks.get(key)!==result)unread.add(key);
+   else unread.delete(key)
+  }
+  return changed
+ }
+ function prune(keep){
+  let changed=false;
+  for(const key of marks.keys())if(!keep(key)){marks.delete(key);unread.delete(key);changed=true}
+  return changed
+ }
+ return {observe,prune,unread:key=>unread.has(key),saved:()=>Object.fromEntries(marks)}
+}
+function localResult(s,busy=false){
+ const {id,phase='idle',interrupted}=s.run||{};
+ if(busy||['running','retrying','waiting'].includes(phase))return {result:null};
+ // Stopping a run is the user's own action. An interrupted host is not.
+ return {result:(id||'')+'/'+phase,quiet:phase==='idle'||phase==='stopped'&&!interrupted}
+}
+function remoteResult(r){
+ const status=r.status||'대기';
+ if(!['완료','실패','중단','대기'].includes(status))return {result:null};
+ return {result:status+'/'+(r.time||''),quiet:status==='대기'||status==='중단'}
+}
+// Waiting conversations first, then unread results, starting after the open one.
+function nextChat(rows,current){
+ const at=rows.findIndex(r=>r.key===current);
+ const next=rows[(at+1)%rows.length];
+ return next&&next.key!==current?next:null
+}
+const asksUser=status=>/^(?:승인|질문|판단|병합) 대기$/.test(status||'');
+
+const readKey='skiff.view.read.'+storageKey;
+const chatMarks=(()=>{
+ let saved={};
+ try{saved=JSON.parse(localStorage.getItem(readKey))||{}}catch{}
+ const marks=readMarks(saved);
+ function sync(){
+  if(desktop.child)return;
+  const open=openChat(),peers=new Map();
+  const rows=state.sessions.filter(s=>!s.deleted&&s.parent===null).map(s=>
+   ({key:s.uid,visible:s.uid===open,...localResult(s,teamBusy(s))}));
+  for(const r of remoteUI.rooms()){
+   if(!r.peer||r.parent||remoteUI.offline(r.peer))continue;
+   const key=remoteUI.keyOf(r);
+   if(!peers.has(r.peer))peers.set(r.peer,new Set());
+   peers.get(r.peer).add(key);
+   rows.push({key,visible:key===open,...remoteResult(r)})
+  }
+  const local=new Set(state.sessions.filter(s=>!s.deleted).map(s=>s.uid));
+  const changed=marks.observe(rows);
+  // Keep the marks of a computer that is offline or has not answered yet.
+  const pruned=marks.prune(key=>{
+   if(!key.includes('/'))return local.has(key);
+   const known=peers.get(key.split('/')[0]);
+   return !known||known.has(key)
+  });
+  if(changed||pruned)try{localStorage.setItem(readKey,JSON.stringify(marks.saved()))}catch{}
+  notices.sync()
+ }
+ return {sync,unread:marks.unread}
+})();
+function openChat(){
+ if(ui.botPage||projectHome())return null;
+ return remoteUI.current()?.key??cur().uid
+}
+// One row per conversation. A worker's request belongs to its main conversation.
+function waitingChats(){
+ const rows=new Map();
+ const add=(key,row)=>{const old=rows.get(key);if(old)old.count++;else rows.set(key,{key,count:1,...row})};
+ const mainOf=s=>s.parent===null?s:state.sessions[s.parent]||s;
+ if(!realWorkspace()){
+  for(const r of state.approvals)if(r.status==='대기'){
+   const main=mainOf(state.sessions[r.sid]);
+   add(main.uid,{go:'session:'+r.sid,title:main.name,kind:'승인 대기',where:[projects[main.p]]})
+  }
+  return [...rows.values()]
+ }
+ const place=(s,i)=>[projectFor(s)?.name,remoteUI.machine(),s.parent===null?'':tag(i)];
+ for(const {i,item,go} of localSessionRequests(state.sessions.keys())){
+  const s=state.sessions[i],main=mainOf(s);
+  add(main.uid,{go,title:main.name,kind:item.questions?'질문 대기':'승인 대기',where:place(s,i)})
+ }
+ for(const [i,s] of state.sessions.entries()){
+  if(s.deleted||!s.provider||!s.team)continue;
+  const kind=testDecisions.has(s.team)?'승인 대기':s.team.phase==='decision'?'판단 대기':'';
+  if(kind)add(s.uid,{go:'session:'+i,title:s.name,kind,where:place(s,i)})
+ }
+ const active=remoteUI.current(),rooms=remoteUI.rooms();
+ // The open conversation knows its own requests before the next catalog does.
+ const live=active&&!active.offline&&active.pending;
+ for(const [i,{a}] of live||[]){
+  const main=active.parent&&rooms.find(r=>r.peer===active.peer&&r.id===active.parent)||active;
+  add(main===active?active.key:remoteUI.keyOf(main),{go:'peer:locate:'+i,title:remoteUI.title(main),
+   kind:a.questions?'질문 대기':'승인 대기',where:[active.repo,active.host]})
+ }
+ for(const r of rooms){
+  const key=remoteUI.keyOf(r);
+  if(!r.peer||!asksUser(r.status)||remoteUI.offline(r.peer)||live&&key===active.key)continue;
+  const main=r.parent&&rooms.find(t=>t.peer===r.peer&&t.id===r.parent)||r;
+  add(remoteUI.keyOf(main),{go:'peer:room:'+key,title:remoteUI.title(main),kind:r.status,where:[r.repo,r.host,r.worker]})
+ }
+ return [...rows.values()]
+}
+function unreadChats(){
+ const real=realWorkspace(),archived=nativeProjects()?archivedChats():new Set();
+ const rows=state.sessions.flatMap((s,i)=>s.deleted||s.parent!==null||real!==!!s.provider||archived.has(s.uid)||!chatMarks.unread(s.uid)?[]:
+  [{key:s.uid,go:'session:'+i,title:s.name,kind:s.status,where:real?[projectFor(s)?.name,remoteUI.machine()]:[projects[s.p]]}]);
+ if(real)for(const r of remoteUI.rooms()){
+  const key=remoteUI.keyOf(r);
+  if(r.peer&&!r.parent&&!archived.has(key)&&chatMarks.unread(key))
+   rows.push({key,go:'peer:room:'+key,title:remoteUI.title(r),kind:r.status,where:[r.repo,r.host]})
+ }
+ return rows
+}
+function attentionList(){
+ const row=(r,icon)=>menuItem(r.go,icon,r.title,[r.kind+(r.count>1?' '+r.count+'건':''),...r.where].filter(Boolean).join(' · '));
+ const part=(title,rows,icon)=>rows.length?'<section class="attention" aria-label="'+title+'"><h3>'+title+'</h3>'+each(rows,r=>row(r,icon(r)))+'</section>':'';
+ return part('답을 기다리는 대화',waitingChats(),r=>r.kind==='질문 대기'?'MessageSquare':'ShieldCheck')+
+  part('안 읽은 결과',unreadChats(),r=>r.kind==='완료'?'CircleCheck':'CircleDot')||
+  '<div class="empty">지금 확인할 대화가 없습니다.</div>'
+}
+function openNextChat(){
+ // A worker counts as its main conversation here, like the rows above.
+ const room=remoteUI.current(),s=cur();
+ const parent=room?.parent&&remoteUI.rooms().find(r=>r.peer===room.peer&&r.id===room.parent);
+ const key=openChat()&&(room?parent?remoteUI.keyOf(parent):room.key:s.parent===null?s.uid:state.sessions[s.parent]?.uid);
+ const next=nextChat([...waitingChats(),...unreadChats()],key);
+ if(!next)return toast('다음으로 확인할 대화가 없습니다.');
+ perform(next.go)
+}

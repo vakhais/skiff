@@ -2,6 +2,7 @@
 pub(crate) mod changes;
 mod manifest;
 pub(crate) mod history;
+pub(crate) mod review;
 pub(crate) mod team;
 use serde_json::{json, Value};
 use std::{
@@ -560,6 +561,14 @@ pub(crate) fn list_dir(root: &Path, dir: &str) -> Result<Value> {
 #[tauri::command]
 pub async fn list_tree(window: WebviewWindow, project: String, dir: String) -> Result<Value> {
     let db = registry(&window)?;
+    // Keep the synthetic docking project readable across focus and polling refreshes.
+    #[cfg(feature = "smoke")]
+    if project == "smoke-docking-files" && dir.is_empty() {
+        let sample = tempfile::tempdir().map_err(|e| e.to_string())?;
+        fs::write(sample.path().join("README.md"), "Sample").map_err(|e| e.to_string())?;
+        let root = sample.path().canonicalize().map_err(|e| e.to_string())?;
+        return list_dir(&root, &dir);
+    }
     list_dir(&root(&db, &project)?, &dir)
 }
 /// A local preview never creates a model attachment or changes the selection.

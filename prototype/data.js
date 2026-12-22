@@ -16,7 +16,7 @@ const hosts = ['Company PC','MacBook Pro','Home PC'];
 const projects = ['Harbor','Skiff'];
 const repos = [['harbor.api','harbor.front','harbor.db'],['skiff.app','skiff.core']];
 const models = ['agy','Claude Code','Codex'];
-const modes = ['통합 작업','워커 흐름','브라우저 분할','변경 검토','워커 대화','대화 집중'];
+const modes = ['대화','워커 흐름','브라우저 분할','변경 검토','워커 대화','대화 집중'];
 const layoutIcons = ['PanelLeft','LayoutGrid','Columns2','GitBranch','MessageSquare','PanelRightClose'];
 const toolNames = ['작업','Git','브라우저','터미널','DB','파일'];
 const toolIcons = ['ListChecks','GitBranch','Globe','SquareTerminal','Database','Files'];
@@ -35,23 +35,30 @@ const accents=[
  ['Slate','8294C4','A3B4DF','202739','11151E 0C0E15 0D1017 0A0D13 EDF0F7 8C96AA 8294C4 8294C4 0B0E14 72B394 DC7B7B D4B071 7B9DBB'],
  ['Titanium','C7CCD6','E4E7EE','262930','151618 0E0F10 101112 0D0E10 F1F2F4 8E929B C7CCD6 C7CCD6 101113 74B596 DC7E7E D4B274 8DA7C4'],
  ['Dusk','A99AD1','C6BAE8','2B243D','181423 110E18 130F1B 0E0B15 F1EEF8 948BA9 A99AD1 A99AD1 120E1A 78BC9D E2828B DBB576 8CA8D8'],
- ['Copper','CC9E7D','E1BAA0','322921','1A1612 13100D 15120E 100D0A F3EDE6 9A8E82 CC9E7D CC9E7D 14100C 7EB894 E07E77 E0B56E 8AA6BE']
+ ['Copper','CC9E7D','E1BAA0','322921','1A1612 13100D 15120E 100D0A F3EDE6 9A8E82 CC9E7D CC9E7D 14100C 7EB894 E07E77 E0B56E 8AA6BE'],
+ ['Neutral','8294C4','A3B4DF','2B2B2D','181818 111112 111112 131314 ECECED A2A2A7 8294C4 8294C4 111112 6FBF94 E27D7D D9A956 7B9DBB']
 ];
+const neutralId=slateId+4;
 for(const [name,,,,colors] of accents)themes.push([name,'dark',colors]);
 const surfacePalettes={
  5:{rail:'#ECEEF2',insp:'#F6F7F9',user:'#EEF1F7',comp:'#FFFFFF',compHead:'#F7F8FB',hover:'rgba(20,28,45,0.05)',elev:'rgba(20,28,45,0.038)',border:'#E1E4EC',borderSub:'#ECEEF4',borderStrong:'#CBD1DF',fg2:'#4C5566',fg3:'#5C6573',fg4:'#9AA3B4',sendBg:'#181D29',sendFg:'#FFFFFF',sendHover:'#2C3448',topLight:'rgba(255,255,255,0.92)',shadowComp:'0 8px 24px rgba(18,25,42,0.09), 0 1px 3px rgba(18,25,42,0.06)',synKw:'#435D9E',synVar:'#8C5C14',synStr:'#1C7551',synOp:'#6E788A',synFn:'#232A38',synDel:'#B03636'},
  [slateId]:{rail:'#080A0F',insp:'#0D1017',user:'#1C2230',comp:'#151A25',compHead:'#10141D',hover:'rgba(180,198,238,0.055)',elev:'rgba(180,198,238,0.048)',border:'#1D2330',borderSub:'#161B26',borderStrong:'#2C3447',fg2:'#A7B1C3',fg3:'#7F889B',fg4:'#4E576A',sendBg:'#E4E9F4',sendFg:'#0D1017',sendHover:'#FFFFFF',topLight:'rgba(255,255,255,0.055)',shadowComp:'0 12px 32px rgba(0,0,0,0.44)',synKw:'#98A9D9',synVar:'#D4B584',synStr:'#8AC4A6',synOp:'#7C879C',synFn:'#CDD6E6',synDel:'#DE9595'},
  [slateId+1]:{rail:'#09090A',insp:'#101113',user:'#222428',comp:'#1A1C20',compHead:'#141519',hover:'rgba(255,255,255,0.055)',elev:'rgba(255,255,255,0.042)',border:'#24262B',borderSub:'#1C1E22',borderStrong:'#363941',fg2:'#ACAFB8',fg3:'#888D94',fg4:'#52565F',sendBg:'#ECEEF2',sendFg:'#101113',sendHover:'#FFFFFF',topLight:'rgba(255,255,255,0.06)',shadowComp:'0 12px 32px rgba(0,0,0,0.48)',synKw:'#B5BCC9',synVar:'#D6BA8A',synStr:'#8AC4A7',synOp:'#828791',synFn:'#DCE0E7',synDel:'#DF9999'},
  [slateId+2]:{rail:'#0B0910',insp:'#120F1A',user:'#262038',comp:'#1D182B',compHead:'#161221',hover:'rgba(196,182,240,0.065)',elev:'rgba(196,182,240,0.052)',border:'#29223A',borderSub:'#1F1A2D',borderStrong:'#3C3254',fg2:'#B3ABC7',fg3:'#8E86A2',fg4:'#58506B',sendBg:'#BDB0E2',sendFg:'#120E1A',sendHover:'#D4CAF0',topLight:'rgba(225,212,255,0.065)',shadowComp:'0 12px 34px rgba(6,4,12,0.54)',synKw:'#B8A8E2',synVar:'#DDBB88',synStr:'#8EC9AE',synOp:'#8B82A3',synFn:'#DDD7ED',synDel:'#E39AA0'},
- [slateId+3]:{rail:'#0D0B09',insp:'#14110E',user:'#29221B',comp:'#201B16',compHead:'#181410',hover:'rgba(235,206,178,0.06)',elev:'rgba(235,206,178,0.05)',border:'#2E261F',borderSub:'#231D17',borderStrong:'#43372C',fg2:'#B9ADA1',fg3:'#94897D',fg4:'#5C5248',sendBg:'#D9AD8D',sendFg:'#14100C',sendHover:'#EAC6AB',topLight:'rgba(255,232,210,0.06)',shadowComp:'0 12px 34px rgba(8,5,3,0.55)',synKw:'#D9AC8C',synVar:'#DFC08A',synStr:'#93C4A3',synOp:'#8F8276',synFn:'#E5DCD2',synDel:'#E49993'}
+ [slateId+3]:{rail:'#0D0B09',insp:'#14110E',user:'#29221B',comp:'#201B16',compHead:'#181410',hover:'rgba(235,206,178,0.06)',elev:'rgba(235,206,178,0.05)',border:'#2E261F',borderSub:'#231D17',borderStrong:'#43372C',fg2:'#B9ADA1',fg3:'#94897D',fg4:'#5C5248',sendBg:'#D9AD8D',sendFg:'#14100C',sendHover:'#EAC6AB',topLight:'rgba(255,232,210,0.06)',shadowComp:'0 12px 34px rgba(8,5,3,0.55)',synKw:'#D9AC8C',synVar:'#DFC08A',synStr:'#93C4A3',synOp:'#8F8276',synFn:'#E5DCD2',synDel:'#E49993'},
+ [neutralId]:{rail:'#0C0C0D',insp:'#151516',user:'#262628',comp:'#1F1F20',compHead:'#1A1A1B',hover:'rgba(255,255,255,0.05)',elev:'rgba(255,255,255,0.045)',border:'#2A2A2C',borderSub:'#212123',borderStrong:'#3A3A3D',fg2:'#B4B4B8',fg3:'#A2A2A7',fg4:'#8C8C92',sendBg:'#ECECED',sendFg:'#111112',sendHover:'#FFFFFF',topLight:'rgba(255,255,255,0.055)',shadowComp:'0 12px 32px rgba(0,0,0,0.44)',synKw:'#98A9D9',synVar:'#D4B584',synStr:'#8AC4A6',synOp:'#8A8A90',synFn:'#DCDCDF',synDel:'#DE9595'}
 };
 const variables = ['base','surface','bar','code','fg','dim','tone','action','on','ok','err','warn','blue'];
 const auroraId=themes.findIndex(t=>t[0]==='오로라');
-const defaultTheme = {id:slateId,accent:'',font:'기본',size:14,density:'보통',radius:5,opacity:100,blur:false,bg:false,scenery:false};
+const defaultTheme = {id:neutralId,accent:'',font:'기본',size:14,density:'보통',radius:5,opacity:100,blur:false,bg:false,scenery:false};
 const defaultKeys = {search:'Ctrl+K',commands:'Ctrl+Shift+P',parent:'Alt+ArrowUp',term:'Ctrl+Backquote',mark:'Ctrl+Shift+M',inbox:'Ctrl+Shift+A',...Object.fromEntries(Array.from({length:9},(_,i)=>['slot'+i,'Ctrl+'+(i+1)]))};
-const keyNames = {search:'통합 검색',commands:'명령 팔레트',parent:'상위 대화로 돌아가기',term:'터미널',mark:'브라우저 마킹',inbox:'승인함',...Object.fromEntries(Array.from({length:9},(_,i)=>['slot'+i,'세션 '+(i+1)]))};
+const keyNames = {search:'통합 검색',commands:'명령 팔레트',parent:'상위 대화로 돌아가기',term:'터미널',mark:'브라우저 마킹',inbox:'확인할 대화',...Object.fromEntries(Array.from({length:9},(_,i)=>['slot'+i,'세션 '+(i+1)]))};
 defaultKeys.expandTool='Ctrl+Shift+Enter';
 keyNames.expandTool='도구 전체 화면 전환';
+defaultKeys.nextAttention='Ctrl+Shift+U';
+keyNames.nextAttention='다음 확인할 대화';
+defaultKeys.new='Ctrl+N';
+keyNames.new='새 대화';
 const displayKey = v => v?v.replace('Ctrl',mac?'⌘':'Ctrl').replace('Alt',mac?'⌥':'Alt').replace('ArrowUp','↑').replace('Backquote',String.fromCharCode(96)):'미지정';
 const patches = [
  ['scripts/deploy.sh',18,['  PREV=$(current_tag)','- deploy latest','+ deploy "$TAG"','+ healthcheck --tries 3 || rollback "$PREV"']],
@@ -142,7 +149,11 @@ function changeQueue(s,action,item,edit){
    localStorage.setItem(prefix,'1')
   }
   const rows=pendingItems(s),index=rows.findIndex(x=>x.id===item?.id);
-  if(action==='append'){
+  // 'insert' puts the item before the row at the index in edit.
+  const after=action==='insert'&&rows[edit],before=after&&rows[edit-1];
+  if(after){
+   writeItem(s,{...item,id:crypto.randomUUID(),rank:before?(before.rank+after.rank)/2:after.rank-1024})
+  }else if(action==='append'||action==='insert'){
    writeItem(s,{...item,id:crypto.randomUUID(),rank:Math.max(Date.now(),(rows.at(-1)?.rank||0)+1024)})
   }else{
    const current=rows[index];
@@ -246,7 +257,7 @@ function syncRequests(remote){
   else if(existing.status==='대기')Object.assign(existing,r)
  }
 }
-state.keys.expandTool??=Object.values(state.keys).includes(defaultKeys.expandTool)?'':defaultKeys.expandTool;
+for(const key of ['expandTool','nextAttention','new'])state.keys[key]??=Object.values(state.keys).includes(defaultKeys[key])?'':defaultKeys[key];
 // Keep pre-Aurora theme indices stable for saved presets and imported JSON.
 state.theme.scenery??=state.theme.id===auroraId;
 state.appearance??='Seamless';

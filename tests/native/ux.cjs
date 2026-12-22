@@ -80,11 +80,12 @@ async function exercise({page,resize,capture,widths}){
  await gone('dialog');await has('.welcomeActions');
  await get('.welcomeActions [data-go^="session:"]').click();await has('#draft');await same();
  await click('closeSession');await has('.welcomeActions');
- await get('.welcomeActions [data-go=new]').click();await has('#startRepo');
- await key('Escape');await gone('dialog');
+ await get('.welcomeActions [data-go=new]').click();await has('#newChatText');
+ await key('Escape');await gone('#newChatText');await has('.welcomeActions');
  assert.equal(await page.evaluate(()=>state.sessions.length),count);
- await get('.welcomeActions [data-go=new]').click();await has('#startRepo');
- await click('localStart:codex');await has('#draft');
+ await get('.welcomeActions [data-go=new]').click();await has('#newChatText');
+ // Create without sending, so no provider is called.
+ await page.evaluate(async()=>{newChat.choose('agent','codex');await newChat.create()});await has('#draft');
  const fresh=await page.evaluate(()=>[cur().uid,cur().draft,cur().messages.length,cur().run?.providerSessionId||null,state.sessions.length]);
  assert.notEqual(fresh[0],start[0]);assert.deepEqual(fresh.slice(1),['',0,null,count+1]);
  await click('closeSession');await has('.welcomeActions');

@@ -165,13 +165,16 @@ function agentChoices(root){
    (sub?'<small>'+esc(sub)+'</small>':'')+'</div>','menuItem','',p.ready?'':'disabled')
  })
 }
-function newAgentChat(id='codex',root=null,uid=crypto.randomUUID()){
+function agentSession(id,root=null,uid=crypto.randomUUID()){
  const p=agentProviders.find(x=>x.id===id);
- if(!desktop.enabled||desktop.child||!p?.ready)return;
  const s={...newSession(p.name+' · 새 대화',providerIndex(p.id),null,cur().p,0,'로컬 대화'),
   uid,provider:p.id,awaitingTitle:true};
  if(root){s.localId=root.id;s.branch=root.name;s.name=root.name+' · 새 대화'}
- state.sessions.push(s);
+ return s
+}
+function newAgentChat(id='codex',root=null,uid=crypto.randomUUID()){
+ if(!desktop.enabled||desktop.child||!agentProviders.find(x=>x.id===id)?.ready)return;
+ state.sessions.push(agentSession(id,root,uid));
  openSession(state.sessions.length-1);focusDraft()
 }
 // Keep the target visible outside the writing area, including on worker turns.
@@ -179,14 +182,15 @@ function liveComposer(s){
  const busy=running(s)&&!teamBusy(s),asking=canAskMain(s),worker=s.parent!==null;
  const root=localRoot(s),provider=providerOf(s).name;
  const target=worker?tag(state.current)+' · '+s.name+' (직접 지시)':provider;
+ const way=choosesWay(s)&&sendWay(s);
  const waiting=!asking&&(liveBlocked(s)||s.queue.length);
- const delivery=isArchived(s)?'보관됨 · 전송 시 복원':asking?(running(s)?'메인 답변 중':'메인에게 질문 · 작업 변경 없음'):waiting?'대기열에 추가':s.workerInbox?.length?'워커 결과 포함':s.run?.providerSessionId?'이전 대화 이어서':'새 대화';
+ const delivery=isArchived(s)?'보관됨 · 전송 시 복원':asking?(running(s)?'메인 답변 중':'메인에게 질문 · 작업 변경 없음'):way?'':waiting?'대기열에 추가':s.workerInbox?.length?'워커 결과 포함':s.run?.providerSessionId?'이전 대화 이어서':'새 대화';
  const actions=(busy?ib('stop','Square','응답 중단','cIc',15):'')+
-  (asking&&running(s)||s.team?.phase==='planning'?'':liveSend('send',target,worker,waiting));
+  (asking&&running(s)||s.team?.phase==='planning'?'':liveSend('send',target,worker,way?way==='Queue':waiting,way&&way!=='Queue'?deliveryLabel(way):''));
  return liveDock({id:'draft',target,placeholder:worker?tag(state.current):provider,draft:s.draft,
   before:teamBar(s)+'<div id="pendingQueue">'+pendingQueue(s.queue)+'</div>',
-  attachments:(s.localId?sourceBar(s):'')+(s.refs.length?'<div class="refList">'+each(s.refs,refHtml)+'</div>':''),
-  bar:liveDockBar({tools:s.localId?localTools(s):'',parent:worker?'parent':'',usage:s,provider:s.provider,model:modelName(s),modelGo:'codexModel',actions}),
+  attachments:reviewView.chips(s)+(s.localId?sourceBar(s):'')+(s.refs.length?'<div class="refList">'+each(s.refs,refHtml)+'</div>':''),
+  bar:liveDockBar({tools:s.localId?localTools(s):'',parent:worker?'parent':'',usage:s,provider:s.provider,model:modelName(s),modelGo:'codexModel',actions}),ways:sendWayBar(s),
   context:{recipient:agentMark(s)+esc(target),host:remoteUI.machine(),repo:root?.name||(s.localId?'등록 해제됨':''),branch:s.worktree?s.branch:root?.branch,delivery,worker}})
 }
 // Models come from each provider once per app run. Older saves kept the
@@ -194,14 +198,14 @@ function liveComposer(s){
 const agentModels={};
 const modelOf=s=>s.agentModel||(s.provider==='codex'&&s.codexModel)||state.agentModels?.[s.provider]||(s.provider==='codex'&&state.codexModel)||providerOf(s).model;
 const modelName=s=>(Array.isArray(agentModels[s.provider])&&agentModels[s.provider].find(m=>m.id===modelOf(s))?.name)||modelOf(s);
-function modelMenu(s,anchor){
+function modelMenu(s,anchor,select){
  const id=s.provider,now=modelOf(s),models=agentModels[id];
- if(Array.isArray(models))return showModelList(anchor,models,now,providerOf(s).name);
+ if(Array.isArray(models))return showModelList(anchor,models,now,providerOf(s).name,select);
  skiffMenus.list(anchor,[{label:models?.error||'모델 목록을 불러오는 중…',disabled:true}],{name:'모델',width:300});
  if(models!==undefined)return;
  agentModels[id]='loading';
  window.__TAURI__.core.invoke('agent_models',{provider:id}).then(list=>{agentModels[id]=list},err=>{agentModels[id]={error:String(err)}}).finally(()=>{
-  if(skiffMenus.isOpen(anchor)&&anchor.isConnected&&cur()?.provider===id)modelMenu(cur(),anchor)
+  if(skiffMenus.isOpen(anchor)&&anchor.isConnected&&(select||cur()?.provider===id))modelMenu(select?s:cur(),anchor,select)
  })
 }
 function codexModelAction(action,id){
@@ -307,6 +311,7 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent){
     if(g)g.outerHTML=contextGauge(s,null);
     return
    }
+   if(e.steer)return steerEvent(s,pending,e.steer);
    if(e.browserStep||e.browserSnapshot){
     const ref=e.browserSnapshot;
     if(ref?.session===s.uid&&ref.repo===s.localId&&ref.browserImage&&
@@ -347,13 +352,14 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent){
   // A replay may finish long after the real turn. Don't count offline time as work.
   if(args)pending.elapsedMs=Math.max(0,Date.now()-pending.startedAt);
   delete pending.streaming;delete pending.streamed;liveRuns.delete(s.uid);endApprovals(pending);
+  settleSteers(s,pending);
   if(s.followRun===run){delete s.followRun;delete s.followAfter;delete s.followTask}
   if(s.parent!==null)reportWorker(s,pending,prompt);
   save();
   requestUsage(s.provider);
-  if(remoteUI.current())remoteUI.repaintTree();
-  else if(!ui.botPage&&!dialog.open)render();
-  if(pending.outcome==='completed'&&!s.batchRunning)afterLiveTurn(s);
+  if(!remoteUI.current()&&!ui.botPage&&!dialog.open)render();
+  else remoteUI.repaintTree();
+  if(queueGoesOn(s)&&!s.batchRunning)afterLiveTurn(s);
   else{readyQueues.delete(s);retryReadyQueues()}
  }
 }

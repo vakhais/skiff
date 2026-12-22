@@ -2,10 +2,10 @@
 
 // Both local and paired conversations render this dock. Only the handlers,
 // attachment source and authoritative session data differ.
-function liveDock({id,target,placeholder,draft='',before='',attachments='',bar,context}){
+function liveDock({id,target,placeholder,draft='',before='',attachments='',bar,ways='',context}){
  return '<div class="composer liveComposer">'+before+'<div class="entry compDock'+(context.worker?' workerMode':'')+'">'+attachments+
   '<textarea id="'+id+'" rows="2" aria-describedby="delivery" aria-label="'+esc(target)+' 메시지" placeholder="'+esc(placeholder)+'에게 메시지 입력…">'+esc(draft)+'</textarea>'+
-  '<div class="row inputBar compFoot">'+bar+'</div></div>'+composerContext({...context,workerTitle:target})+'</div>'
+  '<div class="row inputBar compFoot">'+bar+'</div>'+ways+'</div>'+composerContext({...context,workerTitle:target})+'</div>'
 }
 function liveDockBar({tools,parent,usage,provider,model,modelGo,actions}){
  return (tools||'')+'<span class="grow"></span>'+
@@ -13,8 +13,8 @@ function liveDockBar({tools,parent,usage,provider,model,modelGo,actions}){
   (usage?contextGauge(usage,null,'컨텍스트 사용량 미확인 · 첫 응답 뒤 표시됩니다'):'')+
   (modelGo?btn(modelGo,providerMark(provider)+'<span class="cut">'+esc(model)+'</span>'+ic('ChevronDown',12),'cPill dockModel','모델 · '+model,'aria-haspopup="listbox" aria-expanded="false"'):'')+actions
 }
-function liveSend(go,target,worker,waiting=false){
- return btn(go,ic(waiting?'ListPlus':'ArrowUp',15),'sendIcon'+(worker?' workerSend':''),target+(waiting?' 대기열에 추가':'에게 보내기')+' · Enter')
+function liveSend(go,target,worker,waiting=false,label=''){
+ return btn(go,ic(waiting?'ListPlus':'ArrowUp',15),'sendIcon'+(worker?' workerSend':''),(label||target+(waiting?' 대기열에 추가':'에게 보내기'))+' · Enter')
 }
 
 function liveModeTools(n,plan,cap,modes,planGo){

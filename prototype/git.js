@@ -20,17 +20,15 @@ const gitView=(()=>{
   JSON.stringify([s.uid,s.localId,modeOf(s),roots(s).map(r=>[r.id,r.name,r.level]),ui.botPage]);
  const enabled=()=>!ui.botPage&&(shared()?shared().gitRead&&!shared().offline:!!cur()?.provider);
  const open=()=>!!document.querySelector('[data-git-slot]')||(!shared()&&desktop.gitOut);
- const reviewing=()=>!shared()&&lay().mode===3;
  const empty=label=>'<div class="gitNote">'+esc(label)+'</div>';
- const slot=(center=false)=>'<section class="gitLive col'+(center?' gitReview':'')+'" data-git-slot="'+(center?'center':'panel')+'" aria-label="'+(center?'Git 변경 검토':'Git 내역')+'"></section>';
+ const slot=()=>'<section class="gitLive col" data-git-slot="panel" aria-label="Git 내역"></section>';
  function init(s){
   const room=shared(),uid=room?.key||s.uid;
   const repos=room?sharedRepos(room):roots(s).map(r=>({name:r.name,id:r.id,locked:r.level<2}));
   const pref=choices.get(uid)||{},id=repos.some(r=>r.id===pref.id)?pref.id:room?.id||s.localId;
   const error=!desktop.enabled?'데스크톱 앱에서 사용할 수 있습니다.':room?'':!s.localId||!localRoot(s)?'등록된 프로젝트 대화를 선택하세요.':
    modeOf(s)<2?'선택 파일 모드에서는 전체 Git 내역을 열 수 없어요.':'';
-  const review=reviewing();
-  return {key:scope(s),uid,repos,id,review,error,remote:!!room,host:room?.host||remoteUI.machine(),autoWorker:!room&&(pref.focus||(!pref.id&&s.worktree?s.uid:null)),worker:pref.worker||'',choice:review?'changes':pref.choice||'log',
+  return {key:scope(s),uid,repos,id,error,remote:!!room,host:room?.host||remoteUI.machine(),autoWorker:!room&&(pref.focus||(!pref.id&&s.worktree?s.uid:null)),worker:pref.worker||'',choice:pref.choice||'log',
    from:pref.from,to:pref.to,starts:[],previous:[],
    query:pref.query||'',ref:pref.ref||'',refName:pref.refName||'',commits:[],offset:0,base:null,detail:null,selected:-1,file:-1,
    patch:null,loading:'',problem:'',page:'list',revision:++serial}
@@ -153,9 +151,15 @@ const gitView=(()=>{
   const s=cur(),worker=state.sessions.find(t=>t.uid===uid);
   if(desktop.child||shared()||!enabled()||modeOf(s)<2||!worker?.worktree||
     worker.parentUid!==state.sessions[topId()].uid||!roots(s).some(r=>r.id===worker.localId&&r.level>=2))return;
-  choices.set(s.uid,{id:worker.localId,focus:uid,choice:'changes'});
+  reviewView.openWorker(worker)
+ }
+ // Auto-cleanup retires a worker's folder but keeps its branch.
+ function workerHistory(uid){
+  const worker=state.sessions.find(t=>t.uid===uid);
+  if(!worker)return;
+  choices.set(cur().uid,{id:worker.localId,focus:uid,choice:'log'});
   ++generation;current=null;positions.clear();
-  perform('mode:3')
+  perform('mode:0');perform('tool:1')
  }
  const pauseWatch=()=>document.hidden&&!desktop.gitOut;
  function watch(){
@@ -189,6 +193,7 @@ const gitView=(()=>{
  });
  function mount(force=false){
   if(desktop.child){draw();return}
+  reviewView.mount();
   if(shared()&&desktop.gitOut)desktop.syncGit(null);
   if(!enabled()||!open()){
    clearTimeout(watchTimer);composing=false;
@@ -204,11 +209,7 @@ const gitView=(()=>{
    return
   }
   const v=current;
-  if(v.review!==reviewing()){
-   v.review=!v.review;
-   if(v.review&&v.choice!=='changes'){v.choice='changes';return load(v)}
-   publish(v)
-  }else if(force)load(v);
+  if(force)load(v);
   else{
    draw();if(desktop.gitOut&&!v.remote)desktop.syncGit(v)
   }
@@ -220,6 +221,7 @@ const gitView=(()=>{
   current=v;draw()
  }
  function refresh(id){
+  if(!desktop.child)reviewView.refresh(id);
   if(desktop.child||!current||current.remote||current.id!==id||!open())return;
   clearTimeout(refreshTimer);
   const target=current;
@@ -337,34 +339,30 @@ const gitView=(()=>{
     '<div class="gitPreview col">'+delta(v)+'</div></div></div>':'')+'</div>'
  }
  function panel(v){
-  const review=v.review&&!desktop.child&&!ui.expanded;
   const log=v.choice==='log',treesTab=v.choice==='trees';
-  const narrowDetail=v.page==='detail'&&!review;
+  const narrowDetail=v.page==='detail';
   const list=!v.base?'':log?history(v):treesTab?trees(v):v.choice==='compare'?compare(v):changed(v);
 
   const head=header(v)+(v.problem?'<div role="alert" class="gitNote gold">'+esc(v.problem)+'</div>':'')+
     (v.loading?'<div role="status" class="gitWait">Git 조회 중…</div>':'');
-  if(v.base&&!review&&(log||v.choice==='changes'))return head+stack(v,log,list);
+  if(v.base&&(log||v.choice==='changes'))return head+stack(v,log,list);
   const selection=log&&v.selected>=0?summary(v)+changed(v):'';
   return head+
-    '<div class="gitColumns'+(narrowDetail?' detailOpen':'')+(review?' forReview':'')+(treesTab?' treesOnly':'')+'">'+
+    '<div class="gitColumns'+(narrowDetail?' detailOpen':'')+(treesTab?' treesOnly':'')+'">'+
     '<div class="gitList col">'+list+'</div>'+
-    (treesTab?'':(review&&log?'<div class="gitSelected col">'+selection+'</div>':review?'':
+    (treesTab?'':(
       '<div class="gitDetails col">'+btn('vcs:back',ic('ChevronLeft',12)+(log?'커밋 목록':'변경 목록'),'gitBack flatBtn')+selection+delta(v)+'</div>'))+'</div>'
  }
  function draw(){
   const v=current;
   for(const box of document.querySelectorAll('[data-git-slot]')){
-   const center=box.dataset.gitSlot==='center';
    const token=[v?.uid,v?.revision,ui.expanded,desktop.child].join(':');
    if(box.dataset.gitPaint===token)continue;
    const old=document.activeElement,focused=box.contains(old),go=focused&&old.dataset.go;
    const edit=focused&&old.hasAttribute('data-git-query')?[old.selectionStart,old.selectionEnd]:null;
    const previousRow=box.querySelector('.gitStack>.gitList .selected')?.dataset.go;
    box.dataset.gitPaint=token;
-   const back=center?'<div class="reviewBar row">'+btn('mode:0',ic('ChevronLeft',13)+'대화','flatBtn accent','대화로 돌아가기')+'<strong>변경 검토</strong><small class="cut end">'+esc(v?.repos.find(r=>r.id===v.id)?.name||'')+'</small></div>':'';
-   box.innerHTML=back+(!v||v.uid!==(shared()?.key||cur().uid)?empty('Git 저장소를 불러오는 중…'):v.error?empty(v.error):center?
-    (v.choice==='trees'?empty('워크트리를 선택하면 변경 내용이 여기에 표시됩니다.'):delta(v)):panel(v));
+   box.innerHTML=(!v||v.uid!==(shared()?.key||cur().uid)?empty('Git 저장소를 불러오는 중…'):v.error?empty(v.error):panel(v));
    for(const node of box.querySelectorAll('[data-git-scroll]')){
     const [y,x]=positions.get(node.dataset.gitScroll)||[0,0];node.scrollTop=y;node.scrollLeft=x
    }
@@ -480,5 +478,5 @@ const gitView=(()=>{
   const key=e.target.dataset?.gitScroll;
   if(key)positions.set(key,[e.target.scrollTop,e.target.scrollLeft])
  },true);
- return {slot,enabled,remember,mount,receive,refresh,act,fromTool,reviewWorker}
+ return {slot,enabled,remember,mount,receive,refresh,act,fromTool,reviewWorker,workerHistory}
 })();

@@ -11,6 +11,7 @@ const html = read('index.html')
   .replace('href="sail.svg"', () => 'href="data:image/svg+xml;base64,' + Buffer.from(read('sail.svg')).toString('base64') + '"')
   .replace('<link rel="stylesheet" href="style.css">', () => '<style>\n' + read('style.css')
     .replace(/url\("(marks\/[a-z-]+\.svg)"\)/g, (_,file) => 'url("data:image/svg+xml;base64,' + Buffer.from(read(file)).toString('base64') + '")')
+    .replace(/url\("(fonts\/[A-Za-z-]+\.woff2)"\)/g, (_,file) => 'url("data:font/woff2;base64,' + fs.readFileSync(path.join(__dirname,file)).toString('base64') + '")')
     .replace('url("aurora.svg")', () => 'url("data:image/svg+xml;base64,' + Buffer.from(read('aurora.svg')).toString('base64') + '")') + '</style>')
   .replace(/<script src="([^"]+)"><\/script>/g, (_,file) => {
     let code = read(file);
@@ -97,7 +98,7 @@ const html = read('index.html')
     return '<script>' + code + '</script>';
   })
   .replace("script-src 'self'", 'script-src ' + scripts.join(' '))
-  .replace('</head>', () => '<!--\n' + read('vendor/LICENSE-xterm.txt')+'\n'+read('vendor/LICENSE-fit.txt')+'\n'+read('LICENSE-lucide.txt') + '\nLobe Icons 1.107.0\n' + read('marks/LICENSE.txt') + '\n' + read('LICENSE-markdown-it.txt') + '\n' + read('LICENSE-highlight.txt') + '\n-->\n</head>');
+  .replace('</head>', () => '<!--\n' + read('vendor/LICENSE-xterm.txt')+'\n'+read('vendor/LICENSE-fit.txt')+'\n'+read('LICENSE-lucide.txt') + '\nLobe Icons 1.107.0\n' + read('marks/LICENSE.txt') + '\n' + read('LICENSE-markdown-it.txt') + '\n' + read('LICENSE-highlight.txt') + '\n' + read('fonts/LICENSE-pretendard.txt') + '\n' + read('fonts/LICENSE-jetbrains-mono.txt') + '\n-->\n</head>');
 if(!process.argv.includes('--smoke'))fs.writeFileSync(path.join(__dirname,'..','Skiff.html'),html);
 const dist=path.join(__dirname,'..','desktop-dist');
 fs.mkdirSync(dist,{recursive:true});

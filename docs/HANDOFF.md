@@ -4,6 +4,56 @@
 
 ## 현재 상태
 
+### UI 개편 1~6단계 · 2026-12-22 · v0.4.0 · PR #1
+
+1·2단계는 `e02d6c6`, 3~6단계는 `48aa93b`에 있다. [화면과 사용 흐름](09-ui-ux.md) · [디자인 기준](design/DESIGN_SYSTEM.md)
+
+- **1·2단계 · 색, 글꼴, 화면 정리** · 새 프로필의 기본 테마는 Neutral이고 Slate는 테마 목록에 남겼다. Pretendard와 JetBrains Mono를 앱에 포함하고 본문 14px, 버튼·목록 13px, 보조 글자 12px로 맞췄다. 통합 보기의 이름은 **대화**로 바꾸고 대화 목록은 두 줄로 표시한다.
+- **3단계 · 확인할 대화** · [attention.js](../prototype/attention.js)가 답을 기다리는 대화와 안 읽은 결과를 모은다. 읽음 표시는 보고 있는 컴퓨터에만 저장한다. `Ctrl+Shift+U`로 다음 대화를 연다.
+- **4단계 · 새 대화 화면** · [newchat.js](../prototype/newchat.js)가 대화상자를 대신한다. 첫 메시지를 보낼 때 대화를 만들고, 실패하면 글을 남긴다. 시안의 브랜치 선택과 새 워크트리 전환은 메인 대화에 해당 백엔드가 없어 넣지 않았다.
+- **5단계 · 변경 검토** · [review.js](../prototype/review.js)와 [review.rs](../src-tauri/src/project/review.rs)에서 마지막 답변, 커밋 전, 브랜치 전체를 비교하고 줄에 의견을 달아 다음 메시지에 첨부한다. [저장 범위](13-permissions.md)를 확인한다. 다른 기기에서 연 대화에는 검토 화면이 없다.
+- **6단계 · 실행 중 전송과 OS 알림** · [steer.js](../prototype/steer.js)에서 바로 반영, 대기열, 중단 후 실행을 고른다. 기본은 대기열이며 사용자가 확정했다. 바로 반영은 Codex(`turn/steer`)와 Claude Code(SDK 스트리밍 입력)에만 있다. 전달하지 못한 지시는 대기열 맨 앞으로 돌아온다. [처리 규칙](05-agent.md). [notice.js](../prototype/notice.js)와 [notice.rs](../src-tauri/src/notice.rs)는 Windows 알림을 보낸다. [알림 유형과 기본값](14-notifications.md).
+
+#### 검증
+
+- v0.4.0 재검사에서 Windows 분리 창 파일 테스트가 두 번 실패했다. 가상 레포의 메모리 목록은 자동 갱신 시 사라질 수 있어 smoke 빌드에서만 임시 README.md를 실제로 조회한다. 경로 정규화 후 강제 새로고침, 창 분리, 원래 대화로 참조 전달과 재도킹까지 Windows 연속 2회, Mac 1회 통과했다.
+
+- JS 테스트 56개, `cargo test --locked --offline` 167개 통과·26개 제외, `./desktop.ps1 -ExitTest`와 `-Test`, `tests/native/build.cjs GIT` 후 `git.cjs`를 Windows에서 통과했다. Claude 브리지는 가짜 SDK로 전달, 반환, 늦은 전달을 검사한다.
+- 예시 데이터를 넣은 화면에서 폭 600~1440px의 배치, 초안과 포커스 유지, 대기열 순서, 알림 조건과 설정을 확인했다.
+- 임시 샘플을 쓴 Codex 실연결(`codex::tests::live_steer`, 기본 제외)에서 명령 실행 중과 답변 작성 중에 보낸 지시가 모두 최종 답변에 반영됐다. 처음에는 앞선 답변이 최종 결과에서 빠졌고 수정 후 다시 통과했다.
+- Windows 알림은 샘플 한 건의 표시 요청이 오류 없이 처리되는 것까지 확인했다(`notice::os::live_notice`, 기본 제외).
+
+#### 0번 후속 검증 · 2026-12-22 · [PR #1](https://github.com/vakhais/skiff/pull/1)
+
+- `9f996e3`에서 시작했다. Windows와 Mac에서 Claude Code의 `claude::tests::live_steer`가 실제 구독으로 통과했다. 양쪽 모두 두 지시가 `delivered`였고 최종 답변에서 확인됐다. Mac에서는 SSH 셸의 로그아웃 표시만으로 판단하지 말고 `mac-gui.sh`로 로그인된 데스크톱의 인증 상태를 확인한다.
+- Windows와 Mac을 Tailscale로 연결하고 임시 프로필에서 Codex·Claude Code·Antigravity 각각 `sessions`와 `catalog`를 양방향으로 통과했다. 기존 대화의 첫 확인값 재현, 반대편에서 이어 쓰기, 새 대화의 실행 위치와 자동 승인, 보관·복원·비공개·테스트 대화 삭제, 공유 철회까지 검사했다. 실제 사용자 대화와 등록 프로젝트는 건드리지 않았다.
+- 첫 Codex `catalog`에서 로컬 별칭을 고정한 뒤 상대 컴퓨터가 공유 이름을 바꾸면 Windows의 컴퓨터 창에 이전 이름이 남는 사례를 확인했다. `prototype/remote.js`에서 인증된 목록의 기기 키로 공유 이름을 갱신하고 창을 열 때 조회 중 교체된 최신 상태를 사용한다. 로컬 별칭과 접근 권한은 유지한다. 수정 후 세 공급자의 `catalog`가 모두 수동 새로고침 없이 통과했다. Codex와 AGY의 `sessions`는 수정 전, Claude는 수정 후 검사했다.
+- 수정 후 JS 56개, Windows Rust 167개 통과·26개 제외. Windows와 Mac의 `./desktop.ps1 -Test`, Mac arm64 릴리스 빌드와 앱 서명 검사가 통과했다. Mac의 추가 SSH 검사 한 번은 60초를 넘겼고 로그인된 데스크톱 세션에서 재검사했다.
+- Windows에서는 알림을 끄는 smoke 빌드 대신 별도 앱 ID를 쓰는 릴리스 빌드에 샘플 대화 두 건과 오류 이벤트를 넣었다. Windows 알림 기록에서 제목·상태·그룹을 검사했고 사용자가 알림 센터에서 제목과 상태를 확인했다. 첫 배너가 사라진 뒤 다시 띄운 알림을 클릭해 포커스가 돌아오고 다른 대화에서 해당 대화로 이동했다. `notice-open`의 ID와 전환된 대화 ID가 같았다. 기존 실사용 설치판은 양쪽 다 v0.3.9로 유지했다.
+- 양쪽 테스트 앱과 데몬을 종료했다. Mac 임시 빌드 폴더와 이번 실행의 식별자가 일치하는 WebKit 저장소 11개를 정리했다. Mac의 SSH 실행과 GUI 실행을 구분하고, 로그인 확인은 실제 앱과 같은 세션에서 진행한다.
+
+#### 미검증
+
+- 설치 패키지로 교체한 실사용 프로필에서의 알림은 다음 배포 때 확인한다. 창을 닫고 데몬만 실행할 때는 알리지 않는다. macOS에서는 OS 알림을 지원하지 않는다.
+- Mac의 물리 화면 배치와 `session-resume-smoke.js`, `tests/native/ux.cjs`의 개편 후 별도 전체 실행은 이번 검사에 포함하지 않았다.
+
+#### 이어서 작업할 때
+
+개편 작업은 `ui/neutral-redesign`에서 진행했다.
+
+- `./desktop.ps1 -Test`는 일반 검사용이다. 두 기기에서 `node tests/native/build.cjs REMOTE`로 원격 검사 바이너리를 다시 빌드한 뒤 Windows에서 `node remote-test.cjs <provider> catalog` 또는 `sessions`를 실행한다. 별도 Mac 작업 경로를 쓰면 `SKIFF_QA_MAC_ROOT` 아래에 `src`와 `target/debug`를 준비한다.
+
+- 사용자가 정한 것: Neutral 기본 테마, 글자 크기 14·13·12px, 두 줄 대화 목록, 보기 이름 **대화**, 좁은 창에서 탐색기 접기, 실행 중 전송 기본값 대기열. 동작을 설명하는 안내 문구는 화면에 추가하지 않는다.
+- Windows에서 `cargo`를 직접 실행하려면 [desktop.ps1](../desktop.ps1) 앞부분처럼 `CARGO_HOME`, `RUSTUP_HOME`, `CARGO_TARGET_DIR`과 `PATH`를 `SkiffBuild` 캐시로 지정한다.
+- 실연결 검사는 구독 한도를 쓴다. 필요한 하나만 지정한다.
+
+~~~powershell
+cargo test --locked --offline --manifest-path src-tauri/Cargo.toml -- --ignored --exact --nocapture claude::tests::live_steer
+~~~
+
+- `live_steer`는 임시 폴더에서 6초짜리 명령을 실행하고 지시를 두 번 보낸다. 상태가 `delivered`인 지시의 단어만 최종 답변에 있어야 한다.
+- 창 검사(`-Test`, `-ExitTest`, `git.cjs`)는 하나씩 실행하고 그동안 소스와 번들을 바꾸지 않는다.
+
 ### v0.3.9 · 2026-12-22 · 페어링한 기기에서 같은 입력창과 대화 설정 사용
 
 - [설치와 업데이트](25-release.md#039-같은-대화를-다른-컴퓨터에서-이어-쓰기) · [입력창 지침](design/COMPONENT_GUIDELINES.md#3-composer) · [실행 정책](19-remote.md). 양쪽 앱과 데몬을 v0.3.9로 업데이트하면 기존 페어링에서 같은 입력창과 설정을 쓸 수 있다.
@@ -747,6 +797,7 @@ Skiff 안에서 실연결된 공급자는 Codex(App Server), Claude Code(공식 
 
 v0.3.8에서 원격 대화의 표시와 컴퓨터 별칭 전파, [v0.3.7](30-conversations.md#v037-실사용-앱-업데이트-검증)에서 분리 저장한 기록의 보존을 확인했다. 이후에는 기존 대화를 다시 열어 보는 검사와 새 메시지로 공급자 문맥을 재개하는 검사를 구분한다. 다음 버전과 착수 범위는 미정이다.
 
+0. **v0.4.0** · PR #1에 별칭 갱신 수정과 검증 기록을 포함했다. 원격 대화의 변경 검토와 실행 중 전송 방식, macOS 알림은 후속 범위다.
 1. **기기 간 문맥 재개를 검증한다.** 등록된 [Skiff Lab](20-lab-validation.md)에 Claude Code와 Antigravity로 검증용 대화를 만들고 Windows → Mac과 Mac → Windows에서 각각 이어간다. 보관함 열람, 앱·데몬 재시작, 반대 기기의 복원 및 전송을 구분한다. 첫 메시지의 값을 다시 알려 주지 않고 후속 답변과 공급자 세션 ID를 확인한다. 기존 대화와 워커 기록은 유지한다.
 2. **업데이트 복구와 장시간 사용을 점검한다.** 복사한 프로필에서 변환 전 백업과 해당 버전 앱으로 복귀한 뒤 다시 업그레이드한다. 백업 이후 기록의 보존 범위를 따로 확인한다. 메인 하나와 워커 다섯으로 장시간 작업하며 대화 전환, 원격 재연결, 메모리 회수와 종료 후 프로세스를 검사한다.
 3. **[역할 프로필과 MCP·스킬](12-mcp-skills.md)부터 자동화 기반을 확장한다.** 기기별 CLI 설정을 읽기 전용으로 탐색하고 프로젝트·역할별 기본값과 워커별 예외를 실제로 적용할 수 있는지 확인한다. 동시에 실행한 워커와 기존 CLI 설정에 영향을 주지 않아야 한다.

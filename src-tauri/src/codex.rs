@@ -301,6 +301,9 @@ fn mcp_approval(p: &Value, items: &HashMap<String,Value>) -> Option<Value> {
     Some(view)
 }
 
+fn steer_request(id: u64, thread: &str, turn: &str, text: &str) -> Value {
+    json!({"id":id,"method":"turn/steer","params":{"threadId":thread,"expectedTurnId":turn,"input":[{"type":"text","text":text}]}})
+}
 pub const DEFAULT_MODEL: &str = "gpt-5.6-sol";
 #[cfg(test)]
 pub(crate) fn exchange(
@@ -311,7 +314,7 @@ pub(crate) fn exchange(
     event: impl FnMut(Value) -> bool,
     decide: impl FnMut(&str) -> Option<Value>,
 ) -> Result<String, String> {
-    exchange_with(DEFAULT_MODEL, prompt, &[], mode, prior, 0, cancelled, event, decide)
+    exchange_with(DEFAULT_MODEL, prompt, &[], mode, prior, 0, cancelled, event, decide, || None)
 }
 /// Starts Codex App Server over stdio in `dir`, reading its lines on a thread.
 fn server(dir: &Path, extra: &[&str]) -> Result<(Process, std::process::ChildStdin, mpsc::Receiver<String>), String> {
@@ -333,6 +336,7 @@ pub(crate) fn exchange_with(
     cancelled: impl Fn() -> bool,
     mut event: impl FnMut(Value) -> bool,
     mut decide: impl FnMut(&str) -> Option<Value>,
+    mut steer: impl FnMut() -> Option<(String, String)>,
 ) -> Result<String, String> {
     let agent = match &mode {
         Mode::Agent { root, .. } => Some(root.clone()),
@@ -370,6 +374,12 @@ pub(crate) fn exchange_with(
     let mut commentary = std::collections::HashSet::<String>::new();
     let mut result = String::new();
     let mut plan: Option<String> = None;
+    // Request number → instruction added to the running turn.
+    let mut steering: HashMap<u64, String> = HashMap::new();
+    let mut steers = 100;
+    // An instruction added near the end gets an answer of its own. The one
+    // before it still belongs to the reply.
+    let (mut steered, mut answers) = (false, Vec::<String>::new());
     // Request id shown to the user → (JSON-RPC request id, kind), for
     // requests waiting on the user.
     let mut pending: HashMap<String, (Value, Ask)> = HashMap::new();
@@ -423,6 +433,13 @@ pub(crate) fn exchange_with(
                 return stopped(&mut input, &pending, &thread, &turn);
             }
         }
+        if !turn.is_empty() {
+            while let Some((id, text)) = steer() {
+                steers += 1;
+                send(&mut input, steer_request(steers, &thread, &turn, &text))?;
+                steering.insert(steers, id);
+            }
+        }
         let line = match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(x) => x,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -430,6 +447,15 @@ pub(crate) fn exchange_with(
         };
         last = Instant::now();
         let v: Value = serde_json::from_str(&line).map_err(|_| "Codex 응답 형식 오류")?;
+        // A refused instruction must not end the turn it was meant for.
+        if let Some(id) = v.get("method").is_none().then(|| v["id"].as_u64().and_then(|n| steering.remove(&n))).flatten() {
+            let taken = v["result"]["turnId"] == turn;
+            steered |= taken;
+            if !event(json!({"steer":{"id":id,"status":if taken {"delivered"} else {"returned"}}})) {
+                return stopped(&mut input, &pending, &thread, &turn);
+            }
+            continue;
+        }
         let p = &v["params"];
         if agent.is_some() && !turn.is_empty() && p["threadId"] == thread && p["turnId"] == turn
             && matches!(v["method"].as_str(), Some("item/started" | "item/completed"))
@@ -663,6 +689,9 @@ pub(crate) fn exchange_with(
                             let text = item["text"].as_str().unwrap_or_default().to_owned();
                             let note = agent.is_some() && item["phase"] == "commentary" && !text.is_empty();
                             result = text.clone();
+                            if item["phase"] == "final_answer" {
+                                answers.push(text.clone());
+                            }
                             note.then(|| json!({"note":text}))
                         }
                         (Some("commandExecution"), Some(_)) => {
@@ -720,7 +749,10 @@ pub(crate) fn exchange_with(
                         result = text;
                     }
                     return match p["turn"]["status"].as_str() {
-                        Some("completed") if !result.is_empty() => Ok(result),
+                        Some("completed") if !result.is_empty() => {
+                            let every = steered && answers.last() == Some(&result);
+                            Ok(if every { answers.join("\n\n") } else { result })
+                        }
                         Some("interrupted") => Err("Codex가 실행을 멈췄습니다.".into()),
                         Some("completed") => Err("Codex가 답변 없이 실행을 마쳤습니다.".into()),
                         // The plan's limit, not a passing rate limit, stopped the turn.
@@ -875,7 +907,7 @@ fn live_chat() {
     assert!(!list.is_empty() && list.iter().filter(|m| m["default"] == true).count() == 1);
     // A model picked from the list answers too.
     let pick = list.iter().find(|m| m["default"] == true).unwrap()["id"].as_str().unwrap().to_owned();
-    let other = exchange_with(&pick, "Reply only SKIFF_MODEL".into(), &[], Mode::Chat, None, 0, || false, |_| true, |_| None).unwrap();
+    let other = exchange_with(&pick, "Reply only SKIFF_MODEL".into(), &[], Mode::Chat, None, 0, || false, |_| true, |_| None, || None).unwrap();
     assert!(other.contains("SKIFF_MODEL"), "{pick}: {other}");
     let next = exchange(
         "Repeat your last answer exactly.".into(),
@@ -1249,6 +1281,13 @@ rl.on('line',l=>{let m;try{m=JSON.parse(l)}catch{return}
         assert!(seen.iter().any(|e| e["resolved"]["decision"] == "answered"));
         assert!(reply.to_lowercase().contains("javascript") || reply.contains(".js"), "{reply}");
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "plan mode must not write");
+    }
+    #[test]
+    #[ignore = "uses ChatGPT subscription on a temporary fixture"]
+    fn live_steer() {
+        crate::agent::live_steer(|mode, prompt, event, steer| {
+            exchange_with(DEFAULT_MODEL, prompt, &[], mode, None, 0, || false, event, |_| None, steer)
+        });
     }
     #[test]
     fn long_text_is_clipped_on_char_boundaries() {

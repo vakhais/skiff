@@ -96,7 +96,7 @@ function search(reset=true){
  <div class="row wrap filters">
  ${select('project',['모든 프로젝트',...groups.map(g=>g.label)],ui.project+1)}
  <select aria-label="세션 범위" data-select="session"><option value="-1">모든 세션</option>${each(all,({s,i})=>`<option value="${i}" ${ui.session===i?'selected':''}>${esc(s.name)}</option>`)}</select>
- ${btn('search','초기화','link end')}</div>
+ ${btn('commands','명령 팔레트','link end')}${btn('search','초기화','link')}</div>
  <div id="hits"></div><div id="searchActions"></div>`,true);
  updateHits();$('#query').focus();$('#query').setSelectionRange(ui.filter.length,ui.filter.length);
 }
@@ -138,15 +138,16 @@ async function updateHits(more=false){
   const path=sub+' · '+s.name;
   if(has(path))rows.push(menuItem('session:'+i,'MessageSquare',s.name,sub));
   if(!q&&ui.session<0)continue;
-  const hit=(m,pos)=>{
+  const hit=(m,pos,text=m.text)=>{
    const id=i+'-'+pos;
    const check=include&&s.provider?'':`<input type="checkbox" data-hit="${id}" aria-label="${action}" ${ui.checked.includes(id)?'checked':''}>`;
-   rows.push(`<div class="row hit">${check}${menuItem((s.provider?'storedHit:':'jump:')+i+':'+pos,m.me?'User':'Bot',excerpt(m.text),path+(m.time?' · '+m.time:''))}</div>`)
+   rows.push(`<div class="row hit">${check}${menuItem((s.provider?'storedHit:':'jump:')+i+':'+pos,m.me?'User':'Bot',excerpt(text),path+(m.time?' · '+m.time:''))}</div>`)
   };
   const offset=chatMemory.offset(s);
   for(const m of matches.get(s.uid)||[])if(m.pos<offset&&rows.length<=limit)hit(m,m.pos);
   for(let j=0;j<s.messages.length&&rows.length<=limit;j++){
-   const m=s.messages[j];if(m.text&&has(m.text))hit(m,offset+j)
+   const m=s.messages[j],text=[m.text,...(m.steers||[]).filter(x=>x.status!=='returned').map(x=>x.text)].find(x=>x&&has(x));
+   if(text)hit(m,offset+j,text)
   }
  }
  if(ui.session<0){
@@ -204,7 +205,7 @@ function settings(tab=ui.settings){
  const toggle=key=>`<input type="checkbox" data-theme="${key}" ${t[key]?'checked':''}>`;
  const body=[
  ()=>` ${field('패널 외관',each(['Seamless','Tiled'],(n,i)=>btn('appearance:'+i,n,'softBtn'+selected(state.appearance===n),n,'aria-pressed="'+(state.appearance===n)+'"')))}
- <div class="themeGrid">${each([...accents.map((_,i)=>i+slateId),...themes.slice(0,slateId).map((_,i)=>i)],i=>{
+ <div class="themeGrid">${each([neutralId,...accents.map((_,i)=>i+slateId).filter(i=>i!==neutralId),...themes.slice(0,slateId).map((_,i)=>i)],i=>{
  const [name,_,colors]=themes[i];
  const c=colors.split(' ');
  return btn('color:'+i,`<i aria-hidden="true" style="--t0:#${c[0]};--t1:#${c[1]};--t2:#${c[2]};--t3:#${c[6]}"><em></em></i>${name}${t.id===i?ic('Check',14,'end'):''}`,'softBtn'+selected(t.id===i),'','aria-pressed="'+(t.id===i)+'"')
@@ -245,6 +246,7 @@ function settings(tab=ui.settings){
  if(desktop.enabled&&!desktop.child)body.push(appUpdate.view);
  const names=['테마','단축키','연결 권한',desktop.enabled?'도구 안내':'데모','에이전트',...(body.length>5?['업데이트']:[])];
  const icons=['Palette','Keyboard','ShieldCheck','BookOpen','Bot','Download'];
+ if(notices.usable()){body.push(notices.view);names.push('알림');icons[names.length-1]='Bell'}
  const nav=each(names,(v,i)=>btn('settings:'+i,ic(icons[i],16)+v,selected(tab===i),'','aria-pressed="'+(tab===i)+'"'));
  modal('settings','설정',`<nav class="settingsNav" aria-label="설정 카테고리">${nav}</nav><div class="settingsBody scroll" data-panel="${tab}"><h2>${names[tab]}</h2>${body[tab]()}</div>`,true);
  dialog.classList.add('settingsDialog');
@@ -306,42 +308,34 @@ function localSessionRequests(ids){
  }
  return requests
 }
-function nativeRequests(){
- const room=remoteUI.current();
- const requests=localSessionRequests(state.sessions.keys()).map(({i,kind,go})=>{
-  const s=state.sessions[i];
-  return {go,title:kind+' · '+s.name,sub:[projectFor(s)?.name,remoteUI.machine(),agentLabel(s),tag(i)].filter(Boolean).join(' · ')}
- });
- if(room&&!room.offline){
-  for(const [i,{label,a}] of room.pending||[]){
-   requests.push({go:'peer:locate:'+i,title:(a.questions?'답변 대기':'승인 대기')+' · '+label,sub:room.name+' · '+room.host})
-  }
- }
- return requests
-}
 function inboxCount(){
- return realWorkspace()?approvalIds.size+(remoteUI.current()?.offline?0:remoteUI.current()?.pending?.size||0):pending()
+ return waitingChats().length
 }
+const inboxTitle=n=>'확인할 대화'+(n?' '+n+'개':'');
 function refreshRequests(){
  const count=inboxCount(),bell=$('.bell');
  const narrow=$('.narrowInbox');
  if(narrow){
   narrow.hidden=!count;
-  narrow.textContent='승인 '+count
+  narrow.textContent='확인 '+count
  }
  if(bell&&bell.textContent!==String(count||'')){
   bell.textContent=count||'';bell.hidden=!count;
-  const button=bell.closest('button');button.title='승인함'+(count?' ('+count+')':'');button.setAttribute('aria-label',button.title)
+  const button=bell.closest('button');button.title=inboxTitle(count);button.setAttribute('aria-label',button.title)
+ }
+ const row=$('.navRow.waiting');
+ if(row&&row.lastElementChild.textContent!==String(count||'')){
+  row.lastElementChild.textContent=count||'';row.classList.toggle('attn',!!count);
+  row.title=inboxTitle(count);row.setAttribute('aria-label',row.title)
  }
  const list=$('#realRequests');
  if(!list||!dialog.open||ui.modal!=='realInbox')return;
- const rows=each(nativeRequests(),item=>menuItem(item.go,'ShieldCheck',item.title,item.sub))||
-  '<div class="empty">지금 확인할 요청이 없습니다.</div>';
+ const rows=attentionList();
  if(rows!==list.rendered){list.innerHTML=rows;list.rendered=rows}
 }
 function openRequests(){
  if(!realWorkspace())return inbox();
- modal('realInbox','승인 및 답변','<div id="realRequests"></div><p class="small">'+esc(remoteUI.machine())+'의 에이전트와 현재 열어 둔 공유 대화의 요청입니다. 원래 대화에서 내용을 검토하고 응답하세요.</p>');
+ modal('realInbox','확인할 대화','<div id="realRequests"></div>');
  refreshRequests()
 }
 function inbox(index,acted=false){
@@ -354,7 +348,7 @@ function inbox(index,acted=false){
  const notice=result?'<p class="approvalResult" role="status">'+esc(result.title)+' · '+
   (queued?'반려 · 개발 서버 확인 지시 대기 중':result.status==='대기'&&result.evidence?'검증 근거 추가됨':esc(result.status))+
   (queued?btn('requestQueue:'+index,'대기열 보기','link'):'')+'</p>':'';
- modal('inbox','승인함 · '+pending()+'건 대기',notice+'<p class="small">검토용 예시입니다. 실제 서버나 저장소에는 반영되지 않아요.</p>'+each(ids,i=>approvalRow(state.approvals[i],i)));
+ modal('inbox','확인할 대화 · 승인 '+pending()+'건 대기',notice+'<p class="small">검토용 예시입니다. 실제 서버나 저장소에는 반영되지 않아요.</p>'+each(ids,i=>approvalRow(state.approvals[i],i)));
  $('.dialogContent').scrollTop=0;
  if(acted){
   const next=$('.approval [role=heading]');
