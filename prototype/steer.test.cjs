@@ -88,6 +88,34 @@ test('stop and send runs the message first; an ordinary stop holds the queue',as
  assert.equal(t.turns.length,3);assert.deepEqual(t.queue(),['나중'])
 });
 
+test('an instruction from a paired device is shown here but never queued here',async()=>{
+ const t=setup();t.say('첫 요청');await wait();
+ const reply=t.s.messages.at(-1);
+ t.turns[0].onEvent({steer:{id:'far',text:'원격 추가',status:'sent',remote:true}});
+ assert.match(t.rows(reply)[0][1],/원격 추가/);
+ t.turns[0].onEvent({steer:{id:'far',status:'returned'}});
+ assert.deepEqual(t.queue(),[]);
+ t.turns[0].onEvent({steer:{id:'cut',text:'끊김',status:'sent',remote:true}});
+ await t.done(0);
+ assert.deepEqual(t.queue(),[]);assert.equal(t.turns.length,1)
+});
+
+test('a message another device was just ahead of waits behind that turn',async()=>{
+ const t=setup();t.say('첫 요청');await wait();await t.done(0);
+ const before=t.s.run,rows=t.s.messages.length;
+ t.say('겹친 요청');await wait();
+ t.turns[1].reject('같은 세션의 실행이 진행 중입니다.');await wait();
+ assert.deepEqual(t.queue(),['겹친 요청']);
+ assert.equal(t.s.messages.length,rows,'no failed turn is left behind');
+ assert.equal(t.s.run,before);assert.equal(t.turns.length,2,'not sent again by itself');
+ // The other device's turn arrives and ends.
+ t.env.beginRun(t.s,'codex');t.s.run.phase='completed';t.env.afterLiveTurn(t.s);await wait();
+ assert.equal(t.turns[2].args.prompt,'겹친 요청');
+ assert.notEqual(t.turns[2].args.run,t.turns[1].args.run);
+ t.turns[2].reject('이 폴더에서 다른 에이전트가 실행 중입니다.');await wait();
+ assert.deepEqual(t.queue(),[]);assert.equal(t.s.run.phase,'failed','any other refusal is shown')
+});
+
 test('only what the provider can do is offered',async()=>{
  const t=setup({provider:'antigravity'});
  t.env.state.sendWay='Steer';

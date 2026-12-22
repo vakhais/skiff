@@ -677,20 +677,24 @@ function levelPicker(root,s){
  return group('levels-'+root.id,head,'<div class="levels" role="radiogroup" aria-label="프로젝트 권한 상한">'+rows+'</div>',false,'levelGroup')
 }
 const deltaLabels={added:['추가','good'],modified:['수정','gold'],deleted:['삭제','red']};
+const changeTotal=m=>m.workspaceChanges?.counts?.reduce((n,c)=>n+c,0)||0;
+// Nothing changed: say nothing. A scan that could not see everything matters
+// only when the turn did something that may have changed files.
+const showsChanges=m=>changeTotal(m)>0||!!m.workspaceChanges?.partial&&
+ !!m.activity?.some(a=>a.command!=null||a.tool||a.paths||a.changes||['command','file','mcp','tool'].includes(a.kind));
 function changeSummary(m,scope='chat'){
- const d=m.workspaceChanges;
- if(!d)return '';
- const total=d.counts.reduce((n,c)=>n+c,0);
+ if(!showsChanges(m))return '';
+ const d=m.workspaceChanges,total=changeTotal(m);
  const stats=Object.values(deltaLabels).map(([label,cls],i)=>d.counts[i]?'<span class="'+cls+'">'+label+' '+d.counts[i]+'</span>':'').join('');
- const title=total?'파일 변경 '+total:d.partial?'변경 확인 제한':'감지된 변경 없음';
+ const title=total?'파일 변경 '+total:'변경 확인 제한';
  const rows=()=>each(d.rows,row=>{
   const [label,cls]=deltaLabels[row.kind];
   return '<div class="row fileDelta"><span class="'+cls+'">'+label+'</span><code>'+esc(row.path)+'</code></div>'
  });
  const note='실행 전후 크기·수정 시각 기준 · 외부 편집 포함 가능 · 보호 경로, 링크, 일부 빌드·의존성 폴더 제외';
  return group('files-'+scope+'-'+esc(m.runId),'<span class="traceVerb">'+title+'</span>'+stats+
-  (d.partial?'<span class="gold">일부만 확인</span>':''),
-  scope==='chat'&&cur().provider?body:body(),total>0&&total<=4,'changeSummary');
+  (d.partial&&total?'<span class="gold">일부만 확인</span>':''),
+  scope==='chat'?body:body(),total>0&&total<=4,'changeSummary');
  function body(){
   return rows()+(total>d.rows.length?'<small>외 '+(total-d.rows.length)+'개</small>':'')+'<small>'+note+'</small>'
  }
@@ -893,7 +897,7 @@ function projectInspector(goalSlot){
  const reports=recent.flatMap(m=>m.workerReport?.files?.map(path=>({path,report:m.workerReport}))||[]);
  const files=recent.map(m=>changeSummary(m,'inspector')).join('')+
   each(reports,({path,report})=>'<div class="row commandLine">'+ic('FileText',13)+'<span class="cut grow" title="'+esc(path)+'">'+esc(path)+'</span><small>'+esc(report.worker+' · '+(report.repo||'워커 보고'))+'</small></div>');
- const older=s.messages.slice(0,Math.max(0,start)).filter(m=>m.workspaceChanges);
+ const older=s.messages.slice(0,Math.max(0,start)).filter(showsChanges);
  const previous=inspectorHistory(s,'changes',older,m=>changeSummary(m,'inspector'));
  const logs=each(commands.slice(-5),a=>'<div class="row commandLine">'+ic('Terminal',13)+'<code class="cut grow" title="'+esc(a.command)+'">'+esc(a.command.split('\n')[0])+'</code><small class="'+(a.status==='completed'&&!a.exitCode?'good':'gold')+'">'+esc(commandStatus(a))+'</small></div>');
  const env=g?each(g.roots,r=>'<div class="row setting"><span class="grow cut" title="'+esc(r.path)+'">'+esc(r.name)+'<small class="cut">'+esc(g.roles?.[r.id]||r.path)+'</small></span><small class="fg3">'+(root===r?'실행 '+esc(permissionLevels[modeOf(s)].name)+' · ':'')+'상한 '+esc(levelName(r))+'</small></div>'):'';

@@ -721,6 +721,7 @@ summary>.end,.traceRow>.end{white-space:nowrap;flex-shrink:0}
 .sendWays button{height:26px;padding:0 10px;border-radius:6px;color:var(--fg3);flex:none}
 .sendWays button.selected{background:var(--bg-hover);color:var(--fg)}
 .sendWays button:disabled{opacity:.5}
+.peerSteers{display:contents}
 .liveComposer .providerMark{width:14px;height:14px;flex:none}
 
 /* Stop and send have to stay side by side while a turn runs. */

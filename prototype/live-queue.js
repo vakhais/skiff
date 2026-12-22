@@ -71,6 +71,23 @@ function submitLive(s){
   if(cur()===s&&!ui.botPage&&!remoteUI.current()&&!dialog.open)focusDraft()
  })
 }
+// The host runs one turn per conversation. A turn it never accepted leaves no
+// trace here: its message goes to the front of the queue.
+const sessionBusy='같은 세션의 실행이 진행 중입니다.';
+function requeueRefused(s,pending,before){
+ return exclusive(()=>{
+  const at=s.messages.indexOf(pending),mine=s.messages[at-1];
+  if(!state.sessions.includes(s)||at<1||!mine.me||mine.runId!==pending.runId)return false;
+  const requestId=crypto.randomUUID(),live=queueScope(s),pick=pickedFiles.get(s.uid);
+  if(!changeQueue(s,'insert',{text:mine.text,refs:mine.refs||[],requestId,live},0))return false;
+  if(live.files.length&&pick)queuedPicks.set(requestId,pick.token);
+  s.messages.splice(at-1,2);
+  liveRuns.delete(s.uid);s.run=before;s.status=runLabels[before.phase];
+  save();
+  if(!ui.botPage&&!dialog.open)render();
+  return true
+ })
+}
 function queuedHead(s,item){
  if(!item)return false;
  const first=pendingItems(s)[0];

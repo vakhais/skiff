@@ -262,6 +262,7 @@ async function sendCodex(s,assignment=null,planned=false,queued=null){
  // A worker the host may already have started after its predecessors.
  const follow=assignment!==null&&s.followRun?s.followAfter:null;
  if(queued&&!claimQueued(s,queued))return;
+ initRun(s);const before=s.run;
  const run=beginRun(s,s.provider,prior,!!prior,queued?.requestId||(follow&&s.followRun));
  liveRuns.set(s.uid,{id:run,root:agent?(s.worktree?s.uid:s.localId):null});
  nameOnFirstSend(s,prompt,[]);
@@ -273,15 +274,15 @@ async function sendCodex(s,assignment=null,planned=false,queued=null){
  s.messages.push(pending);
  if(cur()===s&&assignment===null&&!queued){update(true);focusDraft()}else{save();if(!dialog.open)render()}
  save();
- return trackHostTurn(s,pending,{provider:s.provider,session:s.uid,run,prompt:request,display:prompt,prior,workspace,model:modelOf(s),follow,...imagePayload(refs)},prompt,delivered,agent)
+ return trackHostTurn(s,pending,{provider:s.provider,session:s.uid,run,prompt:request,display:prompt,prior,workspace,model:modelOf(s),follow,...imagePayload(refs)},prompt,delivered,agent,before)
 }
 function measuredContext(usage,model){
  const {used,limit}=usage;
  if(Number.isSafeInteger(used)&&Number.isSafeInteger(limit)&&used>=0&&limit>0)return {used,limit,model}
 }
-async function trackHostTurn(s,pending,args,prompt,delivered,agent){
+async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
  const run=s.run.id;
- let partial='',paintTimer,keepTimer;
+ let partial='',paintTimer,keepTimer,queuedAgain=false;
  try{
   const onEvent=e=>{
    if(liveRuns.get(s.uid)?.id!==run||s.run.id!==run)return;
@@ -339,6 +340,10 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent){
   for(const c of pending.changes)reviewIds.add(c.id);
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:'completed'})
  }catch(err){
+  // Another device got its turn in first. The message waits behind it.
+  queuedAgain=!!args&&!args.follow&&!s.batchRunning&&!partial&&String(err)===sessionBusy&&
+   await requeueRefused(s,pending,before);
+  if(queuedAgain)return;
   const interrupted=String(err)==='host_interrupted';
   if(interrupted)s.run.interrupted=true;
   const stopped=interrupted||String(err)==='stopped';
@@ -346,6 +351,7 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent){
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:stopped?'stopped':'failed',text:stopped?undefined:String(err)})
  }finally{
   clearTimeout(paintTimer);clearTimeout(keepTimer);
+  if(queuedAgain)return retryReadyQueues();
   if(agent){refreshFileTree(s.localId);gitView.refresh(s.localId)}
   if(s.run.startupRetry)pending.startupRetry=s.run.startupRetry={...s.run.startupRetry,waiting:false};
   pending.outcome=s.run.phase;

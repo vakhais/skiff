@@ -3,8 +3,8 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync(require.resolve('./attention.js'),'utf8');
-const {readMarks,localResult,remoteResult,nextChat,asksUser}=vm.runInNewContext(
- source.slice(0,source.indexOf('const readKey='))+'\n({readMarks,localResult,remoteResult,nextChat,asksUser})');
+const {readMarks,localResult,remoteResult,remoteTeams,nextChat,asksUser}=vm.runInNewContext(
+ source.slice(0,source.indexOf('const readKey='))+'\n({readMarks,localResult,remoteResult,remoteTeams,nextChat,asksUser})');
 const plain=v=>JSON.parse(JSON.stringify(v));
 
 test('existing conversations start as read and only a run finished elsewhere is unread',()=>{
@@ -44,6 +44,22 @@ test('stopping a run is quiet, an interrupted host is not',()=>{
  assert.equal(localResult({run:{id:'1',phase:'stopped'}}).quiet,true);
  assert.equal(localResult({run:{id:'1',phase:'stopped',interrupted:true}}).quiet,false);
  assert.equal(localResult({}).quiet,true)
+});
+test('a team that ends unseen is unread, in a new conversation too',()=>{
+ const end=team=>{
+  const marks=readMarks(),s={run:{id:'1',phase:'idle'}},look=busy=>marks.observe([{key:'a',visible:false,...localResult(s,busy)}]);
+  look();s.team={phase:'working'};look(true);s.team=team;look();
+  return marks.unread('a')
+ };
+ assert.equal(end({phase:'done'}),true);
+ assert.equal(end({phase:'failed',error:'x'}),true);
+ assert.equal(end({phase:'interrupted',error:'병합 보류'}),true);
+ assert.equal(end({phase:'interrupted',cancelled:true}),false);
+ assert.equal(end(undefined),false)
+});
+test('a running worker marks its remote conversation as a team',()=>{
+ const teams=remoteTeams([{peer:'p',id:'a'},{peer:'p',id:'w',parent:'a',status:'순서 대기'},{peer:'p',id:'v',parent:'b',status:'완료'}]);
+ assert.deepEqual([...teams],['p/a'])
 });
 test('remote catalog status decides between open, finished and quiet',()=>{
  for(const status of ['실행 중','승인 대기','질문 대기','연결 재시도 1/3','순서 대기'])assert.equal(remoteResult({status}).result,null);

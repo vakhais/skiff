@@ -31,7 +31,7 @@ function setup(provider,main,multi=false){
   localRoot:()=>roots[0],projectFor:()=>project,now:()=>'',modeOf:()=>4,
   explorerModel:()=>model,remoteUI:{offline:peer=>peer==='lost'},
   agentOn:()=>true,reviewView:{chips:()=>"",attach:noop,beforeTeam:noop},nameOnFirstSend:noop,localHost:()=>host,toast:v=>notices.push(v),
-  save:noop,render:noop,focusDraft:noop,update:noop,beginRun:()=>{s.run={id:crypto.randomUUID()};return s.run.id},
+  save:noop,render:noop,focusDraft:noop,update:noop,initRun:noop,beginRun:()=>{s.run={id:crypto.randomUUID()};return s.run.id},
   pendingItems:t=>t.queue,changeQueue:(t,op)=>{assert.equal(op,'next');t.queue.shift();return true},
   setTimeout,clearTimeout,document:{addEventListener:noop}
  });

@@ -302,6 +302,108 @@ fn removing_the_parent_root_also_cuts_off_another_repos_worker() {
 }
 
 #[test]
+fn changed_file_names_follow_the_git_grant_live_and_in_history() {
+    let (_tmp, h, mut c) = fixture();
+    let sid = c["items"][0]["id"].as_str().unwrap().to_owned();
+    let files = |path: &str| json!({"counts":[1,1,0],"partial":false,"rows":[
+        {"path":path,"kind":"modified","tracked":true},{"path":"local.txt","kind":"added"}]});
+    c["history"][0]["turns"] = json!([{"run":"old","prompt":"p","text":"t","files":files("stored.js"),
+        "steers":[{"id":"s1","text":"also this","status":"delivered","time":"10:00","raw":"do not send"},{"id":"bad"}]}]);
+    let mut r = h.remote.lock().unwrap();
+    catalog(&h, &mut r, &c).unwrap();
+    let store = h.store.lock().unwrap();
+    for body in [
+        json!({"prompt":"typed","provider":"claude","remote":true}),
+        json!({"steer":{"id":"s2","text":"more","status":"sent","remote":true}}),
+        json!({"steer":{"id":"s2","status":"delivered"}}),
+        json!({"workspaceChanges":files("live.js")}),
+    ] {
+        store.append(&sid, "live", &body).unwrap();
+    }
+    let room = &r.rooms[&sid];
+    let read = |device: &str| {
+        let git = git_allowed(&r, room, device);
+        sync(&store, room, &sid, &json!({"historyAfter":0,"from":0}), device, git).unwrap()
+    };
+    let seen = read("peer");
+    assert_eq!(seen["history"][0]["files"]["rows"][0]["path"], "stored.js");
+    assert_eq!(seen["history"][0]["files"]["counts"], json!([0, 1, 0]));
+    assert_eq!(seen["history"][0]["steers"].as_array().unwrap().len(), 1);
+    assert_eq!(seen["events"][1]["body"]["steer"]["text"], "more");
+    assert_eq!(seen["events"][3]["body"]["files"]["rows"][0]["path"], "live.js");
+    assert!(!seen.to_string().contains("local.txt") && !seen.to_string().contains("do not send"));
+    let page = earlier(&store, &sid, i64::MAX, true).unwrap();
+    assert_eq!(page["history"][0]["files"]["rows"][0]["path"], "stored.js");
+    drop(store);
+    r.devices.get_mut("peer").unwrap()["gitRead"] = json!(false);
+    let store = h.store.lock().unwrap();
+    let room = &r.rooms[&sid];
+    let git = git_allowed(&r, room, "peer");
+    let seen = sync(&store, room, &sid, &json!({"historyAfter":0,"from":0}), "peer", git).unwrap();
+    assert!(!seen.to_string().contains(".js"), "{seen}");
+    assert_eq!(seen["history"][0]["text"], "t");
+    assert_eq!(seen["events"][1]["body"]["steer"]["text"], "more");
+    assert!(!earlier(&store, &sid, i64::MAX, git).unwrap().to_string().contains(".js"));
+}
+
+#[test]
+fn a_paired_device_joins_only_a_running_turn_of_an_open_conversation() {
+    let (_tmp, h, c) = fixture();
+    let sid = c["items"][0]["id"].as_str().unwrap().to_owned();
+    let worker = c["items"][1]["id"].as_str().unwrap().to_owned();
+    let mut r = h.remote.lock().unwrap();
+    catalog(&h, &mut r, &c).unwrap();
+    let live = |sid: &str, run: &str, body: Value| {
+        h.store.lock().unwrap().db.execute(
+            "INSERT INTO active_turns(run,session,command) VALUES(?1,?2,?3)", params![run, sid, id()]).unwrap();
+        h.publish(sid, run, body);
+    };
+    live(&sid, "r1", json!({"prompt":"go","provider":"codex"}));
+    live(&worker, "r2", json!({"prompt":"go","provider":"claude"}));
+    let req = |r: &Remote, sid: &str, run: &str, text: &str| json!({"op":"steer","session":sid,
+        "start":access(r,&r.rooms[sid],"peer"),"id":id(),"run":run,"prompt":text});
+    // It reaches the turn, which here has no provider behind it.
+    let sent = req(&r, &sid, "r1", "also");
+    let reply = dispatch(&h, &r, &sent, "peer").unwrap();
+    assert_eq!(reply["error"], "실행이 종료됐습니다.");
+    // The same id never becomes a second message.
+    assert!(dispatch(&h, &r, &sent, "peer").is_err());
+    assert_eq!(dispatch(&h, &r, &req(&r, &sid, "gone", "x"), "peer").unwrap_err(), "실행이 종료됐습니다.");
+    // Someone else's turn, an isolated worker, nothing to say, a hidden project.
+    assert!(dispatch(&h, &r, &req(&r, &sid, "r2", "x"), "peer").is_err());
+    assert_eq!(dispatch(&h, &r, &req(&r, &worker, "r2", "x"), "peer").unwrap_err(), DENY);
+    assert_eq!(dispatch(&h, &r, &req(&r, &sid, "r1", "  "), "peer").unwrap_err(), DENY);
+    assert_eq!(dispatch(&h, &r, &req(&r, &sid, "r1", "x"), "other").unwrap_err(), DENY);
+    for key in ["blocked", "limited"] {
+        r.rooms.get_mut(&sid).unwrap()[key] = json!(true);
+        assert_eq!(dispatch(&h, &r, &req(&r, &sid, "r1", "x"), "peer").unwrap_err(), DENY);
+        r.rooms.get_mut(&sid).unwrap()[key] = json!(false);
+    }
+}
+
+#[test]
+fn a_lost_reply_names_the_turn_it_started() {
+    let (_tmp, h, c) = fixture();
+    let sid = c["items"][0]["id"].as_str().unwrap().to_owned();
+    let mut r = h.remote.lock().unwrap();
+    catalog(&h, &mut r, &c).unwrap();
+    let key = id();
+    {
+        let store = h.store.lock().unwrap();
+        store.begin(&key, "turn", "peer").unwrap();
+        store.db.execute("INSERT INTO active_turns(run,session,command) VALUES('r1',?1,?2)", params![sid, key]).unwrap();
+    }
+    let req = json!({"op":"turn","session":sid,"start":access(&r,&r.rooms[&sid],"peer"),"id":key,"prompt":"x"});
+    let again = dispatch(&h, &r, &req, "peer").unwrap();
+    assert_eq!(again, json!({"repeated":true,"run":"r1"}));
+    let store = h.store.lock().unwrap();
+    store.finish(&key, &json!({"accepted":true,"run":"r1"})).unwrap();
+    store.db.execute("DELETE FROM active_turns WHERE command=?1", [&key]).unwrap();
+    drop(store);
+    assert_eq!(dispatch(&h, &r, &req, "peer").unwrap()["run"], "r1");
+}
+
+#[test]
 fn mixed_live_and_preexisting_turns_paginate_once_without_internal_data() {
     let (_tmp, h, mut c) = fixture();
     let sid = c["items"][0]["id"].as_str().unwrap().to_owned();
@@ -335,7 +437,7 @@ fn mixed_live_and_preexisting_turns_paginate_once_without_internal_data() {
     let mut runs = HashSet::new();
     let mut event_count = 0;
     for _ in 0..12 {
-        let result = sync(&store, &r.rooms[&sid], &sid, &req, "peer").unwrap();
+        let result = sync(&store, &r.rooms[&sid], &sid, &req, "peer", false).unwrap();
         assert!(!result.to_string().contains("do not send"));
         for t in result["history"].as_array().unwrap() {
             assert!(runs.insert(text(t, "run").unwrap().to_owned()));
@@ -351,7 +453,7 @@ fn mixed_live_and_preexisting_turns_paginate_once_without_internal_data() {
     }
     assert_eq!(runs.len(), 517);
     assert_eq!(event_count, 522);
-    let caught_up = sync(&store, &r.rooms[&sid], &sid, &req, "peer").unwrap();
+    let caught_up = sync(&store, &r.rooms[&sid], &sid, &req, "peer", false).unwrap();
     assert_eq!(caught_up["history"], json!([]));
     assert_eq!(caught_up["events"], json!([]))
 }
@@ -467,7 +569,7 @@ fn old_ids_and_headless_turn_envelopes_survive_journal_retention() {
             incoming(&db, &json!({})).unwrap()["events"][0]["body"]["prompt"],
             "one"
         );
-        let result = sync(&db, &r.rooms[sid], sid, &json!({"historyAfter":0}), "peer").unwrap();
+        let result = sync(&db, &r.rooms[sid], sid, &json!({"historyAfter":0}), "peer", false).unwrap();
         assert_eq!(result["events"].as_array().unwrap().len(), 2);
         assert_eq!(result["events"][1]["body"]["done"]["result"]["text"], "two");
     }
@@ -480,7 +582,7 @@ fn old_ids_and_headless_turn_envelopes_survive_journal_retention() {
     db.prune().unwrap();
     assert_eq!(incoming(&db, &json!({})).unwrap()["events"], json!([]));
     assert_eq!(
-        sync(&db, &r.rooms[sid], sid, &json!({"historyAfter":0}), "peer").unwrap()["history"]
+        sync(&db, &r.rooms[sid], sid, &json!({"historyAfter":0}), "peer", false).unwrap()["history"]
             .as_array()
             .unwrap()
             .len(),

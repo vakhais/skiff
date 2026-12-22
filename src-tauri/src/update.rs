@@ -6,6 +6,7 @@ use base64::{
     Engine,
 };
 use ed25519_dalek::{Signature, VerifyingKey};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,8 +14,11 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Mutex,
+    time::Duration,
 };
 use tauri::Manager;
+#[cfg(target_os = "macos")]
+pub mod exchange;
 type R<T> = Result<T, String>;
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const PUBLIC: &str = include_str!("../update.pub");
@@ -29,6 +33,26 @@ struct Stage {
 }
 static STAGE: Mutex<Option<Stage>> = Mutex::new(None);
 const LEASE: &str = ".skiff-preparing";
+/// Left in a stage while the helper owns it. Without this file nothing here
+/// touches a directory that may hold the only working backup.
+const HANDOFF: &str = ".skiff-swap";
+#[derive(Serialize, Deserialize)]
+struct Handoff {
+    base: PathBuf,
+    version: String,
+    // 0 until the helper has a pid.
+    helper: u32,
+}
+/// Longer than every wait in the helper together. After that its pid may
+/// belong to another process.
+const HELPER_LIMIT: Duration = Duration::from_secs(600);
+#[cfg(windows)]
+const FILES: [&str; 4] = [
+    "skiffd.exe",
+    "WebView2Loader.dll",
+    "desktop-guide.md",
+    "Skiff.exe",
+];
 fn stage_dir(base: &Path, version: String) -> R<Stage> {
     let dir = tempfile::Builder::new()
         .prefix(".skiff-update-")
@@ -87,6 +111,140 @@ fn reclaim(base: &Path) {
             continue;
         }
         let _ = fs::remove_dir_all(&path);
+    }
+}
+
+fn running(pid: u32) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
+        // SYNCHRONIZE only. 258 is WAIT_TIMEOUT.
+        let raw = OpenProcess(0x00100000, 0, pid);
+        if raw.is_null() {
+            return false;
+        }
+        let handle = OwnedHandle::from_raw_handle(raw);
+        WaitForSingleObject(handle.as_raw_handle(), 0) == 258
+    }
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        unsafe { kill(pid as i32, 0) == 0 }
+    }
+}
+/// Stages handed to a helper for this installation that has ended.
+fn abandoned(base: &Path) -> Vec<(PathBuf, Handoff)> {
+    let Some(entries) = base.parent().and_then(|p| fs::read_dir(p).ok()) else {
+        return vec![];
+    };
+    entries
+        .flatten()
+        .filter(|e| {
+            e.file_name().to_string_lossy().starts_with(".skiff-update-")
+                && e.file_type().is_ok_and(|t| t.is_dir())
+        })
+        .filter_map(|e| {
+            let mark = e.path().join(HANDOFF);
+            let meta = fs::symlink_metadata(&mark).ok()?;
+            if !meta.is_file() || meta.len() >= 8192 {
+                return None;
+            }
+            let state: Handoff = serde_json::from_slice(&fs::read(mark).ok()?).ok()?;
+            let recent = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_none_or(|t| t < HELPER_LIMIT);
+            // A macOS helper that rolled back has become this process.
+            let busy = recent
+                && state.helper != std::process::id()
+                && (state.helper == 0 || running(state.helper));
+            (state.base == base && !busy).then(|| (e.path(), state))
+        })
+        .collect()
+}
+#[cfg(windows)]
+fn same(a: &Path, b: &Path) -> bool {
+    matches!((fs::read(a), fs::read(b)), (Ok(a), Ok(b)) if a == b)
+}
+/// The helper replaces Skiff.exe last. If it ended halfway, this app is the
+/// backed up one and only its companions need to go back.
+#[cfg(windows)]
+fn repair(base: &Path) -> bool {
+    let mut restored = false;
+    for (dir, _) in abandoned(base) {
+        let backup = dir.join("previous");
+        if !same(&backup.join("Skiff.exe"), &base.join("Skiff.exe")) {
+            continue;
+        }
+        for name in FILES {
+            let (kept, target) = (backup.join(name), base.join(name));
+            if !kept.is_file() || same(&kept, &target) {
+                continue;
+            }
+            let (copy, aside) = (dir.join("restore"), dir.join("failed"));
+            let old = aside.join(name);
+            // A loaded DLL can be renamed but not overwritten.
+            let done = fs::copy(&kept, &copy)
+                .and_then(|_| fs::create_dir_all(&aside))
+                .and_then(|_| {
+                    if target.exists() {
+                        fs::rename(&target, &old)?;
+                    }
+                    fs::rename(&copy, &target).inspect_err(|_| {
+                        let _ = fs::rename(&old, &target);
+                    })
+                });
+            restored |= done.is_ok();
+        }
+    }
+    restored
+}
+/// Removes stages whose outcome is settled. The backup stays while this app
+/// is neither the new version nor identical to it.
+fn sweep(base: &Path, current: &str) {
+    for (dir, state) in abandoned(base) {
+        #[cfg(windows)]
+        let restored = FILES.iter().all(|name| {
+            let kept = dir.join("previous").join(name);
+            !kept.exists() || same(&kept, &base.join(name))
+        });
+        #[cfg(not(windows))]
+        let restored = !dir.join("previous.app").exists();
+        if version(current) < version(&state.version) && !restored {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(&dir).and_then(|f| f.collect::<Result<Vec<_>, _>>()) else {
+            continue;
+        };
+        if !files.iter().all(|e| {
+            matches!(
+                e.file_name().to_str(),
+                Some(
+                    HANDOFF | LEASE | "app.zip" | "sig" | "Skiff" | "Skiff.app" | "previous"
+                        | "previous.app" | "failed" | "failed.app" | "restore"
+                )
+            ) && e.file_type().is_ok_and(|t| t.is_file() || t.is_dir())
+        }) {
+            continue;
+        }
+        // The marker goes last so the next start can finish a partial cleanup.
+        let mut clean = true;
+        for entry in files.iter().filter(|e| e.file_name() != HANDOFF) {
+            let path = entry.path();
+            clean &= if path.is_dir() {
+                fs::remove_dir_all(path)
+            } else {
+                fs::remove_file(path)
+            }
+            .is_ok();
+        }
+        if clean {
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }
 
@@ -167,7 +325,12 @@ fn system(name: &str) -> Command {
         Command::new(Path::new("/usr/bin").join(name))
     }
 }
+// Only tests pass anything other than https, for a server on loopback.
+const PROTO: &str = "=https";
 fn fetch(url: &str, path: &Path, limit: u64) -> R<()> {
+    fetch_over(PROTO, url, path, limit)
+}
+fn fetch_over(proto: &str, url: &str, path: &Path, limit: u64) -> R<()> {
     #[cfg(feature = "smoke")]
     if let Some(dir) = env::var_os("SKIFF_UPDATE_FIXTURE") {
         let file = if url.starts_with("https://api.") {
@@ -186,9 +349,9 @@ fn fetch(url: &str, path: &Path, limit: u64) -> R<()> {
             "--silent",
             "--location",
             "--proto",
-            "=https",
+            proto,
             "--proto-redir",
-            "=https",
+            proto,
             "--retry",
             "3",
             "--retry-max-time",
@@ -255,25 +418,17 @@ fn location() -> R<PathBuf> {
     }
     Ok(app.to_owned())
 }
-fn prepare(v: String) -> R<Value> {
-    let mut stage = STAGE.try_lock().map_err(|_| "설치 준비 중입니다.")?;
-    if version(&v) <= version(CURRENT) || check()?.as_deref() != Some(v.as_str()) {
-        return Err("새 버전을 다시 확인하세요.".into());
-    }
-    let base = location()?;
-    let pending = stage_dir(&base, v.clone())?;
+/// A failure drops the stage together with everything downloaded into it.
+fn stage_package(base: &Path, v: String, proto: &str, root: &str, key: &str) -> R<Stage> {
+    let pending = stage_dir(base, v.clone())?;
     let dir = pending.dir.path();
     let name = archive(&v)?;
-    let url = format!("https://github.com/vakhais/skiff/releases/download/v{v}/{name}");
+    let url = format!("{root}/{name}");
     let file = dir.join("app.zip");
     log_update("download_signature", 0);
-    fetch(&format!("{url}.sig"), &dir.join("sig"), 256)?;
+    fetch_over(proto, &format!("{url}.sig"), &dir.join("sig"), 256)?;
     log_update("download_zip", 0);
-    fetch(&url, &file, 256 * 1024 * 1024)?;
-    #[cfg(feature = "smoke")]
-    let key = option_env!("SKIFF_TEST_PUBLIC").unwrap_or(PUBLIC);
-    #[cfg(not(feature = "smoke"))]
-    let key = PUBLIC;
+    fetch_over(proto, &url, &file, 256 * 1024 * 1024)?;
     log_update("verify_signature", 0);
     verify(
         &name,
@@ -318,6 +473,19 @@ fn prepare(v: String) -> R<Value> {
     {
         return Err(INVALID.into());
     }
+    Ok(pending)
+}
+fn prepare(v: String) -> R<Value> {
+    let mut stage = STAGE.try_lock().map_err(|_| "설치 준비 중입니다.")?;
+    if version(&v) <= version(CURRENT) || check()?.as_deref() != Some(v.as_str()) {
+        return Err("새 버전을 다시 확인하세요.".into());
+    }
+    #[cfg(feature = "smoke")]
+    let key = option_env!("SKIFF_TEST_PUBLIC").unwrap_or(PUBLIC);
+    #[cfg(not(feature = "smoke"))]
+    let key = PUBLIC;
+    let root = format!("https://github.com/vakhais/skiff/releases/download/v{v}");
+    let pending = stage_package(&location()?, v, PROTO, &root, key)?;
     log_update("prepared", 0);
     *stage = Some(pending);
     Ok(json!(true))
@@ -327,9 +495,41 @@ pub fn discard_pending() {
         slot.take();
     }
 }
-pub fn started() {
+/// Runs before the daemon starts: an interrupted swap can leave this app next
+/// to the newer daemon.
+pub fn recover() -> bool {
+    #[cfg(windows)]
+    return location().is_ok_and(|base| repair(&base));
+    // macOS replaces the bundle as a whole.
+    #[cfg(not(windows))]
+    false
+}
+pub fn started(repaired: bool) {
+    if repaired {
+        log_update("swap_repaired", 0);
+    }
+    match env::var("SKIFF_UPDATE_RESULT").as_deref() {
+        Ok("rolled_back") => log_update("rolled_back", 0),
+        Ok("rollback_incomplete") => log_update("rollback_incomplete", 0),
+        Ok("install_locked") => log_update("install_locked", 0),
+        _ => {}
+    }
+    env::remove_var("SKIFF_UPDATE_RESULT");
+    let ack = env::var("SKIFF_UPDATE_ACK")
+        .ok()
+        .and_then(|id| uuid::Uuid::parse_str(&id).ok())
+        .map(|id| env::temp_dir().join(format!("skiff-ack-{id}")));
     if let Ok(base) = location() {
-        std::thread::spawn(move || reclaim(&base));
+        std::thread::spawn(move || {
+            reclaim(&base);
+            sweep(&base, CURRENT);
+            // A helper stops waiting after 30 seconds. Clean up after a late start too.
+            if let Some(ack) = ack {
+                std::thread::sleep(Duration::from_secs(60));
+                let _ = fs::remove_file(ack);
+                sweep(&base, CURRENT);
+            }
+        });
     }
     if let Ok(id) = env::var("SKIFF_UPDATE_ACK") {
         if let Ok(id) = uuid::Uuid::parse_str(&id) {
@@ -348,13 +548,7 @@ pub fn started() {
         env::remove_var("SKIFF_UPDATE_ACK");
     }
 }
-fn install(app: tauri::AppHandle, v: String) -> R<Value> {
-    let mut staged = STAGE.try_lock().map_err(|_| FAILED)?;
-    let Stage { dir, .. } = staged
-        .as_ref()
-        .filter(|stage| stage.version == v)
-        .ok_or(FAILED)?;
-    let dest = location()?;
+fn helper(dir: &Path, dest: &Path, v: &str, old: u32) -> Command {
     let id = uuid::Uuid::new_v4();
     let mut cmd = if cfg!(windows) {
         let mut c = system(r"WindowsPowerShell\v1.0\powershell.exe");
@@ -370,10 +564,10 @@ fn install(app: tauri::AppHandle, v: String) -> R<Value> {
         c.args(["-c", include_str!("update/macos.sh")]);
         c
     };
-    cmd.env("SKIFF_UPDATE_DIR", dir.path())
+    cmd.env("SKIFF_UPDATE_DIR", dir)
         .env("SKIFF_UPDATE_DEST", dest)
-        .env("SKIFF_UPDATE_VERSION", &v)
-        .env("SKIFF_UPDATE_PID", std::process::id().to_string())
+        .env("SKIFF_UPDATE_VERSION", v)
+        .env("SKIFF_UPDATE_PID", old.to_string())
         .env("SKIFF_UPDATE_ACK", id.to_string())
         .env(
             "SKIFF_UPDATE_MARK",
@@ -382,21 +576,47 @@ fn install(app: tauri::AppHandle, v: String) -> R<Value> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    cmd
+}
+/// The installer must never be swept by a concurrent launch: the marker is in
+/// place before the lease goes. A failure leaves the stage ready for a retry.
+fn hand_over(dir: &Path, base: &Path, v: &str, cmd: &mut Command) -> R<std::process::Child> {
+    let mark = dir.join(HANDOFF);
+    let write = |helper| {
+        let state = Handoff {
+            base: base.to_owned(),
+            version: v.to_owned(),
+            helper,
+        };
+        fs::write(&mark, serde_json::to_vec(&state).map_err(|_| FAILED)?).map_err(|_| FAILED)
+    };
+    write(0)?;
+    let child = cmd.spawn().map_err(|_| {
+        let _ = fs::remove_file(&mark);
+        FAILED
+    })?;
+    let _ = write(child.id());
+    let _ = fs::remove_file(dir.join(LEASE));
+    Ok(child)
+}
+fn install(app: tauri::AppHandle, v: String) -> R<Value> {
+    let mut staged = STAGE.try_lock().map_err(|_| FAILED)?;
+    let Stage { dir, .. } = staged
+        .as_ref()
+        .filter(|stage| stage.version == v)
+        .ok_or(FAILED)?;
+    let dest = location()?;
+    let mut cmd = helper(dir.path(), &dest, &v, std::process::id());
     if app.webview_windows().len() != 1 {
         log_update("blocked_windows", 0);
         return Err("분리한 도구 창을 먼저 도킹하세요.".into());
     }
     log_update("daemon_stop", 0);
     crate::host::daemon::stop_for_update()?;
-    // The installer must never be swept by a concurrent launch.
-    if fs::remove_file(dir.path().join(LEASE)).is_err() {
-        crate::host::daemon::resume_after_failure();
-        return Err(FAILED.into());
-    }
-    if cmd.spawn().is_err() {
+    if let Err(e) = hand_over(dir.path(), &dest, &v, &mut cmd) {
         log_update("helper_failed", 0);
         crate::host::daemon::resume_after_failure();
-        return Err(FAILED.into());
+        return Err(e);
     }
     log_update("helper_started", 0);
     let _ = staged.take().unwrap().dir.keep();
@@ -452,6 +672,8 @@ pub async fn desktop_update(
     .await
     .map_err(|_| FAILED.to_owned())?
 }
+#[cfg(test)]
+mod recovery;
 #[cfg(test)]
 mod tests {
     use super::*;

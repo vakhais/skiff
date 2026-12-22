@@ -13,22 +13,22 @@ const openTurn=s=>s.messages.findLast(m=>m.streaming&&m.runId===s.run?.id);
 const choosesWay=s=>!!s.provider&&running(s)&&!teamBusy(s)&&!s.batchRunning&&!canAskMain(s)&&
  !(s.worktree&&teamBusy(state.sessions[s.parent]||{}))&&!!openTurn(s);
 const steers=s=>steerProviders.includes(s.provider)&&agentOn(s);
-function sendWay(s){
- if(interruptRun===s.run?.id)return 'Interrupt';
- return state.sendWay==='Steer'&&steers(s)&&!s.refs.length?'Steer':'Queue'
+function sendWay(s){return pickedWay(s.run?.id,steers(s),s.refs.length)}
+function sendWayBar(s){return choosesWay(s)?waysHtml(sendWay(s),steers(s),s.refs.length,'sendWay:'):''}
+// Shared with paired conversations.
+function waysHtml(now,steerable,images,go){
+ return '<div class="row sendWays" role="group" aria-label="실행 중 전송 방식">'+each(sendWays,(way,i)=>way==='Steer'&&!steerable?'':
+  btn(go+i,deliveryLabel(way),now===way?'selected':'',way==='Steer'&&images?'첨부한 화면은 바로 반영할 수 없습니다.':'',
+   'aria-pressed="'+(now===way)+'"'+(way==='Steer'&&images?' disabled':'')))+'</div>'
 }
-function sendWayBar(s){
- if(!choosesWay(s))return '';
- const now=sendWay(s);
- return '<div class="row sendWays" role="group" aria-label="실행 중 전송 방식">'+each(sendWays,(way,i)=>way==='Steer'&&!steers(s)?'':
-  btn('sendWay:'+i,deliveryLabel(way),now===way?'selected':'',way==='Steer'&&s.refs.length?'첨부한 화면은 바로 반영할 수 없습니다.':'',
-   'aria-pressed="'+(now===way)+'"'+(way==='Steer'&&s.refs.length?' disabled':'')))+'</div>'
+const pickedWay=(run,steerable,images)=>interruptRun===run?'Interrupt':state.sendWay==='Steer'&&steerable&&!images?'Steer':'Queue';
+function pickWay(run,way){
+ interruptRun=way==='Interrupt'?run:null;
+ if(way!=='Interrupt')state.sendWay=way
 }
 function setSendWay(s,way){
  if(!choosesWay(s)||!way)return;
- interruptRun=way==='Interrupt'?s.run.id:null;
- if(way!=='Interrupt')state.sendWay=way;
- save();render();focusDraft()
+ pickWay(s.run.id,way);save();render();focusDraft()
 }
 // The queue also goes on after a run that was stopped to send a message.
 const queueGoesOn=s=>s.run?.phase==='completed'||
@@ -52,17 +52,18 @@ async function steerLive(s){
  try{await localHost().command('steer',{run,id,text})}catch{await steerEvent(s,pending,{id,status:'returned'})}
 }
 // Replaying a run repeats its events, so an outcome is only applied once.
-function steerEvent(s,pending,{id,text,status}){
+function steerEvent(s,pending,{id,text,status,remote}){
  const list=pending.steers||=[];
  let item=list.find(x=>x.id===id);
  if(!item){
   if(!text)return;
-  list.push(item={id,text,time:now(),status:'sent'})
+  list.push(item={id,text,time:now(),status:'sent',...(remote?{remote:true}:{})})
  }
  if(item.status==='sent'&&status!=='sent')item.status=status;
  else status='sent';
  save();showActivity(s,pending);
- if(status==='returned')return requeueSteer(s,pending,item)
+ // The device that sent it keeps what the turn did not take.
+ if(status==='returned'&&!item.remote)return requeueSteer(s,pending,item)
 }
 function requeueSteer(s,pending,item){
  return exclusive(()=>{
@@ -103,4 +104,4 @@ function interruptLive(s){
 }
 const steerRows=m=>(m.steers||[]).filter(x=>x.status!=='returned').map(x=>[x.id,
  '<div class="mine row steered"><div class="userBlock"><div class="utter">'+esc(x.text)+'</div><div class="stamp row">'+
- (x.status==='sent'?'전달 중':ic('CornerUpLeft',12)+'실행 중 반영됨')+' · '+esc(x.time)+'</div></div></div>']);
+ (x.status==='sent'?'전달 중':ic('CornerUpLeft',12)+'실행 중 반영됨')+(x.time?' · '+esc(x.time):'')+'</div></div></div>']);

@@ -228,19 +228,22 @@ function message(m,j){
  </div></article>`
 }
 
-function queueItems(queue){
- const s=cur(),live=!!s.provider,reason=live&&queueReason(s,queue[0]);
- const waiting=live&&liveBlocked(s);
- return `<div class="queue"><div class="row queueHead"><b>대기열</b><span class="mono">${queue.length}</span>${waiting?'<span class="end muted">완료 후 자동 실행</span>':btn('next',ic('Play',11)+'다음 요청 실행','flatBtn accent end','',reason?'disabled':'')}</div>
+function localQueue(queue){
+ const s=cur(),live=!!s.provider;
+ return {live,reason:live&&queueReason(s,queue[0]),waiting:live&&liveBlocked(s),go:''}
+}
+// `go` leads the actions of a paired conversation's queue to its owner.
+function queueItems(queue,{live,reason,waiting,go}=localQueue(queue)){
+ return `<div class="queue"><div class="row queueHead"><b>대기열</b><span class="mono">${queue.length}</span>${waiting?'<span class="end muted">완료 후 자동 실행</span>':btn(go+'next',ic('Play',11)+'다음 요청 실행','flatBtn accent end','',reason?'disabled':'')}</div>
  ${reason?'<div class="gold small">'+esc(reason)+'</div>':''}
  ${each(queue,(q,j)=>`<div class="row queueRow"><span class="qNum">${j+1}</span>
  <span class="cut grow" title="${esc(q.text||q.refs?.[0]?.label||'')}">${esc(q.text||q.refs?.[0]?.label||'')}</span>
- ${q.live?each(q.refs||[],(r,k)=>r.browserImage?ib('queueImage:'+j+':'+k,'Image',r.label+' · 대기열 첨부 보기','flatIc',12):''):''}
+ ${q.live||go?each(q.refs||[],(r,k)=>r.browserImage?ib(go+'queueImage:'+j+':'+k,'Image',r.label+' · 대기열 첨부 보기','flatIc',12):''):''}
  ${q.live?.files?.length?'<span class="small muted" title="'+esc(q.live.files.join(', '))+'">파일 '+q.live.files.length+'</span>':''}
- ${live&&q.live?ib('restoreQueued:'+j,'CornerUpLeft','초안으로 옮기기','flatIc',12):''}
- ${j?ib('up:'+j,'ArrowUp','위로 이동','flatIc',12):''}
- ${j<queue.length-1?ib('down:'+j,'ArrowDown','아래로 이동','flatIc',12):''}
- ${ib('edit:'+j,'Pencil','대기 메시지 수정','flatIc',12)+ib('delete:'+j,'Trash2','대기 메시지 삭제','flatIc',12)}</div>`)}</div>`
+ ${q.sending?'<i class="spin" role="img" aria-label="전송 확인 중"></i>':(live&&(q.live||go)?ib(go+'restoreQueued:'+j,'CornerUpLeft','초안으로 옮기기','flatIc',12):'')+
+  (j&&!queue[j-1].sending?ib(go+'up:'+j,'ArrowUp','위로 이동','flatIc',12):'')+
+  (j<queue.length-1?ib(go+'down:'+j,'ArrowDown','아래로 이동','flatIc',12):'')+
+  ib(go+'edit:'+j,'Pencil','대기 메시지 수정','flatIc',12)+ib(go+'delete:'+j,'Trash2','대기 메시지 삭제','flatIc',12)}</div>`)}</div>`
 }
 function draftCopiesButton(){
  return Object.keys(cur().draftCopies||{}).length?btn('draftList','초안 비교','link'):''
@@ -248,8 +251,8 @@ function draftCopiesButton(){
 function refreshDraftCopies(){
  const el=$('#draftCopies');if(el)el.innerHTML=draftCopiesButton()
 }
-function pendingQueue(queue){
- return queue.length?btn('showQueue',ic('ListPlus',13)+'대기열 '+queue.length+'건 · 편집','queueToggle link')+queueItems(queue):''
+function pendingQueue(queue,view){
+ return queue.length?btn((view?.go||'')+'showQueue',ic('ListPlus',13)+'대기열 '+queue.length+'건 · 편집','queueToggle link')+queueItems(queue,view):''
 }
 function deliveryText(s){
  const queue=s.queue;

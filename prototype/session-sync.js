@@ -1,4 +1,10 @@
 'use strict';
+// File names follow the Git grant: the host drops them for other devices, and
+// only files Git tracks are handed over in the first place.
+function sharedFiles(changes){
+ const rows=Array.isArray(changes?.rows)?changes.rows.filter(r=>r.tracked===true).map(({path,kind})=>({path,kind,tracked:true})):[];
+ return rows.length?{rows,partial:!!changes.partial}:undefined
+}
 // Only messages that were sent belong in the peer transcript. Do not serialize
 // the workspace, queue, drafts, references, activity or provider resume handles.
 function sessionHistory(messages,from=0,offset=0){
@@ -17,6 +23,10 @@ function sessionHistory(messages,from=0,offset=0){
     if(m.error)existing.error=m.text;
     else Object.assign(existing,{text:m.text,replyTime:m.time,outcome:m.outcome})
    }else rows.push({run,text:m.text,replyTime:m.time,outcome:m.outcome,error:m.error?m.text:undefined})
+   const files=sharedFiles(m.workspaceChanges);
+   if(files)(existing||rows.at(-1)).files=files;
+   // One that was not taken is a draft again, so its text stays here.
+   if(m.steers?.length)(existing||rows.at(-1)).steers=m.steers.map(({id,text,status,time})=>status==='returned'?{id,status}:{id,text,status,time});
    if(Number.isSafeInteger(m.elapsedMs)&&m.elapsedMs>=0)(existing||rows.at(-1)).elapsedMs=m.elapsedMs
   }
  }
@@ -52,6 +62,8 @@ function projectSessionRows(room,history,events){
   t.time=item.time;t.replyTime=item.replyTime;
   if(Number.isSafeInteger(item.elapsedMs)&&item.elapsedMs>=0)t.elapsedMs=item.elapsedMs;
   if(item.text!==undefined)t.text=item.text;
+  if(item.files)t.workspaceChanges=item.files;
+  if(item.steers)t.steers=item.steers.map(x=>({text:'',time:'',...x}));
   t.error=item.error||(item.outcome==='stopped'?'작업 중단':item.outcome==='failed'?t.error||'실행 실패':null);
   t.userOnly=item.prompt!==undefined&&item.text===undefined&&!t.error;
   t.revision=(t.revision||0)+1
@@ -64,6 +76,12 @@ function projectSessionRows(room,history,events){
   const t=turns.get(run);if(!t||t.archived)continue;
   t.revision=(t.revision||0)+1;
   if(b.delta){t.text+=b.delta;t.streamed=true}
+  if(b.files)t.workspaceChanges=b.files;
+  if(b.steer){
+   const x=(t.steers||=[]).find(x=>x.id===b.steer.id);
+   if(!x){if(b.steer.text)t.steers.push({...b.steer,time:at?new Date(at*1000).toTimeString().slice(0,5):''})}
+   else if(x.status==='sent')x.status=b.steer.status
+  }
   const q=b.approval||b.question;
   if(q&&!q.status)t.open.set(q.id,q);
   if(b.resolved)t.open.delete(b.resolved.id);

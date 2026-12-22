@@ -46,7 +46,7 @@ async function main(){
   }
  }
  const zip=path.join(feed,name);
- if(win)run('tar.exe',['-a','-cf',zip,folder],path.join(base,'after'));
+ if(win)run(path.join(process.env.SystemRoot,'System32','tar.exe'),['-a','-cf',zip,folder],path.join(base,'after'));
  else run('ditto',['-c','-k','--keepParent',folder,zip],path.join(base,'after'));
  run(process.execPath,['packaging/sign-update.cjs',key,zip]);
  fs.renameSync(zip+'.sig',zip+'.valid');

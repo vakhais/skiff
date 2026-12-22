@@ -17,6 +17,40 @@ const remoteUI=(()=>{
  const input=(id,title,type='text')=>'<label class="setting row">'+title+'<input class="end" type="'+type+'" id="'+id+'" autocomplete="off"></label>';
  const share=s=>api('share',{session:s.uid,name:s.name,provider:s.provider,project:s.localId,model:modelOf(s),prior:s.run?.providerSessionId||null});
  const cursors=new Map(),feeds=new Map(),privacyBusy=new Set(),composerAcks=new WeakMap();
+ // Only conversations of another computer keep a queue here. Shared bots of
+ // this one have no reader that could go on with it.
+ const queue=createPeerQueue({
+  store:{load:browserDrafts.queues,put:browserDrafts.putQueue},id:rpcId,time:Date.now,clock:now,
+  rpc:(r,request)=>rpc(r.peer,{...request,session:r.id,start:r.start}),
+  offline:e=>isOffline(e),editing:()=>editingQueue(),notify:e=>toast(String(e?.message??e)),
+  later:run=>setTimeout(run,5000),current:key=>active?.key===key?active:null,sync:r=>sync(r),
+  payload:(r,item)=>pairedTurnPayload({...r,run:null,loadingImages:null,imageScope:browserDrafts.remote(r)},item.text,
+   item.refs.length?{items:item.refs,...item.shots}:null),
+  changed(key){
+   if(active?.key!==key)return;
+   updatePeerDock(active);
+   if(active.rows&&$('#peerLog'))paint(active,active.rows);
+   if(dialog.open&&ui.modal==='queue'){const list=queue.items(key);list.length?modal('queue','대기열',queueItems(list,queueView(active))):closeModal()}
+  },
+  failed(r,e){
+   if(active?.key===r.key&&(isOffline(e)||/공유 권한|공유 범위|호스트 키/.test(String(e))))connectionFailure(active,e);
+   else if(feeds.has(r.peer)&&!isOffline(e))refreshPeer(feeds.get(r.peer))
+  },
+  started(r,run){
+   if(active?.key!==r.key)return;
+   if(run){active.run=run;active.started={run,at:Date.now()}}
+   clearTimeout(timer);timer=setTimeout(()=>poll(active),150)
+  }
+ });
+ const paired=r=>!!(r?.session&&r.peer);
+ const queues=r=>paired(r)&&!readOnlyRoom(r);
+ const steerable=r=>!!r.live&&steerProviders.includes(r.provider);
+ const shots=r=>screens.get(r.key)?.items.length||0;
+ const wayOf=r=>r.run&&queues(r)?pickedWay(r.run,steerable(r),shots(r)):'';
+ const queueView=r=>({live:true,reason:queue.reason(r),waiting:!!r.run,go:'peer:q:'});
+ const waitingRooms=peer=>rooms.filter(r=>r.peer&&r.session&&(peer==null||r.peer===peer)).map(r=>({...r,key:keyOf(r)}));
+ const reviewable=r=>paired(r)&&!!(r.gitRead&&r.live);
+ const reviewing=r=>reviewable(r)&&lay().mode===3;
  let catalogKey='',privateIds=new Set(),flushTimer,writing=Promise.resolve(),reading=Promise.resolve(),refreshTimer;
  function catalog(){
   const items=[],targets=[],byRoot=new Map(),sessions=new Map(state.sessions.map(s=>[s.uid,s]));
@@ -40,7 +74,7 @@ const remoteUI=(()=>{
     provider:s.provider,model:modelOf(s)||null,prior:s.run?.providerSessionId||null,
     parent:main===s?null:main.uid,worktree:!!s.worktree,blocked:teamBusy(main)||!!s.workerWaiting,
     limited:modeOf(s)<2,plan:planSessions.has(s.uid),queuePending:!!s.queue.length,
-    status:main===s&&teamBusy(s)?'실행 중':s.team?.phase==='done'&&workerState(s)==='대기'?'완료':workerState(s),time:sessionTime(s),position,worker:main===s?null:tag(position)})
+    status:main===s?mainState(s):workerState(s),time:sessionTime(s),position,worker:main===s?null:tag(position)})
   }
   let changed=false;
   for(const p of profiles){
@@ -168,11 +202,12 @@ const remoteUI=(()=>{
   if(active){
    const room=rooms.find(r=>keyOf(r)===active.key);
    if(room){
-    const before=delivery(active),renamed=active.host!==room.host||active.name!==room.name;
+    const before=delivery(active),renamed=active.host!==room.host||active.name!==room.name,reviewed=reviewable(active);
     if(active.browserGeneration!==room.browserGeneration||!room.browserAccess){
      screens.delete(active.key);active.imageScope=null
     }
     Object.assign(active,room);
+    if(reviewed!==reviewable(active))render();
     if(before!==delivery(room)&&active.rows)paint(active,active.rows);
     updatePeerDock(active)
     const title=$('#peerTitle');if(title)title.textContent=heading(active);
@@ -211,10 +246,10 @@ const remoteUI=(()=>{
   if(feeds.get(feed.peer)!==feed)return;
   const reconnected=feed.offline;
   feed.offline=false;feed.loaded=true;
-  if(result.unchanged){if(reconnected)reconcile();return}
+  if(result.unchanged){if(reconnected)reconcile();queue.tick(waitingRooms(feed.peer),active?.key);return}
   feed.rev=result.revision;
   peerLabel(feed,result.peerLabel,true);
-  const wrap=r=>({...r,peer:feed.peer,host:feed.host,composer:r.composer??null,branch:r.gitRead?r.branch:null});
+  const wrap=r=>({...r,peer:feed.peer,host:feed.host,live:result.live===1,composer:r.composer??null,branch:r.gitRead?r.branch:null});
   feed.targets=(result.targets||[]).map(wrap);
   rooms=rooms.filter(r=>r.peer!==feed.peer).concat(result.rooms.map(wrap).sort((a,b)=>(a.position??Infinity)-(b.position??Infinity)));
   conversations.migrate(rooms.filter(r=>r.peer===feed.peer));
@@ -229,8 +264,11 @@ const remoteUI=(()=>{
    if(!feed.scopes||scopes.size!==feed.scopes.size||[...scopes].some(s=>!feed.scopes.has(s))){
     feed.scopes=scopes;browserDrafts.prune(feed.peer,scopes)
    }
+   queue.dropShots(feed.peer,scopes);
+   queue.prune(feed.peer,new Set(waitingRooms(feed.peer).map(r=>r.key)))
   }
-  reconcile()
+  reconcile();
+  queue.tick(waitingRooms(feed.peer),active?.key)
  }
  async function readPeer(feed,watch=false){
   const order=++feed.order;
@@ -314,7 +352,7 @@ const remoteUI=(()=>{
    if(device)el.textContent=device.name
   }
   for(const [peer,feed] of feeds)if(!st.peers[peer]){
-   if(peer)browserDrafts.prune(peer,new Set());
+   if(peer){browserDrafts.prune(peer,new Set());queue.prune(peer,new Set())}
    clearTimeout(feed.timer);feeds.delete(peer);rooms=rooms.filter(r=>r.peer!==peer)
   }
   for(const [peer,p] of Object.entries(st.peers)){
@@ -505,7 +543,7 @@ const remoteUI=(()=>{
  function sharedTools(r){
   const current=available(r,r.tool)?r.tool:'tasks';
   const content={browser:current==='browser'&&browserComputer.selected()?browserComputer.panel():'<div id="peerBrowser" class="col" role="region" aria-label="원격 브라우저"></div>',
-   files:'<div id="peerFiles" class="scroll workBody"></div>',git:current==='git'?gitView.slot():''};
+   files:'<div id="peerFiles" class="scroll workBody"></div>',git:current==='git'?reviewing(r)?reviewView.side():gitView.slot():''};
   const independent=['browser','shell','sql'].includes(current),pinned=independent&&browserComputer.selected(current);
   if(current==='browser'&&!pinned&&!r.browserAccess||['shell','sql'].includes(current)&&!pinned&&(!r.directTools||r.offline))content[current]='<p class="pad">현재 컴퓨터에서 사용할 수 없습니다. 위에서 실행 컴퓨터를 선택하세요.</p>';
   if(pinned&&current!=='browser')content[current]=browserComputer.panel(current);
@@ -577,7 +615,7 @@ const remoteUI=(()=>{
    r.directForms=new Map();r.directStart=r.start;
    if(!r.directTools)r.toolDrafts?.clear()
   }
-  const key=[r.tool||'tasks',browserComputer.selected(r.tool)?.key,!!r.gitRead,!!r.fileRead,!!r.directTools,!!r.browserAccess,r.browserGeneration,r.start,!!r.offline].join('/');
+  const key=[r.tool||'tasks',reviewing(r),browserComputer.selected(r.tool)?.key,!!r.gitRead,!!r.fileRead,!!r.directTools,!!r.browserAccess,r.browserGeneration,r.start,!!r.offline].join('/');
   if(panel.dataset.key!==key){
    peerBrowser.unmount();
    if(r.offline||!r.browserAccess){
@@ -660,7 +698,8 @@ const remoteUI=(()=>{
    const item=document.createElement('div');item.className='row';
    item.innerHTML=button('screen:'+i,'<img alt="'+esc(label)+'">','flatBtn')+ib('peer:removeScreen:'+i,'X',label+' 삭제','flatIc',13);
    item.querySelector('img').src='data:image/jpeg;base64,'+jpeg;panel.append(item)
-  })
+  });
+  updatePeerDock(r)
  }
  function addScreen(r,start,data){
   if(r!==active||start!==r.start||!r.browserAccess||r.offline||readOnlyRoom(r))throw Error('대화 또는 브라우저 권한을 확인하세요.');
@@ -674,23 +713,25 @@ const remoteUI=(()=>{
  }
  function dockParts(r){
   const provider=providerNames[r.provider]||r.provider||'에이전트',worker=!!r.parent;
+  const way=wayOf(r),waiting=queues(r)&&(r.run||queue.items(r.key).length);
   const target=worker?[r.worker,r.name].filter(Boolean).join(' · ')+' (직접 지시)':provider;
   const context={recipient:providerMark(r.provider)+esc(target),host:r.host,repo:r.repo||r.name,branch:r.branch,
-   remote:!!r.peer,delivery:delivery(r),worker,workerTitle:target};
+   remote:!!r.peer,delivery:way?'':waiting?'대기열에 추가':delivery(r),worker,workerTitle:target};
   const c=r.composer,enabled=c?.rev&&executionModes.includes(c.mode)&&!readOnlyRoom(r);
   const files=enabled&&r.fileRead;
   const tools=enabled?liveFileTools(files&&'peer:dockPick',files&&'peer:tool:files',r.browserAccess&&'peer:dockMark')+
    liveModeTools(c.mode,c.plan,levelName({level:c.cap}),'peer:dockModes','peer:dockPlan'):'';
-  const control=r.offline||!r.rows?'':r.run?ib('peer:cancel','Square','응답 중단','cIc',15):
-   readOnlyRoom(r)?'<small>실행 컴퓨터에서 관리</small>':liveSend('peer:send',target,worker);
+  const control=r.offline||!r.rows?'':(r.run?ib('peer:cancel','Square','응답 중단','cIc',15):'')+
+   (readOnlyRoom(r)?r.run?'':'<small>실행 컴퓨터에서 관리</small>':r.run&&!way?'':
+    liveSend('peer:send',target,worker,way?way==='Queue':waiting,way&&way!=='Queue'?deliveryLabel(way):''));
   const bar=liveDockBar({tools,parent:worker&&'peer:dockParent',usage:enabled&&{context:c.context},
    provider:r.provider,model:r.models?.find(m=>m.id===c?.model)?.name||c?.model||provider,
    modelGo:enabled&&'peer:dockModel',actions:'<span id="peerControl">'+control+'</span>'});
   return {target,placeholder:worker?r.worker||r.name:provider,context,bar}
  }
  function peerDock(r){
-  return liveDock({id:'peerDraft',...dockParts(r),
-   attachments:'<div id="peerScreens" class="row wrap" aria-label="첨부 화면"></div>'})
+  return liveDock({id:'peerDraft',...dockParts(r),before:'<div id="pendingQueue"></div>',ways:'<div id="peerWays"></div>',
+   attachments:'<div id="peerNotes"></div><div id="peerScreens" class="row wrap" aria-label="첨부 화면"></div>'})
  }
  function updatePeerDock(r){
   const box=$('#peerDraft');
@@ -703,6 +744,15 @@ const remoteUI=(()=>{
   }
   if(dock.footer!==footer){
    patchLiveContent(dock.querySelector('.dockContext'),footer);dock.footer=footer
+  }
+  const way=r.offline||!r.rows?'':wayOf(r);
+  for(const [id,html] of [['pendingQueue',queues(r)?pendingQueue(queue.items(r.key),queueView(r)):''],
+   ['peerWays',way?waysHtml(way,steerable(r),shots(r),'peer:way:'):''],['peerNotes',!readOnlyRoom(r)&&reviewable(r)?reviewView.chips():'']]){
+   const el=$('#'+id,dock);
+   if(el.shown===html)continue;
+   const go=el.contains(document.activeElement)&&document.activeElement.dataset.go;
+   el.innerHTML=el.shown=html;
+   if(go)$$('[data-go]',el).find(b=>b.dataset.go===go)?.focus({preventScroll:true})
   }
   box.setAttribute('aria-label',parts.target+' 메시지');
   box.readOnly=!!(r.offline||readOnlyRoom(r)||!r.rows);
@@ -785,8 +835,10 @@ const remoteUI=(()=>{
   const r=active;if(!r)return '';
   const recipient=esc(providerNames[r.provider]||r.provider||'에이전트');
   return '<div class="desk '+(ui.botPage?'botDesk':lay().hidden?'noTree':'')+'">'+rail()+(ui.botPage?botSide():sideTree()+'<div class="split treeSplit" data-split="tree"></div>')+
-   '<div class="stage col"><header class="appbar row" data-tauri-drag-region>'+ib(ui.botPage?'botList':'tree','PanelLeft','목록','flatIc',15)+'<span id="peerTitle" class="cut">'+esc(heading(r))+'</span><span class="dragSpacer grow" data-tauri-drag-region></span><small id="peerNetwork">연결 중</small>'+(ui.botPage?button('back','닫기'):ib('peer:back','X','대화 닫기','flatIc',14))+desktop.controls()+'</header>'+
-   '<div class="pair sharedPair"><main class="chat col"><div class="scroll dialogue" id="history"><div class="historyInner" id="peerLog"></div></div>'+
+   '<div class="stage col"><header class="appbar row" data-tauri-drag-region>'+ib(ui.botPage?'botList':'tree','PanelLeft','목록','flatIc',15)+'<span id="peerTitle" class="cut">'+esc(heading(r))+'</span><span class="dragSpacer grow" data-tauri-drag-region></span><small id="peerNetwork">연결 중</small>'+
+    (reviewable(r)?'<div class="row headerActions"><span id="reviewCount" class="row">'+reviewView.countHtml()+'</span><div class="seg" role="group" aria-label="작업 목적">'+
+     each([0,3],i=>btn('mode:'+i,purposeShort[i],selected(reviewing(r)===(i===3)),modes[i],'aria-pressed="'+(reviewing(r)===(i===3))+'"'))+'</div></div>':'')+(ui.botPage?button('back','닫기'):ib('peer:back','X','대화 닫기','flatIc',14))+desktop.controls()+'</header>'+
+   '<div class="pair sharedPair"><main class="chat col">'+(reviewing(r)?reviewView.slot():'')+'<div class="scroll dialogue" id="history"'+(reviewing(r)?' hidden':'')+'><div class="historyInner" id="peerLog"></div></div>'+
    peerDock(r)+'</main>'+
    '<div class="split" data-split="tools"></div><aside id="peerTools" class="work col" aria-label="공유 작업">'+sharedTools(r)+'</aside></div></div></div>'
  }
@@ -810,8 +862,16 @@ const remoteUI=(()=>{
    (room.offline?'<p class="gold">연결 중단 · 마지막 동기화 '+esc(room.synced)+'</p>':needs)+
    (waiting?taskRequest('peer:tool:browser','브라우저 열기',room.host,'입력 대기'):'')+
    (jobs?pane('워커',jobs,String(workers.length)):'')+
+   sharedChanges(room,rows,latest)+
    inspectorHistory(room,'flow',latest,t=>inspectorStep(t.worker?.label||providerNames[t.provider||room.provider]||room.provider,turnLabel(t),t.replyTime||t.time||'',t.open.size?'warn':t.error?'err':t.streaming?'':'ok'))+
    group('scope-'+room.key,'공유 범위','<p class="small">'+esc(room.host)+' · '+esc(room.name)+'</p>')
+ }
+ function sharedChanges(room,rows,latest){
+  if(!room.gitRead)return '';
+  const item=t=>({runId:t.run,workspaceChanges:t.workspaceChanges}),done=list=>list.filter(t=>!t.streaming).map(item).filter(showsChanges);
+  const now=done(latest).map(m=>changeSummary(m,'inspector')).join('');
+  const older=inspectorHistory(room,'changes',done(rows.slice(0,-latest.length||undefined)),m=>changeSummary(m,'inspector'));
+  return now||older?pane('변경 파일',now+older,room.offline?'':btn('mode:3','Git 검토','link accent')):''
  }
  function refreshTasks(){
   refreshRequests();
@@ -867,7 +927,7 @@ const remoteUI=(()=>{
    const html='<article data-key="reply-'+esc(t.run)+'" class="reply'+(t.error?' isWarn':'')+'"><i class="turnNode"></i><div class="col">'+
    replySender(providerMark(provider),sender,t.worker?.label||room.worker,t.replyTime,t.text?'peer:copyReply:'+encodeURIComponent(t.run):'')+
    (t.worker?'<p class="small">'+esc(t.prompt.slice(0,240))+'</p>':'')+
-   renderReply(t)+(t.error&&t.error!==t.text?'<p class="gold">'+esc(t.error)+'</p>':'')+[...t.open.values()].map(a=>{
+   renderReply(t)+(room.gitRead&&!t.streaming?changeSummary({runId:t.run,workspaceChanges:t.workspaceChanges},'peer'):'')+(t.error&&t.error!==t.text?'<p class="gold">'+esc(t.error)+'</p>':'')+[...t.open.values()].map(a=>{
     const key=JSON.stringify([t.run,a.id,a.questions?.map(q=>[q.id,q.isSecret])]);
     const i=prior.get(key)??room.nextId++;
     room.pending.set(i,{key,a,run:t.run,label:t.worker?.label||'메인'});
@@ -877,7 +937,15 @@ const remoteUI=(()=>{
    }).join('')+'</div></article>';
    if(existing?.node)patchLiveContent(existing.node,html);
    else target.insertAdjacentHTML('beforeend',html);
-   target.rendered.set(t,{node:existing?.node||target.lastElementChild,revision:t.revision})
+   const node=existing?.node||target.lastElementChild,added=steerRows(t).map(([,row])=>row).join('');
+   let steers=existing?.steers;
+   if(added){
+    steers??=Object.assign(document.createElement('div'),{className:'peerSteers'});
+    if(steers.shown!==added)steers.innerHTML=steers.shown=added;
+    // Below the work while it goes on, above the finished answer.
+    if(t.streaming?node.nextSibling!==steers:node.previousSibling!==steers)t.streaming?node.after(steers):node.before(steers)
+   }else{steers?.remove();steers=null}
+   target.rendered.set(t,{node,steers,revision:t.revision})
   }
   for(const {id,value,range} of room.inputs||[]){
    const el=document.getElementById(id);
@@ -888,8 +956,12 @@ const remoteUI=(()=>{
   room.inputs=null;
   const live=rows.findLast(t=>!t.worker&&t.streaming)||rows.findLast(t=>t.streaming);
   refreshTasks();
-  room.run=live?live.run:null;
+  // A turn this device just started is running before its first event arrives.
+  const own=room.started,pending=own&&Date.now()-own.at<10000&&!room.turns?.has(own.run);
+  const ended=room.run&&!live&&!pending;
+  room.run=live?live.run:pending?own.run:null;
   updatePeerDock(room);
+  if(ended)reviewView.refreshPeer(room.key);
   refreshTail(scroll,!!rows.length,editing)
  }
  const isOffline=e=>String(e?.message??e).startsWith('remote_offline:');
@@ -906,7 +978,7 @@ const remoteUI=(()=>{
   // Never carry conversation contents or unsent answers across a scope change.
   room.turns=null;room.seq=0;room.historyAfter=0;room.historyBefore=null;room.inputs=room.rows=room.pending=null;room.run=null;
   room.version=(room.version||0)+1;
-  if(room.peer)browserDrafts.clear(browserDrafts.remote(room));
+  if(room.peer){browserDrafts.clear(browserDrafts.remote(room));queue.clear(room.key)}
   titles.delete(room.key);drafts.delete(room.key);unsent.delete(room.key);screens.delete(room.key);paintScreens(room);inspectorPages.delete(room);
   $('#peerDraft').value='';$('#peerLog').replaceChildren();
   repaintTree();
@@ -925,7 +997,8 @@ const remoteUI=(()=>{
     const retry=room.offline;
     room.offline=false;room.synced=now();
     if(retry)updateTools();
-    if(retry||prev!==room.seq||wasWaiting!==room.browserWaiting||prevHistory!==room.historyAfter||!room.pending||!$('#peerLog').childElementCount)paint(room,rows)
+    if(retry||prev!==room.seq||wasWaiting!==room.browserWaiting||prevHistory!==room.historyAfter||!room.pending||!$('#peerLog').childElementCount)paint(room,rows);
+    if(paired(room))queue.advance(room)
    }catch(e){connectionFailure(room,e)}
    finally{
     room.polling=null;
@@ -973,8 +1046,87 @@ const remoteUI=(()=>{
   };
   return r.ready=poll(r)
  }
+ function emptyDraft(r){
+  drafts.delete(r.key);unsent.delete(r.key);
+  if(screens.has(r.key)){screens.delete(r.key);saveScreens(r,[]);paintScreens(r)}
+  const box=active===r&&$('#peerDraft');
+  if(box)box.value=''
+ }
+ // While a turn runs, or behind a queue, a message waits or joins the turn.
+ async function sendLater(r,box){
+  if(r.setting)return;
+  const own=queue.notes(r.key),entry=screens.get(r.key);
+  const payload=pairedTurnPayload({...r,run:null},own.length?reviewMessage(box.value,own):box.value,entry,unsent.get(r.key));
+  if(!payload)return;
+  const way=wayOf(r),text=payload.prompt,draft=box.value,run=r.run;
+  const item={text,refs:(entry?.items||[]).map(i=>({...i,browserImage:true})),
+   shots:entry?.items.length?{scope:entry.scope,start:entry.start}:null,id:payload.id};
+  const saved=()=>{
+   if(box.value===draft&&(!drafts.has(r.key)||drafts.get(r.key)===draft)&&screens.get(r.key)===entry)emptyDraft(r);
+   if(own.length)queue.setNotes(r.key,queue.notes(r.key).filter(n=>!own.includes(n)))
+  };
+  if(way==='Steer')return queue.steer(r,text,saved);
+  if(way==='Interrupt')return queue.interrupt(r,item,()=>{saved();pickWay(run,'')});
+  await queue.add(r,item);
+  saved();
+  // The turn may have ended while the message was being saved.
+  if(way)queue.advance(active?.key===r.key?active:r)
+ }
+ async function queueAction(op,at,k){
+  const r=active,i=+at,list=r?queue.items(r.key):[],item=list[i];
+  if(!r)return;
+  if(op==='showQueue')return modal('queue','대기열',queueItems(list,queueView(r)));
+  if(op==='next'){
+   if(dialog.open)closeModal();
+   const why=queue.reason(r);
+   return why?toast(why):queue.advance(r,true)
+  }
+  if(!item||item.sending)return;
+  if(op==='queueImage')return modal('preview',esc(item.refs[k]?.label),'<img data-peer-image class="imagePreview browserPreview" alt="첨부 화면" src="data:image/jpeg;base64,'+item.refs[k].jpeg+'">');
+  if(op==='edit'){
+   modal('edit','대기 메시지 수정','<form id="peerEditQueue"><textarea rows="5" aria-label="대기 메시지"></textarea><button class="act primary">저장</button></form>');
+   const form=$('#peerEditQueue'),box=$('textarea',form);box.value=item.text;box.focus();
+   form.onsubmit=async e=>{
+    e.preventDefault();e.stopPropagation();
+    const text=box.value.trim()||(item.refs.length?imageOnlyPrompt:'');
+    if(!text)return;
+    if(new TextEncoder().encode(text).length>64000)return toast('메시지는 64KB까지 보낼 수 있어요.');
+    await queue.change(r.key,'edit',queue.items(r.key).indexOf(item),text);closeModal()
+   };
+   return
+  }
+  if(op==='restoreQueued'){
+   const box=$('#peerDraft');
+   if(!box||box.readOnly||box.value||shots(r))return toast('작성 중인 초안을 먼저 비워 주세요.');
+   if(!await queue.change(r.key,'delete',i)||active!==r)return;
+   if(dialog.open)closeModal();
+   box.value=item.text;drafts.set(r.key,item.text);
+   if(item.refs.length){screens.set(r.key,{...item.shots,items:item.refs.map(({browserImage,...x})=>x)});saveScreens(r,screens.get(r.key).items);paintScreens(r)}
+   return box.focus()
+  }
+  if(['up','down','delete'].includes(op))return queue.change(r.key,op,i)
+ }
+ // The review shares its place in the layout with local conversations.
+ function mode(i){
+  if(active&&i===3&&available(active,'git'))active.tool='git'
+ }
+ function resume(){
+  if(active&&paired(active))queue.advance(active);
+  queue.tick(waitingRooms(),active?.key)
+ }
+ function notes(key,list){
+  if(!list)return queue.notes(key);
+  queue.setNotes(key,list);
+  if(active?.key===key)updatePeerDock(active)
+ }
  async function action(go){
   if(go==='earlier')return earlier();
+  if(go.startsWith('q:'))return queueAction(...go.split(':').slice(1)).catch(e=>toast(String(e)));
+  if(go.startsWith('way:')){
+   const r=active,way=sendWays[+go.slice(4)];
+   if(r?.run&&way){pickWay(r.run,way);save();updatePeerDock(r);$('#peerDraft')?.focus()}
+   return
+  }
   if(busy)return;
   const [op,id,choice]=go.split(':');
   if(op.startsWith('dock'))return dockAction(op);
@@ -1073,10 +1225,12 @@ const remoteUI=(()=>{
    if(['send','answer','cancel'].includes(op)){
     const r=active,box=$('#peerDraft');
     if(!r||!box||r.offline)return;
+    if(op==='send'&&queues(r)&&(r.run||queue.items(r.key).length))return await sendLater(r,box);
+    const own=op==='send'&&paired(r)?queue.notes(r.key):[];
     const request={session:r.id,start:r.start,id:rpcId(),op};
     const entry=screens.get(r.key),items=entry?.items,draft=box.value;
     if(op==='send'){
-     const payload=pairedTurnPayload(r,draft,entry,unsent.get(r.key));
+     const payload=pairedTurnPayload(r,own.length?reviewMessage(draft,own):draft,entry,unsent.get(r.key));
      if(!payload)return;
      Object.assign(request,payload);
      unsent.set(r.key,{id:request.id,prompt:request.prompt});
@@ -1092,6 +1246,15 @@ const remoteUI=(()=>{
     try{result=await rpc(r.peer,request)}catch(e){
      if(isOffline(e)||/공유 권한|공유 범위|호스트 키/.test(String(e)))connectionFailure(r,e);
      else if(r.peer&&feeds.has(r.peer))refreshPeer(feeds.get(r.peer));
+     if(op==='send'&&!isOffline(e)){
+      // The host keeps refusing this id, so the next try needs a new one.
+      unsent.delete(r.key);
+      if(queues(r)&&queue.busy(e)&&box.value===draft&&screens.get(r.key)?.items===items){
+       // Another turn got in first. The message waits behind it.
+       await sendLater(r,box);
+       return void queue.advance(active?.key===r.key?active:r,true)
+      }
+     }
      throw e
     }
     if(op==='answer'&&active===r){
@@ -1099,10 +1262,11 @@ const remoteUI=(()=>{
      if(el){el.inert=true;for(const field of $$('input',el))field.value=''}
      clearTimeout(timer);timer=setTimeout(()=>poll(r),150)
     }
-    if(op==='send'&&active===r&&result.run){r.run=result.run;clearTimeout(timer);timer=setTimeout(()=>poll(r),150);updatePeerDock(r)}
+    if(op==='send'&&active===r&&result.run){r.run=result.run;r.started={run:r.run,at:Date.now()};clearTimeout(timer);timer=setTimeout(()=>poll(r),150);updatePeerDock(r)}
     if(op==='send'&&items?.length&&screens.get(r.key)?.items===items){screens.delete(r.key);unsent.delete(r.key);saveScreens(r,[]);paintScreens(r)}
     if(op==='send'){
      unsent.delete(r.key);
+     if(own.length)notes(r.key,queue.notes(r.key).filter(n=>!own.includes(n)));
      if(box.value===draft&&(!drafts.has(r.key)||drafts.get(r.key)===draft)){
       box.value='';if(active===r&&$('#peerDraft'))$('#peerDraft').value='';
       drafts.delete(r.key)
@@ -1147,6 +1311,12 @@ const remoteUI=(()=>{
   });
   return chain
  }
+ // What the owner's own list shows, so a team that waits or failed says so here.
+ function mainState(s){
+  if(teamBusy(s))return s.team.phase==='decision'?'판단 대기':testDecisions.has(s.team)?'승인 대기':'실행 중';
+  const state=workerState(s);
+  return state==='대기'&&{done:'완료',failed:'실패'}[teamResult(s)]||state
+ }
  let localSeq=0,catching=Promise.resolve();
  function catchUp(){
   return catching=catching.catch(()=>{}).then(async()=>{
@@ -1171,6 +1341,6 @@ const remoteUI=(()=>{
   await tick();
   if(status?.sessionSync===2)await catchUp()
  }
- return {earlier,restoreDirect,forget:uid=>cursors.delete(uid),reloadPeer:peer=>refreshPeer(feeds.get(peer)),
+ return {earlier,mode,resume,notes,reviewable,restoreDirect,forget:uid=>cursors.delete(uid),reloadPeer:peer=>refreshPeer(feeds.get(peer)),
   machine,registeredAt,start,sharesLocal,offline,pendingPeer,mountDirect,peers:()=>status?.peers||{},changed,flushPending,hostEvent,repaintTree,makePrivate,isPrivate,privacyButton,targets,title:titleOf,rooms:()=>rooms,current:()=>active,keyOf,inline,tree,leave,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
 })();

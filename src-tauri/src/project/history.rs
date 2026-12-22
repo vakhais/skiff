@@ -120,6 +120,37 @@ pub(super) fn readable(path: &str) -> bool {
             .split('/')
             .all(|p| !p.is_empty() && p != "." && p != ".." && !protected(p))
 }
+/// The given paths that Git tracks here. Empty outside a repository.
+pub(super) fn tracked(dir: &Path, paths: &[&str]) -> std::collections::HashSet<String> {
+    let mut found = std::collections::HashSet::new();
+    if !dir.join(".git").exists() {
+        return found;
+    }
+    let mut rest = paths;
+    while !rest.is_empty() {
+        // Windows caps a command line at 32 KB.
+        let mut size = 0;
+        let n = rest
+            .iter()
+            .take_while(|p| {
+                size += p.len() + 3;
+                size < 16_000
+            })
+            .count()
+            .max(1);
+        let mut args = vec!["ls-files", "-z", "--"];
+        args.extend(&rest[..n]);
+        if let Ok(out) = git(dir, &args, 256 * 1024) {
+            found.extend(
+                String::from_utf8_lossy(&out.data)
+                    .split_terminator('\0')
+                    .map(str::to_owned),
+            );
+        }
+        rest = &rest[n..];
+    }
+    found
+}
 fn text(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
@@ -185,7 +216,7 @@ pub(super) fn working_files(dir: &Path) -> Result<(String, Vec<Value>, bool)> {
 fn status(dir: &Path, shared: bool) -> Result<Value> {
     let (branch, mut files, clipped) = working_files(dir)?;
     if shared {
-        files.retain(|f| f["kind"] != "new");
+        files.retain(|f| f["kind"] != "new" && f["locked"] == false);
     }
     let refs = git(
         dir,
@@ -403,7 +434,7 @@ fn comparison(dir: &Path, r: &Value) -> Result<Value> {
     Ok(json!({"files":files,"clipped":clipped,"from":from,"to":to}))
 }
 
-fn patch(dir: &Path, r: &Value) -> Result<Value> {
+fn patch(dir: &Path, r: &Value, shared: bool) -> Result<Value> {
     let file = r["path"]
         .as_str()
         .filter(|p| readable(p))
@@ -479,6 +510,16 @@ fn patch(dir: &Path, r: &Value) -> Result<Value> {
             "--",
             file,
         ]);
+        if shared {
+            // One side of a comparison can be a blob and the other a tree
+            // with the same name. A literal pathspec would include both.
+            let mut names = args.clone();
+            names.splice(1..1, ["--name-only", "-z"]);
+            let paths = git(dir, &names, file.len() + 2)?;
+            if paths.clipped || paths.data != format!("{file}\0").as_bytes() {
+                return Err("선택한 파일만 비교할 수 없습니다.".into());
+            }
+        }
         git(dir, &args, PATCH_LIMIT)?
     };
     let binary = out.data.contains(&0);
@@ -513,13 +554,35 @@ fn public_commit(dir: &Path, id: &str) -> Result<()> {
     Err("이 커밋은 공유 브랜치에서 확인할 수 없습니다.".into())
 }
 
-pub(crate) fn shared_read(db: &Path, project: &str, request: &Value) -> Result<Value> {
+/// `session` and its own `worker` checkout come from the host's room, never
+/// from the reader. Only a review looks at that checkout.
+pub(crate) fn shared_read(
+    db: &Path,
+    project: &str,
+    session: &str,
+    worker: bool,
+    request: &Value,
+) -> Result<Value> {
     let mut r = request.clone();
-    if !r.is_object() || r.get("project").is_some() || r.get("worker").is_some() {
+    if !r.is_object() || ["project", "worker", "session"].iter().any(|k| r.get(k).is_some()) {
         return Err("공유 호스트에서 선택한 레포만 조회할 수 있습니다.".into());
     }
     r["project"] = json!(project);
-    read_scoped(db, &r, true)
+    let review = matches!(
+        r["action"].as_str(),
+        Some("review" | "reviewPatch" | "reviewStamp")
+    );
+    if review {
+        r["session"] = json!(session);
+        if worker {
+            r["worker"] = json!(session);
+        }
+    }
+    let mut view = read_scoped(db, &r, true)?;
+    if let Some(files) = view.get_mut("files").and_then(Value::as_array_mut) {
+        files.retain(|f| f["locked"] == false);
+    }
+    Ok(view)
 }
 
 pub(crate) fn read(db: &Path, r: &Value) -> Result<Value> {
@@ -567,13 +630,12 @@ fn read_scoped(db: &Path, r: &Value, shared: bool) -> Result<Value> {
     }
     let result = match r["action"].as_str() {
         Some("status") => status(&dir, shared),
-        Some("stamp") => status(&dir, shared).map(|s| json!({"stamp":s["stamp"]})),
+        Some("stamp" | "reviewStamp") => status(&dir, shared).map(|s| json!({"stamp":s["stamp"]})),
         Some("log") => log(&dir, r, shared),
         Some("compare") => comparison(&dir, r),
         Some("commit") => commit(&dir, r["id"].as_str().unwrap_or("")),
-        Some("patch") => patch(&dir, r),
-        // Local only: these include files Git does not track yet.
-        Some("review" | "reviewPatch") if !shared => review::read(db, &dir, &folder.path, r),
+        Some("patch") => patch(&dir, r, shared),
+        Some("review" | "reviewPatch") => review::read(db, &dir, &folder.path, r, shared),
         Some("remember") if !shared => {
             review::remember(db, r["session"].as_str().unwrap_or(""), &dir).map(|_| json!({}))
         }

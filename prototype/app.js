@@ -1,6 +1,6 @@
 'use strict';
 let toastTimer,saveTimer;
-dialog.addEventListener('close',retryReadyQueues);
+dialog.addEventListener('close',()=>{retryReadyQueues();remoteUI.resume()});
 function toast(msg){
  const notice=$('#notice'),title=dialog.open&&$('.dialogTitle',dialog);
  clearTimeout(toastTimer);
@@ -655,7 +655,7 @@ window.addEventListener('storage',e=>{
   if(s){
    s.queue=pendingItems(s);
    if(!ui.botPage&&!desktop.child){
-    if(s===cur()){
+    if(s===cur()&&!remoteUI.current()){
      const wrap=$('#pendingQueue');
      if(wrap)wrap.innerHTML=pendingQueue(s.queue);
      if(ui.modal==='queue')s.queue.length?modal('queue','대기열',queueItems(s.queue)):closeModal()
@@ -664,7 +664,7 @@ window.addEventListener('storage',e=>{
     if(count)count.textContent='대기 '+s.queue.length;
     const timing=document.querySelector('[data-timing="'+state.sessions.indexOf(s)+'"]');
     if(timing&&s.sendMode==='Queue')timing.textContent=s.status==='실행 중'||s.queue.length?'대기열에 추가':'바로 실행';
-    if(s===cur()&&$('#delivery'))$('#delivery').textContent=deliveryText(s)
+    if(s===cur()&&!remoteUI.current()&&$('#delivery'))$('#delivery').textContent=deliveryText(s)
    }
   }
   return
@@ -686,6 +686,7 @@ window.addEventListener('storage',e=>{
 });
 function perform(go,locked=false){
  if(go==='closeSession')return closeSession();
+ if(go==='noticeAsk')return notices.ask();
  if(go==='leaveExample'){ui.showExample=false;ui.expanded=false;return render()}
  if(projectHome()&&/^(slot\d+|worker|parent|tool|term|mark|mode|expandTool|stop|layouts|rename)(:|$)/.test(go))return focusDraft();
  if(go==='filterFiles')return filterFiles($('.localFiles'));
@@ -796,6 +797,7 @@ function perform(go,locked=false){
   return
  }
  case 'mode':{
+  remoteUI.mode(i);
   const next=preset(i);
   if(i===3)ui.showHistory=false;
   if(desktop.enabled&&desktop.redirect(next.tool,i)){

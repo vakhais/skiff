@@ -221,22 +221,109 @@ fn protected_large_and_foreign_paths_are_not_copied_or_shown() {
             "{path}"
         );
     }
-    // Neither another conversation nor a paired computer can read this copy.
+    // Another conversation cannot read this copy.
     let other = history::read(
         &r.db,
         &json!({"project":"test","session":"other","action":"review","scope":"last"}),
     )
     .unwrap();
     assert!(other["note"].is_string());
-    for action in ["review", "reviewPatch", "remember"] {
-        assert!(history::shared_read(
-            &r.db,
-            "test",
-            &json!({"action":action,"scope":"work","session":"chat","paths":["a.txt"]})
-        )
-        .is_err());
-    }
     assert!(review::remember(&r.db, "../x", &r.root).is_err());
+}
+
+#[test]
+fn a_paired_reader_reviews_tracked_files_of_its_own_conversation_only() {
+    let r = Repo::new();
+    r.write("a.txt", "one\n");
+    r.write("gone.txt", "bye\n");
+    r.write(".env", "SECRET=1\n");
+    r.git(&["add", "-f", "."]);
+    r.git(&["commit", "-qm", "base"]);
+    r.write("draft.txt", "private draft\n");
+    r.write("later.txt", "private before\n");
+    review::remember(&r.db, "chat", &r.root).unwrap();
+    r.write("a.txt", "two\n");
+    r.write(".env", "SECRET=2\n");
+    r.write("fresh.txt", "private too\n");
+    r.write("draft.txt", "private edit\n");
+    r.write("later.txt", "public now\n");
+    fs::remove_file(r.root.join("gone.txt")).unwrap();
+    r.git(&["add", "later.txt"]);
+    let ask = |v: Value| history::shared_read(&r.db, "test", "chat", false, &v);
+    for scope in ["last", "work"] {
+        let v = ask(json!({"action":"review","scope":scope})).unwrap();
+        let text = v.to_string();
+        assert!(!text.contains("draft") && !text.contains("fresh.txt"), "{text}");
+        let find = |name: &str| {
+            v["files"].as_array().unwrap().iter().find(|f| f["path"] == name).cloned().unwrap()
+        };
+        assert_eq!(find("a.txt")["added"], 1);
+        assert_eq!(find("gone.txt")["change"], "D");
+        assert!(!text.contains(".env"));
+        // Its text before `git add` was never in Git.
+        assert_eq!(text.contains("later.txt"), scope != "last");
+        let patch = ask(json!({"action":"reviewPatch","scope":scope,"paths":["a.txt"]})).unwrap();
+        assert!(patch["patches"][0]["text"].as_str().unwrap().contains("+two"));
+        for path in [".env", "draft.txt", "../a.txt"] {
+            let got = ask(json!({"action":"reviewPatch","scope":scope,"paths":[path]}));
+            assert!(got.map_or(true, |v| !v.to_string().contains("private")), "{path}");
+        }
+    }
+    assert!(ask(json!({"action":"reviewPatch","scope":"last","paths":["draft.txt"]})).is_err());
+    assert!(ask(json!({"action":"reviewPatch","scope":"last","paths":["later.txt"]})).is_err());
+    assert!(ask(json!({"action":"reviewStamp"})).unwrap()["stamp"].is_string());
+    for bad in [
+        json!({"action":"review","scope":"last","session":"other"}),
+        json!({"action":"review","scope":"last","worker":"x"}),
+        json!({"action":"remember"}),
+    ] {
+        assert!(ask(bad).is_err());
+    }
+    let other = history::shared_read(&r.db, "test", "other", false,
+        &json!({"action":"review","scope":"last"})).unwrap();
+    assert!(other["note"].is_string());
+    // A copy made by an older version does not say what was untracked.
+    let slot = fs::read_dir(r.db.with_file_name("reviews")).unwrap().flatten()
+        .find(|d| d.file_name().to_string_lossy().starts_with("chat.")).unwrap().path().join("base.json");
+    let mut base: Value = serde_json::from_slice(&fs::read(&slot).unwrap()).unwrap();
+    base.as_object_mut().unwrap().remove("fresh");
+    fs::write(&slot, base.to_string()).unwrap();
+    let text = ask(json!({"action":"review","scope":"last"})).unwrap().to_string();
+    assert!(!text.contains("a.txt") && !text.contains("draft"), "{text}");
+    assert!(ask(json!({"action":"reviewPatch","scope":"last","paths":["later.txt"]})).is_err());
+    assert!(ask(json!({"action":"review","scope":"work"})).unwrap().to_string().contains("a.txt"));
+}
+
+#[test]
+fn shared_views_hide_protected_names_even_under_a_deleted_directory() {
+    let r = Repo::new();
+    r.write("ok", "ok");
+    let base = r.commit();
+    fs::create_dir(r.root.join("old")).unwrap();
+    r.write("old/.env", "PRIVATE=1\n");
+    r.git(&["add", "-f", "old/.env"]);
+    let id = r.commit();
+    fs::remove_file(r.root.join("old/.env")).unwrap();
+    fs::remove_dir(r.root.join("old")).unwrap();
+    let ask = |v: Value| history::shared_read(&r.db, "test", "chat", false, &v);
+    for request in [
+        json!({"action":"status"}), json!({"action":"commit","id":id}),
+        json!({"action":"compare","from":base,"to":id}),
+        json!({"action":"review","scope":"work"}),
+    ] {
+        let view = ask(request).unwrap();
+        assert_eq!(view["files"], json!([]));
+    }
+    assert!(ask(json!({"action":"reviewPatch","scope":"work","paths":["old"]})).is_err());
+    r.write("old", "a regular file\n");
+    r.git(&["add", "-A"]);
+    assert!(ask(json!({"action":"patch","kind":"index","path":"old"})).is_err());
+    let next = r.commit();
+    assert!(ask(json!({"action":"patch","kind":"commit","id":next,"path":"old"})).is_err());
+    assert!(ask(json!({"action":"patch","kind":"compare","from":id,"to":next,"path":"old"})).is_err());
+    r.write("old", "ordinary change\n");
+    assert!(ask(json!({"action":"patch","kind":"work","path":"old"})).unwrap()["text"]
+        .as_str().unwrap().contains("+ordinary change"));
 }
 
 #[test]

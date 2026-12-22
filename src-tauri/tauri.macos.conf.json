@@ -12,6 +12,7 @@
         "decorations": true,
         "titleBarStyle": "Visible",
         "dragDropEnabled": false,
+        "backgroundThrottling": "throttle",
         "backgroundColor": "#142125"
       }
     ]

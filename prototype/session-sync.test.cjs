@@ -59,6 +59,19 @@ test('only sent text, time and outcome cross the project boundary',()=>{
  assert.equal(sessionHistory(msgs,next)[0].prompt,'unfinished');
  assert.equal(sessionCursor(msgs,next),8)
 });
+test('a change summary carries tracked files only and survives the switch to stored history',()=>{
+ const r=session(),messages=pair('a');
+ messages[1].workspaceChanges={counts:[1,1,0],partial:false,secret:'private',rows:[
+  {path:'src/a.js',kind:'modified',tracked:true,size:'private'},{path:'private.txt',kind:'added'}]};
+ const [row]=sessionHistory(messages);
+ assert.deepEqual(row.files,{rows:[{path:'src/a.js',kind:'modified',tracked:true}],partial:false});
+ assert.doesNotMatch(JSON.stringify(row),/private/);
+ const files={counts:[0,1,0],partial:false,rows:[{path:'src/a.js',kind:'modified'}]};
+ projectSessionRows(r,[],[event(1,{prompt:'p'}),event(2,{files}),event(3,{done:{result:{text:'ok'}}})]);
+ assert.equal(r.rows[0].workspaceChanges.counts[1],1);
+ projectSessionRows(r,[{run:'a',prompt:'p',text:'ok',files}],[]);
+ assert.equal(r.rows.length,1);assert.equal(r.rows[0].workspaceChanges,files)
+});
 test('paired messages keep measured durations and provider identity without exposing local metadata',()=>{
  const r=session(),messages=pair('a');
  Object.assign(messages[1],{elapsedMs:23456,startedAt:1000,model:0,resume:'private'});
@@ -160,4 +173,14 @@ test('reconnecting a visible approval retries the whole gap and retires only res
  assert.equal(room.rows[1].error,'작업 중단');
  assert.equal(room.rows[1].open.size,0);
  assert.equal(room.rows[1].streaming,false)
+});
+test('instructions added mid-turn keep their outcome live and in history',()=>{
+ const steers=[{id:'a',text:'반영',status:'delivered',time:'15:01'},{id:'b',text:'돌아온 초안',status:'returned',time:'15:02'}];
+ const [sent]=sessionHistory([{runId:'r',me:true,text:'p',time:'15:00'},{runId:'r',text:'t',time:'15:03',outcome:'completed',steers}]);
+ assert.deepEqual(sent.steers,[steers[0],{id:'b',status:'returned'}]);
+ const r=session();
+ projectSessionRows(r,[],[event(1,{prompt:'p'}),event(2,{steer:{id:'a',text:'반영',status:'sent'}}),event(3,{steer:{id:'a',status:'delivered'}}),event(4,{steer:{id:'a',status:'returned'}}),event(5,{steer:{id:'x',status:'returned'}})]);
+ assert.deepEqual(r.rows[0].steers.map(x=>[x.text,x.status]),[['반영','delivered']]);
+ projectSessionRows(r,[{...sent,run:'a'}],[]);
+ assert.deepEqual(r.rows[0].steers.map(x=>x.status),['delivered','returned'])
 });

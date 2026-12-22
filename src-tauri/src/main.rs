@@ -118,6 +118,8 @@ fn unattended_test() -> bool {
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    update::exchange::run_if_requested();
     env_path::restore();
     let mut context = tauri::generate_context!();
     if let Some(id) = test_store() {
@@ -125,7 +127,7 @@ fn main() {
             w.profile_identifier = Some(id);
             // WebKit pauses painting when the isolated foreground fixture is occluded.
             #[cfg(all(feature = "smoke", target_os = "macos"))]
-            if std::env::var("SKIFF_TEST_PHASE").is_ok_and(|p| p.contains("-backui-")) {
+            if std::env::var("SKIFF_TEST_PHASE").is_ok_and(|p| p.contains("-backui-") || p=="git") {
                 w.always_on_top = true;
                 w.visible_on_all_workspaces = true;
                 w.background_throttling = Some(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
@@ -137,7 +139,8 @@ fn main() {
     if unattended_test() {
         for w in &mut context.config_mut().app.windows {
             // A hidden WebKit fixture can be suspended mid-IPC. Keep only
-            // its test clock alive, never opt a normal window out of sleep.
+            // its test clock at full speed. A normal main window is slowed
+            // down, not suspended, or it could not notify (tauri.macos.conf).
             #[cfg(target_os = "macos")]
             {
                 w.background_throttling = Some(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
@@ -153,8 +156,11 @@ fn main() {
             if let Some(main) = app.get_webview_window("main") {
                 close_target::install(main.hwnd()?.0 as isize);
             }
+            let repaired = update::recover();
+            #[cfg(target_os = "macos")]
+            notice::start(app.handle());
             host::start(app.handle())?;
-            update::started();
+            update::started(repaired);
             #[cfg(feature = "smoke")]
             {
             use tauri::Listener;
@@ -187,6 +193,8 @@ fn main() {
                     });
                 });
             }
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::WindowEvent::Focused(true)) { notice::returned(); }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 if window.label() == "main" {
                     browser::close_all();

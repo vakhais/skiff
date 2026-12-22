@@ -21,6 +21,8 @@ pub mod daemon;
 pub(crate) mod update_log;
 mod remote;
 mod transcript;
+#[cfg(test)]
+mod rollback;
 mod multi;
 pub(crate) mod tools;
 
@@ -432,7 +434,7 @@ impl Host {
         // batch deltas on the client, so do not wake every peer on each token.
         if body.get("prompt").is_some() || body.get("done").is_some()
             || body.get("approval").is_some() || body.get("question").is_some()
-            || body.get("resolved").is_some(){
+            || body.get("resolved").is_some() || body.get("steer").is_some(){
             self.transcript_changed.notify_all();
         }
         let text = frame(seq, session, run, body);
@@ -527,7 +529,8 @@ impl Host {
         let reply = match kind {
             "turn" => return self.turn(id, args, room),
             "answer" => self.answer(args, device),
-            "steer" if device=="local" => self.steer(&args),
+            // Another device only gets here through its shared conversation.
+            "steer" if device=="local" || args["remote"]==true => self.steer(&args),
             "put" => self.put(&args, device),
             "git" if device=="local" => match crate::project::team::step(&self.registry, &args["request"]) {
                 Ok(v) => json!({"value":v}),
@@ -625,8 +628,13 @@ impl Host {
         let session = self.store.lock().unwrap().db.query_row(
             "SELECT session FROM active_turns WHERE run=?1", [run], |r| r.get::<_, String>(0));
         let Ok(session) = session else { return json!({"error":"실행이 종료됐습니다."}) };
-        // Saved first: the outcome must never arrive before the text.
-        self.publish(&session, run, json!({"steer":{"id":key,"text":text,"status":"sent"}}));
+        // Saved first: the outcome must never arrive before the text. Whoever
+        // sent it keeps an instruction the turn did not take.
+        let mut sent = json!({"id":key,"text":text,"status":"sent"});
+        if args["remote"] == true {
+            sent["remote"] = json!(true);
+        }
+        self.publish(&session, run, json!({"steer":sent}));
         if agent::steer(run, key, text).is_err() {
             self.publish(&session, run, json!({"steer":{"id":key,"status":"returned"}}));
         }
@@ -932,6 +940,13 @@ impl Host {
             let store = self.store.lock().unwrap();
             if transcript::gone(&store.db,&session).unwrap_or(true){
                 let reply=json!({"error":"삭제된 대화입니다."});
+                let _=store.finish(id,&reply);
+                return reply;
+            }
+            // Told apart from another conversation in the same folder, so the
+            // window can queue the message behind the turn it did not know of.
+            if store.db.query_row("SELECT EXISTS(SELECT 1 FROM active_turns WHERE session=?1)",[&session],|r|r.get(0)).unwrap_or(false){
+                let reply=json!({"error":"같은 세션의 실행이 진행 중입니다."});
                 let _=store.finish(id,&reply);
                 return reply;
             }
@@ -1244,6 +1259,12 @@ mod tests {
         host.checkout_locks.lock().unwrap().insert("projA".into(), "hold".into());
         let direct = host.command(&id(), "turn", json!({"provider":"none","run":"overlap","session":"s-overlap","prompt":"x","workspace":ws("s-overlap","projA",false,4,false)}), "local");
         assert!(direct["error"].as_str().unwrap().contains("다른 에이전트"));
+        // A second turn in the same conversation is told apart from that, so
+        // its message can wait behind the turn already running.
+        host.store.lock().unwrap().db.execute("INSERT INTO active_turns VALUES('hold','s-hold','held')", []).unwrap();
+        let second = host.command(&id(), "turn", json!({"provider":"none","run":"second","session":"s-hold","prompt":"x","workspace":ws("s-hold","projA",false,4,false)}), "local");
+        assert_eq!(second["error"], "같은 세션의 실행이 진행 중입니다.");
+        host.store.lock().unwrap().db.execute("DELETE FROM active_turns WHERE run='hold'", []).unwrap();
         // Different project or isolated worktree is allowed immediately.
         let iso = host.command(&id(), "turn", json!({"provider":"none","run":"iso","session":"s-iso","prompt":"x","workspace":ws("s-iso","projA",true,4,false)}), "local");
         assert_eq!(iso["accepted"], true);

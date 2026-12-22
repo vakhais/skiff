@@ -4,7 +4,7 @@
 
 이 문서는 Lab 구축 당시의 측정값을 보존한다. 이후 macOS Git 대기 문제, Windows 두 화면 이동, 세 공급자의 도구 호출과 원격 검증은 [Phase 3 기록](21-phase3.md)에서 확인한다.
 
-[Lab 사용법](../lab/README.md) · [데스크톱 실행](../desktop-guide.md) · [인수인계](HANDOFF.md)
+[30분 이상 실사용 검증](#long-run) · [Lab 사용법](../lab/README.md) · [데스크톱 실행](../desktop-guide.md) · [인수인계](HANDOFF.md)
 
 ## 7단계 작업 범위
 
@@ -183,3 +183,203 @@ node tests/native/lab.cjs --live
 - Git 화면은 격리된 네이티브 WebView2에서 1,366×820, 1,440×900, 1,920×1,080, 2,560×1,440 및 폭 240px 패널로 확인했다. 뷰포트 크기를 바꾼 테스트로 실제 모니터 배율은 측정하지 않았다.
 - Impeccable 변경 파일 감지기가 선택적 배경 효과와 활성 세션의 얇은 표시선을 보고했다. C1의 선택 표시와 사용자 설정을 유지했다. 이번 점검은 전체 audit이나 별도의 디자인 critique를 포함하지 않는다.
 - 후속 순서는 macOS Git UI의 시간 초과 원인 확인, 실기기에서 입력·배율·도킹 회귀 확인, 호스트 권한을 따르는 원격 Git 조회, Lab에서 실제 터미널과 DB 도구 연결 검증이다. [원격 로드맵](19-remote.md)의 모바일 단계도 남아 있다.
+
+<a id="long-run"></a>
+
+## 30분 이상 실사용 검증 · 2026-12-22 준비
+
+등록된 Skiff Lab과 실사용 앱에서 실행할 절차다. **아직 실행하지 않았다.** 결과 칸은 모두 미측정이다. 새 테스트 프로젝트는 만들지 않는다. 구독 한도를 쓰고 Lab 네 레포의 `main`에 커밋이 남으므로 사용자가 요청했을 때만 시작한다.
+
+### 시나리오 · 업무 댓글
+
+업무 카드에 댓글을 추가한다. [Lab 원본](../lab/blueprint/)에는 업무 검색·상태 변경·추가·삭제·페이지 이동, 회원·게시글 검색과 편집, 요청 로그가 이미 있다. 등록된 Lab에는 [마감일과 필터](HANDOFF.md#phase-6-5)도 반영돼 있어 검색·필터·정렬은 제외했다. 댓글은 네 레포를 모두 바꾸고, 외래 키 때문에 `seed.sql`의 `TRUNCATE` 목록까지 고쳐야 `lab:reset`이 동작한다. 레포 사이의 계약 누락이 검사에서 드러난다. 시작 전에 등록된 Lab에 `task_comments`가 없는지 확인한다.
+
+| 워커 | 공급자 | 레포와 산출물 | 선행 작업 |
+|---|---|---|---|
+| W1 | AGY | `lab.db` · 마이그레이션, 예시 데이터 | 없음 |
+| W2 | Claude Code | `lab.api` · 경로, 단위 테스트 | W1 |
+| W3 | Codex | `lab.front` · 댓글 버튼과 대화상자 | 없음 |
+| W4 | AGY | `lab.infra` · `comments.check.mjs` | 없음 |
+| W5 | Claude Code | `lab.infra` · `check.mjs`의 HTTP 검사 | W2 |
+
+메인은 Codex, 실행 모드는 자동 승인이다. 공급자 수는 위의 [이전 팀 측정](#메인과-워커-5개)과 같다. 이번에는 선행 작업이 있어 워커 다섯 개가 동시에 실행되지는 않는다. W4와 W5는 같은 레포에서 서로 다른 파일만 바꾼다. 메인 대화의 시작 레포를 `lab.infra`로 두고 아래 요청을 그대로 보낸다. `@레포명` 뒤에는 공백을 유지한다.
+
+~~~text
+Skiff Lab 업무 카드에 댓글 기능을 추가해 줘. 아래 작업을 워커 5명에게 하나씩 맡기고 모두 독립 워크트리에서 진행해. 통합 검사를 통과하면 자동 병합하고 결과를 한 번 요약해 줘. 패키지는 추가하지 않는다.
+
+공통 계약
+- 테이블 task_comments: id integer 자동 증가 기본 키, task_id integer NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, author text NOT NULL, body text NOT NULL 1~500자, created_at timestamptz NOT NULL DEFAULT now(). 인덱스는 (task_id, id).
+- GET /api/tasks/:id/comments 는 {items:[{id,task_id,author,body,created_at}],total}. 오래된 순으로 최대 100개. 없는 업무는 404.
+- POST /api/tasks/:id/comments 는 {body}를 받아 201과 저장한 행을 돌려준다. 앞뒤 공백을 지운 뒤 비었거나 500자를 넘으면 400, 없는 업무는 404. author는 로그인한 테스트 계정 이름. activity에 '댓글 등록 · 업무명'을 남긴다.
+- DELETE /api/comments/:id 는 삭제한 행을 돌려준다. 없으면 404.
+- GET /api/tasks 의 각 업무에 댓글 수 comments를 정수로 추가한다. 기존 필드와 검색·필터 동작은 유지한다.
+
+작업
+- W1 AGY, @lab.db : 마지막 번호 다음의 마이그레이션 파일 하나를 추가한다. seed.sql의 TRUNCATE 목록에 task_comments를 넣고 업무 1~12번에 예시 댓글을 하나씩 만든다. skiff_lab_reader 역할이 있을 때만 조회 권한을 준다. 파일 이름과 제약 조건을 보고한다.
+- W2 Claude Code, @lab.api : W1이 끝난 뒤 계약의 API와 단위 테스트를 작성한다. DB 연결이 필요한 테스트는 만들지 않는다.
+- W3 Codex, @lab.front : 업무 카드에 댓글 수 버튼을 두고 대화상자에서 조회·작성·삭제한다. 빈 목록, 저장 중, 오류를 표시하고 키보드와 390px 폭에서도 쓸 수 있게 한다. 기존 화면 기준을 따른다.
+- W4 AGY, @lab.infra : comments.check.mjs만 추가한다. 기본 내보내기 함수가 레포 경로를 받아 테이블, TRUNCATE 목록, API 경로, 화면의 호출이 있는지 문자열로 확인한다. 전달되지 않은 레포는 건너뛴다.
+- W5 Claude Code, @lab.infra : W2가 끝난 뒤 check.mjs에 댓글 등록, 조회, 개수, 입력 오류, 삭제, 업무 삭제 시 함께 지워지는지 확인하는 HTTP 검사를 추가한다. 만든 업무는 finally에서 지운다. 다른 파일은 바꾸지 않는다.
+~~~
+
+통합 검사는 등록된 `node verify.mjs`다. 첫 실행이면 메인 대화에서 **이번 작업 허용**을 누른다. 병합은 네 레포의 로컬 `main`에만 반영되며 푸시하지 않는다.
+
+### 진행 순서
+
+1. 두 컴퓨터의 앱 버전, 네 레포의 HEAD·변경 파일·워크트리 목록을 기록한다. 네 레포 모두 `main`이고 변경이 없어야 한다. 실행 중인 다른 작업과 승인 대기가 없어야 한다.
+2. 운영체제 터미널에서 `npm run lab:start`를 실행한다. Skiff 터미널에서 시작하면 웹·API·PostgreSQL이 Skiff 하위 프로세스로 집계된다.
+3. 측정 도구를 시작하고 `idle`을 표시한 뒤 앱을 30분 동안 조작하지 않는다.
+4. `before`를 표시하고 메인 대화 두 개에 초안을 남긴다. 5분간 둔다.
+5. `running`을 표시하고 위 요청을 보낸다. 실행 중에 점검표 1~5를 확인한다. 워커가 둘 이상 실행 중일 때 앱 창을 닫고 2분 뒤 다시 열어 10~11을 확인한다.
+6. 마지막 요약이 오면 `after`를 표시하고 5분간 조작하지 않는다.
+7. **앱을 닫기 전에** `closed`를 표시한다. 앱을 닫고 2분 뒤 `end`를 표시한다. 연결한 컴퓨터가 이 컴퓨터를 사용 중이면 먼저 끝낸다.
+8. 앱을 다시 열고 6~9, 12~13과 완료 기준을 확인한다.
+
+모델 호출을 반복해서 시간을 채우지 않는다. 실제 작업 구간이 30분보다 짧으면 걸린 시간을 그대로 적는다.
+
+### 완료 기준
+
+Lab 루트의 운영체제 터미널에서 실행한다. 두 운영체제의 명령이 같다. 마이그레이션은 `lab:start`에서 적용된다.
+
+~~~sh
+npm run lab:stop
+npm run lab:start
+npm run lab:build
+npm run lab:check
+npm run lab:sql -- "SELECT count(*) FROM task_comments"
+node lab.infra/verify.mjs
+~~~
+
+- 모든 명령의 종료 코드가 0이다. `lab:build`는 타입 검사와 API 단위 테스트를, `lab:check`는 W5가 추가한 HTTP 검사를 포함한다.
+- `npm run lab:reset`도 성공하고 이후 댓글이 12건이다. 예시 데이터를 교체하므로 사용자에게 확인하고 실행한다.
+- 메인 대화에 통합 검사 1건(종료 코드 0), 병합 4건, 최종 요약 1건이 있다. 워커 5개가 각각 한 번씩 완료됐다.
+- 네 레포에 커밋되지 않은 변경이 없고 워크트리 목록이 시작 전과 같다.
+
+네 레포의 상태는 시작 전과 끝난 뒤에 같은 명령으로 비교한다.
+
+~~~powershell
+'lab.infra','lab.db','lab.api','lab.front' | ForEach-Object { $_; git -C $_ rev-parse --abbrev-ref HEAD; git -C $_ rev-parse --short HEAD; git -C $_ status --porcelain; git -C $_ worktree list }
+~~~
+
+~~~sh
+for r in lab.infra lab.db lab.api lab.front; do echo $r; git -C $r rev-parse --abbrev-ref HEAD; git -C $r rev-parse --short HEAD; git -C $r status --porcelain; git -C $r worktree list; done
+~~~
+
+### 점검표
+
+결과는 **통과**, **실패**, **미측정** 중 하나로 적는다. 실패는 재현 방법을 함께 남긴다. 일부만 확인했으면 통과로 적지 않는다.
+
+| 번호 | 항목 | 확인 방법과 기준 | Windows | macOS |
+|---:|---|---|---|---|
+| 1 | 진행 상황 | 계획, 워커 실행, 통합, 검증, 병합 단계가 메인 대화와 작업 패널에 순서대로 보인다. | 미측정 | 미측정 |
+| 2 | 대화 전환과 초안 | 실행 중 다른 메인 대화와 워커를 오간다. 초안 두 개, 스크롤 위치, 수신자가 유지된다. | 미측정 | 미측정 |
+| 3 | 워커 진행 | 다섯 워커의 상태와 선행 작업 대기가 실제 실행과 맞는다. | 미측정 | 미측정 |
+| 4 | 실행 중 지시 | 메인에 “끝난 워커와 남은 작업만 알려 줘”라고 묻는다. W3에는 **바로 반영**으로 “작성 시각은 게시글과 같은 형식으로 표시해 줘”를 보낸다. 분배는 계속되고 각 지시가 한 번씩 반영된다. | 미측정 | 미측정 |
+| 5 | 원격 대화 이어가기 | 연결한 컴퓨터에서 같은 메인 대화를 연다. 진행 상황이 일치하고, 완료 뒤 보낸 질문이 실행 컴퓨터의 같은 대화에서 이어진다. 실행 중 보낸 **바로 반영**과 대기열 메시지가 한 번씩만 실행된다. | 미측정 | 미측정 |
+| 6 | Git 변경 검토 | 실행 컴퓨터에서 네 레포의 병합 커밋과 diff를 연다. | 미측정 | 미측정 |
+| 6-1 | 연결한 컴퓨터의 변경 검토 | 같은 변경의 이력과 diff가 실행 컴퓨터와 일치한다. 줄에 단 의견을 보내면 실행 컴퓨터의 같은 대화에 도착한다. 양쪽 모두 v0.4.1 이상이어야 한다. | 미측정 | 미측정 |
+| 7 | 터미널 | Skiff 터미널의 `lab.infra`에서 `node verify.mjs`를 실행한다. 종료 코드 0이 표시된다. | 미측정 | 미측정 |
+| 8 | DB 조회 | DB 탭에서 `SELECT count(*) FROM task_comments`를 실행한다. `lab:sql` 결과와 같다. 조회 계정을 쓰면 권한 부여도 함께 확인된다. | 미측정 | 미측정 |
+| 9 | 브라우저 | 내장 브라우저에서 업무 보드를 열고 댓글을 등록·새로고침·삭제한다. 카드의 개수가 함께 바뀐다. | 미측정 | 미측정 |
+| 10 | 앱 종료 중 작업 | 실행 중 창을 닫는다. 측정 결과의 앱을 닫은 구간에 CLI 사용량이 남고 작업이 계속된다. | 미측정 | 미측정 |
+| 11 | 재접속 후 상태 | 다시 연 창에 닫혀 있던 동안의 결과가 한 번씩만 보인다. 초안과 선택한 대화가 유지된다. | 미측정 | 미측정 |
+| 12 | 완료한 워커 | 탐색기에서 숨겨지고 작업 패널에서 다시 열린다. W3에 바꾼 파일을 물으면 같은 공급자 대화로 답한다. | 미측정 | 미측정 |
+| 13 | 워크트리 정리 | 12번을 실행하기 전에 네 레포의 워크트리 목록이 시작 전과 같다. 12번에서 다시 만든 W3의 트리는 별도로 적는다. | 미측정 | 미측정 |
+
+### 프로세스 측정
+
+[watch.cjs](../tests/native/watch.cjs)는 실행 중인 Skiff를 읽기만 한다. 앱과 에이전트를 종료하거나 설정을 바꾸지 않는다. 명령줄, 창 제목, 경로, 대화 내용은 기록하지 않는다. 프로세스 이름, PID, 메모리와 CPU만 남긴다. Skiff 저장소에서 Node 22 이상으로 실행한다.
+
+~~~powershell
+# Windows PowerShell 7
+$out = Join-Path $env:TEMP 'skiff-long-run'
+node tests/native/watch.cjs run --pid (Get-Process Skiff).Id --minutes 120 --every 2 --out $out
+~~~
+
+~~~sh
+# macOS. 앱은 Finder나 Dock에서 먼저 연다.
+out=${TMPDIR:-/tmp}/skiff-long-run
+node tests/native/watch.cjs run --pid $(pgrep -x Skiff) --minutes 120 --every 2 --out "$out"
+~~~
+
+다른 터미널에서 구간을 표시한다. `$out`에는 같은 폴더를 지정한다. 단계는 `idle`, `before`, `running`, `after`, `closed`이고 `end`는 측정을 끝낸다. 기본값은 90분, 5초 간격이다. `--start <실행 파일 또는 .app>`은 꺼져 있는 앱을 열고 처음부터 측정한다. 끝난 뒤에도 앱은 닫지 않는다.
+
+~~~sh
+node tests/native/watch.cjs mark "$out" running
+node tests/native/watch.cjs report "$out"
+~~~
+
+`summary.md`와 `summary.json`에 그룹별 최고점, 구간별 메모리와 CPU, 완료 후 회수량, 앱 종료 후 남은 프로세스가 남는다. 측정이 중간에 끊기면 `report`로 그때까지의 표본을 요약한다. 결과 폴더는 저장소에 커밋하지 않는다.
+
+- **집계 대상**. 지정한 앱과 같은 폴더의 `skiffd`, 그 하위 프로세스다. 앱을 닫았다 다시 열어도 이어서 집계한다. 다른 폴더의 Skiff와 측정 도구 자신은 뺀다. 그룹은 [기존 분석기](../tests/native/report.cjs)와 같다.
+- **메모리 지표**. Windows는 이전 측정과 같은 전용 바이트, macOS는 [대화 전환 측정](30-conversations.md#대화-전환-최적화-재측정--2026-12-22)과 같은 물리 메모리 사용량(phys_footprint)이다. 두 운영체제의 값을 서로 비교하지 않는다.
+- **macOS WebView**. WebKit 프로세스는 앱의 자식이 아니어서 운영체제가 기록한 책임 프로세스로 찾는다. 찾지 못하면 WebView를 미측정으로 표시하고 합계에서 뺀다. 앱을 터미널에서 실행했으면 다른 WebKit 프로세스가 섞일 수 있다고 표시한다.
+- **회수량**. 작업 중 최고점에서 완료 후 구간의 마지막 3초 평균을 뺀 값이다. **작업 전 대비**는 완료 후 남은 증가분이다.
+- **남은 프로세스**. 앱을 닫아도 데몬과 감시기는 정상이다. CLI나 그 하위 프로세스가 남아 있으면 확인한다.
+- **한계**. 표본 사이에 시작하고 끝난 프로세스와 순간 최고점은 놓친다. CPU는 측정을 시작한 뒤의 증가분만 센다. PC가 절전에 들어가면 요약에 끊긴 구간을 알린다.
+
+### 긴 대화와 전환 시간
+
+기존 합성 검사를 그대로 쓴다. 격리된 debug 빌드이며 모델을 호출하지 않는다. 실사용 앱 측정과 동시에 실행하지 않는다.
+
+~~~powershell
+# Windows
+./desktop.ps1 -Test -MeasureUI
+./measure-team.ps1 -Scenario Soak
+./measure-team.ps1 -Scenario Load
+node tests/native/build.cjs GIT
+node tests/native/captures.cjs out/screens-long-run
+~~~
+
+~~~sh
+# macOS. 표시 시간만 나온다.
+node tests/native/build.cjs SOAK
+node tests/native/soak.cjs --load
+~~~
+
+- `-MeasureUI`는 메시지 10개, 250개 중 최근 80개, 250개 전체의 갱신 시간과 메모리를 출력한다. `"action":"uncached"`는 8개 대화를 순환한 미적중 전환, `"cached"`는 5개를 반복한 적중 전환이며 각각 20회의 중앙값과 p95다. macOS에는 같은 명령이 없어 전환 시간은 미측정이다.
+- `Soak`은 30분 유휴와 6회 반복, `Load`는 12회 반복과 1,000개 메시지 복원이다. 마지막 두 명령은 [ux.cjs](../tests/native/ux.cjs)의 화면 회귀 검사로 시간은 재지 않는다.
+
+### 이전 측정과 비교하는 조건
+
+| 이전 값 | 측정 조건 | 같은 조건으로 다시 재는 방법 |
+|---|---|---|
+| 메시지 갱신 0.85·1.00·1.40ms, 전용 메모리 262.8·279.0·293.3 MiB | Windows debug 격리 프로필, 1,360×860, 3회 예열 후 20회, 새 프로필 3회의 중앙값. Skiff 창과 WebView2만 합산 | `./desktop.ps1 -Test -MeasureUI`를 3회 |
+| 팀 최고 1,376.20 MiB, 작업 집합 2,022.36 MiB | Windows debug 격리 프로필, 한 레포, 독립 워커 5개, 약 0.5초 간격 181개 시점. 전용 바이트 합계 | `./measure-team.ps1 -Scenario Team -FollowUp`. 구독 한도를 사용한다. |
+| 30분 유휴 CPU 7.33초, 222.18 → 212.38 MiB | Windows debug 격리 프로필, 숨긴 창, 1,781.28초 표본, 15초 간격 | `./measure-team.ps1 -Scenario Soak` |
+| 반복 부하 최고 362.24 MiB, 30초 유휴 후 266.58 MiB | 위와 같은 프로필, 12회 × 50쌍, 1,000개까지 펼침 | `./measure-team.ps1 -Scenario Load` |
+| 미적중 전환 Windows 9.0ms·Mac 5ms, 적중 6.7ms·5ms | 최적화 빌드와 별도 데몬, 기존 대화의 일회용 사본, 5회 실행 합산. [전체 조건](30-conversations.md#대화-전환-최적화-재측정--2026-12-22) | 당시 측정 코드는 저장소에 없다. `-MeasureUI`의 합성 전환과 직접 비교하지 않는다. |
+| 실사용 앱 대기 Windows 251.1 MiB, Mac 138.6 MiB | 작업이 없는 설치 앱을 짧게 3회 읽은 중앙값. 앱·데몬·WebView 포함 | 측정 도구의 유휴 구간. 창 상태, 연 대화, 실행 시간을 함께 적는다. |
+
+이번 Lab 실행은 release 앱, 실사용 프로필, 네 레포, 선행 작업이 있는 분배를 사용한다. 이전 팀 최고점과 조건이 달라 증감률을 계산하지 않고 새 기준선으로 기록한다. 같은 조건의 다음 실행끼리 비교한다.
+
+### 결과
+
+실행한 날짜, 앱 버전, 운영체제, 표본 간격을 함께 적는다. 측정하지 않은 칸은 그대로 둔다.
+
+| 항목 | Windows | macOS |
+|---|---:|---:|
+| 앱 버전 · 날짜 · 표본 간격 | 미측정 | 미측정 |
+| 전체 측정 시간 / 작업 중 구간 | 미측정 | 미측정 |
+| 유휴 30분 CPU 초 | 미측정 | 미측정 |
+| 유휴 시작 → 끝 MiB | 미측정 | 미측정 |
+| 작업 전 MiB | 미측정 | 미측정 |
+| 작업 중 전체 최고 MiB | 미측정 | 미측정 |
+| 완료 후 MiB / 회수량 / 작업 전 대비 | 미측정 | 미측정 |
+| 완료 후 남은 CLI 수 | 미측정 | 미측정 |
+| 앱을 닫은 동안 최고 MiB / CPU 초 | 미측정 | 미측정 |
+| 앱 종료 후 남은 프로세스(데몬 제외) | 미측정 | 미측정 |
+| 갱신 중앙값 10개 / 80개 / 250개 ms | 미측정 | 미측정 |
+| 미적중 / 적중 전환 중앙값 ms | 미측정 | 미측정 |
+
+| 그룹 | Windows 최고 MiB | Windows CPU 초 | macOS 최고 MiB | macOS CPU 초 |
+|---|---:|---:|---:|---:|
+| Skiff 창 | 미측정 | 미측정 | 미측정 | 미측정 |
+| WebView | 미측정 | 미측정 | 미측정 | 미측정 |
+| 독립 데몬과 감시기 | 미측정 | 미측정 | 미측정 | 미측정 |
+| Codex | 미측정 | 미측정 | 미측정 | 미측정 |
+| Claude Code | 미측정 | 미측정 | 미측정 | 미측정 |
+| AGY | 미측정 | 미측정 | 미측정 | 미측정 |
+| 셸, Node, Git 등 | 미측정 | 미측정 | 미측정 | 미측정 |
+
+측정 도구 자체는 `node tests/native/watch.test.cjs`로 검사한다. `--live`를 붙이면 이름만 같은 Node 프로세스를 약 30초간 띄워 실제 표본으로 확인한다. Windows와 macOS에서 통과했다. macOS에서는 SSH로 실행해 WebKit 프로세스를 찾는 것까지 확인했다. 실제 Skiff 측정, Finder에서 연 앱의 WebView 구분, `.app`을 `--start`로 여는 동작은 아직 확인하지 않았다.

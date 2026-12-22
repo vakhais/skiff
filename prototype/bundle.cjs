@@ -20,7 +20,7 @@ const html = read('index.html')
       code=code.replace('skiff-demo-v1','skiff-smoke-v2');
       // Reset only the smoke fixture, once in the parent before data.js loads.
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST)code=read('restart-smoke.js');
-      if(file==='native-smoke.js'&&process.env.SKIFF_DAEMON_TEST)code=process.env.SKIFF_REMOTE_TEST?read('session-smoke.js')+'\n'+read('remote-smoke.js'):read('daemon-smoke.js');
+      if(file==='native-smoke.js'&&process.env.SKIFF_DAEMON_TEST)code=process.env.SKIFF_REMOTE_TEST?read('session-smoke.js')+'\n'+read('resume-smoke.js')+'\n'+read('remote-smoke.js'):read('daemon-smoke.js');
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_FIVE_TEST==='1')code=read('five-smoke.js');
       if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_CHAIN_TEST==='1'){
         if(file==='native-smoke.js')code=read('chain-smoke.js');

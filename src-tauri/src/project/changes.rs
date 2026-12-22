@@ -122,6 +122,43 @@ impl Snapshot {
     }
 }
 
+/// Note which of the changed files Git tracks. Only those may be named to a
+/// paired reader, who is allowed the changes of tracked files and no others.
+pub(crate) fn mark_tracked(root: &Path, diff: &mut Value) {
+    let Some(rows) = diff["rows"].as_array_mut().filter(|r| !r.is_empty()) else {
+        return;
+    };
+    let names: Vec<_> = rows.iter().filter_map(|r| r["path"].as_str()).collect();
+    let tracked = super::history::tracked(root, &names);
+    for row in rows.iter_mut() {
+        if row["path"].as_str().is_some_and(|p| tracked.contains(p)) {
+            row["tracked"] = json!(true);
+        }
+    }
+}
+
+/// What a paired reader with Git access sees of a summary: nothing about the
+/// other files, not even how many there were.
+pub(crate) fn shared(diff: &Value) -> Option<Value> {
+    let kinds = ["added", "modified", "deleted"];
+    let mut counts = [0usize; 3];
+    let mut rows = vec![];
+    for row in diff["rows"].as_array()?.iter().take(MAX_ROWS) {
+        let (Some(path), Some(kind)) = (row["path"].as_str(), row["kind"].as_str()) else {
+            continue;
+        };
+        let Some(n) = kinds.iter().position(|k| *k == kind) else {
+            continue;
+        };
+        if row["tracked"] == true && path.len() <= 1024 && super::history::readable(path) {
+            counts[n] += 1;
+            rows.push(json!({"path":path,"kind":kind,"tracked":true}));
+        }
+    }
+    (!rows.is_empty())
+        .then(|| json!({"counts":counts,"rows":rows,"partial":diff["partial"] == true}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +171,28 @@ mod tests {
         let diff = Snapshot::default().compare(&after);
         assert_eq!(diff["counts"], json!([MAX_ROWS+3,0,0]));
         assert_eq!(diff["rows"].as_array().unwrap().len(), MAX_ROWS);
+    }
+
+    #[test]
+    fn shares_only_tracked_files() {
+        let row = |path: &str, tracked: bool| json!({"path":path,"kind":"modified","tracked":tracked});
+        let diff = json!({"counts":[0,4,0],"partial":true,"rows":[
+            row("src/a.js", true), row("draft.txt", false), row(".env", true),
+            {"path":"b","kind":"other","tracked":true}]});
+        let seen = shared(&diff).unwrap();
+        assert_eq!(seen["counts"], json!([0, 1, 0]));
+        assert_eq!(seen["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(seen["rows"][0]["path"], "src/a.js");
+        assert_eq!(seen["partial"], true);
+        // Summaries saved before this field existed name nothing.
+        assert!(shared(&json!({"counts":[1,0,0],"rows":[{"path":"a","kind":"added"}]})).is_none());
+        assert!(shared(&json!("private")).is_none());
+        // A folder outside Git marks nothing and stays intact.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut plain = json!({"counts":[1,0,0],"rows":[{"path":"a","kind":"added"}],"partial":false});
+        let before = plain.clone();
+        mark_tracked(tmp.path(), &mut plain);
+        assert_eq!(plain, before);
     }
 
     #[test]

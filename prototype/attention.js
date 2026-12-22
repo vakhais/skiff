@@ -25,17 +25,26 @@ function readMarks(saved={}){
  }
  return {observe,prune,unread:key=>unread.has(key),saved:()=>Object.fromEntries(marks)}
 }
+// How a team ended: 'done', 'failed' or '' when there is none or the user
+// cancelled it. A merge held back by an error is interrupted, but not by them.
+function teamResult(s){
+ const {phase,error,cancelled}=s.team||{};
+ return phase==='interrupted'&&error&&!cancelled?'failed':['done','failed'].includes(phase)?phase:''
+}
 function localResult(s,busy=false){
  const {id,phase='idle',interrupted}=s.run||{};
  if(busy||['running','retrying','waiting'].includes(phase))return {result:null};
  // Stopping a run is the user's own action. An interrupted host is not.
- return {result:(id||'')+'/'+phase,quiet:phase==='idle'||phase==='stopped'&&!interrupted}
+ // A team leaves the main run as it was, idle in a new conversation.
+ return {result:(id||'')+'/'+phase,quiet:phase==='idle'&&!teamResult(s)||phase==='stopped'&&!interrupted}
 }
 function remoteResult(r){
  const status=r.status||'대기';
  if(!['완료','실패','중단','대기'].includes(status))return {result:null};
  return {result:status+'/'+(r.time||''),quiet:status==='대기'||status==='중단'}
 }
+// Remote conversations with a worker still running. The catalog has no team.
+const remoteTeams=rooms=>new Set(rooms.filter(r=>r.parent&&remoteResult(r).result===null).map(r=>r.peer+'/'+r.parent));
 // Waiting conversations first, then unread results, starting after the open one.
 function nextChat(rows,current){
  const at=rows.findIndex(r=>r.key===current);
@@ -119,7 +128,7 @@ function waitingChats(){
 function unreadChats(){
  const real=realWorkspace(),archived=nativeProjects()?archivedChats():new Set();
  const rows=state.sessions.flatMap((s,i)=>s.deleted||s.parent!==null||real!==!!s.provider||archived.has(s.uid)||!chatMarks.unread(s.uid)?[]:
-  [{key:s.uid,go:'session:'+i,title:s.name,kind:s.status,where:real?[projectFor(s)?.name,remoteUI.machine()]:[projects[s.p]]}]);
+  [{key:s.uid,go:'session:'+i,title:s.name,kind:s.status==='대기'&&{done:'완료',failed:'실패'}[teamResult(s)]||s.status,where:real?[projectFor(s)?.name,remoteUI.machine()]:[projects[s.p]]}]);
  if(real)for(const r of remoteUI.rooms()){
   const key=remoteUI.keyOf(r);
   if(r.peer&&!r.parent&&!archived.has(key)&&chatMarks.unread(key))

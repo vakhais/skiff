@@ -24,11 +24,15 @@
   if(mode!=='git')await until(()=>agentProviders.some(p=>p.id===provider&&p.ready),provider+' login');
   await refreshRoots();
   const root=localRoots.find(r=>r.name==='daemon-test');
-  await sourceApi('local_projects',{action:'level',id:root.id,level:autoWorkers||['catalog','sessions'].includes(mode)?4:2});await refreshRoots();
+  await sourceApi('local_projects',{action:'level',id:root.id,level:autoWorkers||['catalog','sessions'].includes(mode)||mode.startsWith('resume')?4:2});await refreshRoots();
   if(mode==='multi'){
    const uiRoot=localRoots.find(r=>r.name==='ui-test');
    await sourceApi('local_projects',{action:'level',id:uiRoot.id,level:2});await refreshRoots();
    state.repoGroups=[{name:'Multi',id:crypto.randomUUID(),ids:[root.id,uiRoot.id]}]
+  }
+  if(mode==='resumeapp'||mode==='resumecold'){
+   await resumeSmoke({root,provider,name,other,stage:mode.slice(6),log,check,until});
+   return emit('smoke-result','passed')
   }
   if(mode==='restored'){
    await restoredSmoke({root,provider,name,other,log,check,until});
@@ -36,6 +40,10 @@
   }
   newAgentChat(provider,localRoots.find(r=>r.id===root.id));
   const s=cur();setMode(s,2);s.name=name+' test';
+  if(mode==='resume'){
+   await resumeSmoke({s,root,provider,name,other,log,check,until});
+   return emit('smoke-result','passed')
+  }
   if(mode==='catalog'){
    await catalogSmoke({s,root,provider,name,other,log,check,until});
    return emit('smoke-result','passed')
