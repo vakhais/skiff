@@ -137,7 +137,8 @@ fn main() {
     if unattended_test() {
         for w in &mut context.config_mut().app.windows {
             // A hidden WebKit fixture can be suspended mid-IPC. Keep only
-            // its test clock alive, never opt a normal window out of sleep.
+            // its test clock at full speed. A normal main window is slowed
+            // down, not suspended, or it could not notify (tauri.macos.conf).
             #[cfg(target_os = "macos")]
             {
                 w.background_throttling = Some(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
@@ -154,6 +155,8 @@ fn main() {
                 close_target::install(main.hwnd()?.0 as isize);
             }
             let repaired = update::recover();
+            #[cfg(target_os = "macos")]
+            notice::start(app.handle());
             host::start(app.handle())?;
             update::started(repaired);
             #[cfg(feature = "smoke")]
@@ -188,6 +191,8 @@ fn main() {
                     });
                 });
             }
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::WindowEvent::Focused(true)) { notice::returned(); }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 if window.label() == "main" {
                     browser::close_all();

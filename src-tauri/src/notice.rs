@@ -2,8 +2,11 @@
 //! conversation title and its state. Requests, logs and queries stay in the app.
 use serde_json::{json, Value};
 
-/// `show` {key,title,body}, `clear`, `status`. Clicking a notification brings
-/// the window forward and names its conversation in a `notice-open` event.
+/// `show` {key,title,body}, `clear`, `status`, `ask` for the system's
+/// permission, and `opened` for a click that started the app. Clicking a
+/// notification brings the window forward and names its conversation in a
+/// `notice-open` event. States: on, ask (not decided yet), blocked, seen (Skiff
+/// was in front), unsupported and off.
 #[tauri::command]
 pub async fn notice(window: tauri::WebviewWindow, request: Value) -> Result<Value, String> {
     if window.label() != "main" {
@@ -17,6 +20,8 @@ pub async fn notice(window: tauri::WebviewWindow, request: Value) -> Result<Valu
     match request["action"].as_str() {
         Some("status") => os::status(),
         Some("clear") => os::clear(),
+        Some("ask") => os::ask().await,
+        Some("opened") => Ok(json!({"key":os::opened()})),
         Some("show") => {
             let (key, title) = (text("key", 300), text("title", 120));
             if key.is_empty() || title.is_empty() {
@@ -31,6 +36,50 @@ pub async fn notice(window: tauri::WebviewWindow, request: Value) -> Result<Valu
         }
         _ => Err("알 수 없는 명령입니다.".into()),
     }
+}
+
+#[cfg(target_os = "macos")]
+pub use os::{returned, start};
+
+/// One notification per conversation: a newer state replaces the older one.
+#[cfg(any(windows, target_os = "macos"))]
+fn tag(key: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(key).iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+/// A click can start Skiff again after it quit. Hold its conversation until
+/// the page asks, then hand every later click over directly.
+#[cfg(any(test, target_os = "macos"))]
+struct Clicks {
+    listening: bool,
+    held: Option<String>,
+}
+#[cfg(any(test, target_os = "macos"))]
+impl Clicks {
+    const fn new() -> Self {
+        Self { listening: false, held: None }
+    }
+    fn click(&mut self, key: String) -> Option<String> {
+        if self.listening {
+            return Some(key);
+        }
+        self.held = Some(key);
+        None
+    }
+    fn listen(&mut self) -> Option<String> {
+        self.listening = true;
+        self.held.take()
+    }
+}
+#[test]
+fn a_click_before_the_page_listens_is_kept_once() {
+    let mut clicks = Clicks::new();
+    assert_eq!(clicks.click("a".into()), None);
+    assert_eq!(clicks.click("b".into()), None);
+    assert_eq!(clicks.listen().as_deref(), Some("b"));
+    assert_eq!(clicks.click("c".into()).as_deref(), Some("c"));
+    assert_eq!(clicks.listen(), None);
 }
 
 #[cfg(windows)]
@@ -93,6 +142,13 @@ mod os {
         let off = setting.is_ok_and(|s| s != NotificationSetting::Enabled);
         Ok(json!({"state":if off {"blocked"} else {"on"}}))
     }
+    pub async fn ask() -> Result<Value, String> {
+        status()
+    }
+    /// The process that showed a notification also handles its click.
+    pub fn opened() -> Option<String> {
+        None
+    }
     /// The user is already looking at Skiff, in any of its windows. An embedded
     /// browser has the keyboard focus, but its window is still Skiff's.
     fn in_front() -> bool {
@@ -108,10 +164,7 @@ mod os {
         register()?;
         let run = || {
             let toast = ToastNotification::CreateToastNotification(&document(title, body)?)?;
-            // One per conversation: a newer state replaces the older one.
-            use sha2::Digest;
-            let tag: String = sha2::Sha256::digest(key).iter().take(16).map(|b| format!("{b:02x}")).collect();
-            toast.SetTag(&HSTRING::from(tag))?;
+            toast.SetTag(&HSTRING::from(tag(key)))?;
             toast.SetGroup(&HSTRING::from("chat"))?;
             let target = key.to_owned();
             toast.Activated(&TypedEventHandler::new(move |_, _| {
@@ -153,7 +206,263 @@ mod os {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod os {
+    use super::*;
+    use block2::{DynBlock, RcBlock};
+    use objc2::{
+        class, define_class, extern_protocol, msg_send,
+        rc::Retained,
+        runtime::{AnyObject, Bool, NSObject, NSObjectProtocol},
+        MainThreadMarker,
+    };
+    use objc2_foundation::{NSBundle, NSDictionary, NSError, NSString};
+    use objc2_user_notifications::{
+        UNAuthorizationStatus as Status, UNMutableNotificationContent, UNNotification, UNNotificationDefaultActionIdentifier,
+        UNNotificationRequest, UNNotificationResponse, UNNotificationSettings, UNNotificationSound,
+    };
+    use std::{
+        collections::HashMap,
+        ptr::NonNull,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc, Mutex, OnceLock,
+        },
+        time::Duration,
+    };
+    use tauri::{AppHandle, Emitter, Manager};
+
+    const WAIT: Duration = Duration::from_secs(3);
+    const LATE: &str = "macOS 알림 센터가 응답하지 않습니다.";
+    // UNAuthorizationOptions and UNNotificationPresentationOptions.
+    const SOUND: usize = 1 << 1;
+    const ALERT: usize = 1 << 2;
+    const LIST: usize = 1 << 3;
+    const BANNER: usize = 1 << 4;
+
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+    static CLICKS: Mutex<Clicks> = Mutex::new(Clicks::new());
+    static SHOWN: AtomicBool = AtomicBool::new(false);
+    /// Notifications waiting for the user's first answer, None when not asked.
+    static ASKING: Mutex<Option<HashMap<String, (String, String)>>> = Mutex::new(None);
+
+    extern_protocol!(
+        /// The crate's own declaration needs features outside the lock file.
+        #[name = "UNUserNotificationCenterDelegate"]
+        unsafe trait CenterDelegate: NSObjectProtocol {}
+    );
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "SkiffNoticeDelegate"]
+        struct Delegate;
+
+        unsafe impl NSObjectProtocol for Delegate {}
+        unsafe impl CenterDelegate for Delegate {}
+        impl Delegate {
+            #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+            fn present(&self, _: &AnyObject, _: &UNNotification, done: &DynBlock<dyn Fn(usize)>) {
+                done.call((if in_front().unwrap_or(false) { 0 } else { LIST | BANNER | SOUND },));
+            }
+            #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+            fn receive(&self, _: &AnyObject, response: &UNNotificationResponse, done: &DynBlock<dyn Fn()>) {
+                if *response.actionIdentifier() == *unsafe { UNNotificationDefaultActionIdentifier } {
+                    if let Some(key) = key_of(&response.notification().request()) {
+                        open(key);
+                    }
+                }
+                done.call(());
+            }
+        }
+    );
+
+    /// The notification centre belongs to an app bundle. Without one (a cargo
+    /// binary, a test) asking for it raises an exception and ends the process.
+    fn center() -> Option<Retained<AnyObject>> {
+        let bundle = NSBundle::mainBundle();
+        if bundle.bundleIdentifier().is_none() || !bundle.bundlePath().to_string().ends_with(".app") {
+            return None;
+        }
+        objc2::exception::catch(|| unsafe { msg_send![class!(UNUserNotificationCenter), currentNotificationCenter] }).ok()
+    }
+    /// Runs while the app finishes launching, so that a click that launched it
+    /// still reaches the delegate. Asks for nothing.
+    pub fn start(app: &AppHandle) {
+        if cfg!(feature = "smoke") {
+            return;
+        }
+        if let Some(center) = center() {
+            let _ = APP.set(app.clone());
+            listen(&center);
+        }
+    }
+    fn listen(center: &AnyObject) {
+        let delegate: Retained<Delegate> = unsafe { msg_send![<Delegate as objc2::ClassType>::class(), new] };
+        let _: () = unsafe { msg_send![center, setDelegate: &*delegate] };
+        // The centre keeps a weak reference and the delegate serves until exit.
+        let _ = Retained::into_raw(delegate);
+    }
+    fn key_of(request: &UNNotificationRequest) -> Option<String> {
+        let key = request.content().userInfo().objectForKey(&NSString::from_str("key"))?;
+        key.downcast::<NSString>().ok().map(|k| k.to_string())
+    }
+    fn open(key: String) {
+        let Some(app) = APP.get() else { return };
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let _ = handle.show();
+            if let Some(main) = handle.get_webview_window("main") {
+                let _ = main.unminimize();
+                let _ = main.show();
+                let _ = main.set_focus();
+            }
+        });
+        let now = CLICKS.lock().unwrap().click(key);
+        if let Some(key) = now {
+            let _ = app.emit_to("main", "notice-open", key);
+        }
+    }
+    pub fn opened() -> Option<String> {
+        CLICKS.lock().unwrap().listen()
+    }
+    /// The user is already looking at Skiff, in any of its windows. An embedded
+    /// browser is a view of the same app, so its focus counts too.
+    fn in_front() -> Option<bool> {
+        let active = |mtm| objc2_app_kit::NSApplication::sharedApplication(mtm).isActive();
+        if let Some(mtm) = MainThreadMarker::new() {
+            return Some(active(mtm));
+        }
+        let (tx, rx) = mpsc::channel();
+        let ask = move || {
+            let _ = tx.send(MainThreadMarker::new().is_some_and(active));
+        };
+        APP.get()?.run_on_main_thread(ask).ok()?;
+        rx.recv_timeout(WAIT).ok()
+    }
+    fn decided(center: &AnyObject) -> Result<Status, String> {
+        let (tx, rx) = mpsc::channel();
+        let done = RcBlock::new(move |s: NonNull<UNNotificationSettings>| {
+            let _ = tx.send(unsafe { s.as_ref() }.authorizationStatus());
+        });
+        let _: () = unsafe { msg_send![center, getNotificationSettingsWithCompletionHandler: &*done] };
+        rx.recv_timeout(WAIT).map_err(|_| LATE.into())
+    }
+    fn name(status: Status) -> &'static str {
+        match status {
+            Status::NotDetermined => "ask",
+            Status::Denied => "blocked",
+            _ => "on",
+        }
+    }
+    fn state(name: &str) -> Result<Value, String> {
+        Ok(json!({"state":name}))
+    }
+    pub fn status() -> Result<Value, String> {
+        let Some(center) = center() else { return state("unsupported") };
+        state(name(decided(&center)?))
+    }
+    /// macOS shows its question once. Later calls answer at once.
+    fn request(center: &AnyObject, options: usize, answered: impl Fn(bool) + 'static) {
+        let done = RcBlock::new(move |granted: Bool, _: *mut NSError| answered(granted.as_bool()));
+        let _: () = unsafe { msg_send![center, requestAuthorizationWithOptions: options, completionHandler: &*done] };
+    }
+    pub async fn ask() -> Result<Value, String> {
+        let answer = {
+            let Some(center) = center() else { return state("unsupported") };
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let tx = Mutex::new(Some(tx));
+            request(&center, ALERT | SOUND, move |_| {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+            });
+            rx
+        };
+        // As long as the user needs. A lost question leaves the state as it is.
+        let _ = answer.await;
+        status()
+    }
+    pub fn show(key: &str, title: &str, body: &str, _: impl Fn(String) + Send + 'static) -> Result<Value, String> {
+        let Some(center) = center() else { return state("unsupported") };
+        if in_front().ok_or(LATE)? {
+            return state("seen");
+        }
+        let status = decided(&center)?;
+        match status {
+            Status::Denied => {}
+            Status::NotDetermined => {
+                // The first notification is the moment to ask. It follows the
+                // answer unless the user has returned to Skiff by then.
+                let first = {
+                    let mut asking = ASKING.lock().unwrap();
+                    let first = asking.is_none();
+                    asking.get_or_insert_default().insert(key.into(), (title.into(), body.into()));
+                    first
+                };
+                if first {
+                    request(&center, ALERT | SOUND, |granted| {
+                        let waiting = ASKING.lock().unwrap().take().unwrap_or_default();
+                        if !granted || in_front().unwrap_or(true) {
+                            return;
+                        }
+                        let Some(center) = self::center() else { return };
+                        for (key, (title, body)) in waiting {
+                            post(&center, &key, &title, &body, |_| ());
+                        }
+                    });
+                }
+            }
+            _ => {
+                let (tx, rx) = mpsc::channel();
+                post(&center, key, title, body, move |error| {
+                    let _ = tx.send(error);
+                });
+                if let Some(error) = rx.recv_timeout(WAIT).map_err(|_| LATE)? {
+                    return Err(format!("macOS 알림을 표시하지 못했습니다. {error}"));
+                }
+            }
+        }
+        state(name(status))
+    }
+    fn post(center: &AnyObject, key: &str, title: &str, body: &str, done: impl Fn(Option<String>) + 'static) {
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(title));
+        content.setBody(&NSString::from_str(body));
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        let info = NSDictionary::from_slices(&[&*NSString::from_str("key")], &[&*NSString::from_str(key)]);
+        unsafe { content.setUserInfo(info.cast_unchecked()) };
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(&tag(key)), &content, None);
+        let done = RcBlock::new(move |e: *mut NSError| done(unsafe { e.as_ref() }.map(|e| e.localizedDescription().to_string())));
+        SHOWN.store(true, Ordering::Relaxed);
+        let _: () = unsafe { msg_send![center, addNotificationRequest: &*request, withCompletionHandler: &*done] };
+    }
+    pub fn clear() -> Result<Value, String> {
+        if let Some(waiting) = ASKING.lock().unwrap().as_mut() {
+            waiting.clear();
+        }
+        let Some(center) = center() else { return state("unsupported") };
+        SHOWN.store(false, Ordering::Relaxed);
+        let _: () = unsafe { msg_send![&*center, removeAllPendingNotificationRequests] };
+        let _: () = unsafe { msg_send![&*center, removeAllDeliveredNotifications] };
+        state("on")
+    }
+    /// A Skiff window has the keyboard again. The page only hears about its own
+    /// focus, not about a detached tool window or an embedded browser.
+    pub fn returned() {
+        if SHOWN.load(Ordering::Relaxed) || ASKING.lock().unwrap().is_some() {
+            let _ = clear();
+        }
+    }
+
+    #[test]
+    fn a_binary_without_a_bundle_is_unsupported() {
+        for result in [status(), clear(), show("test", "제목", "완료", |_| ())] {
+            assert_eq!(result.unwrap()["state"], "unsupported");
+        }
+        returned();
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod os {
     use super::*;
     pub fn status() -> Result<Value, String> {
@@ -164,5 +473,11 @@ mod os {
     }
     pub fn show(_: &str, _: &str, _: &str, _: impl Fn(String) + Send + 'static) -> Result<Value, String> {
         status()
+    }
+    pub async fn ask() -> Result<Value, String> {
+        status()
+    }
+    pub fn opened() -> Option<String> {
+        None
     }
 }

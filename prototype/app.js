@@ -686,6 +686,7 @@ window.addEventListener('storage',e=>{
 });
 function perform(go,locked=false){
  if(go==='closeSession')return closeSession();
+ if(go==='noticeAsk')return notices.ask();
  if(go==='leaveExample'){ui.showExample=false;ui.expanded=false;return render()}
  if(projectHome()&&/^(slot\d+|worker|parent|tool|term|mark|mode|expandTool|stop|layouts|rename)(:|$)/.test(go))return focusDraft();
  if(go==='filterFiles')return filterFiles($('.localFiles'));

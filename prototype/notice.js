@@ -7,52 +7,69 @@ const noticeTypes={
 };
 // Compares what waits and what finished with the previous look. The first look
 // after opening the app only records, so old requests are not announced again.
+// The same goes for a computer that connects: its unknown conversations are
+// recorded. One that was away keeps its last look, so what changed meanwhile is
+// announced once and what already waited is not.
 function noticeWatch(){
- let known=null;
- // rows: {key, wait, count, result, quiet, failed, team}. result is null while
+ let known=null,present=new Set();
+ // rows: {key, source, wait, count, result, quiet, failed, team, teamBusy}.
+ // source is the paired computer, '' for this one. result is null while
  // running, team is the phase of a team that took part in the run.
- return rows=>{
-  const next=new Map(),events=[];
+ return (rows,settling=false)=>{
+  const next=new Map(),events=[],sources=new Set(rows.map(r=>r.source||''));
+  for(const [key,old] of known||[])if(!sources.has(old.source||''))next.set(key,old);
   for(const r of rows){
-   const old=known?.get(r.key),teamed=!!r.teamBusy||old?.result===null&&old.teamed;
+   const old=known?.get(r.key),back=!present.has(r.source||'');
+   const teamed=!!r.teamBusy||old?.result===null&&old.teamed;
    next.set(r.key,{...r,teamed,last:r.result??old?.last});
-   if(!known)continue;
+   if(!known||settling||!old&&back)continue;
    if(r.wait&&(r.wait!==old?.wait||r.count>old.count))events.push({key:r.key,type:/^(질문|판단)/.test(r.wait)?'question':'approval'});
-   // Between planning and the run itself the previous result shows again.
-   else if(old&&old.result===null&&r.result&&r.result!==old.last&&!r.quiet){
-    const type=r.failed?'error':teamed?{done:'team',failed:'error'}[r.team]:'done';
+   else if(old&&r.result&&(old.result===null||back)){
+    // A team ends without a run of its own, so the result can look the same.
+    // Between planning and the run itself the previous result shows again.
+    const type=teamed&&r.team?{done:'team',failed:'error'}[r.team]:r.result===old.last||r.quiet?'':r.failed?'error':'done';
     if(type)events.push({key:r.key,type})
    }
   }
-  known=next;
+  known=next;present=sources;
   return events
  }
 }
 
 const notices=(()=>{
  const watch=noticeWatch(),shown=new Set();
- let status='';
+ // Runs that went on without a window replay their requests right after start.
+ let status='',settled=Infinity,target=null;
  const native=()=>desktop.enabled&&!desktop.child;
  const call=request=>window.__TAURI__.core.invoke('notice',{request});
  const wants=type=>state.notices?.[type]??noticeTypes[type][1];
- const usable=()=>native()&&['on','blocked'].includes(status);
+ const usable=()=>native()&&['on','ask','blocked'].includes(status);
  function rows(){
   const waits=new Map(waitingChats().map(r=>[r.key,r])),all=new Map();
   const add=(key,row)=>all.set(key,{key,wait:waits.get(key)?.kind||'',count:waits.get(key)?.count||0,title:waits.get(key)?.title||'',...row});
   for(const s of state.sessions){
    if(s.deleted||s.parent!==null||!s.provider)continue;
    add(s.uid,{title:s.name,where:projectFor(s)?.name,...localResult(s,teamBusy(s)),
-    failed:['failed','stopped'].includes(s.run?.phase),team:s.team?.phase,teamBusy:teamBusy(s)})
+    failed:['failed','stopped'].includes(s.run?.phase),team:teamResult(s)||s.team?.phase,teamBusy:teamBusy(s)})
   }
-  for(const r of remoteUI.rooms())if(r.peer&&!r.parent&&!remoteUI.offline(r.peer))
-   add(remoteUI.keyOf(r),{title:remoteUI.title(r),where:r.host,...remoteResult(r),failed:r.status==='실패'});
-  for(const [key,r] of waits)if(!all.has(key))add(key,{result:null});
+  const rooms=remoteUI.rooms().filter(r=>r.peer&&!remoteUI.offline(r.peer)),teams=remoteTeams(rooms);
+  for(const r of rooms)if(!r.parent)
+   add(remoteUI.keyOf(r),{source:r.peer,title:remoteUI.title(r),where:r.host,...remoteResult(r),failed:r.status==='실패',
+    team:{완료:'done',실패:'failed'}[r.status],teamBusy:teams.has(r.peer+'/'+r.id)});
+  for(const key of waits.keys()){
+   const source=key.includes('/')?key.split('/')[0]:'';
+   if(!all.has(key)&&!(source&&remoteUI.offline(source)))add(key,{source,result:null})
+  }
   return [...all.values()]
  }
  function sync(){
-  if(!native()||!realWorkspace())return;
+  if(!native())return;
+  // A click can arrive before the other computer's list does.
+  if(target&&(Date.now()>target.until||openChat()!==target.from))target=null;
+  else if(target&&find(target.key)){const {key}=target;target=null;setTimeout(open,0,key)}
+  if(!realWorkspace())return;
   const list=rows();
-  for(const {key,type} of watch(list)){
+  for(const {key,type} of watch(list,Date.now()<settled)){
    if(!usable()||!wants(type))continue;
    const r=list.find(x=>x.key===key);
    shown.add(key);
@@ -60,13 +77,18 @@ const notices=(()=>{
     .then(x=>{status=x.state==='seen'?status:x.state},()=>{})
   }
  }
- function open(key){
+ function find(key){
   const row=[...waitingChats(),...unreadChats()].find(r=>r.key===key);
-  if(dialog.open)closeModal();
-  if(row)return perform(row.go);
+  if(row)return row.go;
   const i=state.sessions.findIndex(s=>s.uid===key&&!s.deleted);
-  if(i>=0)return perform('session:'+i);
-  if(remoteUI.rooms().some(r=>r.peer&&remoteUI.keyOf(r)===key))perform('peer:room:'+key)
+  if(i>=0)return 'session:'+i;
+  return remoteUI.rooms().some(r=>r.peer&&remoteUI.keyOf(r)===key)?'peer:room:'+key:''
+ }
+ function open(key){
+  const go=find(key);
+  if(dialog.open)closeModal();
+  if(go)return perform(go);
+  if(key.includes('/'))target={key,until:Date.now()+30000,from:openChat()}
  }
  function clear(){
   if(!shown.size)return;
@@ -74,14 +96,27 @@ const notices=(()=>{
  }
  async function start(){
   if(!native())return;
-  window.addEventListener('focus',clear);
-  window.__TAURI__.event.listen('notice-open',e=>open(e.payload));
+  settled=Date.now()+5000;
+  window.addEventListener('focus',()=>{
+   clear();
+   // The user may be coming back from System Settings.
+   if(mac)refresh('status')
+  });
+  const heard=window.__TAURI__.event.listen('notice-open',e=>open(e.payload));
   call({action:'clear'}).catch(()=>{});
-  await check()
+  await check();
+  // The click that started the app came before anyone listened.
+  if(mac){await heard;const {key}=await call({action:'opened'});if(key)open(key)}
  }
- const check=()=>call({action:'status'}).then(r=>{status=r.state},()=>{status=''});
- const view=()=>(status==='blocked'?'<p class="gold">Windows 설정에서 Skiff 알림이 꺼져 있습니다.</p>':'')+
+ const check=(action='status')=>call({action}).then(r=>{status=r.state},()=>{status=''});
+ async function refresh(action){
+  const before=status;
+  await check(action);
+  if(status!==before&&dialog.open&&ui.modal==='settings'&&$('[data-notice]',dialog))settings()
+ }
+ const view=()=>(status==='blocked'?'<p class="gold">'+(mac?'macOS 시스템 설정':'Windows 설정')+'에서 Skiff 알림이 꺼져 있습니다.</p>':
+   status==='ask'?field('macOS 알림',btn('noticeAsk','허용','softBtn')):'')+
   each(Object.entries(noticeTypes),([type,[name]])=>field(name,'<input type="checkbox" data-notice="'+type+'" '+(wants(type)?'checked':'')+'>'));
  function set(type,on){(state.notices||={})[type]=on;save()}
- return {sync,start,check,view,set,usable,open}
+ return {sync,start,view,set,usable,open,ask:()=>refresh('ask')}
 })();
