@@ -196,7 +196,7 @@
    await until('all tools returned',()=>!desktop.out&&document.querySelectorAll('[data-tab]').length===6);
    // Exercise the provider workspace without starting a model or touching a repository.
    {
-    const original=state.current,uid=crypto.randomUUID(),rid=crypto.randomUUID();
+    const original=state.current,uid=crypto.randomUUID(),rid='smoke-docking-files';
     const root={name:'sample',id:rid,branch:'main',level:4,path:'sample'};
     let t={...newSession('Sample',0,null,cur().p,0,root.name),uid,provider:'codex',localId:rid,draft:'draft'};
     const w={...newSession('Docs',1,state.sessions.length,t.p,0,root.name),uid:crypto.randomUUID(),parentUid:uid,provider:'claude',localId:rid,status:'완료'};
@@ -387,9 +387,10 @@
     click('inspect:changes:close');
     if($('.liveInspector .changeSummary'))throw Error('collapsed history retained');
     t=saved;state.sessions[state.current]=t;w.parentUid=t.uid;w.workerWaiting=false;render();
-    treeOf(rid).dirs.set('',{entries:[{path:'README.md',name:'README.md'}]});
     click('tool:5');
     if(!$('.work .fileTree'))throw Error('files not in tool panel');
+    refreshFileTree(rid);
+    await until('refreshed sample tree',()=>$('.work .fileTree [data-go="localMention:README.md"]'));
     click('detach');
     await until('file reference from child',()=>arrived.has('ready5')&&t.draft.includes('README.md'));
     lifecycle.postMessage('return5');
