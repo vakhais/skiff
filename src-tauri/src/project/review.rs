@@ -248,6 +248,13 @@ pub(super) fn read(db: &Path, dir: &Path, main: &Path, r: &Value, shared: bool) 
         Ok(base) => base,
         Err(note) => return Ok(json!({"note":note,"files":[],"added":0,"removed":0})),
     };
+    // A later git add cannot prove that the original contents were shared.
+    if shared && base.objects.is_some() && base.fresh.is_none() {
+        if r["action"] == "reviewPatch" {
+            return Err("이전 답변의 추적 상태를 확인할 수 없습니다.".into());
+        }
+        return Ok(json!({"note":"이전 답변의 추적 상태를 확인할 수 없습니다.","files":[],"added":0,"removed":0}));
+    }
     let work = Scratch::new(db)?;
     copy_index(dir, &work.index())?;
     let objects = work.0.join("objects");
@@ -304,24 +311,6 @@ pub(super) fn read(db: &Path, dir: &Path, main: &Path, r: &Value, shared: bool) 
     let allowed = |path: &str| {
         readable(path) && !base.skipped.iter().any(|p| p == path) && !(shared && was_fresh(path))
     };
-    let visible = |paths: &[&str]| -> BTreeSet<String> {
-        let mut seen: BTreeSet<String> = paths.iter().map(|p| p.to_string()).collect();
-        if !shared || base.objects.is_none() {
-            return seen;
-        }
-        let unknown: Vec<_> = paths
-            .iter()
-            .copied()
-            .filter(|p| base.fresh.is_none() || was_fresh(p))
-            .collect();
-        let known = tracked(dir, &unknown);
-        for path in unknown {
-            if !known.contains(path) {
-                seen.remove(path);
-            }
-        }
-        seen
-    };
     if r["action"] == "reviewPatch" {
         let paths: Vec<_> = r["paths"]
             .as_array()
@@ -332,11 +321,15 @@ pub(super) fn read(db: &Path, dir: &Path, main: &Path, r: &Value, shared: bool) 
         if paths.is_empty() || paths.len() > PATCHES || !paths.iter().all(|p| allowed(p)) {
             return Err("보호 경로 또는 잘못된 파일명입니다.".into());
         }
-        if visible(&paths).len() != paths.iter().collect::<BTreeSet<_>>().len() {
-            return Err("추적 전 파일은 공유하지 않습니다.".into());
-        }
         let mut result = Vec::new();
         for path in paths {
+            // Even a literal path can select a deleted directory and its children.
+            if shared {
+                let names = diff(&["--name-only", "-z"], &[path], path.len() + 2)?;
+                if names.clipped || names.data != format!("{path}\0").as_bytes() {
+                    return Err("변경 파일을 다시 선택하세요.".into());
+                }
+            }
             let out = diff(&[], &[path], PATCH_LIMIT)?;
             let text = String::from_utf8_lossy(&out.data).into_owned();
             // A folder is also a valid pathspec. Accept only one named file.
@@ -370,10 +363,9 @@ pub(super) fn read(db: &Path, dir: &Path, main: &Path, r: &Value, shared: bool) 
     let mut rows = Vec::new();
     let mut seen = BTreeSet::new();
     let text = String::from_utf8_lossy(&names.data);
-    let shown = visible(&text.split_terminator('\0').skip(1).step_by(2).collect::<Vec<_>>());
     let mut fields = text.split_terminator('\0');
     while let (Some(code), Some(path)) = (fields.next(), fields.next()) {
-        if !shown.contains(path) {
+        if shared && !allowed(path) {
             continue;
         }
         // An unresolved merge names the same file twice.

@@ -33,22 +33,22 @@ for i in $(seq 1 150); do
 done
 if kill -0 "$SKIFF_UPDATE_PID" 2>/dev/null; then clean; exit 1; fi
 if ! stopped; then clean; relaunch install_locked; fi
-# A logout must not land between the two renames.
-trap '' HUP INT TERM
-if ! mv "$dest" "$dir/previous.app"; then
-    trap - HUP INT TERM
+# Never move the installed app out of place. If the volume cannot swap,
+# leave the installation intact rather than falling back to two renames.
+if ! mv "$dir/Skiff.app" "$dir/previous.app"; then
     clean
+    relaunch rolled_back
+fi
+if ! "$bin/Skiff" --skiff-exchange-bundle; then
+    # The helper itself may have been killed after a successful exchange.
+    # Keep both copies when its exit code cannot tell us which is installed.
     relaunch install_locked
 fi
 restore() {
-    trap '' HUP INT TERM
-    mv "$dir/previous.app" "$dest"
-    trap - HUP INT TERM
+    "$dir/previous.app/Contents/MacOS/Skiff" --skiff-exchange-bundle || exit 1
     clean
     relaunch rolled_back
 }
-mv "$dir/Skiff.app" "$dest" || restore
-trap - HUP INT TERM
 "$bin/Skiff" &
 child=$!
 for i in $(seq 1 150); do
@@ -63,7 +63,6 @@ for i in $(seq 1 150); do
         if ! stopped; then
             for pid in $(daemons); do kill -9 "$pid" 2>/dev/null || true; done
         fi
-        mv "$dest" "$dir/failed.app"
         restore
     fi
     sleep 0.2

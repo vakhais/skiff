@@ -62,14 +62,14 @@ test('looks while the app settles only record',()=>{
 });
 
 // The whole module with the page around it replaced.
-function app({mac=true,state='on',opened=null}={}){
+function app({mac=true,state='on',opened=null,askError=null,toast=()=>{}}={}){
  const calls=[],heard={},performed=[],timers=[];
  const c={sessions:[],rooms:[],away:new Set(),waits:[],now:1e6,open:'main'};
  const attention=fs.readFileSync(require.resolve('./attention.js'),'utf8');
- const page={mac,desktop:{enabled:true},state:{sessions:c.sessions},dialog:{open:false},ui:{},
+ const page={mac,toast,desktop:{enabled:true},state:{sessions:c.sessions},dialog:{open:false},ui:{},
   Date:{now:()=>c.now},setTimeout:(f,_,...a)=>timers.push(()=>f(...a)),
   window:{addEventListener:(name,f)=>heard[name]=f,__TAURI__:{event:{listen:async(name,f)=>{heard[name]=f}},
-   core:{invoke:async(_,{request})=>{calls.push(request);return request.action==='opened'?{key:opened}:{state}}}}},
+   core:{invoke:async(_,{request})=>{calls.push(request);if(askError&&request.action==='ask')throw askError;return request.action==='opened'?{key:opened}:{state}}}}},
   waitingChats:()=>c.waits,unreadChats:()=>[],openChat:()=>c.open,realWorkspace:()=>true,projectFor:()=>({name:'Skiff Lab'}),
   teamBusy:s=>s.team?.phase==='working',perform:go=>performed.push(go),
   field:(a,b)=>a+b,btn:(go,label)=>'['+go+' '+label+']',each:(a,f)=>a.map(f).join(''),save(){},
@@ -79,6 +79,12 @@ function app({mac=true,state='on',opened=null}={}){
  return {...c,c,page,notices,calls,heard,performed,shown,run:()=>{for(const f of timers.splice(0))f()}}
 }
 const main=extra=>({uid:'main',name:'필터 개선',parent:null,provider:'codex',run:{id:'1',phase:'completed'},...extra});
+test('an authorization error is visible and leaves the macOS retry button available',async()=>{
+ const errors=[],a=app({state:'ask',askError:'unavailable',toast:e=>errors.push(e)});
+ await a.notices.start();await a.notices.ask();
+ assert.deepEqual(errors,['unavailable']);
+ assert.match(a.notices.view(),/noticeAsk/);
+});
 test('requests of workers and results of teams name the main conversation only',async()=>{
  const a=app();a.sessions.push(main(),{...main(),uid:'worker',parent:0});
  await a.notices.start();a.notices.sync();a.c.now+=6000;a.notices.sync();

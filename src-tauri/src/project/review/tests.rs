@@ -259,9 +259,9 @@ fn a_paired_reader_reviews_tracked_files_of_its_own_conversation_only() {
         };
         assert_eq!(find("a.txt")["added"], 1);
         assert_eq!(find("gone.txt")["change"], "D");
-        assert_eq!(find(".env")["locked"], true);
+        assert!(!text.contains(".env"));
         // Its text before `git add` was never in Git.
-        assert_eq!(find("later.txt")["locked"], scope == "last");
+        assert_eq!(text.contains("later.txt"), scope != "last");
         let patch = ask(json!({"action":"reviewPatch","scope":scope,"paths":["a.txt"]})).unwrap();
         assert!(patch["patches"][0]["text"].as_str().unwrap().contains("+two"));
         for path in [".env", "draft.txt", "../a.txt"] {
@@ -289,7 +289,41 @@ fn a_paired_reader_reviews_tracked_files_of_its_own_conversation_only() {
     base.as_object_mut().unwrap().remove("fresh");
     fs::write(&slot, base.to_string()).unwrap();
     let text = ask(json!({"action":"review","scope":"last"})).unwrap().to_string();
-    assert!(text.contains("a.txt") && !text.contains("draft"), "{text}");
+    assert!(!text.contains("a.txt") && !text.contains("draft"), "{text}");
+    assert!(ask(json!({"action":"reviewPatch","scope":"last","paths":["later.txt"]})).is_err());
+    assert!(ask(json!({"action":"review","scope":"work"})).unwrap().to_string().contains("a.txt"));
+}
+
+#[test]
+fn shared_views_hide_protected_names_even_under_a_deleted_directory() {
+    let r = Repo::new();
+    r.write("ok", "ok");
+    let base = r.commit();
+    fs::create_dir(r.root.join("old")).unwrap();
+    r.write("old/.env", "PRIVATE=1\n");
+    r.git(&["add", "-f", "old/.env"]);
+    let id = r.commit();
+    fs::remove_file(r.root.join("old/.env")).unwrap();
+    fs::remove_dir(r.root.join("old")).unwrap();
+    let ask = |v: Value| history::shared_read(&r.db, "test", "chat", false, &v);
+    for request in [
+        json!({"action":"status"}), json!({"action":"commit","id":id}),
+        json!({"action":"compare","from":base,"to":id}),
+        json!({"action":"review","scope":"work"}),
+    ] {
+        let view = ask(request).unwrap();
+        assert_eq!(view["files"], json!([]));
+    }
+    assert!(ask(json!({"action":"reviewPatch","scope":"work","paths":["old"]})).is_err());
+    r.write("old", "a regular file\n");
+    r.git(&["add", "-A"]);
+    assert!(ask(json!({"action":"patch","kind":"index","path":"old"})).is_err());
+    let next = r.commit();
+    assert!(ask(json!({"action":"patch","kind":"commit","id":next,"path":"old"})).is_err());
+    assert!(ask(json!({"action":"patch","kind":"compare","from":id,"to":next,"path":"old"})).is_err());
+    r.write("old", "ordinary change\n");
+    assert!(ask(json!({"action":"patch","kind":"work","path":"old"})).unwrap()["text"]
+        .as_str().unwrap().contains("+ordinary change"));
 }
 
 #[test]

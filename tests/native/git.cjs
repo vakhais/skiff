@@ -31,7 +31,9 @@ async function check(){
   const git=(cwd,...args)=>cp.execFileSync('git',['-c','core.hooksPath='+path.join(root,'.no-hooks'),'-c','user.name=Lab','-c','user.email=test@example.invalid','-c','commit.gpgSign=false',...args],{cwd,stdio:'pipe',windowsHide:true});
   git(db,'worktree','add','-qb','skiff/'+uid,tree);
   fs.writeFileSync(path.join(tree,'worker.sql'),'SELECT 42 AS lab_marker;\n');
-  await run.phase('git',{extra:{SKIFF_TEST_BACKGROUND:'1'},timeout:110000,progress:e=>{
+  // WKWebView suspends the external edit watcher in an invisible window.
+  const extra=process.platform==='darwin'?{}:{SKIFF_TEST_BACKGROUND:'1'};
+  await run.phase('git',{extra,timeout:110000,progress:e=>{
    if(e.waiting==='external file refresh')fs.writeFileSync(path.join(root,'lab.front','src','outside.ts'),'// external edit\n')
    if(e.ready==='active worker review'){
     git(tree,'add','--','worker.sql');git(tree,'commit','-qm','lab worker review');

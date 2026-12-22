@@ -47,7 +47,7 @@ function device(h,{disk=new Map(),key='p/a/1',provider='codex'}={}){
   return room.rows
  };
  d.queue=createPeerQueue({
-  store:{load:()=>[...disk].map(([k,v])=>[k,structuredClone(v)]),put:async(k,v)=>{v?disk.set(k,structuredClone(v)):disk.delete(k)}},
+  store:{load:()=>[...disk].map(([k,v])=>[k,structuredClone(v)]),put:async(k,v)=>{if(d.full)return null;v?disk.set(k,structuredClone(v)):disk.delete(k)}},
   id:()=>'id'+Math.random().toString(36).slice(2)+ ++n,time:()=>time,clock:()=>'10:00',
   rpc:(room,q)=>h.rpc(room,q),offline:e=>String(e).startsWith('remote_offline:'),editing:()=>editing,
   notify:e=>notes.push(String(e)),later:f=>later.push(f),current:k=>d.shown&&k===key?d.room:null,sync:async room=>read(room),
@@ -91,6 +91,36 @@ test('a failed or stopped turn holds the queue until the user goes on',async()=>
   await device(h,{disk:d.disk}).poll();assert.deepEqual(h.ran,['첫 요청'],'not after a restart either');
   await d.queue.advance(d.room,true);assert.deepEqual(h.ran,['첫 요청','다음'])
  }
+});
+
+test('a lost cancellation reply still starts the interrupt exactly once after restart',async()=>{
+ const h=host(),d=device(h);h.begin('first');await d.poll();
+ h.lose='reply';await d.queue.interrupt(d.room,{text:'next'});
+ h.lose=null;const again=device(h,{disk:d.disk});await again.poll();await again.poll();
+ assert.deepEqual(h.ran,['first','next']);assert.equal(h.cancelled.length,1)
+});
+
+test('a lost stop request is retried after restart without cancelling a newer run',async()=>{
+ for(const replaced of [false,true]){
+  const h=host(),d=device(h),run=h.begin('first');await d.poll();
+  h.lose='request';await d.queue.interrupt(d.room,{text:'next'});
+  if(replaced){h.end();h.begin('another device')}
+  h.lose=null;const again=device(h,{disk:d.disk});await again.poll();
+  assert.deepEqual(h.cancelled,replaced?[]:[run]);
+  if(replaced)h.end();
+  await again.poll();await again.poll();
+  assert.equal(h.ran.at(-1),'next');assert.equal(h.ran.filter(x=>x==='next').length,1)
+ }
+});
+
+test('storage failure keeps the draft and never sends or cancels',async()=>{
+ const h=host(),d=device(h);h.begin('first');await d.poll();d.full=true;
+ const saved=()=>assert.fail('draft cleared');
+ await assert.rejects(d.add('second'),/저장/);
+ await assert.rejects(d.queue.interrupt(d.room,{text:'stop'},saved),/저장/);
+ await assert.rejects(d.queue.steer(d.room,'steer',saved),/저장/);
+ d.full=false;h.end();await d.poll();
+ assert.deepEqual(d.list(),[]);assert.deepEqual(h.ran,['first']);assert.deepEqual(h.cancelled,[]);assert.deepEqual(h.steered,[])
 });
 
 test('interrupt stops the turn and runs its message first',async()=>{

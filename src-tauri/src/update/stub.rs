@@ -2,6 +2,8 @@
 // recovery.rs, once per version. Never part of the app.
 use std::{env, fs, io::Write, path::Path, process::Command, thread::sleep, time::Duration};
 const VERSION: &str = env!("STUB_VERSION");
+#[cfg(target_os = "macos")]
+mod exchange;
 fn idle(limit_ms: u64) {
     let stop = env::var_os("STUB_STOP").unwrap();
     for _ in 0..limit_ms / 50 {
@@ -12,6 +14,8 @@ fn idle(limit_ms: u64) {
     }
 }
 fn main() {
+    #[cfg(target_os = "macos")]
+    exchange::run_if_requested();
     let exe = env::current_exe().unwrap();
     let name = exe.file_stem().unwrap().to_str().unwrap().to_owned();
     if let Some(ms) = env::args().nth(1).and_then(|v| v.parse().ok()) {

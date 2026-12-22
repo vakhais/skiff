@@ -616,8 +616,25 @@ mod macos {
     }
 
     #[test]
+    fn stopping_before_the_exchange_keeps_the_installed_app() {
+        let lab = Lab::new();
+        let dir = lab.staged().dir.keep();
+        fs::rename(dir.join(APP), dir.join("previous.app")).unwrap();
+        assert!(lab.is(OLD));
+        // Even a malformed replacement cannot displace the working bundle.
+        fs::remove_file(exe(&dir.join("previous.app"), "Skiff")).unwrap();
+        let status = Command::new(exe(&lab.base, "Skiff"))
+            .arg("--skiff-exchange-bundle")
+            .env("SKIFF_UPDATE_DEST", &lab.base)
+            .env("SKIFF_UPDATE_DIR", &dir)
+            .status().unwrap();
+        assert!(!status.success());
+        assert!(lab.is(OLD));
+    }
+
+    #[test]
     fn moving_the_backup_back_restores_a_missing_app() {
-        // Killed between the two renames: no app can run, so docs/25 says this.
+        // Legacy two-rename helpers may still need manual restoration.
         let lab = Lab::new();
         let dir = lab.staged().dir.keep();
         fs::remove_file(dir.join(LEASE)).unwrap();

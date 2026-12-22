@@ -216,7 +216,7 @@ pub(super) fn working_files(dir: &Path) -> Result<(String, Vec<Value>, bool)> {
 fn status(dir: &Path, shared: bool) -> Result<Value> {
     let (branch, mut files, clipped) = working_files(dir)?;
     if shared {
-        files.retain(|f| f["kind"] != "new");
+        files.retain(|f| f["kind"] != "new" && f["locked"] == false);
     }
     let refs = git(
         dir,
@@ -434,7 +434,7 @@ fn comparison(dir: &Path, r: &Value) -> Result<Value> {
     Ok(json!({"files":files,"clipped":clipped,"from":from,"to":to}))
 }
 
-fn patch(dir: &Path, r: &Value) -> Result<Value> {
+fn patch(dir: &Path, r: &Value, shared: bool) -> Result<Value> {
     let file = r["path"]
         .as_str()
         .filter(|p| readable(p))
@@ -510,6 +510,16 @@ fn patch(dir: &Path, r: &Value) -> Result<Value> {
             "--",
             file,
         ]);
+        if shared {
+            // One side of a comparison can be a blob and the other a tree
+            // with the same name. A literal pathspec would include both.
+            let mut names = args.clone();
+            names.splice(1..1, ["--name-only", "-z"]);
+            let paths = git(dir, &names, file.len() + 2)?;
+            if paths.clipped || paths.data != format!("{file}\0").as_bytes() {
+                return Err("선택한 파일만 비교할 수 없습니다.".into());
+            }
+        }
         git(dir, &args, PATCH_LIMIT)?
     };
     let binary = out.data.contains(&0);
@@ -568,7 +578,11 @@ pub(crate) fn shared_read(
             r["worker"] = json!(session);
         }
     }
-    read_scoped(db, &r, true)
+    let mut view = read_scoped(db, &r, true)?;
+    if let Some(files) = view.get_mut("files").and_then(Value::as_array_mut) {
+        files.retain(|f| f["locked"] == false);
+    }
+    Ok(view)
 }
 
 pub(crate) fn read(db: &Path, r: &Value) -> Result<Value> {
@@ -620,7 +634,7 @@ fn read_scoped(db: &Path, r: &Value, shared: bool) -> Result<Value> {
         Some("log") => log(&dir, r, shared),
         Some("compare") => comparison(&dir, r),
         Some("commit") => commit(&dir, r["id"].as_str().unwrap_or("")),
-        Some("patch") => patch(&dir, r),
+        Some("patch") => patch(&dir, r, shared),
         Some("review" | "reviewPatch") => review::read(db, &dir, &folder.path, r, shared),
         Some("remember") if !shared => {
             review::remember(db, r["session"].as_str().unwrap_or(""), &dir).map(|_| json!({}))

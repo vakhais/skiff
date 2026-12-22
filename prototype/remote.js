@@ -1058,14 +1058,17 @@ const remoteUI=(()=>{
   const own=queue.notes(r.key),entry=screens.get(r.key);
   const payload=pairedTurnPayload({...r,run:null},own.length?reviewMessage(box.value,own):box.value,entry,unsent.get(r.key));
   if(!payload)return;
-  const way=wayOf(r),text=payload.prompt;
+  const way=wayOf(r),text=payload.prompt,draft=box.value,run=r.run;
   const item={text,refs:(entry?.items||[]).map(i=>({...i,browserImage:true})),
    shots:entry?.items.length?{scope:entry.scope,start:entry.start}:null,id:payload.id};
-  emptyDraft(r);
-  if(own.length)queue.setNotes(r.key,[]);
-  if(way==='Steer')return void queue.steer(r,text);
-  if(way==='Interrupt'){pickWay(r.run,'');return void queue.interrupt(r,item)}
+  const saved=()=>{
+   if(box.value===draft&&(!drafts.has(r.key)||drafts.get(r.key)===draft)&&screens.get(r.key)===entry)emptyDraft(r);
+   if(own.length)queue.setNotes(r.key,queue.notes(r.key).filter(n=>!own.includes(n)))
+  };
+  if(way==='Steer')return queue.steer(r,text,saved);
+  if(way==='Interrupt')return queue.interrupt(r,item,()=>{saved();pickWay(run,'')});
   await queue.add(r,item);
+  saved();
   // The turn may have ended while the message was being saved.
   if(way)queue.advance(active?.key===r.key?active:r)
  }

@@ -118,6 +118,8 @@ fn unattended_test() -> bool {
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    update::exchange::run_if_requested();
     env_path::restore();
     let mut context = tauri::generate_context!();
     if let Some(id) = test_store() {
@@ -125,7 +127,7 @@ fn main() {
             w.profile_identifier = Some(id);
             // WebKit pauses painting when the isolated foreground fixture is occluded.
             #[cfg(all(feature = "smoke", target_os = "macos"))]
-            if std::env::var("SKIFF_TEST_PHASE").is_ok_and(|p| p.contains("-backui-")) {
+            if std::env::var("SKIFF_TEST_PHASE").is_ok_and(|p| p.contains("-backui-") || p=="git") {
                 w.always_on_top = true;
                 w.visible_on_all_workspaces = true;
                 w.background_throttling = Some(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);

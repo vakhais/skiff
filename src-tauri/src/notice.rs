@@ -361,8 +361,14 @@ mod os {
         state(name(decided(&center)?))
     }
     /// macOS shows its question once. Later calls answer at once.
-    fn request(center: &AnyObject, options: usize, answered: impl Fn(bool) + 'static) {
-        let done = RcBlock::new(move |granted: Bool, _: *mut NSError| answered(granted.as_bool()));
+    fn request(center: &AnyObject, options: usize, answered: impl Fn(Result<bool, String>) + 'static) {
+        let done = RcBlock::new(move |granted: Bool, error: *mut NSError| {
+            // NSError is borrowed only for the duration of this callback.
+            answered(match unsafe { error.as_ref() } {
+                Some(e) => Err(format!("macOS 알림 권한을 요청하지 못했습니다. {} ({})", e.localizedDescription(), e.code())),
+                None => Ok(granted.as_bool()),
+            });
+        });
         let _: () = unsafe { msg_send![center, requestAuthorizationWithOptions: options, completionHandler: &*done] };
     }
     pub async fn ask() -> Result<Value, String> {
@@ -370,15 +376,15 @@ mod os {
             let Some(center) = center() else { return state("unsupported") };
             let (tx, rx) = tokio::sync::oneshot::channel();
             let tx = Mutex::new(Some(tx));
-            request(&center, ALERT | SOUND, move |_| {
+            request(&center, ALERT | SOUND, move |result| {
                 if let Some(tx) = tx.lock().unwrap().take() {
-                    let _ = tx.send(());
+                    let _ = tx.send(result);
                 }
             });
             rx
         };
         // As long as the user needs. A lost question leaves the state as it is.
-        let _ = answer.await;
+        answer.await.map_err(|_| LATE.to_string())??;
         status()
     }
     pub fn show(key: &str, title: &str, body: &str, _: impl Fn(String) + Send + 'static) -> Result<Value, String> {
@@ -401,7 +407,7 @@ mod os {
                 if first {
                     request(&center, ALERT | SOUND, |granted| {
                         let waiting = ASKING.lock().unwrap().take().unwrap_or_default();
-                        if !granted || in_front().unwrap_or(true) {
+                        if !matches!(granted, Ok(true)) || in_front().unwrap_or(true) {
                             return;
                         }
                         let Some(center) = self::center() else { return };

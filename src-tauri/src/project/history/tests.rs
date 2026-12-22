@@ -145,7 +145,7 @@ fn separate_staged_working_new_protected_and_binary() {
         "\\..\\a",
     ] {
         for kind in ["work", "index", "new"] {
-            assert!(patch(&r.root, &json!({"path":path,"kind":kind})).is_err())
+            assert!(patch(&r.root, &json!({"path":path,"kind":kind}), false).is_err())
         }
     }
     r.write("large", &vec![b'X'; PATCH_LIMIT + 42]);
@@ -211,7 +211,8 @@ fn compare_tips_in_both_directions_and_detect_external_edits() {
     for file in [".env.local", "..", "directory", "other.txt"] {
         assert!(patch(
             &r.root,
-            &json!({"from":base,"to":tip,"kind":"compare","path":file})
+            &json!({"from":base,"to":tip,"kind":"compare","path":file}),
+            false
         )
         .is_err());
     }

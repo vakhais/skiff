@@ -108,7 +108,10 @@ const notices=(()=>{
   // The click that started the app came before anyone listened.
   if(mac){await heard;const {key}=await call({action:'opened'});if(key)open(key)}
  }
- const check=(action='status')=>call({action}).then(r=>{status=r.state},()=>{status=''});
+ const check=(action='status')=>call({action}).then(r=>{status=r.state},error=>{
+  if(action==='ask')toast(String(error));
+  else status=''
+ });
  async function refresh(action){
   const before=status;
   await check(action);

@@ -36,16 +36,18 @@
 | 앱 종료가 늦음 | 30초까지 기다린다. 넘으면 교체하지 않고 준비 파일을 지운다. | 앱을 종료하고 다시 열어 설치 | `slow_exit_…`, `an_app_that_never_exits_…` |
 | 데몬이 종료되지 않거나 실행 파일이 잠김 | 파일마다 10초까지 기다린다. 풀리지 않으면 아무 파일도 바꾸지 않고 이전 앱을 연다. 이전 데몬은 강제로 종료하지 않는다. | 작업과 잠근 프로그램을 끝내고 다시 설치 | `a_daemon_that_keeps_running_…`, `a_locked_executable_…` |
 | 교체 도중 파일 오류 | 바꾼 파일을 되돌리고 이전 앱을 연다. | 다시 설치 | `a_swap_that_fails_halfway_…`, `a_package_without_the_app_…` |
-| 교체 도중 도우미 강제 종료 | Windows는 다음 실행 때 데몬을 시작하기 전에 이전 버전 파일로 맞춘다. 맥에서 앱이 사라졌으면 아래 명령을 쓴다. | Skiff를 다시 열고 설치 | `a_helper_killed_halfway_…`, `every_interruption_point_…`, `moving_the_backup_back_…` |
+| 교체 도중 도우미 강제 종료 | Windows는 다음 실행 때 데몬을 시작하기 전에 이전 버전 파일로 맞춘다. macOS는 같은 볼륨에서 두 번들을 한 번에 맞바꿔 설치 경로에 이전 앱 또는 새 앱이 남는다. | Skiff를 다시 열어 버전 확인 | `a_helper_killed_halfway_…`, `every_interruption_point_…`, `stopping_before_the_exchange_…`, `a_helper_killed_after_the_swap_…` |
 | 새 버전이 시작 직후 종료됨 | 새 버전이 띄운 데몬을 끝내고 이전 버전으로 되돌려 연다. | 그대로 사용하거나 나중에 다시 설치 | `a_failed_start_rolls_back_…` |
 | 30초 안에 시작 확인이 없음 | 실행 중인 새 앱과 백업을 그대로 둔다. 새 버전이 시작을 마치면 백업을 지운다. | 새 앱이 열리지 않으면 아래 방법으로 되돌림 | `a_missing_acknowledgement_…` |
 | 되돌린 뒤 다시 업데이트 | 같은 설치 경로에서 처음부터 진행한다. | 업데이트 확인 후 설치 | 위 복구 검사의 마지막 단계 |
 | 남은 임시 파일 | `.skiff-swap` 표시가 있고 도우미가 끝난 같은 설치본의 폴더만 다음 실행에서 지운다. 되돌리지 못한 백업과 알 수 없는 파일이 있는 폴더는 남긴다. | 없음 | `sweeping_keeps_…` |
 
-수동으로 되돌릴 때는 Skiff와 `skiffd`를 종료하고 설치 폴더 옆의 `.skiff-update-*`를 찾는다. Windows는 `previous` 안의 네 파일을 설치 폴더에 덮어쓴다. 맥은 앱이 있는 폴더에서 다음을 실행한다. 새 앱이 남아 있으면 먼저 다른 곳으로 옮긴다.
+macOS에서 교체와 롤백은 모두 기존 버전의 실행 파일이 `renamex_np(RENAME_SWAP)`로 수행한다. 맞교환을 지원하지 않는 볼륨에서는 설치를 중지한다. 교환 전에 중단됐다면 `previous.app`에는 아직 새 버전이 들어 있다. 폴더 이름만으로 복원 대상을 정하지 않는다.
+
+수동으로 되돌릴 때는 Skiff와 `skiffd`를 종료하고 설치 폴더 옆의 `.skiff-update-*` 중 해당 설치본의 작업 폴더를 찾는다. Windows는 `previous` 안의 네 파일을 설치 폴더에 덮어쓴다. 맥의 아래 명령은 이전 방식의 두 번의 이동 사이에서 중단돼 설치 경로가 비었고, 백업의 서명과 버전이 확인된 경우에만 쓴다. 실제 작업 폴더 이름으로 바꾼다.
 
 ```sh
-mv .skiff-update-*/previous.app Skiff.app
+mv .skiff-update-EXAMPLE/previous.app Skiff.app
 ```
 
 업데이트와 되돌리기는 실행 파일만 바꾼다. 대화, 프로젝트 등록, 페어링, 별칭, 모델과 모드, 단축키, 테마, DB 연결과 비밀번호 참조는 앱 데이터 폴더에 있으며 새 버전에서 추가한 내용도 유지된다. 이전 버전은 모르는 테이블과 대화 필드를 무시하고 지우지 않는다. 0.3.6 이하로 되돌리는 경우는 [0.3.7 안내](#037-대화-기록과-기기-간-보관함)를 따른다. `projects.json`은 형식 버전이 다르면 열리지 않으므로 형식 버전을 올리는 릴리스는 되돌리기를 별도로 설계한다.

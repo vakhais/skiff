@@ -17,6 +17,8 @@ use std::{
     time::Duration,
 };
 use tauri::Manager;
+#[cfg(target_os = "macos")]
+pub mod exchange;
 type R<T> = Result<T, String>;
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const PUBLIC: &str = include_str!("../update.pub");
