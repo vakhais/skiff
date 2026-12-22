@@ -80,6 +80,12 @@ const browserDrafts=(()=>{
    if(finish){o.delete([scope,'mark']);o.delete([scope,'mark','edits'])}
   })
  }
+ // Unsent messages outlive a browser grant, so they have their own keys.
+ const putQueue=(key,row)=>tx(true,o=>{row?o.put(row,['queue/'+key]):o.delete(['queue/'+key])});
+ const queues=()=>tx(false,o=>{
+  const range=IDBKeyRange.bound(['queue/'],['queue/\uffff']),keys=o.getAllKeys(range),rows=o.getAll(range);
+  return ()=>keys.result.map((k,i)=>[k[0].slice(6),rows.result[i]])
+ });
  const remote=r=>'peer/'+r.key+'/'+(r.browserGeneration??'legacy');
  function forgetSessions(ids){
   return tx(true,o=>{
@@ -89,6 +95,6 @@ const browserDrafts=(()=>{
    }
   })
  }
- return {get,keys,remove,clear,prune,track,decode,compose,remote,forgetSessions,
+ return {get,keys,remove,clear,prune,track,decode,compose,remote,forgetSessions,putQueue,queues,
   allows:(rows,d)=>rows.some(c=>c.connection===d.connection&&c.revision===d.revision&&c.capture!=='deny')}
 })();

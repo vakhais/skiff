@@ -88,6 +88,18 @@ test('stop and send runs the message first; an ordinary stop holds the queue',as
  assert.equal(t.turns.length,3);assert.deepEqual(t.queue(),['나중'])
 });
 
+test('an instruction from a paired device is shown here but never queued here',async()=>{
+ const t=setup();t.say('첫 요청');await wait();
+ const reply=t.s.messages.at(-1);
+ t.turns[0].onEvent({steer:{id:'far',text:'원격 추가',status:'sent',remote:true}});
+ assert.match(t.rows(reply)[0][1],/원격 추가/);
+ t.turns[0].onEvent({steer:{id:'far',status:'returned'}});
+ assert.deepEqual(t.queue(),[]);
+ t.turns[0].onEvent({steer:{id:'cut',text:'끊김',status:'sent',remote:true}});
+ await t.done(0);
+ assert.deepEqual(t.queue(),[]);assert.equal(t.turns.length,1)
+});
+
 test('only what the provider can do is offered',async()=>{
  const t=setup({provider:'antigravity'});
  t.env.state.sendWay='Steer';

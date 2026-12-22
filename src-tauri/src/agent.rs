@@ -811,7 +811,8 @@ pub(crate) fn chat_with_images(db: &Path, request: ChatRequest, tools:Option<Val
             _ => Err("연결되지 않은 에이전트입니다.".into()),
         };
         let summary = before.map(|(root, snapshot)| {
-            let diff = snapshot.compare(&Snapshot::capture(&root));
+            let mut diff = snapshot.compare(&Snapshot::capture(&root));
+            crate::project::changes::mark_tracked(&root, &mut diff);
             // The result can be rejected on stop/error after files have changed.
             let _ = send(json!({"workspaceChanges":diff}));
             diff

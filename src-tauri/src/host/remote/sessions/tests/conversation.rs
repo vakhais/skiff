@@ -234,12 +234,13 @@ fn backwards_history_keeps_pairs_and_live_cursor_separate() {
         &sid,
         &json!({"historyAfter":0,"recent":true}),
         "peer",
+        false,
     )
     .unwrap();
     assert_eq!(first["history"][0]["text"], "46");
-    let second = earlier(&s, &sid, first["historyBefore"].as_i64().unwrap()).unwrap();
+    let second = earlier(&s, &sid, first["historyBefore"].as_i64().unwrap(), false).unwrap();
     assert_eq!(second["history"][0]["text"], "21");
-    let third = earlier(&s, &sid, second["historyBefore"].as_i64().unwrap()).unwrap();
+    let third = earlier(&s, &sid, second["historyBefore"].as_i64().unwrap(), false).unwrap();
     assert_eq!(third["historyBefore"], 0);
     assert_eq!(third["history"][20]["text"], "20");
     let next = sync(
@@ -248,6 +249,7 @@ fn backwards_history_keeps_pairs_and_live_cursor_separate() {
         &sid,
         &json!({"historyAfter":first["historyAfter"]}),
         "peer",
+        false,
     )
     .unwrap();
     assert_eq!(next["history"], json!([]));

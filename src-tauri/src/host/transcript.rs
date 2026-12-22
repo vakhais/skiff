@@ -18,6 +18,19 @@ type R<T> = Result<T, String>;
 
 // The transcript writer and the catalog publisher expose exactly the same
 // fields. Provider handles, activity and unsent data stay on the owner.
+pub(super) fn public_steer(item: &Value) -> Option<Value> {
+    let id = item["id"].as_str().filter(|s| s.len() <= 64)?;
+    let status = item["status"]
+        .as_str()
+        .filter(|s| matches!(*s, "sent" | "delivered" | "returned"))?;
+    let mut row = json!({"id":id,"status":status});
+    for k in ["text", "time"] {
+        if let Some(s) = item[k].as_str() {
+            row[k] = json!(s);
+        }
+    }
+    Some(row)
+}
 pub(super) fn public_turn(run: &str, turn: &Value) -> Value {
     let mut row = json!({"run":run});
     for k in ["prompt", "text", "time", "replyTime", "error", "outcome"] {
@@ -27,6 +40,20 @@ pub(super) fn public_turn(run: &str, turn: &Value) -> Value {
     }
     if let Some(ms) = turn["elapsedMs"].as_u64() {
         row["elapsedMs"] = json!(ms);
+    }
+    // Instructions added while the turn ran are messages like the prompt.
+    let steers: Vec<_> = turn["steers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(50)
+        .filter_map(public_steer)
+        .collect();
+    if !steers.is_empty() {
+        row["steers"] = json!(steers);
+    }
+    if let Some(files) = crate::project::changes::shared(&turn["files"]) {
+        row["files"] = files;
     }
     row
 }

@@ -121,7 +121,9 @@ pub(crate) fn remember(db: &Path, session: &str, dir: &Path) -> Result<()> {
     if !valid_id(&tree) {
         return Err("답변 전 상태를 저장하지 못했습니다.".into());
     }
-    let base = json!({"tree":tree,"root":crate::agent::plain(dir),"skipped":skipped});
+    // A paired reader may see changes to tracked files only.
+    let fresh: Vec<_> = files.iter().filter(|f| f["kind"] == "new").map(|f| &f["path"]).collect();
+    let base = json!({"tree":tree,"root":crate::agent::plain(dir),"skipped":skipped,"fresh":fresh});
     let _ = fs::remove_file(work.index());
     fs::write(work.0.join("base.json"), base.to_string()).map_err(|e| e.to_string())?;
     fs::rename(&work.0, &slot).map_err(|e| e.to_string())
@@ -152,6 +154,8 @@ struct Base {
     name: String,
     objects: Option<PathBuf>,
     skipped: Vec<String>,
+    /// Files Git did not track then. Unknown in copies made before 0.4.1.
+    fresh: Option<BTreeSet<String>>,
 }
 /// The commit this branch left from. A worker leaves the main checkout.
 fn branch_base(dir: &Path, main: &Path) -> Result<Option<(String, String)>> {
@@ -199,6 +203,7 @@ fn base(
         name,
         objects: None,
         skipped: vec![],
+        fresh: Some(BTreeSet::new()),
     };
     Ok(match r["scope"].as_str() {
         Some("work") => match line(dir, &["rev-parse", "--verify", "-q", "HEAD"]) {
@@ -226,6 +231,7 @@ fn base(
                     objects: Some(slot.join("objects")),
                     skipped: serde_json::from_value(saved.as_ref().unwrap()["skipped"].clone())
                         .unwrap_or_default(),
+                    fresh: serde_json::from_value(saved.as_ref().unwrap()["fresh"].clone()).ok(),
                 }),
                 None => Err("이 레포에서 비교할 답변 전 상태가 없습니다."),
             }
@@ -235,7 +241,9 @@ fn base(
 }
 
 /// `review` lists files with line counts; `reviewPatch` reads some of them.
-pub(super) fn read(db: &Path, dir: &Path, main: &Path, r: &Value) -> Result<Value> {
+/// A `shared` reader gets tracked files only: the others are neither shown nor
+/// named, including ones that were untracked when the reply started.
+pub(super) fn read(db: &Path, dir: &Path, main: &Path, r: &Value, shared: bool) -> Result<Value> {
     let base = match base(db, dir, main, r)? {
         Ok(base) => base,
         Err(note) => return Ok(json!({"note":note,"files":[],"added":0,"removed":0})),
@@ -259,7 +267,7 @@ pub(super) fn read(db: &Path, dir: &Path, main: &Path, r: &Value) -> Result<Valu
         .filter(|f| f["kind"] == "new" && f["locked"] == false)
         .filter_map(|f| f["path"].as_str())
         .collect();
-    if !fresh.is_empty() {
+    if !fresh.is_empty() && !shared {
         git_with(
             dir,
             &[
@@ -291,7 +299,29 @@ pub(super) fn read(db: &Path, dir: &Path, main: &Path, r: &Value) -> Result<Valu
         args.extend(paths);
         git_with(dir, &args, cap, &env, None)
     };
-    let allowed = |path: &str| readable(path) && !base.skipped.iter().any(|p| p == path);
+    let was_fresh = |path: &str| base.fresh.as_ref().is_some_and(|f| f.contains(path));
+    // Their earlier text was never in Git, so it stays here after a `git add`.
+    let allowed = |path: &str| {
+        readable(path) && !base.skipped.iter().any(|p| p == path) && !(shared && was_fresh(path))
+    };
+    let visible = |paths: &[&str]| -> BTreeSet<String> {
+        let mut seen: BTreeSet<String> = paths.iter().map(|p| p.to_string()).collect();
+        if !shared || base.objects.is_none() {
+            return seen;
+        }
+        let unknown: Vec<_> = paths
+            .iter()
+            .copied()
+            .filter(|p| base.fresh.is_none() || was_fresh(p))
+            .collect();
+        let known = tracked(dir, &unknown);
+        for path in unknown {
+            if !known.contains(path) {
+                seen.remove(path);
+            }
+        }
+        seen
+    };
     if r["action"] == "reviewPatch" {
         let paths: Vec<_> = r["paths"]
             .as_array()
@@ -301,6 +331,9 @@ pub(super) fn read(db: &Path, dir: &Path, main: &Path, r: &Value) -> Result<Valu
             .collect();
         if paths.is_empty() || paths.len() > PATCHES || !paths.iter().all(|p| allowed(p)) {
             return Err("보호 경로 또는 잘못된 파일명입니다.".into());
+        }
+        if visible(&paths).len() != paths.iter().collect::<BTreeSet<_>>().len() {
+            return Err("추적 전 파일은 공유하지 않습니다.".into());
         }
         let mut result = Vec::new();
         for path in paths {
@@ -337,8 +370,12 @@ pub(super) fn read(db: &Path, dir: &Path, main: &Path, r: &Value) -> Result<Valu
     let mut rows = Vec::new();
     let mut seen = BTreeSet::new();
     let text = String::from_utf8_lossy(&names.data);
+    let shown = visible(&text.split_terminator('\0').skip(1).step_by(2).collect::<Vec<_>>());
     let mut fields = text.split_terminator('\0');
     while let (Some(code), Some(path)) = (fields.next(), fields.next()) {
+        if !shown.contains(path) {
+            continue;
+        }
         // An unresolved merge names the same file twice.
         if !seen.insert(path) {
             continue;

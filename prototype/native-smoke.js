@@ -371,9 +371,17 @@
     }finally{liveRuns.delete(t.uid);planSessions.delete(t.uid);t.draft=initial;w.draft=''}
     historyLimits.delete(t.uid);
     t.team.phase='working';w.workerWaiting=true;
-    t.messages=[...Array.from({length:25},(_,n)=>({runId:'prev'+n,text:'change',workspaceChanges:{counts:[0,0,0],rows:[]}})),
+    const changed=n=>({counts:[0,n,0],partial:false,rows:Array.from({length:n},(_,i)=>({path:'src/file-'+i+'.js',kind:'modified'}))});
+    const none={runId:'none',text:'hello',workspaceChanges:{counts:[0,0,0],rows:[],partial:false}};
+    const limited={runId:'limited',text:'ran',workspaceChanges:{counts:[0,0,0],rows:[],partial:true}};
+    if(changeSummary(none)||changeSummary(limited)||changeSummary({runId:'x'}))throw Error('empty change summary');
+    if(!changeSummary({...limited,activity:[{id:'c',command:'build'}]}).includes('변경 확인 제한'))throw Error('limited change summary');
+    const shown=n=>{const box=document.createElement('div');box.innerHTML=changeSummary({runId:'fold'+n,workspaceChanges:changed(n)},'smoke');return box.firstElementChild.open};
+    if(!shown(1)||!shown(4)||shown(5))throw Error('change summary fold');
+    // Replies without a change count neither as rows nor as pages.
+    t.messages=[...Array.from({length:25},(_,n)=>[{runId:'prev'+n,text:'change',workspaceChanges:changed(1)},{...none,runId:'none'+n}]).flat(),
      {me:true,text:'Request '.repeat(30)},...Array.from({length:8},(_,n)=>({teamPlan:true,text:'plan',time:'12:0'+n}))];
-    t.team.goal=t.messages[25].text;render();
+    t.team.goal=t.messages[50].text;render();
     if(!$('.teamStrip [data-go="team:cancel"]')?.textContent.includes('팀 전체 중단 · 워커 1명'))throw Error('cancel scope');
     if($$('.liveInspector .changeSummary').length||$$('.liveInspector .taskStep').length!==6)throw Error('history window');
     click('inspect:showFlow');
@@ -522,6 +530,80 @@
      failure='페어링과 공유 권한을 확인하세요.';await remoteUI.mount();
      if($('#peerLog').childElementCount||remoteUI.current().turns||remoteUI.current().rows||remoteUI.current().pending)throw Error('revoked room');
     }finally{remoteUI.leave();host.command=command;render()}
+   }
+   // A paired conversation queues, steers and reviews through the same parts
+   // as a local one. This host lives in memory and never opens a connection.
+   {
+    const host=localHost(),command=host.command,mode=lay().mode,way=state.sendWay;
+    const id=crypto.randomUUID(),events=[],asked=[],push=(run,body)=>events.push({seq:events.length+1,run,body});
+    let active=null,runs=0,down=false,late=false;
+    const begin=prompt=>{active='peer-run-'+ ++runs;push(active,{prompt,provider:'claude'});return active};
+    const end=(error=null)=>{const run=active;active=null;push(run,{done:error?{error}:{result:{text:'answer '+runs}}})};
+    const files=[{path:'src/app.js',change:'M',added:1,removed:1,mark:'m1'},{path:'old.js',change:'D',added:0,removed:1,mark:'m2'}];
+    const git=r=>r.action==='review'?{files:r.scope==='last'?[]:files,added:1,removed:2,base:'HEAD',baseId:'0123456789'}:
+     r.action==='reviewPatch'?{patches:r.paths.map(path=>({path,text:'@@ -1,2 +1,2 @@\n same\n-before\n+after\n'}))}:{stamp:'s'};
+    host.command=async(op,args)=>{
+     if(op!=='remote'||args.id!=='sample-peer')return command(op,args);
+     if(down)throw Error('remote_offline: test');
+     const r=args.request;
+     if(r.session!==id||r.start!==7)throw Error('wrong conversation');
+     if(r.op==='sync')return {start:7,events:events.filter(e=>e.seq>r.from),history:[],historyAfter:0};
+     asked.push(r);
+     if(r.op==='gitRead')return git(r.request);
+     if(r.op==='turn')return {accepted:true,run:begin(r.prompt)};
+     if(r.op==='cancel'){end('stopped');return {ok:true}}
+     if(late){late=false;end();throw Error('실행이 종료됐습니다.')}
+     push(r.run,{steer:{id:r.id,text:r.prompt,status:'sent',remote:true}});return {ok:true}
+    };
+    const sent=op=>asked.filter(r=>r.op===op).map(r=>r.prompt),queued=()=>$$('#pendingQueue .queueRow>.cut').map(e=>e.textContent);
+    const say=async text=>{fill($('#peerDraft'),text);await remoteUI.action('send')};
+    const need=(ok,what)=>{if(!ok)throw Error('paired '+what+' '+JSON.stringify({queue:queued(),turns:sent('turn'),ways:$$('.sendWays button').map(b=>b.textContent)}))};
+    try{
+     state.sendWay='Queue';lay().mode=0;
+     await remoteUI.view({host:'Sample',peer:'sample-peer',scope:'p:sample',name:'Paired',repo:'sample',provider:'claude',id,start:7,session:true,live:true,gitRead:true,
+      composer:{rev:'v1',mode:4,cap:4,plan:false,model:'sample'}});
+     need(!$('.sendWays'),'choice without a turn');
+     await say('first');await until('paired turn',()=>$('.sendWays'));
+     need($$('.sendWays button').map(b=>b.textContent).join()==='바로 반영,대기열,중단 후 실행'&&$('.sendWays .selected').textContent==='대기열','ways');
+     await say('second');await say('third');await until('paired queue',()=>queued().length===2);
+     need(!$('#peerDraft').value&&sent('turn').join()==='first','queue');
+     click('peer:q:up:1');await until('paired order',()=>queued()[0]==='third');
+     click('peer:q:edit:0');fill($('#peerEditQueue textarea'),'third edited');$('#peerEditQueue').requestSubmit();
+     await until('paired edit',()=>queued()[0]==='third edited'&&!dialog.open);
+     click('peer:way:0');await say('steered');
+     await until('paired steer',()=>$('#peerLog .steered')?.textContent.includes('전달 중'));
+     push(active,{steer:{id:asked.findLast(r=>r.op==='steer').id,status:'delivered'}});
+     await until('paired steer outcome',()=>$('#peerLog .steered')?.textContent.includes('실행 중 반영됨'));
+     late=true;await say('too late');
+     await until('late instruction runs next',()=>sent('turn').at(-1)==='too late'&&queued().join()==='third edited,second');
+     need($$('#peerLog .steered').length===1,'late instruction shown as delivered');
+     // A lost connection keeps the list, and a stopped turn holds it.
+     down=true;await remoteUI.mount();need(queued().length===2&&$('#peerDraft').readOnly,'queue while offline');
+     down=false;await remoteUI.mount();
+     await until('paired reconnect',()=>$('#peerControl [data-go="peer:cancel"]'));
+     await remoteUI.action('cancel');await until('held queue',()=>$('#pendingQueue [data-go="peer:q:next"]'));
+     need(sent('turn').length===2,'queue after a stop');
+     click('peer:q:next');await until('continued queue',()=>sent('turn').at(-1)==='third edited'&&$('.sendWays'));
+     click('peer:way:2');await say('urgent');
+     await until('interrupting message',()=>sent('turn').at(-1)==='urgent'&&queued().join()==='second'&&$('.sendWays'));
+     end();await until('queue goes on',()=>sent('turn').at(-1)==='second'&&!queued().length);
+     end();await until('all done',()=>!$('.sendWays'));
+     // Review: the same view, read from the paired computer.
+     await until('paired change count',()=>$('#reviewCount .reviewCount'));
+     click('mode:3');await until('paired review',()=>$('.reviewLive .rvLine.add'));
+     need($('#history').hidden&&$$('.rvFiles>article').length===2&&$$('.rvSide [data-review-seen]').length===2,'review layout');
+     need(asked.filter(r=>r.op==='gitRead').every(r=>!['project','worker','session'].some(k=>k in r.request)),'review scope');
+     for(const [text,row] of [['one','.rvLine.add'],['two','.rvLine.remove']]){
+      $('.rvFiles>article '+row+' .rvNum').click();fill($('#reviewNote'),text);click('review:save');
+      await until('paired comment',()=>$$('#peerNotes .rvChip').some(el=>el.textContent.includes(text)))
+     }
+     click('mode:0');need(!$('.reviewLive')&&!$('#history').hidden&&$$('#peerNotes .rvChip').length===2,'comments beside the conversation');
+     await say('please fix');
+     await until('comments sent',()=>!$('#peerNotes .rvChip'));
+     need(/please fix[\s\S]*src\/app\.js[\s\S]*one[\s\S]*two/.test(sent('turn').at(-1)),'comments in the message');
+     push(active,{files:{counts:[0,1,0],rows:[{path:'src/app.js',kind:'modified',tracked:true}]}});end();
+     await until('paired change summary',()=>$('#peerLog details[open]')?.textContent.includes('app.js'))
+    }finally{remoteUI.leave();host.command=command;lay().mode=mode;state.sendWay=way;render()}
    }
    const mixedTest=false;
    if(mixedTest){

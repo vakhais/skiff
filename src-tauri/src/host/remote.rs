@@ -540,6 +540,10 @@ fn call(peer: &Value, key: SigningKey, args: Value) -> R<Value> {
     if args["op"]=="browser" || args["op"]=="models" {
         ws.get_mut().set_read_timeout(Some(Duration::from_secs(32))).map_err(err)?;
     }
+    // A connected host may still be comparing a large checkout.
+    if args["op"]=="gitRead" {
+        ws.get_mut().set_read_timeout(Some(Duration::from_secs(25))).map_err(err)?;
+    }
     if args["op"]=="agentTool" || args["op"]=="projectTool" {
         ws.get_mut().set_read_timeout(Some(Duration::from_secs(70))).map_err(err)?;
     }
@@ -1006,6 +1010,7 @@ struct GitScope {
     ip: Option<String>,
     scope: String,
     project: String,
+    worktree: bool,
 }
 
 fn git_scope(r: &Remote, a: &Value, device: &str) -> R<GitScope> {
@@ -1019,6 +1024,7 @@ fn git_scope(r: &Remote, a: &Value, device: &str) -> R<GitScope> {
         ip:r.devices.get(device).and_then(|d| d["ip"].as_str()).map(String::from),
         scope:text(room,"scope")?.to_owned(),
         project:text(&room["workspace"],"project")?.to_owned(),
+        worktree:room["worktree"]==true,
     })
 }
 
@@ -1031,7 +1037,7 @@ fn git_read(h:&Arc<Host>, a:&Value, device:&str, scope:GitScope) -> R<Value> {
         sessions::check_root(h,&r,&r.rooms[text(a,"session")?])
     };
     check()?;
-    let result=crate::project::history::shared_read(&h.registry,&scope.project,&a["request"]);
+    let result=crate::project::history::shared_read(&h.registry,&scope.project,text(a,"session")?,scope.worktree,&a["request"]);
     check()?;
     let data=result.map_err(|_|"공유 Git을 조회하지 못했습니다. 권한과 레포 상태를 확인하세요.".to_owned())?;
     if data.to_string().len()>3*1024*1024 {return Err("공유 Git 응답이 너무 큽니다.".into());}
@@ -1094,12 +1100,12 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
     let store = h.store.lock().unwrap();
     if op=="earlier" && room["session"]==true {
         let before=a["before"].as_i64().filter(|n|*n>0).ok_or(DENY)?;
-        let mut page=sessions::earlier(&store,sid,before)?;
+        let mut page=sessions::earlier(&store,sid,before,git_allowed(r,room,device))?;
         page["start"]=json!(start);
         return Ok(page);
     }
     if op == "sync" {
-        let mut result=sessions::sync(&store,room,sid,a,device)?;
+        let mut result=sessions::sync(&store,room,sid,a,device,git_allowed(r,room,device))?;
         drop(store);
         result["start"]=json!(start);
         if let Some(grant) = r.browser_allowed(sid,device) {
@@ -1125,7 +1131,12 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
         if let Some(message) = failure {
             return Err(message);
         }
-        return Ok(json!({"repeated":true}));
+        // The first reply was lost on the way. Name the turn it started.
+        let run: Option<String> = store.db.query_row(
+            "SELECT coalesce((SELECT run FROM active_turns WHERE command=?1),
+                (SELECT json_extract(result,'$.run') FROM commands WHERE id=?1))",
+            [id], |row| row.get(0)).map_err(err)?;
+        return Ok(json!({"repeated":true,"run":run}));
     }
     let mut args = match op {
         "turn" => {
@@ -1164,6 +1175,25 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
                 }
             }
             json!({"remote":true,"display":prompt,"provider":room["provider"],"model":room["model"],"session":sid,"workspace":workspace,"run":uuid::Uuid::new_v4().to_string(),"prior":prior.or_else(||room["prior"].as_str().map(str::to_owned)),"prompt":message})
+        }
+        // Joins a turn that already runs here. It needs what a new turn needs,
+        // and cannot change that turn's mode, model or folder.
+        "steer" => {
+            let run = text(a, "run")?;
+            let prompt = text(a, "prompt")?;
+            if prompt.trim().is_empty() || prompt.len() > 64000 || room["session"] != true
+                || room["limited"]==true || room["blocked"]==true || room["worktree"]==true {
+                return Err(DENY.into());
+            }
+            let active: bool = store.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM active_turns WHERE run=?1 AND session=?2
+                    AND EXISTS(SELECT 1 FROM events WHERE run=?1 AND session=?2 AND seq>?3
+                        AND json_type(body,'$.prompt')='text' AND json_extract(body,'$.side') IS NOT 1))",
+                params![run, sid, sessions::floor(room)], |row| row.get(0)).map_err(err)?;
+            if !active {
+                return Err("실행이 종료됐습니다.".into());
+            }
+            json!({"run":run,"id":id,"text":prompt,"remote":true})
         }
         "answer" | "cancel" => {
             let run = text(a, "run")?;

@@ -432,7 +432,7 @@ impl Host {
         // batch deltas on the client, so do not wake every peer on each token.
         if body.get("prompt").is_some() || body.get("done").is_some()
             || body.get("approval").is_some() || body.get("question").is_some()
-            || body.get("resolved").is_some(){
+            || body.get("resolved").is_some() || body.get("steer").is_some(){
             self.transcript_changed.notify_all();
         }
         let text = frame(seq, session, run, body);
@@ -527,7 +527,8 @@ impl Host {
         let reply = match kind {
             "turn" => return self.turn(id, args, room),
             "answer" => self.answer(args, device),
-            "steer" if device=="local" => self.steer(&args),
+            // Another device only gets here through its shared conversation.
+            "steer" if device=="local" || args["remote"]==true => self.steer(&args),
             "put" => self.put(&args, device),
             "git" if device=="local" => match crate::project::team::step(&self.registry, &args["request"]) {
                 Ok(v) => json!({"value":v}),
@@ -625,8 +626,13 @@ impl Host {
         let session = self.store.lock().unwrap().db.query_row(
             "SELECT session FROM active_turns WHERE run=?1", [run], |r| r.get::<_, String>(0));
         let Ok(session) = session else { return json!({"error":"실행이 종료됐습니다."}) };
-        // Saved first: the outcome must never arrive before the text.
-        self.publish(&session, run, json!({"steer":{"id":key,"text":text,"status":"sent"}}));
+        // Saved first: the outcome must never arrive before the text. Whoever
+        // sent it keeps an instruction the turn did not take.
+        let mut sent = json!({"id":key,"text":text,"status":"sent"});
+        if args["remote"] == true {
+            sent["remote"] = json!(true);
+        }
+        self.publish(&session, run, json!({"steer":sent}));
         if agent::steer(run, key, text).is_err() {
             self.publish(&session, run, json!({"steer":{"id":key,"status":"returned"}}));
         }

@@ -241,7 +241,7 @@ fn shared_view_is_bound_to_the_checkout_and_reachable_commits() {
     r.write("source", b"shared");
     let id = r.commit("shared");
     r.write("note.txt", b"local only");
-    let read = |req: Value| shared_read(&r.db, "test", &req);
+    let read = |req: Value| shared_read(&r.db, "test", "chat", false, &req);
     let status = read(json!({"action":"status"})).unwrap();
     assert_eq!(status["files"], json!([]));
     assert_eq!(

@@ -333,7 +333,8 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
             item["name"] = json!(title);
         }
     }
-    Ok(json!({"rooms":rows,"targets":targets,"revision":revision,"sessionSync":2,
+    // "live": this host reviews changes and steers for a paired device.
+    Ok(json!({"rooms":rows,"targets":targets,"revision":revision,"sessionSync":2,"live":1,
         "machine":r.display_name()}))
 }
 
@@ -585,7 +586,18 @@ pub(super) fn changed(store: &Store, sid: &str, a: &Value) -> R<bool> {
         .map_err(err)
 }
 
-fn display_event(body: Value) -> Option<Value> {
+/// File names follow the Git grant, not access to the conversation.
+fn hide_files(turns: &mut [Value], git: bool) {
+    if !git {
+        for t in turns {
+            if let Some(t) = t.as_object_mut() {
+                t.remove("files");
+            }
+        }
+    }
+}
+
+fn display_event(body: Value, git: bool) -> Option<Value> {
     // Remote clients do not need the thread handle, file contents, command
     // output, local review objects or the original answer to a question.
     if body["prompt"].is_string() {
@@ -602,6 +614,14 @@ fn display_event(body: Value) -> Option<Value> {
     }
     if body["resolved"]["id"].is_string() {
         return Some(json!({"resolved":{"id":body["resolved"]["id"]}}));
+    }
+    if let Some(item) = transcript::public_steer(&body["steer"]) {
+        return Some(json!({"steer":item}));
+    }
+    if git {
+        if let Some(files) = crate::project::changes::shared(&body["workspaceChanges"]) {
+            return Some(json!({"files":files}));
+        }
     }
     for key in [
         "delta",
@@ -620,7 +640,7 @@ fn display_event(body: Value) -> Option<Value> {
 
 // The backwards cursor is independent of the forward live/event cursors.
 // Keep a question and its answer together on the same page.
-pub(super) fn earlier(store:&Store,sid:&str,before:i64)->R<Value>{
+pub(super) fn earlier(store:&Store,sid:&str,before:i64,git:bool)->R<Value>{
     let mut q=store.db.prepare("SELECT rev,body FROM session_history
         WHERE session=?1 AND rev<?2 ORDER BY rev DESC LIMIT 51").map_err(err)?;
     let mut iter=q.query(params![sid,before]).map_err(err)?;
@@ -639,10 +659,18 @@ pub(super) fn earlier(store:&Store,sid:&str,before:i64)->R<Value>{
         turns.push(t)
     }
     turns.reverse();
+    hide_files(&mut turns,git);
     Ok(json!({"history":turns,"historyBefore":if more {oldest}else{0},"historyAfter":newest}))
 }
 
-pub(super) fn sync(store: &Store, room: &Value, sid: &str, a: &Value, device: &str) -> R<Value> {
+pub(super) fn sync(
+    store: &Store,
+    room: &Value,
+    sid: &str,
+    a: &Value,
+    device: &str,
+    git: bool,
+) -> R<Value> {
     let start = floor(room);
     let mut seq = a["from"].as_i64().unwrap_or(0).max(start);
     let is_session = room["session"] == true;
@@ -656,7 +684,7 @@ pub(super) fn sync(store: &Store, room: &Value, sid: &str, a: &Value, device: &s
     let budget = 900_000;
     let mut before=0;
     if compact && rev==0 && a["recent"]==true {
-        let mut page=earlier(store,sid,i64::MAX)?;
+        let mut page=earlier(store,sid,i64::MAX,git)?;
         rev=page["historyAfter"].as_i64().unwrap_or_default();
         before=page["historyBefore"].as_i64().unwrap_or_default();
         size=page["history"].to_string().len();
@@ -680,6 +708,7 @@ pub(super) fn sync(store: &Store, room: &Value, sid: &str, a: &Value, device: &s
             rev = row.get(0).map_err(err)?;
             history.push(serde_json::from_str::<Value>(&body).map_err(err)?)
         }
+        hide_files(&mut history, git);
     }
     if !more {
         // Avoid replaying every historical delta or an internal planning turn.
@@ -706,7 +735,7 @@ pub(super) fn sync(store: &Store, room: &Value, sid: &str, a: &Value, device: &s
             seq = row.get(0).map_err(err)?;
             let body = serde_json::from_str::<Value>(&body).map_err(err)?;
             let body = if is_session && device != "local" {
-                let Some(item) = display_event(body) else {
+                let Some(item) = display_event(body, git) else {
                     continue;
                 };
                 item
