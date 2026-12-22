@@ -21,6 +21,8 @@ pub mod daemon;
 pub(crate) mod update_log;
 mod remote;
 mod transcript;
+#[cfg(test)]
+mod rollback;
 mod multi;
 pub(crate) mod tools;
 

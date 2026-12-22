@@ -153,8 +153,9 @@ fn main() {
             if let Some(main) = app.get_webview_window("main") {
                 close_target::install(main.hwnd()?.0 as isize);
             }
+            let repaired = update::recover();
             host::start(app.handle())?;
-            update::started();
+            update::started(repaired);
             #[cfg(feature = "smoke")]
             {
             use tauri::Listener;
