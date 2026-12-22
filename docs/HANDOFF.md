@@ -7,7 +7,7 @@
 <a id="v041"></a>
 ### v0.4.1 준비 · Codex 인계 · 2026-12-22
 
-**작업 브랜치** `feat/v0.4.1-remote-parity` (기준 `main` `0eb450e`) · [PR](@PR@) · 버전은 0.4.0 그대로다. `main` 병합, 버전 변경, Release 생성, 실사용 앱 교체는 하지 않았다. 최종 두 기기 검증, 코드 리뷰, 배포는 Codex가 맡는다.
+**작업 브랜치** `feat/v0.4.1-remote-parity` (기준 `main` `0eb450e`) · [PR 2](https://github.com/vakhais/skiff/pull/2) · 버전은 0.4.0 그대로다. `main` 병합, 버전 변경, Release 생성, 실사용 앱 교체는 하지 않았다. 최종 두 기기 검증, 코드 리뷰, 배포는 Codex가 맡는다.
 
 #### 구현 완료
 
