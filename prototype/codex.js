@@ -42,7 +42,7 @@ let authPoll=null;
 async function checkAuth(id){
  agentAuth[id]='loading';
  try{agentAuth[id]=await window.__TAURI__.core.invoke('agent_auth',{provider:id})}catch(e){agentAuth[id]={error:String(e)}}
- if(ui.modal==='settings'&&ui.settings===4)settings(4)
+ refreshSettings(4)
 }
 // Plan usage per provider, read only when the user asks (it refreshes the
 // provider's quota on its side but starts no model turn).
@@ -65,10 +65,10 @@ async function flushUsage(){
 async function checkUsage(id){
  quotaRequests.delete(id);
  if(usageLoading.has(id))return;
- usageLoading.add(id);if(ui.modal==='settings'&&ui.settings===4)settings(4);
+ usageLoading.add(id);refreshSettings(4);
  try{agentUsage[id]={...await window.__TAURI__.core.invoke('agent_usage',{provider:id}),at:Date.now()}}catch(e){agentUsage[id]={error:String(e),at:Date.now()}}
  usageLoading.delete(id);
- if(ui.modal==='settings'&&ui.settings===4)settings(4);
+ refreshSettings(4);
  const bar=document.getElementById('usageBar');
  if(bar)bar.outerHTML=usageBar()
 }
@@ -117,13 +117,15 @@ function usageRows(id){
 }
 function agentSettings(){
  if(!desktop.enabled||desktop.child)return '<p class="small">데스크톱 앱에서 사용할 수 있습니다.</p>';
- return '<div class="row setting"><span class="grow">기본 워커 모델<small>메인에서 자동 분배 · 요청한 모델 우선</small></span>'+btn('team:settings',esc(state.workerDefaults?state.workerDefaults.provider+' · '+state.workerDefaults.model:'메인과 동일'),'softBtn')+'</div>'+each(agentProviders,p=>{
+ const worker=state.workerDefaults?providerNames[state.workerDefaults.provider]+' · '+state.workerDefaults.model:'메인과 동일';
+ return setGroup('',each(agentProviders,p=>{
   const a=agentAuth[p.id],absent=p.note==='설치 안 됨';
   if(a===undefined&&!absent)queueMicrotask(()=>checkAuth(p.id));
   const status=absent?p.note:!a||a==='loading'?'확인 중…':a.error?a.error:a.signedIn?'로그인됨'+(a.method?' · '+a.method:''):'로그인 필요';
-  return '<div class="row setting">'+providerMark(p.id)+'<span class="grow">'+esc(p.name)+'<small>'+esc(status)+(p.note&&!absent?' · '+esc(p.note):'')+'</small>'+usageRows(p.id)+'</span>'+
-   (absent?'':(p.ready&&a?.signedIn?ib('agentUsage:'+p.id,'Gauge','사용량 확인'):'')+ib('agentAuth:'+p.id,'RefreshCw','상태 새로 고침')+btn('agentLogin:'+p.id,a?.signedIn?'다시 로그인':'로그인','softBtn'))+'</div>'
- })
+  const ask=a&&a!=='loading'&&!a.error&&!a.signedIn,busy=usageLoading.has(p.id);
+  return '<div class="setLine agentLine row">'+providerMark(p.id)+'<span class="grow">'+esc(p.name)+'<small'+(ask||a?.error?' class="gold"':'')+'>'+esc(status)+(p.note&&!absent&&p.note!==status?' · '+esc(p.note):'')+'</small>'+usageRows(p.id)+'</span>'+
+   (absent?'':(p.ready&&a?.signedIn?ib('agentUsage:'+p.id,'Gauge',p.name+' 사용량 '+(busy?'확인 중':'확인'),'setIcon'+(busy?' busy':''),15):'')+ib('agentAuth:'+p.id,'RefreshCw',p.name+' 상태 새로 고침','setIcon',15)+btn('agentLogin:'+p.id,a?.signedIn?'다시 로그인':'로그인','setPick'+(ask?' primary':''),p.name+(a?.signedIn?' 다시 로그인':' 로그인')))+'</div>'
+ }))+setGroup('워커',setLine('기본 모델',btn('team:settings',esc(worker)+ic('ChevronDown',13),'setPick','워커 기본 모델 · '+worker)))
 }
 // After a plan limit stops a turn: start the same work with another agent
 // in the same folder. The draft is filled, not sent, so the user decides.
@@ -151,7 +153,7 @@ async function agentAuthAction(action,id){
  // Watch for the sign-in to finish while the tab is open, for up to 5 minutes.
  clearInterval(authPoll);let n=0;
  authPoll=setInterval(async()=>{
-  if(++n>100||ui.modal!=='settings'||ui.settings!==4){clearInterval(authPoll);return}
+  if(++n>100||!settingsAt(4)){clearInterval(authPoll);return}
   await checkAuth(id);
   if(agentAuth[id]?.signedIn)clearInterval(authPoll)
  },3000)
@@ -177,21 +179,29 @@ function newAgentChat(id='codex',root=null,uid=crypto.randomUUID()){
  state.sessions.push(agentSession(id,root,uid));
  openSession(state.sessions.length-1);focusDraft()
 }
+// The controls under the draft, without touching what is being typed.
+function refreshDock(s){
+ const bar=$('#draft')?.closest('.compDock')?.querySelector('.compFoot');
+ if(!bar)return;
+ const template=document.createElement('template');
+ template.innerHTML=liveComposer(s);
+ patchLiveContent(bar,template.content.querySelector('.compFoot').innerHTML,true)
+}
 // Keep the target visible outside the writing area, including on worker turns.
 function liveComposer(s){
  const busy=running(s)&&!teamBusy(s),asking=canAskMain(s),worker=s.parent!==null;
- const root=localRoot(s),provider=providerOf(s).name;
- const target=worker?tag(state.current)+' · '+s.name+' (직접 지시)':provider;
+ const provider=providerOf(s).name;
+ const target=worker?tag(state.current)+' · '+s.name:provider;
  const way=choosesWay(s)&&sendWay(s);
- const waiting=!asking&&(liveBlocked(s)||s.queue.length);
- const delivery=isArchived(s)?'보관됨 · 전송 시 복원':asking?(running(s)?'메인 답변 중':'메인에게 질문 · 작업 변경 없음'):way?'':waiting?'대기열에 추가':s.workerInbox?.length?'워커 결과 포함':s.run?.providerSessionId?'이전 대화 이어서':'새 대화';
+ const waiting=!asking&&(liveBlocked(s)||queueOf(s).length);
+ const delivery=isArchived(s)?'보관됨 · 전송 시 복원':asking?(running(s)?'대기열에 추가':'메인에게 질문 · 작업 변경 없음'):way?'':waiting?'대기열에 추가':s.workerInbox?.length?'워커 결과 포함':s.run?.providerSessionId?'이전 대화 이어서':'새 대화';
  const actions=(busy?ib('stop','Square','응답 중단','cIc',15):'')+
-  (asking&&running(s)||s.team?.phase==='planning'?'':liveSend('send',target,worker,way?way==='Queue':waiting,way&&way!=='Queue'?deliveryLabel(way):''));
+  (!hostQueue.on()&&(asking&&running(s)||s.team?.phase==='planning')?'':liveSend('send',target,worker,way?way==='Queue':waiting,way||'','sendWays',reviewView.sending(s)));
  return liveDock({id:'draft',target,placeholder:worker?tag(state.current):provider,draft:s.draft,
-  before:teamBar(s)+'<div id="pendingQueue">'+pendingQueue(s.queue)+'</div>',
+  before:teamBar(s),queue:'<div id="pendingQueue">'+pendingQueue(queueOf(s))+'</div>',
   attachments:reviewView.chips(s)+(s.localId?sourceBar(s):'')+(s.refs.length?'<div class="refList">'+each(s.refs,refHtml)+'</div>':''),
-  bar:liveDockBar({tools:s.localId?localTools(s):'',parent:worker?'parent':'',usage:s,provider:s.provider,model:modelName(s),modelGo:'codexModel',actions}),ways:sendWayBar(s),
-  context:{recipient:agentMark(s)+esc(target),host:remoteUI.machine(),repo:root?.name||(s.localId?'등록 해제됨':''),branch:s.worktree?s.branch:root?.branch,delivery,worker}})
+  bar:liveDockBar({tools:s.localId?localTools(s):'',model:modelName(s),modelGo:'codexModel',actions}),
+  context:{delivery,worker:worker&&workerTo(s)}})
 }
 // Models come from each provider once per app run. Older saves kept the
 // Codex choice in codexModel.
@@ -220,6 +230,29 @@ function codexModelAction(action,id){
   s.agentModel=id;delete s.codexModel;(state.agentModels||={})[s.provider]=id;save();update();return focusDraft()
  }
 }
+// What a turn of this conversation may touch, as it is set right now.
+function turnWorkspace(s){
+ if(!s.localId)return null;
+ const files=pickedFiles.get(s.uid);
+ if(!agentOn(s))return {session:s.uid,project:s.localId,token:files?.token,edit:modeOf(s)===1};
+ const workspace={session:s.uid,project:s.localId,agent:true,toolRole:s.parent===null?'main':'worker',worktree:!!s.worktree,tier:modeOf(s),plan:planSessions.has(s.uid),startupRetries:s.parent===null?0:workerRetries()};
+ if(workspace.toolRole==='main'&&!workspace.plan){
+  const group=explorerModel().forLocal(projectFor(s)?.id);
+  const seen=new Set();
+  workspace.peerTools=(group?.rooms||[]).filter(r=>{
+   const id=JSON.stringify([r.peer,r.scope,r.target||r.repo]);
+   if(!r.peer||r.parent||remoteUI.offline(r.peer)||r.blocked||r.limited||r.worktree||r.plan||!(r.browserAccess||r.directTools)||seen.has(id))return false;
+   seen.add(id);return true
+  }).slice(0,12).map(r=>({peer:r.peer,session:r.id,repo:r.repo,start:r.start,browserGeneration:r.browserGeneration}))
+ }
+ return workspace
+}
+function turnSources(s){
+ if(s.worktree)return s.branch;
+ if(!s.localId)return;
+ if(agentOn(s))return '에이전트 · '+(planSessions.has(s.uid)?'계획 먼저':permissionLevels[modeOf(s)].name);
+ return (modeOf(s)===1?'변경 제안':'읽기 전용')+' · '+(pickedFiles.get(s.uid)?.files||[]).join(', ')
+}
 async function sendCodex(s,assignment=null,planned=false,queued=null){
  if(!desktop.enabled||desktop.child)return toast('데스크톱 메인 창에서 실행해 주세요.');
  if(queued&&!queuedHead(s,queued))return;
@@ -243,17 +276,7 @@ async function sendCodex(s,assignment=null,planned=false,queued=null){
  if(s.localId&&(!localRoot(s)||(!files&&!agent)))return toast("이 요청에 포함할 파일을 선택하세요.");
  if(!planned&&assignment===null&&s.parent===null&&!planSessions.has(s.uid)&&(delegationIntent(prompt)||routingRoots(s).length>1))return dispatchMain(s,prompt,queued);
  if(agentOn(s)&&projectBusy(s.worktree?s.uid:s.localId))return toast('같은 폴더에서 다른 에이전트가 실행 중입니다.');
- const workspace=!s.localId?null:agent?{session:s.uid,project:s.localId,agent:true,toolRole:s.parent===null?'main':'worker',worktree:!!s.worktree,tier:modeOf(s),plan:planSessions.has(s.uid),startupRetries:s.parent===null?0:workerRetries()}:
-  {session:s.uid,project:s.localId,token:files.token,edit:modeOf(s)===1};
- if(workspace?.toolRole==='main'&&!workspace.plan){
-  const group=explorerModel().forLocal(projectFor(s)?.id);
-  const seen=new Set();
-  workspace.peerTools=(group?.rooms||[]).filter(r=>{
-   const id=JSON.stringify([r.peer,r.scope,r.target||r.repo]);
-   if(!r.peer||r.parent||remoteUI.offline(r.peer)||r.blocked||r.limited||r.worktree||r.plan||!(r.browserAccess||r.directTools)||seen.has(id))return false;
-   seen.add(id);return true
-  }).slice(0,12).map(r=>({peer:r.peer,session:r.id,repo:r.repo,start:r.start,browserGeneration:r.browserGeneration}))
- }
+ const workspace=turnWorkspace(s);
  const inbox=workerContext(s);
  const request=inbox+prompt;
  if(new TextEncoder().encode(request).length>64000)return toast('워커 결과와 요청이 64KB를 넘습니다. 요청을 줄여 주세요.');
@@ -266,7 +289,7 @@ async function sendCodex(s,assignment=null,planned=false,queued=null){
  const run=beginRun(s,s.provider,prior,!!prior,queued?.requestId||(follow&&s.followRun));
  liveRuns.set(s.uid,{id:run,root:agent?(s.worktree?s.uid:s.localId):null});
  nameOnFirstSend(s,prompt,[]);
- s.messages.push({text:prompt,refs,sources:s.worktree?s.branch:!workspace?undefined:agent?(workspace.plan?"에이전트 · 계획 먼저":"에이전트 · "+permissionLevels[workspace.tier].name):(workspace.edit?"변경 제안":"읽기 전용")+" · "+files.files.join(", "),me:true,runId:run,time:now()});
+ s.messages.push({text:prompt,refs,sources:turnSources(s),me:true,runId:run,time:now()});
  // The file selection and the mode stay for the next message.
  if(assignment===null&&!queued){s.draft='';s.refs=[]}
  const pending={text:'',startedAt:Date.now(),model:providerIndex(s.provider),time:now(),runId:run,streaming:true};
@@ -290,7 +313,7 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
     pending.startupRetry=s.run.startupRetry=e.startupRetry;
     save();
     if(cur()===s&&!ui.botPage&&!dialog.open&&!remoteUI.current())render();
-    else if(s.parentUid===cur().uid){refreshWorkerStrip();refreshInspector()}
+    else if(besideCurrent(s)){refreshWorkerStrip();refreshInspector()}
     return
    }
    if(e.progress){
@@ -308,8 +331,7 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
     const ctx=measuredContext(e.usage,args?.model||s.run.requestModel||modelOf(s));
     if(!ctx)return;
     s.context=s.run.context=ctx;save();
-    const g=cur()===s&&document.querySelector('#draft ~ .compFoot .ctxPill');
-    if(g)g.outerHTML=contextGauge(s,null);
+    refreshContext(s);
     return
    }
    if(e.steer)return steerEvent(s,pending,e.steer);
@@ -334,7 +356,7 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
   };
   const {follow,...turn}=args||{};
   const result=await (!args?localHost().resume(s.uid,run,onEvent):follow?localHost().follow(follow,turn,onEvent):localHost().turn(turn,onEvent));
-  if(args&&args.prompt!==prompt&&s.workerInbox===delivered)delete s.workerInbox;
+  if(delivered&&(!args||args.prompt!==prompt)&&s.workerInbox===delivered)delete s.workerInbox;
   if(result.workspaceChanges)pending.workspaceChanges=result.workspaceChanges;
   pending.text=result.text;pending.changes=result.changes;
   for(const c of pending.changes)reviewIds.add(c.id);
@@ -366,7 +388,7 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
   if(!remoteUI.current()&&!ui.botPage&&!dialog.open)render();
   else remoteUI.repaintTree();
   if(queueGoesOn(s)&&!s.batchRunning)afterLiveTurn(s);
-  else{readyQueues.delete(s);retryReadyQueues()}
+  else{readyQueues.delete(s);retryReadyQueues();hostQueue.settle()}
  }
 }
 // The host started this worker after its predecessors (or queued it on a

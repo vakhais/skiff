@@ -90,7 +90,7 @@ async function exercise({page,resize,capture,widths}){
  assert.notEqual(fresh[0],start[0]);assert.deepEqual(fresh.slice(1),['',0,null,count+1]);
  await click('closeSession');await has('.welcomeActions');
  await get('.tree [data-go="'+old+'"]').click();await has('#draft');await same();
- await click('routines');await has('[data-go="routineForm"]');
+ await click('bots');await click('routines');await has('[data-go="routineForm"]');
  await click('routineForm');
  await get('#routine [name=routineName]').fill('아침 업무 확인');
  await get('#routineTime').fill('24:61');
@@ -136,12 +136,12 @@ async function exercise({page,resize,capture,widths}){
  await key('Escape');
  await gone('dialog');
  await click('bots');await has('#botDraft');
- assert.ok((await get('.botDesk+footer [data-go="projects"]').innerText()).includes('lab.front'));
+ await has('.botDesk+footer [data-go="botEdit"]');
  await get('#botDraft').fill('봇에서만 보이는 초안');
  await click('botPanel:1');await capture('bot');
- await click('botEdit');await has('#botProfile');
+ await click('botPanel:2');await has('#botProfile');
  await get('#botProfile [data-select="botModel"]').click();await has(menu);
- await key('Escape');await key('Escape');await gone('dialog');
+ await key('Escape');await gone(menu);
  await click('projects');await has('#draft');
  assert.equal(await get('#draft').inputValue(),start[1]);
  await click('bots');assert.equal(await get('#botDraft').inputValue(),'봇에서만 보이는 초안');
@@ -166,7 +166,7 @@ async function exercise({page,resize,capture,widths}){
  await key('Escape');await click('toolList');await has(menu);await key('Escape');
  await key('Control+Shift+d');
  await has('#notice.visible');assert.ok(await get('#notice').innerText().then(t=>t.includes('메인 창')));
- await click('dockMenu');await get('dialog [data-go="expandTool"]').click();
+ await click('toolMore');await page.locator('.selectMenu button').filter({hasText:'탭 배치'}).click();await get('dialog [data-go="expandTool"]').click();
  await has('#app.toolFull');await key('Escape');await gone('#app.toolFull');
  await click('localModes');await has('.selectMenu');await inside();await capture('mode');
  await key('ArrowDown');await key('Escape');
@@ -202,7 +202,8 @@ async function exercise({page,resize,capture,widths}){
  await click('webIndex');await has('[data-service="browser"]');
  await click('tool:3');await has('[data-service="terminal"]');
  await click('tool:4');await has('[data-service="database"]');
- await click('theme');await click('appearance:1');
+ await key('Control+Shift+p');await get('#cmd').fill('테마 변경');await key('Enter');
+ await has('#settings [data-select=appearance]');await get('#settings [data-select=appearance]').selectOption('1');
  const paper=await page.evaluate(()=>themes.findIndex(t=>t[0]==='페이퍼'));
  await click('color:'+paper);
  await click('settings:1');await click('record:commands');await key('Control+k');
@@ -211,8 +212,7 @@ async function exercise({page,resize,capture,widths}){
  await key('Enter');await has('[data-go="record:commands"]');
  assert.equal(await page.evaluate(()=>state.keys.search),'Ctrl+K');
  await click('settings:2');await capture('permissions-light');
- await get('dialog [data-go="settings:3"]').click();
- assert.equal(await page.locator('dialog [data-go="reset"]').count(),0);
+ assert.equal(await page.locator('#settings [data-go="reset"]').count(),0);
  await key('Escape');await has('#draft');
  await get('#draft').click({button:'right'});await has(menu);await inside();
  await capture('context-paper');await key('Escape');
@@ -251,7 +251,7 @@ async function catalog({page,click,get,key,has,gone,capture}){
  const pick=async name=>page.locator('[data-go^="pg:open:"]').filter({hasText:name}).first().click();
  const sql=get('#sqlText');
  await create('첫 번째 DB');
- await sql.fill('SELECT 111;');
+ await click('pg:new');await sql.fill('SELECT 111;');
  await create('두 번째 DB',true);
  assert.equal(await sql.inputValue(),'SELECT 111;');
  await click('pg:pick');await capture('connections');await pick('두 번째 DB');
@@ -275,11 +275,11 @@ async function database({page,resize,capture,widths,matrix=false}){
  const original=await page.locator('#sqlText').inputValue();
  const stable=async()=>{
   const layout=await page.evaluate(()=>{
-   const panel=document.querySelector('.work'),scope=panel.getBoundingClientRect();
+   const panel=document.querySelector('.work'),scope=(document.querySelector('.sqlView')||panel).getBoundingClientRect();
    return {
     width:panel.clientWidth,
-    overflow:[...document.querySelectorAll('.tools,.toolHead,.pgWorkspace,.pgHeading,.pgExplorer,.pgTabBar,.pgEditor,.pgQuery,.pgResult,.servicePanel')].filter(el=>el.scrollWidth-el.clientWidth>2).map(el=>el.className+' '+el.scrollWidth+' > '+el.clientWidth),
-    clipped:[...document.querySelectorAll('.pgHeading button,.pgEditor button,.pgSchemaBar button,.pgTabBar>button,.pgResult>.row button')].filter(el=>{
+    overflow:[...document.querySelectorAll('.tools,.toolHead,.toolLine,.toolPlace,.pgWorkspace,.pgExplorer,.pgTabBar,.pgEditor,.pgQuery,.pgResult,.servicePanel')].filter(el=>el.scrollWidth-el.clientWidth>2).map(el=>el.className+' '+el.scrollWidth+' > '+el.clientWidth),
+    clipped:[...document.querySelectorAll('.pgQuery .readBar button,.pgTabBar>button,.pgResultBar button')].filter(el=>{
      const r=el.getBoundingClientRect();return r.left<scope.left||r.right>scope.right||!r.width||!r.height
     }).map(el=>el.dataset.go)
    }

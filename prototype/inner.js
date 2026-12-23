@@ -13,7 +13,7 @@ function publishQuery(view){
 }
 function innerButtons(kind,i,title,remove){
  if(desktop.inner)return ib('dock','PanelRight','원래 탭으로 복귀');
- return (desktop.enabled?ib('tear:'+kind+':'+i,'ExternalLink',title+' 새 창으로 분리','',13):'')+
+ return (desktop.enabled&&kind!==3?ib('tear:'+kind+':'+i,'ExternalLink',title+' 새 창으로 분리','',13):'')+
  ib(remove+':'+i,'X',title+' 닫기','',13)
 }
 function queryBar(view){
@@ -68,7 +68,8 @@ function setupInner({slot,post,raise,win,ready,fail}){
   }
   if(toolProject()===p&&!ui.botPage){
    if(packet&&sides.includes(packet.side)&&slot===-1)placeTab(kind,packet.side);
-   tool(kind)
+   tool(kind);
+   if(r.native&&!centre.wide())centre.sql()
   }else{save();toast('원래 프로젝트에 탭을 복원했어요.')}
  }
  function dock(side){

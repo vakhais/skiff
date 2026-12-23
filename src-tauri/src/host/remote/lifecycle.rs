@@ -91,7 +91,7 @@ struct Family {
     batches: BTreeSet<String>,
     finals: BTreeSet<String>,
 }
-fn family(db: &Connection, r: &Remote, sid: &str) -> R<Family> {
+fn family(db: &Connection, r: &Remote, sid: &str, keep: bool) -> R<Family> {
     let doc: Option<String> = db
         .query_row("SELECT value FROM docs WHERE key=?1", [DOCUMENT], |row| {
             row.get(0)
@@ -218,7 +218,8 @@ fn family(db: &Connection, r: &Remote, sid: &str) -> R<Family> {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .map_err(err)?;
-        if pending {
+        // An archived conversation keeps what has not started, on hold.
+        if pending || (if keep { queue::busy(db, uid) } else { queue::open(db, uid) })? {
             return Err(BUSY.into());
         }
         head.hash(&mut hash);
@@ -273,6 +274,11 @@ fn purge(db: &Connection, r: &Remote, f: &Family) -> R<()> {
     }
     let images:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='browser_images')",[],|r|r.get(0)).map_err(err)?;
     for uid in f.ids.iter().chain(&f.batches) {
+        queue::purge(db, uid)?;
+        // The id that made this conversation must not make it again.
+        if let Some(key) = r.rooms.get(uid).and_then(|v| v["createKey"].as_str()) {
+            write(db, key, 0)?;
+        }
         if images {
             db.execute("DELETE FROM browser_images WHERE session=?1", [uid])
                 .map_err(err)?;
@@ -339,7 +345,7 @@ pub(super) fn manage(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<Val
     let (version, deleted) = {
         let store = h.store.lock().unwrap();
         let tx = store.db.unchecked_transaction().map_err(err)?;
-        let f = family(&tx, r, sid)?;
+        let f = family(&tx, r, sid, matches!(action, "archive" | "restore"))?;
         let out = match action {
             "preview" => return Ok(json!({"stamp":f.stamp,"workers":f.ids.len()-1})),
             "delete" => {
@@ -352,6 +358,11 @@ pub(super) fn manage(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<Val
             "archive" | "restore" => {
                 let v = (current.abs() + 1) * if action == "archive" { 1 } else { -1 };
                 write(&tx, sid, v)?;
+                if action == "archive" {
+                    for uid in f.ids.iter().chain(&f.batches) {
+                        queue::archived(&tx, uid)?;
+                    }
+                }
                 (v, BTreeSet::new())
             }
             _ => return Err(DENY.into()),
@@ -362,7 +373,9 @@ pub(super) fn manage(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<Val
     r.lifecycle.insert(sid.to_owned(), version);
     for uid in &deleted {
         r.lifecycle.insert(uid.clone(), 0);
-        r.rooms.remove(uid);
+        if let Some(key) = r.rooms.remove(uid).and_then(|v| v["createKey"].as_str().map(str::to_owned)) {
+            r.lifecycle.insert(key, 0);
+        }
         r.private.remove(uid);
     }
     notify(h, r, sid, version, &deleted);

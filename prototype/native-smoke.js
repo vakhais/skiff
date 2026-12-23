@@ -89,23 +89,22 @@
    if(!projectHome()||$('#draft')||inboxCount())throw Error('leave example');
    openSession(state.current);
    click('mode:4');
-   if(document.querySelectorAll('.peerPane').length!==1||!$('#draft'))throw Error('default worker conversation');
-   click('peerCount');
-   if(document.querySelectorAll('.peerPane').length!==2)throw Error('compare workers');
+   if(cur().parent===null||!$('.workerSwitch .selected')||!$('.workerTab.selected')||!$('#history .reply')||!$('#draft').placeholder.startsWith(tag(state.current)))throw Error('worker conversation');
+   click('compare');
+   if(document.querySelectorAll('.peerPane').length!==2||$('.pair>.work')?.offsetWidth)throw Error('compare workers');
    const views=[...document.querySelectorAll('.peerPane')].map(el=>el.getBoundingClientRect());
    const wide=$('.comparing').clientWidth>=720;
    if(wide!==(views[1].left>views[0].left))throw Error('adaptive comparison');
-   if(!wide){
-    $('.peerPane:not(.writing) .foldedPeer').click();
-    if(!document.activeElement.matches('[data-peer]'))throw Error('worker composer focus')
-   }
-   click('peerCount');
-   if(document.querySelectorAll('.peerPane').length!==1)throw Error('single worker');
-   click('mode:5');
+   if(!document.activeElement.matches('[data-peer]'))throw Error('worker composer focus');
+   click($('.peerPane [data-go^="peerClose:"]').dataset.go);
+   if($('.peerPane')||cur().parent===null)throw Error('single worker');
+   click('parent');
+   if(cur().parent!==null||$('.workerSwitch'))throw Error('main conversation');
+   click('viewMenu');click('mode:5');
    if(!$('.work')||!$('#draft')||$('[data-go="collapse"]'))throw Error('pinned focus layout');
    click('mode:3');
    if(!$('.gitPanel')||!$('.reviewCenter'))throw Error('review layout');
-   click('layouts');dialog.querySelector('[data-go="mode:0"]').click();ui.repo=0;ui.commit=0;ui.db='harbor-dev';click('tool:4');
+   click('viewMenu');click('layouts');dialog.querySelector('[data-go="mode:0"]').click();ui.repo=0;ui.commit=0;ui.db='harbor-dev';click('tool:4');
    fill($('#sqlText'),'SELECT 731 AS n;');
    fill($('#draft'),'native draft');
    const composingEnter=el=>{
@@ -127,16 +126,16 @@
     key('Escape');
     if($('.contextMenu')||editor.selectionEnd!==6)throw Error('context selection lost');
     editor.setSelectionRange(0,0);
-    click('routines');click('routineForm');
+    click('bots');click('routines');click('routineForm');
     fill($('#routineTime'),'907');$('[data-clock]').click();
     if($('.clockFoot output')?.textContent!=='09:07')throw Error('clock format');
     key('ArrowDown');key('ArrowRight');key('End');
     if($('.clockFoot output')?.textContent!=='10:59')throw Error('clock navigation');
     key('Escape');
-    if(!dialog.open||$('.clockMenu'))throw Error('clock cancel');
+    if(!$('#routine')||$('.clockMenu'))throw Error('clock cancel');
     const bot=$('#routine select');bot.focus();key(' ');
     if(!$('.selectMenu'))throw Error('routine listbox');
-    key('Escape');closeModal()
+    key('Escape');click('routineCancel');click('projects')
    }
    const original=cur(),title=original.name;
    search();composingEnter($('#query'));
@@ -145,18 +144,24 @@
    composingEnter($('#renameChat input'));
    if(!dialog.open||original.name!==title)throw Error('IME rename');
    closeModal();
-   click('layouts');
+   click('viewMenu');click('layouts');
    for(const space of [1,2,0]){
     click('space:'+space);
     if(document.body.dataset.space!==String(space))throw Error('conversation layout');
    }
    closeModal();
-   click('settings');click('appearance:1');click('appearance:0');
-   closeModal();
+   click('settings');
+   for(const space of [1,0]){
+    const pick=$('#settings [data-select=appearance]');pick.selectedIndex=space;pick.dispatchEvent(new Event('change',{bubbles:true}));
+    if(document.body.classList.contains('tiled')!==!!space)throw Error('panel spacing')
+   }
+   click('settings:1');click('settings:0');
+   document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+   if(ui.settingsPage||!$('#settings').hidden||!$('.pair').checkVisibility({visibilityProperty:true}))throw Error('settings left the conversation covered');
    if($('#draft').value!=='native draft'||$('#sqlText').value!=='SELECT 731 AS n;')throw Error('appearance changed editor input');
-   click('detach');click('detach');
+   perform('detach');perform('detach');
    await until('DB window',()=>arrived.has('ready4'));
-   click('tool:3');fill($('.terminalInput input'),'echo main');click('detach');
+   click('tool:3');fill($('.terminalInput input'),'echo main');perform('detach');
    await until('terminal window',()=>arrived.has('ready3'));
    click('tool:1');
    // Synthetic events don't own OS pointer capture. Exercise the same
@@ -177,19 +182,19 @@
    await until('close docking',()=>!desktop.out&&$('.work[data-side="right"] .gitPanel')&&ui.commit===1);
    if($('#draft').value!=='native draft'||$('.terminalInput input').value!=='echo child'||!$('.resultGrid').textContent.includes('731'))throw Error('handoff');
    if(document.querySelectorAll('[data-tab]').length!==6)throw Error('missing tabs');
-   click('dockMenu');click('combine');
+   perform('dockMenu');click('combine');
    if(document.querySelectorAll('.work').length!==1)throw Error('combine failed');
    click('tool:4');click('dbNew');fill($('#sqlText'),'SELECT 812;');click('tear:4:1');
    await until('query child',()=>arrived.has('inner4'));
    click('tool:3');click('termPlus');click('termOpen:local');
-   fill($('.terminalInput input'),'echo inner');click('tear:3:'+terminalState().index);
+   fill($('.terminalInput input'),'echo inner');perform('tear:3:'+terminalState().index);
    await until('shell child',()=>arrived.has('inner3'));
    lifecycle.postMessage('back3');
    await until('term return',()=>$('.terminalInput input')?.value==='echo back');
    lifecycle.postMessage('back4');
    await until('SQL return',()=>$('#sqlText')?.value==='SELECT 913;'&&$('.resultGrid')?.textContent.includes('913'));
    click('dbTab:0');if(!$('.resultGrid')?.textContent.includes('731'))throw Error('sibling result lost');
-   click('dockMenu');click('detachAll');
+   perform('dockMenu');click('detachAll');
    await until('all tools detached',()=>desktop.allOut&&arrived.has('readyAll'));
    if(!$('.work .workBody')||$('[data-tab]')||!$('#draft'))throw Error('pinned task summary');
    lifecycle.postMessage('returnAll');
@@ -204,7 +209,7 @@
     t.messages=[{me:true,text:'Review',time:'12:01'},{teamPlan:true,text:'Plan',time:'12:02'}];
     localRoots.push(root);state.current=state.sessions.length;state.sessions.push(t,w);
     lay().tool=0;lay().closed=true;render();
-    if(!$('.liveInspector .taskStep')||$('.sideBody .fileTree')||!$('.sessionEntry.selected .sessionExtra')||!$('.dockContext')?.textContent.includes('main'))throw Error('live layout');
+    if(!$('.liveInspector .taskStep')||$('.sideBody .fileTree')||!$('.sessionEntry.selected .sessionExtra')||!$('#app>footer')?.textContent.includes('main'))throw Error('live layout');
     // Fold = tree only. Close = local view only. Neither operation stops a run.
     {
      const sid=state.current,count=state.sessions.length,fold=$('.activeProject .projectLink').dataset.go;
@@ -287,8 +292,7 @@
     if($$('#history article').length!==50||!retained.textContent.includes('row-31'))throw Error('history window');
     const lastUser=$$('#history article').at(-1),lastRequest=t.messages.at(-1);
     lastRequest.text='수정 <b>원문</b>';render();
-    if(!lastUser.isConnected||$('.utter',lastUser).textContent!==lastRequest.text||
-       $('.taskGoal')?.textContent!==lastRequest.text||$('.taskGoal b'))throw Error('plain edit or inspector');
+    if(!lastUser.isConnected||$('.utter',lastUser).textContent!==lastRequest.text||$('.utter b',lastUser))throw Error('plain edit');
     lastRequest.sources='tools/sample.js';render();
     if(!$('#history .sourceNames')?.textContent.includes('sample.js'))throw Error('source added');
     delete lastRequest.sources;render();
@@ -357,6 +361,8 @@
     await until('lazy log',()=>$('#history').textContent.includes('long-tool-result'));
     const initial=t.draft;
     liveRuns.set(t.uid,{id:stream.runId,root:rid});
+    // An older host leaves the queue to this window. queue-smoke.js has the other case.
+    const hosted=hostQueue.on;hostQueue.on=()=>false;
     try{
      for(const value of ['queue A','queue B']){t.draft=value;await submitLive(t)}
      if(t.queue.length!==2||t.draft||w.queue.length||w.draft!=='worker draft'||queueReason(t))throw Error('queue ownership');
@@ -368,7 +374,7 @@
      planSessions.delete(t.uid);
      changeQueue(t,'delete',t.queue[1]);await restoreQueued(t,head);
      if(t.queue.length||t.draft!=='edited message')throw Error('queue restore')
-    }finally{liveRuns.delete(t.uid);planSessions.delete(t.uid);t.draft=initial;w.draft=''}
+    }finally{hostQueue.on=hosted;liveRuns.delete(t.uid);planSessions.delete(t.uid);t.draft=initial;w.draft=''}
     historyLimits.delete(t.uid);
     t.team.phase='working';w.workerWaiting=true;
     const changed=n=>({counts:[0,n,0],partial:false,rows:Array.from({length:n},(_,i)=>({path:'src/file-'+i+'.js',kind:'modified'}))});
@@ -386,7 +392,6 @@
     if($$('.liveInspector .changeSummary').length||$$('.liveInspector .taskStep').length!==6)throw Error('history window');
     click('inspect:showFlow');
     if(!$('.liveInspector .taskFlow').closest('details').open||cur()!==t)throw Error('worker flow navigation');
-    click('inspect:goal');if($('.taskGoal.clamp'))throw Error('expand goal');
     click('inspect:flow:older');if(!$('.taskFlow').textContent.includes('12:00'))throw Error('older flow');
     click('inspect:changes:newer');
     if($$('.liveInspector .changeSummary').length!==10)throw Error('lazy history');
@@ -399,7 +404,7 @@
     if(!$('.work .fileTree'))throw Error('files not in tool panel');
     refreshFileTree(rid);
     await until('refreshed sample tree',()=>$('.work .fileTree [data-go="localMention:README.md"]'));
-    click('detach');
+    perform('detach');
     await until('file reference from child',()=>arrived.has('ready5')&&t.draft.includes('README.md'));
     lifecycle.postMessage('return5');
     await until('file docking',()=>!desktop.out&&$('.work[data-active="5"]'));
@@ -480,14 +485,14 @@
     for(const [provider,name] of Object.entries({codex:'Codex',claude:'Claude Code',antigravity:'Antigravity'})){
      const t={...newSession('Label',2,null,cur().p,0,'로컬 대화'),provider,uid:crypto.randomUUID()};
      state.sessions.push(t);state.current=state.sessions.length-1;render();
-     if(!$('.dockContext .mark-'+provider)||!$('.welcome h2')?.textContent.includes(name)||!$('#draft')?.placeholder.includes(name))throw Error(provider+' header');
+     if($('.compFoot .providerMark')||!$('.welcome h2')?.textContent.includes(name)||!$('#draft')?.placeholder.includes(name))throw Error(provider+' header');
      t.messages.push({model:2,text:'## 결과\n\n~~~js\nconst value = "<button>";\n~~~\n\n![image](https://example.invalid/a)\n\n<button data-go="stop">test</button>',time:'12:00'});render();
      const md=$('#history .markdown');
      if(!md?.querySelector('h2')||!md.querySelector('.hljs-keyword')||md.querySelector('img,[data-go="stop"]')||
         md.querySelector('code').textContent!=='const value = "<button>";\n')throw Error('markdown safety or code text');
      click('wrapCode');
      if(!md.querySelector('.mdCode.wrapped'))throw Error('code wrap');
-     if(!$('#history .sender .mark-'+provider)||!$('.compHead .mark-'+provider)||$('#history .sender b')?.textContent!==name)throw Error(provider+' sender');
+     if(!$('#history .sender .mark-'+provider)||!$('#draft').ariaLabel.includes(name)||$('#history .sender b')?.textContent!==name)throw Error(provider+' sender');
      state.current=original;state.sessions.pop()
     }
     render()
@@ -522,7 +527,7 @@
      render();await remoteUI.current().ready;
      if($('#peerQ1-0')?.value!=='unsent'||document.activeElement!==$('#peerQ1-0'))throw Error('remount input');
      failure='remote_offline: test';await remoteUI.mount();
-     if(!$('#peerTasks').textContent.includes('읽기 전용')||!$('#peerLog').childElementCount||!$('#peerDraft').readOnly)throw Error('disconnect');
+     if(!$('#peerTools .toolPlace.gold')?.textContent.includes('연결 끊김')||!$('#peerLog').childElementCount||!$('#peerDraft').readOnly)throw Error('disconnect');
      await remoteUI.action('answer:1:reply');
      if(answers.length)throw Error('offline action');
      failure='';await remoteUI.mount();await remoteUI.action('answer:1:reply');
@@ -542,10 +547,14 @@
     const files=[{path:'src/app.js',change:'M',added:1,removed:1,mark:'m1'},{path:'old.js',change:'D',added:0,removed:1,mark:'m2'}];
     const git=r=>r.action==='review'?{files:r.scope==='last'?[]:files,added:1,removed:2,base:'HEAD',baseId:'0123456789'}:
      r.action==='reviewPatch'?{patches:r.paths.map(path=>({path,text:'@@ -1,2 +1,2 @@\n same\n-before\n+after\n'}))}:{stamp:'s'};
+    const shared={scope:'p:sample',name:'Paired',repo:'sample',provider:'claude',id,start:7,session:true,gitRead:true,composer:{rev:'v1',mode:4,cap:4,plan:false,model:'sample'}};
     host.command=async(op,args)=>{
+     // Messages wait only for a computer that is paired.
+     if(op==='remote'&&args.op==='status'){const st=await command(op,args);return {...st,peers:{...st.peers,'sample-peer':{name:'Sample'}}}}
      if(op!=='remote'||args.id!=='sample-peer')return command(op,args);
      if(down)throw Error('remote_offline: test');
      const r=args.request;
+     if(r.op==='list')return r.since!=null?new Promise(()=>{}):{revision:1,live:1,targets:[],rooms:[shared]};
      if(r.session!==id||r.start!==7)throw Error('wrong conversation');
      if(r.op==='sync')return {start:7,events:events.filter(e=>e.seq>r.from),history:[],historyAfter:0};
      asked.push(r);
@@ -557,20 +566,23 @@
     };
     const sent=op=>asked.filter(r=>r.op===op).map(r=>r.prompt),queued=()=>$$('#pendingQueue .queueRow>.cut').map(e=>e.textContent);
     const say=async text=>{fill($('#peerDraft'),text);await remoteUI.action('send')};
-    const need=(ok,what)=>{if(!ok)throw Error('paired '+what+' '+JSON.stringify({queue:queued(),turns:sent('turn'),ways:$$('.sendWays button').map(b=>b.textContent)}))};
+    // The send button names what it does; the menu beside it changes that.
+    const shownWay=()=>$('.sendSplit')&&$('.sendIcon.wide').innerText.trim();
+    const pick=label=>{click('peer:dockWays');const rows=$$('.selectMenu .menuRows button'),names=rows.map(b=>b.textContent);rows.find(b=>b.textContent===label).click();return names.join()};
+    const need=(ok,what)=>{if(!ok)throw Error('paired '+what+' '+JSON.stringify({queue:queued(),turns:sent('turn'),way:shownWay()}))};
     try{
      state.sendWay='Queue';lay().mode=0;
-     await remoteUI.view({host:'Sample',peer:'sample-peer',scope:'p:sample',name:'Paired',repo:'sample',provider:'claude',id,start:7,session:true,live:true,gitRead:true,
-      composer:{rev:'v1',mode:4,cap:4,plan:false,model:'sample'}});
-     need(!$('.sendWays'),'choice without a turn');
-     await say('first');await until('paired turn',()=>$('.sendWays'));
-     need($$('.sendWays button').map(b=>b.textContent).join()==='바로 반영,대기열,중단 후 실행'&&$('.sendWays .selected').textContent==='대기열','ways');
+     await remoteUI.refresh();
+     await remoteUI.view({...shared,host:'Sample',peer:'sample-peer',live:true});
+     need(!shownWay(),'choice without a turn');
+     await say('first');await until('paired turn',shownWay);
+     need(shownWay()==='대기열에 추가'&&pick('대기열')==='바로 반영,대기열,중단 후 실행'&&shownWay()==='대기열에 추가','ways');
      await say('second');await say('third');await until('paired queue',()=>queued().length===2);
      need(!$('#peerDraft').value&&sent('turn').join()==='first','queue');
      click('peer:q:up:1');await until('paired order',()=>queued()[0]==='third');
      click('peer:q:edit:0');fill($('#peerEditQueue textarea'),'third edited');$('#peerEditQueue').requestSubmit();
      await until('paired edit',()=>queued()[0]==='third edited'&&!dialog.open);
-     click('peer:way:0');await say('steered');
+     pick('바로 반영');need(shownWay()==='바로 반영','chosen way');await say('steered');
      await until('paired steer',()=>$('#peerLog .steered')?.textContent.includes('전달 중'));
      push(active,{steer:{id:asked.findLast(r=>r.op==='steer').id,status:'delivered'}});
      await until('paired steer outcome',()=>$('#peerLog .steered')?.textContent.includes('실행 중 반영됨'));
@@ -583,27 +595,27 @@
      await until('paired reconnect',()=>$('#peerControl [data-go="peer:cancel"]'));
      await remoteUI.action('cancel');await until('held queue',()=>$('#pendingQueue [data-go="peer:q:next"]'));
      need(sent('turn').length===2,'queue after a stop');
-     click('peer:q:next');await until('continued queue',()=>sent('turn').at(-1)==='third edited'&&$('.sendWays'));
-     click('peer:way:2');await say('urgent');
-     await until('interrupting message',()=>sent('turn').at(-1)==='urgent'&&queued().join()==='second'&&$('.sendWays'));
+     click('peer:q:next');await until('continued queue',()=>sent('turn').at(-1)==='third edited'&&shownWay());
+     pick('중단 후 실행');await say('urgent');
+     await until('interrupting message',()=>sent('turn').at(-1)==='urgent'&&queued().join()==='second'&&shownWay());
      end();await until('queue goes on',()=>sent('turn').at(-1)==='second'&&!queued().length);
-     end();await until('all done',()=>!$('.sendWays'));
+     end();await until('all done',()=>!shownWay());
      // Review: the same view, read from the paired computer.
      await until('paired change count',()=>$('#reviewCount .reviewCount'));
      click('mode:3');await until('paired review',()=>$('.reviewLive .rvLine.add'));
-     need($('#history').hidden&&$$('.rvFiles>article').length===2&&$$('.rvSide [data-review-seen]').length===2,'review layout');
+     need($('#history').hidden&&$$('.rvFiles>article').length===2&&$$('.rvSide .rvFile').length===2,'review layout');
      need(asked.filter(r=>r.op==='gitRead').every(r=>!['project','worker','session'].some(k=>k in r.request)),'review scope');
      for(const [text,row] of [['one','.rvLine.add'],['two','.rvLine.remove']]){
       $('.rvFiles>article '+row+' .rvNum').click();fill($('#reviewNote'),text);click('review:save');
       await until('paired comment',()=>$$('#peerNotes .rvChip').some(el=>el.textContent.includes(text)))
      }
-     click('mode:0');need(!$('.reviewLive')&&!$('#history').hidden&&$$('#peerNotes .rvChip').length===2,'comments beside the conversation');
+     click('showChat');need(!$('.reviewLive')&&!$('#history').hidden&&$$('#peerNotes .rvChip').length===2,'comments beside the conversation');
      await say('please fix');
      await until('comments sent',()=>!$('#peerNotes .rvChip'));
      need(/please fix[\s\S]*src\/app\.js[\s\S]*one[\s\S]*two/.test(sent('turn').at(-1)),'comments in the message');
      push(active,{files:{counts:[0,1,0],rows:[{path:'src/app.js',kind:'modified',tracked:true}]}});end();
      await until('paired change summary',()=>$('#peerLog details[open]')?.textContent.includes('app.js'))
-    }finally{remoteUI.leave();host.command=command;lay().mode=mode;state.sendWay=way;render()}
+    }finally{remoteUI.leave();host.command=command;await remoteUI.refresh();lay().mode=mode;state.sendWay=way;render()}
    }
    const mixedTest=false;
    if(mixedTest){

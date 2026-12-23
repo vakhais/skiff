@@ -100,8 +100,8 @@
    localStorage.setItem(ruleStorage,JSON.stringify({[group.key]:'local/'+root.id}));
    newAgentChat('codex',root);const local=cur();
    local.draft='stay local';render();tool(2);
-   await wait(()=>$('[data-go="webComputer:choose"]'),'machine picker');
-   $('[data-go="webComputer:choose"]').click();
+   await wait(()=>$('[data-go="toolMore"]'),'machine picker');
+   perform('webComputer:choose:browser');
    const option=$('[data-go="webComputer:'+encodeURIComponent(remoteUI.keyOf(room))+'"]');
    check(option,'linked conversation');option.click();
    await wait(()=>ready()&&find('show-0'),'linked web connections');
@@ -272,7 +272,8 @@
  async function markScreen(attach=true,fromDock=false){
   await wait(()=>ready()&&find('mark')&&$('.peerImage img')?.naturalWidth,'markable page');
   if(fromDock){
-   const pen=$('.compFoot [data-go="peer:dockMark"]');
+   $('.compFoot [data-go="peer:dockAdd"]')?.click();
+   const pen=$('.selectMenu [data-go="peer:dockMark"]');
    check(pen,'composer mark control');pen.click()
   }else await click('mark');
   await click('draw-pen:box');

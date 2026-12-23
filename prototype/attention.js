@@ -84,7 +84,7 @@ const chatMarks=(()=>{
  return {sync,unread:marks.unread}
 })();
 function openChat(){
- if(ui.botPage||projectHome())return null;
+ if(ui.botPage||ui.settingsPage||projectHome())return null;
  return remoteUI.current()?.key??cur().uid
 }
 // The open conversation as the rows below name it: a worker counts as its main.

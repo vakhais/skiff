@@ -3,7 +3,7 @@ const cp=require('node:child_process');
 const path=require('node:path');
 const root=path.resolve(__dirname,'..','..');
 function build(kind){
- if(!['CHAIN','LAB','SOAK','CONVERSATION','SESSION_RESUME','GIT','REMOTE','TOOLS','BROWSER','PEER_BROWSER'].includes(kind))throw Error('Unknown smoke profile');
+ if(!['CHAIN','LAB','SOAK','CONVERSATION','SESSION_RESUME','GIT','REMOTE','TOOLS','BROWSER','PEER_BROWSER','QUEUE'].includes(kind))throw Error('Unknown smoke profile');
  const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^SKIFF_.*TEST$/.test(k)));
  const run=(exe,args,options={})=>cp.execFileSync(exe,args,{cwd:root,stdio:'inherit',env,windowsHide:true,...options});
  try{

@@ -23,7 +23,8 @@ const scope={
   t.run={id:item.requestId,phase:fail?'failed':'completed'}
  }
 };
-vm.runInNewContext(source,scope);
+// The host here does not know the queue command, so nothing changes.
+vm.runInNewContext(source+'\n'+fs.readFileSync(__dirname+'/host-queue.js','utf8'),scope);
 async function tick(){
  while(timers.length){timers.shift()();await new Promise(r=>setImmediate(r))}
 }

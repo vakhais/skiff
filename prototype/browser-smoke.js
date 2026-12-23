@@ -334,7 +334,7 @@
   await inspect(r=>r.visible&&r.tasks>0,'reopen after cancel');
   check(s.refs.length===1&&s.draft===draft&&$('#draft').value===draft,'cancel changed draft');
   await note('shortcut, split view, close confirmation and cancel');
-  click('mark');
+  perform('mark');
   await wait(()=>$('.pageView canvas')?.onpointerdown,'composer marking');
   click('page:attach');
   await wait(()=>s.refs.length===2,'second attachment');

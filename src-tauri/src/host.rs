@@ -21,6 +21,7 @@ pub mod daemon;
 pub(crate) mod update_log;
 mod remote;
 mod transcript;
+mod queue;
 #[cfg(test)]
 mod rollback;
 mod multi;
@@ -82,7 +83,13 @@ impl Store {
                  args TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL);",
         )
         .map_err(|e| e.to_string())?;
+        queue::tables(&db).map_err(|e| e.to_string())?;
         let store = Store { db };
+        {
+            let tx = store.db.unchecked_transaction().map_err(|e| e.to_string())?;
+            queue::recover(&tx)?;
+            tx.commit().map_err(|e| e.to_string())?;
+        }
         store.recover_turns()?;
         // The batch lived in the previous host's memory; the window resumes it.
         store.db.execute("UPDATE finales SET state='held', result=?1 WHERE state IN ('integrating','checking','merging')",
@@ -160,13 +167,16 @@ impl Store {
             (json_type(events.body,'$.prompt') IS NOT NULL OR json_type(events.body,'$.thread') IS NOT NULL
                 OR json_type(events.body,'$.done') IS NOT NULL)
             AND NOT EXISTS(SELECT 1 FROM session_history t WHERE t.session=events.session AND t.run=events.run)
-            AND EXISTS(SELECT 1 FROM events p WHERE p.run=events.run AND p.session=events.session
+            AND (EXISTS(SELECT 1 FROM events p WHERE p.run=events.run AND p.session=events.session
+                AND json_type(p.body,'$.request')='object' AND json_type(p.body,'$.prompt')='text')
+              OR EXISTS(SELECT 1 FROM events p WHERE p.run=events.run AND p.session=events.session
                 AND json_extract(p.body,'$.remote')=1 AND json_type(p.body,'$.prompt')='text'
                 AND json_extract(p.body,'$.worker') IS NULL)
             AND events.session IN (SELECT j.key FROM meta m,json_each(m.value,'$.rooms') j
-                WHERE m.key='remote-v1' AND json_extract(j.value,'$.scope') LIKE 'p:%')
+                WHERE m.key='remote-v1' AND json_extract(j.value,'$.scope') LIKE 'p:%'))
         )", params![head - KEEP_EVENTS]).map_err(|e| e.to_string())?;
         self.db.execute("DELETE FROM commands WHERE at < ?1", params![now() - KEEP_COMMANDS]).map_err(|e| e.to_string())?;
+        queue::prune(&self.db)?;
         // A turn that was running when the host stopped can no longer be answered.
         self.db
             .execute("UPDATE approvals SET decision='\"expired\"' WHERE decision IS NULL", [])
@@ -236,6 +246,19 @@ impl Store {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
+    /// Ends a turn: its reply, its place and what its conversation runs next
+    /// are recorded together, so a crash cannot leave half of it.
+    /// `true`: the queue of the conversation changed with it.
+    fn finish_turn(&self, command: &str, session: &str, run: &str, done: &Value) -> bool {
+        let Ok(tx) = self.db.unchecked_transaction() else { return false };
+        if self.finish(command, &json!({"accepted":true,"run":run,"done":done})).is_ok()
+            && tx.execute("DELETE FROM active_turns WHERE command=?1", [command]).is_ok() {
+            if let Ok(changed) = queue::settle(&tx, session, run, done) {
+                return tx.commit().is_ok() && changed;
+            }
+        }
+        false
+    }
     /// Stores a saved-workspace entry (the window's snapshot, a draft, a queue
     /// item) under its key; `None` removes it. Returns the new revision.
     pub fn put(&self, key: &str, value: Option<&str>, device: &str) -> Result<i64, String> {
@@ -301,6 +324,12 @@ pub struct Host {
     tools: tools::Runtime,
     running: Mutex<std::collections::HashSet<String>>,
     checkout_locks: Mutex<std::collections::HashMap<String, String>>,
+    /// Held from choosing a request to having started it. Taken before any other lock.
+    starting: Mutex<()>,
+    /// The real folder of every registered agent turn, by run.
+    roots: Mutex<std::collections::HashMap<String, PathBuf>>,
+    /// This start of the host. What was granted until a restart names it.
+    boot: String,
     cancelled_workers: Mutex<std::collections::HashSet<String>>,
     delegated_active: Mutex<std::collections::HashMap<String, Option<String>>>,
     store: Mutex<Store>,
@@ -344,6 +373,7 @@ pub fn start(app: &tauri::AppHandle) -> Result<(), String> {
     } else {db};
     let host = Arc::new(Host::new(Store::open(&db)?, registry)?);
     host.advance();
+    host.watch_requests();
     remote::resume(&host);
     HOST.set(host).map_err(|_| "host started twice".to_string())
 }
@@ -404,6 +434,9 @@ impl Host {
             tools: tools::Runtime::default(),
             running: Default::default(),
             checkout_locks: Default::default(),
+            starting: Default::default(),
+            roots: Default::default(),
+            boot: uuid::Uuid::new_v4().to_string(),
             cancelled_workers: Default::default(),
             delegated_active: Default::default(),
             store: Mutex::new(store),
@@ -423,6 +456,8 @@ impl Host {
         if body["approval"]["skiffTarget"].is_string(){
             tools::label_check(self,session,run,&mut body["approval"]);
         }
+        // Tells a question of this version from one an older version asked.
+        if body["prompt"].is_string() { body["q"] = json!(1); }
         let store = self.store.lock().unwrap();
         if let Some(key) = body["approval"]["id"].as_str().or(body["question"]["id"].as_str()) {
             if body["approval"]["status"].is_null() {
@@ -430,6 +465,7 @@ impl Host {
             }
         }
         let Ok(seq) = store.append(session, run, &body) else { return };
+        let queued = body["steer"].is_object() && queue::steered(&store.db, session, &body["steer"]).unwrap_or(false);
         // An idle peer can wait for the start of the next turn. Active streams
         // batch deltas on the client, so do not wake every peer on each token.
         if body.get("prompt").is_some() || body.get("done").is_some()
@@ -439,6 +475,8 @@ impl Host {
         }
         let text = frame(seq, session, run, body);
         self.subscribers.lock().unwrap().retain(|tx| tx.send(text.clone()).is_ok());
+        drop(store);
+        if queued { self.queue_changed(session); }
     }
     /// Adds a client. With `from`, it first gets the events after that seq;
     /// without, only new ones. The store stays locked meanwhile, so nothing
@@ -492,6 +530,9 @@ impl Host {
         if kind=="follow" {
             return self.follow(args);
         }
+        if kind=="queue" {
+            return if device=="local" {self.requests(id,args)} else {json!({"error":"허용되지 않은 명령입니다."})};
+        }
         if kind=="finale" {
             return if device=="local" {self.finale(args)} else {json!({"error":"허용되지 않은 명령입니다."})};
         }
@@ -526,8 +567,18 @@ impl Host {
             Ok(Seen::New) => {}
             Err(e) => return json!({"error":e}),
         }
+        // A client that does not know this queue must not pass it either. It
+        // hears what it hears of a running turn, and keeps its message.
+        if kind=="turn" && !matches!(device,"queue"|"follow"|"finale"|"multi") && args["internal"]!=true && args["side"]!=true {
+            let store=self.store.lock().unwrap();
+            if args["session"].as_str().is_some_and(|s|queue::has_waiting(&store.db,s)) {
+                let reply=json!({"error":queue::SAME_SESSION});
+                let _=store.finish(id,&reply);
+                return reply;
+            }
+        }
         let reply = match kind {
-            "turn" => return self.turn(id, args, room),
+            "turn" => return self.turn(id, args, room, device=="queue"),
             "answer" => self.answer(args, device),
             // Another device only gets here through its shared conversation.
             "steer" if device=="local" || args["remote"]==true => self.steer(&args),
@@ -538,6 +589,19 @@ impl Host {
             },
             "cancel" => match args["run"].as_str() {
                 Some(run) => {
+                    let paused = queue::stopped(&self.store.lock().unwrap().db, run).ok().flatten();
+                    if let Some(session) = paused { self.queue_changed(&session); }
+                    self.cancel_run(run)
+                }
+                None => json!({"error":"실행 ID 누락"}),
+            },
+            _ => json!({"error":"알 수 없는 명령입니다."}),
+        };
+        let _ = self.store.lock().unwrap().finish(id, &reply);
+        reply
+    }
+    /// Ends one run, or one that still waits for its predecessors.
+    fn cancel_run(self: &Arc<Self>, run: &str) -> Value {
                     let cancelled = {
                         let store = self.store.lock().unwrap();
                         store.db.query_row(
@@ -560,13 +624,6 @@ impl Host {
                     } else {
                         agent::cancel(run).map(|_| json!({"ok":true})).unwrap_or_else(|e| json!({"error":e}))
                     }
-                }
-                None => json!({"error":"실행 ID 누락"}),
-            },
-            _ => json!({"error":"알 수 없는 명령입니다."}),
-        };
-        let _ = self.store.lock().unwrap().finish(id, &reply);
-        reply
     }
     /// Saves workspace entries: {"entries":[{"key":…,"value":text|null}]}.
     /// Clients learn of the change from a `doc` event with the new revision.
@@ -828,6 +885,9 @@ impl Host {
     /// whose shared-checkout write lock (if any) is free. A predecessor that
     /// failed or stopped ends the follow-up instead and cascades downstream.
     pub fn advance(self: &Arc<Self>) {
+        // On its own thread: a caller may hold the shared-computer state.
+        let host = self.clone();
+        std::thread::spawn(move || host.advance_requests());
         self.advance_finales();
         let ready: Vec<(String, String, Value, Option<String>, Result<Vec<Value>, String>)> = {
             let store = self.store.lock().unwrap();
@@ -904,11 +964,13 @@ impl Host {
     }
     /// Starts the turn on its own thread. Its events, and a final `done`
     /// event with the result or error, reach clients through the stream.
-    fn turn(self: &Arc<Self>, id: &str, args: Value, room: Option<remote::ToolRoom>) -> Value {
+    fn turn(self: &Arc<Self>, id: &str, args: Value, room: Option<remote::ToolRoom>, queued: bool) -> Value {
         let remote = args["remote"]==true;
         let display=args["display"].as_str().map(str::to_owned);
         let side=args["side"]==true;
         let lock = checkout_lock(&args);
+        let origin = args["request"].is_object().then(|| args["request"].clone());
+        let root = (args["workspace"]["agent"]==true).then(|| crate::project::agent_root(&self.registry,&args["workspace"]).ok()).flatten().map(|v|v.0);
         let resolved=if let Some(data)=args.get("peerScreens"){
             if remote && room.as_ref().is_some_and(|g|g.device!="local" && args["session"]==g.session && args["workspace"]["project"]==g.project){
                 serde_json::from_value::<Vec<String>>(data.clone()).map_err(|_|"화면 첨부를 확인하세요.".to_owned())
@@ -959,6 +1021,19 @@ impl Host {
                     return reply;
                 }
             }
+            let mut roots = self.roots.lock().unwrap();
+            // A queued request goes back to waiting instead of failing later
+            // in the provider layer, which knows the same two limits.
+            let full = match &root {
+                Some(root) if roots.values().any(|r| r==root) || agent::root_busy(root) => Some(queue::SAME_FOLDER),
+                _ if self.used_slots(&running) >= queue::SLOTS => Some(queue::NO_SLOT),
+                _ => None,
+            };
+            if let Some(why) = full.filter(|_| queued) {
+                let reply = json!({"error":why});
+                let _ = store.finish(id, &reply);
+                return reply;
+            }
             if let Err(e) = store.db.execute("INSERT INTO active_turns(run,session,command) VALUES(?1,?2,?3)", params![run,session,id]) {
                 if let Some(ref project) = lock {
                     if locks.get(project).is_some_and(|owner| owner == &run) {
@@ -976,13 +1051,17 @@ impl Host {
             if let Some(ref project) = lock {
                 locks.insert(project.clone(), run.clone());
             }
+            if let Some(root) = root { roots.insert(run.clone(), root); }
         }
         // Visibility does not turn a local execution into a remote execution.
         // Only display text is public. Planning, worker context and file payloads
         // must never be inferred from the provider's raw request.
         let shared=remote || self.remote.lock().unwrap().shared(&session);
         if display.is_some() || shared {
-            self.publish(&session,&run,json!({"prompt":display.as_deref().unwrap_or(&request.prompt),"provider":request.provider,"remote":remote,"side":side}));
+            let mut asked = json!({"prompt":display.as_deref().unwrap_or(&request.prompt),"provider":request.provider,"remote":remote,"side":side});
+            // Started from the queue: a window that did not start it adds it.
+            if let Some(origin) = origin { asked["request"] = origin; }
+            self.publish(&session,&run,asked);
         }
         let (host, command, reply) = (self.clone(), id.to_owned(), json!({"accepted":true,"run":run}));
         std::thread::spawn(move || {
@@ -1000,19 +1079,19 @@ impl Host {
                 Err(e) => json!({"done":{"error":e}}),
             };
             host.publish(&session, &run, done.clone());
-            {
+            let changed = {
                 let store = host.store.lock().unwrap();
                 host.running.lock().unwrap().remove(&run);
+                host.roots.lock().unwrap().remove(&run);
                 if let Some(ref project) = lock {
                     let mut locks = host.checkout_locks.lock().unwrap();
                     if locks.get(project).is_some_and(|owner| owner == &run) {
                         locks.remove(project);
                     }
                 }
-                if store.finish(&command, &json!({"accepted":true,"run":run,"done":done["done"]})).is_ok() {
-                    let _ = store.db.execute("DELETE FROM active_turns WHERE command=?1", [&command]);
-                }
-            }
+                store.finish_turn(&command, &session, &run, &done["done"])
+            };
+            if changed { host.queue_changed(&session); }
             host.advance();
         });
         reply
@@ -1024,6 +1103,19 @@ fn secret() -> String {
     let a = uuid::Uuid::new_v4().simple().to_string();
     let b = uuid::Uuid::new_v4().simple().to_string();
     a + &b
+}
+
+/// A daemon is gone before another one opens its store. In one process the
+/// last thread of the old host can still be closing it, and SQLite refuses a
+/// new connection at that moment, whatever its timeout.
+#[cfg(test)]
+fn close(host: Arc<Host>) {
+    let (left, start) = (Arc::downgrade(&host), std::time::Instant::now());
+    drop(host);
+    while left.strong_count() > 0 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20), "the old host still works");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 #[cfg(test)]
@@ -1203,7 +1295,7 @@ mod tests {
         let (dir, host) = self::host();
         host.command(&id(), "follow", json!({"after":["e"],"turn":{"provider":"none","run":"f","session":"s-f","prompt":"x"}}), "local");
         host.publish("s-e","e",json!({"done":{"result":{"text":"ok"}}}));
-        drop(host);
+        close(host);
         let again = Arc::new(Host::new(Store::open(&dir.path().join("host.db")).unwrap(), dir.path().join("registry.json")).unwrap());
         again.advance();
         let state: String = again.store.lock().unwrap().db.query_row("SELECT state FROM follows WHERE run='f'", [], |r| r.get(0)).unwrap();
@@ -1344,16 +1436,12 @@ mod tests {
             "git":{"session":owner,"project":"p1","tier":4,"workers":workers},
             "check":{"provider":"none","session":batch,"run":id(),"workspace":{"session":batch,"project":"p1","agent":true,"worktree":true,"tier":4}}}), "local");
         let wait = |fid: &str, until: &[&str]| {
-            let start = std::time::Instant::now();
-            loop {
+            crate::project::steps::wait(dir.path(), || {
                 let r = host.command(&id(), "finale", json!({"id":fid}), "local");
-                if until.contains(&r["state"].as_str().unwrap_or("")) {
-                    // The multi-process Git merge alone can exceed five seconds on Windows.
-                    return r;
-                }
-                assert!(start.elapsed() < std::time::Duration::from_secs(20), "finale stuck: {r}");
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
+                let state = r["state"].as_str().unwrap_or("").to_owned();
+                let over = until.contains(&state.as_str());
+                (state, over.then_some(r))
+            })
         };
         // Workers made no changes: nothing to check, merged at once.
         let workers = vec![id(), id()];
@@ -1389,7 +1477,7 @@ mod tests {
         assert_eq!(wait(&f3, &["held"])["result"]["reason"], "완료되지 않은 워커가 있어 병합 보류");
         // An integration cut by a restart goes back to the window.
         host.store.lock().unwrap().db.execute("UPDATE finales SET state='checking' WHERE id=?1", [&f2]).unwrap();
-        drop(host);
+        close(host);
         let again = Arc::new(Host::new(Store::open(&dir.path().join("host.db")).unwrap(), dir.path().join("registry.json")).unwrap());
         assert_eq!(again.command(&id(), "finale", json!({"id":f2}), "local")["state"], "held");
     }

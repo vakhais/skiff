@@ -175,8 +175,13 @@ fn session(target: &Value, sid: &str, choice: &Value, start: i64) -> R<Value> {
     }))
 }
 
-pub(super) fn create(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<Value> {
+/// Finds the conversation a creation id made, or builds it without storing.
+pub(super) fn prepare(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<(String, Option<Value>)> {
     let key = uid(a, "id")?;
+    // It was made and then removed. A late copy must not bring it back.
+    if r.lifecycle.get(key) == Some(&0) {
+        return Err(queue::GONE.into());
+    }
     let target = r
         .targets
         .get(uid(a, "target")?)
@@ -198,7 +203,7 @@ pub(super) fn create(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<Val
             return Err(DENY.into());
         }
         check_root(h, r, v)?;
-        return Ok(summary(r, sid, v, device));
+        return Ok((sid.clone(), None));
     }
     let sid = uuid::Uuid::new_v4().to_string();
     let mut v = session(&target, &sid, choice, next_generation(r))?;
@@ -208,6 +213,14 @@ pub(super) fn create(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<Val
     v["createdBy"] = json!(device);
     v["createKey"] = json!(key);
     v["pending"] = json!(true);
+    Ok((sid, Some(v)))
+}
+
+pub(super) fn create(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<Value> {
+    let (sid, new) = prepare(h, r, a, device)?;
+    let Some(v) = new else {
+        return Ok(summary(r, &sid, &r.rooms[&sid], device));
+    };
     r.rooms.insert(sid.clone(), v.clone());
     if let Err(e) = r.save(h) {
         r.rooms.remove(&sid);
@@ -319,6 +332,8 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
             )
             .optional()
             .map_err(err)?;
+        // It may still wait for its turn.
+        let preview = preview.or_else(|| queue::first_text(&h.store.lock().unwrap().db, sid));
         if let Some(line) = preview
             .as_deref()
             .map(str::trim)
@@ -334,7 +349,8 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
         }
     }
     // "live": this host reviews changes and steers for a paired device.
-    Ok(json!({"rooms":rows,"targets":targets,"revision":revision,"sessionSync":2,"live":1,
+    // "queue": it stores requests and runs them in order by itself.
+    Ok(json!({"rooms":rows,"targets":targets,"revision":revision,"sessionSync":2,"live":1,"queue":1,
         "machine":r.display_name()}))
 }
 
@@ -583,6 +599,7 @@ pub(super) fn changed(store: &Store, sid: &str, a: &Value) -> R<bool> {
             ],
             |row| row.get(0),
         )
+        .map(|new: bool| new || a["queue"].as_i64().is_some_and(|v| v != queue::version(&store.db, sid)))
         .map_err(err)
 }
 
@@ -798,7 +815,7 @@ fn incoming(store: &Store, a: &Value) -> R<Value> {
         .db
         .prepare(
             "SELECT seq,session,run,at,body FROM events
-        WHERE seq>?1 AND json_extract(body,'$.remote')=1
+        WHERE seq>?1 AND (json_extract(body,'$.remote')=1 OR json_type(body,'$.request')='object')
         AND NOT EXISTS(SELECT 1 FROM session_messages m WHERE m.session=events.session AND m.run=events.run)
         AND json_type(body,'$.prompt')='text' AND json_extract(body,'$.worker') IS NULL
         ORDER BY seq LIMIT 65",

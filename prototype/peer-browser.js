@@ -3,8 +3,7 @@
 // load a host address. Only the daemon holding the selected page can act.
 function webEntry(name,meta,page=false,attention=false){
  return ic(page?'Monitor':'Globe',15,attention?'gold':'dim')+
-  '<span class="grow"><b class="cut">'+esc(name)+'</b><small class="cut'+(attention?' gold':'')+'">'+esc(meta)+'</small></span>'+
-  ic('ChevronRight',13,'dim')
+  '<span class="cut grow">'+esc(name)+'</span>'+(meta?'<small class="cut'+(attention?' gold':'')+'">'+esc(meta)+'</small>':'')
 }
 const peerBrowser=(()=>{
  const sessions=new Map();
@@ -126,10 +125,10 @@ const peerBrowser=(()=>{
      const status=denied?'열기 제한':p.held?(p.actor==='user'?'연결 종료 대기':'다른 기기에서 입력 중'):p.offered?'입력 대기':p.page?'실행 중':'';
      const label=p.page?'보기':'새로 열기';
      const meta=[env[p.environment],who[p.actor],status].filter(Boolean).join(' · ');
-     return button('show-'+(offset+i),webEntry(p.name,meta,p.page,p.offered),'webEntry',
+     return button('show-'+(offset+i),webEntry(p.name,meta,p.page,p.offered),'webEntry toolRow start',
       'title="'+esc(p.name+' · '+(denied||p.held?status:label))+'" aria-label="'+esc([p.name,label,meta].join(' · '))+'" data-open="'+(p.page?'view':'new')+'" '+(denied||p.held?'disabled':''))
     }).join('');
-    return links?'<h4 class="blkHead">'+title+'</h4><div class="webShortcuts">'+links+'</div>':''
+    return links?'<h3 class="toolHeading row">'+title+'</h3><div class="webShortcuts">'+links+'</div>':''
    };
    const rows=el('.peerPages');
    if(!rows)return;

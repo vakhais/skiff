@@ -146,11 +146,11 @@ const notices=(()=>{
  async function refresh(action){
   const before=status;
   await check(action);
-  if(status!==before&&dialog.open&&ui.modal==='settings'&&$('[data-notice]',dialog))settings()
+  if(status!==before)refreshSettings(6)
  }
- const view=()=>(status==='blocked'?'<p class="gold">'+(mac?'macOS 시스템 설정':'Windows 설정')+'에서 Skiff 알림이 꺼져 있습니다.</p>':
-   status==='ask'?field('macOS 알림',btn('noticeAsk','허용','softBtn')):'')+
-  each(Object.entries(noticeTypes),([type,[name]])=>field(name,'<input type="checkbox" data-notice="'+type+'" '+(wants(type)?'checked':'')+'>'));
+ const view=()=>(status==='blocked'?'<p class="gold">'+(mac?'macOS 시스템 설정':'Windows 설정')+'에서 Skiff 알림이 꺼져 있습니다.</p>':'')+
+  setGroup('',(status==='ask'?setLine('macOS 알림',btn('noticeAsk','허용','setPick')):'')+
+   each(Object.entries(noticeTypes),([type,[name]])=>setToggle(name,'data-notice="'+type+'"',wants(type))));
  function set(type,on){(state.notices||={})[type]=on;save()}
  return {sync,start,view,set,usable,open,ask:()=>refresh('ask')}
 })();

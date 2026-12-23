@@ -11,20 +11,22 @@ const browserDrafts=(()=>{
   return opening??=new Promise((resolve,reject)=>{
    const q=indexedDB.open('skiff-browser-drafts',1);
    q.onupgradeneeded=()=>q.result.createObjectStore('data');
-   q.onsuccess=()=>resolve(q.result);
-   q.onerror=()=>reject(q.error)
+   q.onsuccess=()=>{q.result.onclose=()=>{opening=null};resolve(q.result)};
+   q.onerror=()=>{opening=null;reject(q.error)}
   })
  }
- async function tx(write,fn){
+ async function tx(write,fn,durability='default'){
   try{
    const d=await db();
    return await new Promise((resolve,reject)=>{
-    const t=d.transaction('data',write?'readwrite':'readonly');
+    const t=d.transaction('data',write?'readwrite':'readonly',{durability});
+    let read;
     t.onabort=()=>reject(t.error);
-    const read=fn(t.objectStore('data'));
-    t.oncomplete=()=>resolve(read?.())
+    t.oncomplete=()=>resolve(read?.());
+    // Without this the part before the error would still be stored.
+    try{read=fn(t.objectStore('data'))}catch(e){t.abort();reject(e)}
    })
-  }catch(e){opening=null;warn();return null}
+  }catch(e){if(e?.name==='InvalidStateError')opening=null;warn();return null}
  }
  const range=scope=>IDBKeyRange.bound([scope],[scope,[]]);
  function get(scope,id){
@@ -81,7 +83,8 @@ const browserDrafts=(()=>{
   })
  }
  // Unsent messages outlive a browser grant, so they have their own keys.
- const putQueue=(key,row)=>tx(true,o=>{row?o.put(row,['queue/'+key]):o.delete(['queue/'+key])});
+ // One transaction: all of these rows change, or none does.
+ const putQueue=rows=>tx(true,o=>{for(const [key,row] of rows)row?o.put(row,['queue/'+key]):o.delete(['queue/'+key])},'strict');
  const queues=()=>tx(false,o=>{
   const range=IDBKeyRange.bound(['queue/'],['queue/\uffff']),keys=o.getAllKeys(range),rows=o.getAll(range);
   return ()=>keys.result.map((k,i)=>[k[0].slice(6),rows.result[i]])

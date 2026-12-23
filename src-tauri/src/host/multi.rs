@@ -878,16 +878,17 @@ mod tests {
             assert_eq!(mid_state, "recovering", "{case} did not enter recovering");
             let h2 = Arc::new(Host::new(store, reg_path.clone()).unwrap());
             h2.recover_multi().unwrap();
-            let snap = (|| {
-                let mut last = Value::Null;
-                for _ in 0..400 {
-                    let s = h2.multi(json!({"id": owner})).unwrap();
-                    if matches!(s["state"].as_str(), Some("complete" | "held")) { return s; }
-                    last = s;
-                    thread::sleep(Duration::from_millis(50));
-                }
-                panic!("{case} recovery stuck: {last}");
-            })();
+            let snap = crate::project::steps::wait(dir.path(), || {
+                let s = h2.multi(json!({"id": owner})).unwrap();
+                let r = &s["result"];
+                let stage = format!("{case}: {} {} applied {} merged {} tests {} running {}", s["state"], r["phase"],
+                    r["applied"].as_array().map_or(0, Vec::len), r["merged"].as_object().map_or(0, |m| m.len()), r["testRuns"],
+                    h2.running.lock().unwrap().len());
+                // Also the summary's own turn is over: it holds no slot and no folder.
+                let over = matches!(s["state"].as_str(), Some("complete" | "held"))
+                    && h2.running.lock().unwrap().is_empty() && h2.checkout_locks.lock().unwrap().is_empty();
+                (stage, over.then_some(s))
+            });
 
             if case == "drift-holds" {
                 assert_eq!(snap["state"], "held", "{snap}");

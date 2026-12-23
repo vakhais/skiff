@@ -122,50 +122,120 @@ function compactPanel(){
   pane('워커',each(children(),i=>btn('direct:'+i,workerBadge(i)+esc(agentLabel(state.sessions[i]))+'<small class="cut end">'+esc(state.sessions[i].name)+'</small>','treeItem',sessionTitle(i))))+'</div>'
 }
 
-function peerStrip(ids,compact=false){
- const all=children();
- if(!all.length)return '';
- const chips=each(all,i=>btn((compact?'detail:':'peerPick:')+i,`<span class="mono">${tag(i)}</span>`+dot(statusColor(flowState(i)))+'<span class="cut">'+esc(state.sessions[i].name)+'</span><small>'+esc(flowState(i))+'</small>','peerChip'+selected(ids.includes(i)),sessionTitle(i)+' · '+flowState(i),'aria-pressed="'+ids.includes(i)+'"'));
- return '<div class="peerStrip">'+(compact?'':'<div class="row"><b>'+all.length+'명 중 '+ids.length+'명 표시</b><small class="grow cut">'+(lay().manualPeers?.[state.sessions[topId()].uid]?'직접 선택':'오류 · 실행 우선')+'</small>'+
-  (all.filter(i=>i!==state.current).length>1?btn('peerCount',lay().solo!==false?'두 명 비교':'한 명 보기','miniBtn'):'')+'</div>')+
-  '<div class="row chips">'+chips+'</div><div class="peerHint cut" role="status"></div></div>'
+// Workers share one tab. Its row picks a worker, whose own conversation fills
+// the centre. Two of them side by side belong to the main conversation.
+const comparing=()=>!desktop.child&&!ui.expanded&&lay().mode===4&&lay().solo===false&&cur().parent===null&&children().length>1;
+const stateOf=i=>state.sessions[i].provider?workerState(state.sessions[i]):flowState(i);
+function workerMark(i){
+ const v=stateOf(i);
+ return v==='실행 중'?'<i class="spin" role="img" aria-label="실행 중"></i>':'<small class="'+(v==='실패'?'red':asksUser(v)||/재시도/.test(v)?'gold':'')+'">'+esc(/^(선행 작업|순서) 대기$/.test(v)?'대기':v)+'</small>'
+}
+const workerPlace=t=>{
+ const root=localRoot(t);
+ return t.provider?[root?.name,root?t.worktree?t.branch:root.branch:''].filter(Boolean).join(' · '):hosts[t.h]+' · '+t.branch
+};
+function rankWorkers(ids){
+ const rank=i=>asksUser(stateOf(i))?0:lastFailure(state.sessions[i])?1:stateOf(i)==='실행 중'?2:3;
+ return ids.slice().sort((a,b)=>rank(a)-rank(b))
+}
+// The worker looked at last, or the one that needs a look first.
+function nextWorker(ids=children()){
+ const seen=ui.lastWorker?.[state.sessions[topId()].uid];
+ return ids.find(i=>state.sessions[i].uid===seen)??rankWorkers(ids)[0]
+}
+function openWorkers(){
+ const ids=children();
+ if(!ids.length)return cur().provider?toast('이 대화에는 워커가 없습니다.'):workerForm();
+ if(cur().parent===null)return openSession(nextWorker(ids));
+ exitReview();update();focusDraft()
+}
+function compareWorkers(){
+ const ids=children(),main=topId(),l=lay();
+ if(ids.length<2)return;
+ const first=cur().parent===null?nextWorker(ids):state.current,second=rankWorkers(ids.filter(i=>i!==first))[0];
+ (l.peers??={})[state.sessions[main].uid]=[first,second].sort((a,b)=>a-b).map(i=>state.sessions[i].uid);
+ if(state.current!==main)openSession(main);
+ exitReview();
+ (l.widths??={})[l.mode]=l.ratio;
+ l.mode=4;l.solo=false;ui.mobileTool=false;update();focusPeer(first)
+}
+function workerMenu(){
+ const i=state.current,t=cur(),anchor=$('[data-go="workerMenu"]');
+ skiffMenus.list(anchor,[{label:'변경 검토',icon:'FileDiff',go:'mode:3'},
+  !t.provider&&{label:'메인 대화에 결과 참조',icon:'AtSign',run:()=>{openSession(topId());attach(getRef('워커',i))}},
+  {label:'작업 중단',icon:'CircleStop',go:'stop',disabled:t.status!=='실행 중',divider:true}].filter(Boolean),{name:tag(i)+' 메뉴',width:210,toggle:true,end:true})
+}
+function workerSwitch(){
+ if(cur().parent===null||desktop.child)return '';
+ const ids=children();
+ return '<div class="workerSwitch row"><div class="row workerTabs" role="group" aria-label="워커">'+each(ids,i=>{
+  const on=i===state.current;
+  return btn('session:'+i,'<span class="workerTag">'+tag(i)+'</span><span class="cut">'+esc(state.sessions[i].name)+'</span>'+workerMark(i),selected(on),sessionTitle(i)+' · '+stateOf(i),'aria-pressed="'+on+'"')
+ })+'</div>'+(ids.length>1?ib('compare','Columns2','두 워커 나란히 보기','flatIc end',15):'')+btn('workerMenu',ic('Ellipsis',15),'flatIc'+(ids.length>1?'':' end'),'워커 메뉴','aria-haspopup="menu" aria-expanded="false"')+'</div>'
 }
 
 function peerIds(){
- const ids=children().filter(i=>i!==state.current);
- const pinned=lay().peers?.[state.sessions[topId()].uid]||[];
- const ranked=ids.slice().sort((a,b)=>priority(a)-priority(b));
- function priority(i){
-  const k=pinned.indexOf(state.sessions[i].uid);
-  return k>=0?k:lastFailure(state.sessions[i])?2:state.sessions[i].status==='실행 중'?3:4
- }
- return ranked.slice(0,lay().solo===false?2:1)
+ const ids=children().filter(i=>i!==state.current),pinned=lay().peers?.[state.sessions[topId()].uid]||[];
+ const kept=pinned.map(uid=>ids.find(i=>state.sessions[i].uid===uid)).filter(i=>i!=null);
+ return [...new Set([...kept,...rankWorkers(ids)])].slice(0,2)
 }
-
+function peerHead(i,slot){
+ const t=state.sessions[i],w=tag(i),busy=stateOf(i)==='재시도 중'?'stopRetry:'+i:t.provider&&(running(t)||t.workerWaiting)?'team:stop:'+i:'';
+ return '<div class="row peerHead">'+agentMark(t)+'<span class="workerTag">'+w+'</span>'+
+  btn('peerSwap:'+slot,'<span class="cut">'+esc(t.name)+'</span>'+ic('ChevronDown',12),'flatBtn',t.name+' · 다른 워커로 바꾸기','aria-haspopup="menu" aria-expanded="false"')+
+  '<small class="cut peerEnv">'+esc(workerPlace(t))+'</small><span class="grow"></span>'+workerMark(i)+
+  (busy?ib(busy,'Square',w+' 작업 중단','flatIc',11):'')+ib('peerClose:'+i,'X',w+' 닫고 하나만 보기','flatIc',14)+'</div>'
+}
+function peerHistory(i){
+ const t=state.sessions[i],start=Math.max(0,t.messages.length-(ui.historyLimit?.[t.uid]||12)),remaining=chatMemory.offset(t)+start;
+ // Requests are answered in the worker's own conversation, which owns them.
+ const seen=m=>({...m,activity:(m.activity||[]).filter(a=>!approvalIds.has(a.id))});
+ return (remaining?btn('peerEarlier:'+i,'이전 메시지 '+Math.min(remaining,12)+'개 보기','softBtn earlier'):'')+
+  t.messages.slice(start).map(m=>m.me?
+   '<article class="mine row"><div class="userBlock"><div class="utter">'+esc(m.text||'첨부 자료')+'</div><div class="stamp row">'+esc(m.time||'')+'</div></div></article>':
+   '<article class="reply'+(m.error?' isWarn':m.streaming?' live':'')+'"><i class="turnNode"></i><div class="col"><div class="row sender">'+agentMark(t,m)+'<b>'+esc(agentLabel(t,m))+'</b><time>'+esc(m.time||'')+'</time></div>'+
+    renderReply(m,liveRuns.get(t.uid)?.progress)+(t.provider?agentActivity(seen(m))+changeSummary(m,'peer'):'')+
+    (m.error?(diagnosticText(m)?'<div class="peerError mono">'+esc(diagnosticText(m))+'</div>':'')+btn('jump:'+i+':'+t.messages.indexOf(m),'오류 원문','flatBtn'):'')+'</div></article>').join('')+
+  (asksUser(stateOf(i))?btn('direct:'+i,esc(stateOf(i))+' · 확인하기','bevelBtn peerAsk'):'')+
+  (t.messages.length?'':'<p class="small">'+esc(t.assignment||'첫 지시 대기')+'</p>')
+}
+function peerWaiting(t){
+ const text=[t.refs.length?'첨부 '+t.refs.length:'',queueOf(t).length?'대기열 '+queueOf(t).length:''].filter(Boolean).join(' · ');
+ return '<div class="peerWaiting">'+(text?btn('direct:'+state.sessions.indexOf(t),text,'flatBtn','전체 대화에서 보기'):'')+'</div>'
+}
 function peerPanel(){
  const ids=peerIds();
- if(ids.length&&!desktop.child&&lay().solo===false)(lay().peers??={})[state.sessions[topId()].uid]=ids.map(i=>state.sessions[i].uid);
- if(ids.length===0)return '<div class="pad">'+pane('워커 대화',btn('worker',ic('Plus',14)+'워커 추가','softBtn'))+'</div>';
- return '<div class="peerArea col '+(ids.length===2?'comparing':'')+'">'+peerStrip(ids)+'<div class="peerStack">'+each(ids,(i,slot)=>{
-  const t=state.sessions[i],name=esc(sessionTitle(i));
-  const start=Math.max(0,t.messages.length-(ui.historyLimit?.[t.uid]||12));
-  const remaining=chatMemory.offset(t)+start;
-  const earlier=remaining?btn('peerEarlier:'+i,'이전 '+remaining+'건','link','이전 기록 '+Math.min(remaining,12)+'건 더 보기 · '+remaining+'건 남음'):'';
-  const history=t.messages.slice(start).map(m=>m.me?
-   '<div class="mine row"><div class="utter">'+esc(m.text||'첨부 자료')+'</div></div>':
-   '<article class="reply'+(m.error?' isWarn':'')+'"><i class="turnNode"></i><div><div class="row sender">'+agentMark(t,m)+'<b>'+esc(agentLabel(t,m))+'</b><time>'+esc(m.time)+'</time></div>'+renderReply(m)+
-    (m.error?(diagnosticText(m)?'<div class="gold mono" style="font-size:12px;margin-top:4px">'+esc(diagnosticText(m))+'</div>':'')+btn('jump:'+i+':'+t.messages.indexOf(m),'오류 원문 보기','link gold'):'')+'</div></article>').join('');
-  const timing=deliveryText(t);
-  return '<section class="peerPane'+(slot===(ui.peerSlot||0)?' writing':'')+'"><div class="row peerHead"><b class="cut">'+name+'</b>'+earlier+flag(flowState(i))+(flowState(i)==='재시도 중'?ib('stopRetry:'+i,'CircleStop',tag(i)+' 재시도 중단','flatIc gold',14):'')+ib('direct:'+i,'ArrowUpRight',name+' 전체 대화','flatIc end',14)+'</div>'+
-   '<div class="scroll peerHistory" tabindex="0" data-history="'+i+'">'+(history||'<small>첫 지시 대기</small>')+'</div>'+
-   btn('writePeer:'+i,ic('PenLine',14)+'<span class="foldLabel">'+tag(i)+' · '+(t.draft?'초안 이어 쓰기':'직접 지시')+'</span>'+ic('ChevronDown',12),'foldedPeer',name+' 입력창 펼치기')+'<div class="entry compDock workerMode"><div class="compHead workerHead">'+dot('gold')+'<span class="recvLabel cut">'+tag(i)+' · '+esc(t.name)+' (직접 지시)</span><span data-timing="'+i+'">'+timing+'</span></div>'+
-   '<div class="peerEnv cut" title="'+esc(hosts[t.h]+' · '+t.branch)+'">'+esc(hosts[t.h]+' · '+t.branch)+'</div>'+
-   (t.run?.retry&&t.status==='실행 중'?'<div style="padding:4px 11px 0">'+retryInfo(t)+'</div>':'')+
-   (t.refs.length?'<div class="cut small" style="padding:5px 11px 0" title="'+esc(t.refs.map(r=>r.label).join(', '))+'">'+esc(t.refs.map(r=>r.label).join(' · '))+'</div>':'')+
-   '<textarea rows="2" data-peer="'+i+'" aria-label="'+name+'에게 직접 지시" placeholder="'+tag(i)+'에게 직접 지시…">'+esc(t.draft)+'</textarea>'+
-   '<div class="row compFoot">'+btn('direct:'+i,'첨부 '+t.refs.length+' · <span data-peer-count="'+i+'">대기 '+t.queue.length+'</span>','flatBtn fg3')+'<span class="grow"></span>'+
-   addressedSend('peerSend:'+i,i)+'</div></div></section>'
- })+'</div>'+'</div>'
+ (lay().peers??={})[state.sessions[topId()].uid]=ids.map(i=>state.sessions[i].uid);
+ return '<div class="peerArea comparing"><div class="peerStack">'+each(ids,(i,slot)=>{
+  const t=state.sessions[i];
+  return '<section class="peerPane" data-worker="'+i+'" aria-label="'+esc(sessionTitle(i))+'">'+peerHead(i,slot)+
+   '<div class="scroll peerHistory" tabindex="0" data-history="'+i+'">'+peerHistory(i)+'</div>'+peerWaiting(t)+
+   '<div class="entry peerEntry row"><textarea rows="1" data-peer="'+i+'" aria-label="'+esc(sessionTitle(i))+'에게 메시지 입력" placeholder="'+tag(i)+'에게 메시지 입력…">'+esc(t.draft)+'</textarea>'+
+   addressedSend('peerSend:'+i,i)+'</div></section>'
+ })+'</div></div>'
+}
+function swapPeer(slot){
+ const ids=peerIds(),others=children().filter(i=>i!==ids[slot]&&i!==state.current);
+ skiffMenus.list($('[data-go="peerSwap:'+slot+'"]'),others.map(i=>({label:tag(i)+' · '+state.sessions[i].name,note:stateOf(i),run:()=>{selectPeer(slot,i);focusPeer(i)}})),{name:'워커 바꾸기',width:300})
+}
+// A worker moved on while its main conversation or a sibling is open.
+const besideCurrent=s=>!!s.parentUid&&[cur().uid,cur().parentUid].includes(s.parentUid);
+function refreshWorkers(){
+ if(ui.botPage||remoteUI.current()||projectHome())return;
+ const row=$('.workerSwitch');
+ if(row){
+  const box=$('.workerTabs',row),x=box.scrollLeft;
+  patchLiveContent(row,workerSwitch());$('.workerTabs').scrollLeft=x
+ }
+ for(const el of $$('.peerPane')){
+  const i=+el.dataset.worker,slot=peerIds().indexOf(i),log=$('.peerHistory',el);
+  if(slot<0)return render();
+  const end=log.scrollHeight-log.clientHeight-log.scrollTop<3;
+  patchLiveContent($('.peerHead',el),peerHead(i,slot));
+  patchLiveContent(log,peerHistory(i),true);
+  patchLiveContent($('.peerWaiting',el),peerWaiting(state.sessions[i]));
+  if(end)log.scrollTop=log.scrollHeight
+ }
 }
 
 function reviewPanel(){
@@ -353,26 +423,48 @@ function toolMenu(){
   name:'도구 탭',width:190,selected:ids.indexOf(+work.dataset.active)
  })
 }
-function toolMachine(host='',offline=false){
- const name=host||remoteUI.machine(),title='실행 컴퓨터 · '+name+(offline?' · 연결 중단':'');
- return '<span class="toolMachine row '+(offline?'gold':host?'accent':'')+'" title="'+esc(title)+'" aria-label="'+esc(title)+'">'+ic(offline?'Wifi':(host||!mac?'Monitor':'Laptop'),13)+'<span class="cut">'+esc(name)+'</span>'+(offline?' · 끊김':'')+'</span>'
+function toolMachine(host='',offline=false,peer=''){
+ const name=host||remoteUI.machine(),title='실행 컴퓨터 · '+name+(offline?' · 연결 끊김':'');
+ return '<span class="toolMachine row '+(offline?'gold':'')+'" data-peer="'+esc(peer)+'"'+(offline?' data-offline':'')+' title="'+esc(title)+'" aria-label="'+esc(title)+'">'+ic(offline?'Wifi':(host||!mac?'Monitor':'Laptop'),14)+'<span class="cut">'+esc(name)+'</span></span>'
+}
+// Tools that run somewhere else say so in a row of their own. This computer needs none.
+function toolPlace({host='',offline=false,peer='',synced='',go=''}){
+ const body=toolMachine(host,offline,peer)+(offline?'<small class="end cut">연결 끊김'+(synced?' · 마지막 동기화 '+esc(synced):'')+'</small>':'')+(go?ic('ChevronDown',12,offline?'':'end'):'');
+ return go?btn(go,body,'toolPlace browserComputer'+(offline?' gold':''),'실행 컴퓨터 바꾸기'):'<div class="toolPlace row'+(offline?' gold':'')+'">'+body+'</div>'
+}
+// One row for everything a tool can start with: connections, shells, databases.
+function toolRow(go,icon,name,note='',{warn=false,off='',tip=''}={}){
+ return btn(go,ic(icon,15)+'<span class="cut grow">'+esc(name)+'</span>'+(note?'<small class="cut'+(warn?' gold':'')+'">'+esc(note)+'</small>':''),'toolRow start',tip||name,off?'disabled':'')
+}
+const toolKind=i=>({2:'browser',3:'shell',4:'sql'})[i];
+function toolMore(){
+ const all=$$('[data-go="toolMore"]'),anchor=all.find(b=>b===document.activeElement)||all.find(b=>b.offsetWidth);
+ if(!anchor)return;
+ const work=anchor.closest('.work'),i=+work.dataset.active,kind=toolKind(i),side=work.dataset.side;
+ const items=cur().provider?[{label:'실행 컴퓨터',icon:'Monitor',note:kind&&browserComputer.selected(kind)?.host||remoteUI.machine(),go:'webComputer:choose:'+kind,disabled:!kind}]:[];
+ if(desktop.enabled){
+  if(!toolSurface.mainOnly(i))items.push({label:'새 창으로 분리',icon:'ExternalLink',hint:displayKey('Ctrl+Shift+D'),go:'detach'});
+  items.push({label:'탭 배치…',icon:'PanelsTopLeft',go:'dockMenu'})
+ }
+ if(side&&new Set(desktop.tabs().map(sideOf)).size>1)items.push({label:'이 분할을 다른 패널에 합치기',icon:'X',go:'collapse:'+side});
+ skiffMenus.list(anchor,items,{name:'패널 메뉴',width:236,choice:true,end:true})
 }
 function toolTab(i,action,on,attrs='',reason=''){
  return btn(action,ic(toolIcons[i],13)+'<span>'+toolNames[i]+'</span>',selected(on),reason||toolNames[i],
   'aria-label="'+toolNames[i]+'" aria-pressed="'+on+'" '+attrs+(reason?' disabled':''))
 }
 function toolsPanel(tabs=lay().order,active=lay().tool,side=''){
- const l=lay(),kind=({2:'browser',3:'shell',4:'sql'})[active];
+ const l=lay(),kind=toolKind(active),pin=cur().provider&&kind&&browserComputer.selected(kind);
  return `<aside class="work col" data-zone="tools" data-side="${side}" data-active="${active}">
   <div class="toolHead row">
   <div class="toolContext row">${ic('Folder',14,'accent')}<b class="cut">${esc(workspaceLabel(cur()))}</b><span class="small cut">${esc(cur().provider?'':toolHost())}</span></div>
+  ${cur().provider?toolMachine(pin?.host,false,pin?.peer||''):''}
   <span class="grip" draggable="true" data-grip="tools" title="끌어서 패널 이동">${ic('GripVertical',13,'dim')}</span>
   <div class="tools row">${each(tabs,i=>toolTab(i,'tool:'+i,active===i,'draggable="'+!desktop.enabled+'" data-tab="'+i+'"'))}</div>
-  ${cur().provider?(kind?browserComputer.button('',false,kind):toolMachine()):''}
   ${btn('toolList',ic('LayoutList',13),'flatIc toolList','탭 목록','aria-haspopup="listbox"')}
-  ${desktop.enabled&&!desktop.child?(toolSurface.mainOnly(active)?'':ib('detach','ExternalLink','현재 탭 분리 · Ctrl + Shift + D','flatIc detach',13))+ib('dockMenu','ChevronDown','탭 배치 및 창 관리','flatIc dockOptions',13):''}
-  ${btn('expandTool','','expandTool flatIc','도구 전체 화면')}
-  ${side&&!desktop.child&&new Set(desktop.tabs().map(sideOf)).size>1?ib('collapse:'+side,'X','이 분할을 다른 패널에 합치기','flatIc',13):''}</div>
-  <div class="scroll workBody">${cur().provider&&kind&&active!==2&&browserComputer.selected(kind)?browserComputer.panel(kind):cur().provider&&active===1?(lay().mode===3&&!desktop.child&&!ui.expanded?reviewView.side():gitView.slot()):cur().localId&&active===5?projectFiles(cur()):cur().provider&&active===0?'<div class="pad liveInspector"></div>':ui.detail!==null&&active===0?workerDetail(ui.detail):[[summaryPanel,tilesPanel,summaryPanel,summaryPanel,peerPanel,compactPanel][l.mode],l.mode===3&&!ui.showHistory?reviewPanel:gitPanel,webPanel,termPanel,dbPanel,filesPanel][active]()}</div>
+  ${!desktop.child&&(cur().provider||desktop.enabled)?btn('toolMore',ic('Ellipsis',15),'flatIc','패널 메뉴','aria-haspopup="menu" aria-expanded="false"'):''}
+  ${btn('expandTool','','expandTool flatIc','도구 전체 화면')}</div>
+  ${pin?browserComputer.button('',false,kind):''}
+  <div class="scroll workBody">${cur().provider&&kind&&active!==2&&browserComputer.selected(kind)?browserComputer.panel(kind):cur().provider&&active===1?(lay().mode===3&&!desktop.child&&!ui.expanded?reviewView.side():gitView.slot()):cur().localId&&active===5?projectFiles(cur()):cur().provider&&active===0?'<div class="pad liveInspector"></div>':ui.detail!==null&&active===0?workerDetail(ui.detail):[[summaryPanel,tilesPanel,summaryPanel,summaryPanel,summaryPanel,compactPanel][l.mode],l.mode===3&&!ui.showHistory?reviewPanel:gitPanel,webPanel,termPanel,dbPanel,filesPanel][active]()}</div>
  </aside>`
 }

@@ -2,37 +2,56 @@
 
 // Both local and paired conversations render this dock. Only the handlers,
 // attachment source and authoritative session data differ.
-function liveDock({id,target,placeholder,draft='',before='',attachments='',bar,ways='',context}){
- return '<div class="composer liveComposer">'+before+'<div class="entry compDock'+(context.worker?' workerMode':'')+'">'+attachments+
+function liveDock({id,target,placeholder,draft='',before='',queue='',attachments='',bar,context}){
+ return '<div class="composer liveComposer">'+before+'<div class="entry compDock'+(context.worker?' workerMode':'')+'">'+
+  composerContext(context)+queue+attachments+
   '<textarea id="'+id+'" rows="2" aria-describedby="delivery" aria-label="'+esc(target)+' 메시지" placeholder="'+esc(placeholder)+'에게 메시지 입력…">'+esc(draft)+'</textarea>'+
-  '<div class="row inputBar compFoot">'+bar+'</div>'+ways+'</div>'+composerContext({...context,workerTitle:target})+'</div>'
+  '<div class="row inputBar compFoot">'+bar+'</div></div></div>'
 }
-function liveDockBar({tools,parent,usage,provider,model,modelGo,actions}){
+// Computer, repository and branch are in the status bar. The dock names a
+// worker recipient, and says so when sending does more than usual.
+const plainDelivery=/^(|새 대화|이전 대화 이어서|바로 실행|대기열에 추가|대기열 \d+번째로 추가|현재 작업(에 반영| 중단 후 실행| 종료 후 실행))$/;
+const workerTo=s=>({mark:agentMark(s),tag:tag(state.sessions.indexOf(s)),name:s.name,place:workerPlace(s)});
+function composerContext({delivery,worker,parent}){
+ const plain=plainDelivery.test(delivery);
+ return '<div class="row dockContext'+(worker?' workerHead':plain?' srOnly':'')+'">'+
+  (worker?worker.mark+'<b class="recvLabel">'+esc(worker.tag)+'</b><span class="cut">'+esc(worker.name)+'</span>':'')+
+  '<span id="delivery"'+(worker&&plain?' class="srOnly"':'')+'>'+esc(delivery)+'</span>'+
+  (worker?.place?'<small class="cut end">'+esc(worker.place)+'</small>':'')+
+  (parent?ib(parent,'CornerUpLeft','메인 대화로 돌아가기','flatIc end',14):'')+'</div>'
+}
+function liveDockBar({tools,model,modelGo,actions}){
  return (tools||'')+'<span class="grow"></span>'+
-  (parent?ib(parent,'CornerUpLeft','메인 대화로 돌아가기','cIc',14):'')+
-  (usage?contextGauge(usage,null,'컨텍스트 사용량 미확인 · 첫 응답 뒤 표시됩니다'):'')+
-  (modelGo?btn(modelGo,providerMark(provider)+'<span class="cut">'+esc(model)+'</span>'+ic('ChevronDown',12),'cPill dockModel','모델 · '+model,'aria-haspopup="listbox" aria-expanded="false"'):'')+actions
+  (modelGo?btn(modelGo,'<span class="cut">'+esc(model)+'</span>'+ic('ChevronDown',12),'cPill dockModel','모델 · '+model,'aria-haspopup="listbox" aria-expanded="false"'):'')+actions
 }
-function liveSend(go,target,worker,waiting=false,label=''){
- return btn(go,ic(waiting?'ListPlus':'ArrowUp',15),'sendIcon'+(worker?' workerSend':''),(label||target+(waiting?' 대기열에 추가':'에게 보내기'))+' · Enter')
-}
-
-function liveModeTools(n,plan,cap,modes,planGo){
- const name=permissionLevels[n].name;
- return btn(modes,ic(modeIcons[n],12)+'<span>'+esc(name)+'</span>'+ic('ChevronDown',12),'cPill'+(n===5?' gold':''),'이 대화의 실행 모드 · '+name+' · 폴더 상한 '+cap,'aria-haspopup="listbox" aria-expanded="false"')+
-  (planGo?btn(planGo,ic('ListChecks',12)+'<span>계획 먼저</span>','cPill'+(plan?' gold':''),'계획 먼저 · 에이전트가 질문하고 계획만 세웁니다. 파일을 바꾸지 않습니다.','aria-pressed="'+plan+'"'):'')
-}
-function liveFileTools(pick,files,mark){
- return (pick?ib(pick,'Paperclip','파일 선택 · 메시지에 경로 참조','cIc',15):'')+
-  (files?ib(files,'AtSign','파일 탭에서 메시지에 경로 참조','cIc',15):'')+
-  (mark?ib(mark,'PenLine','브라우저 화면 마킹 · 이 대화에 첨부','cIc',15):'')
+// `way` is set while a turn runs: the button says what it does, `ways` opens the choice.
+// `label` replaces the arrow when the message carries more than its text.
+function liveSend(go,target,worker,waiting=false,way='',ways='',label=''){
+ const cls=worker?' workerSend':'';
+ const title=(way&&way!=='Queue'?deliveryLabel(way):target+(waiting?' 대기열에 추가':'에게 보내기'))+' · Enter';
+ if(!way)return btn(go,label||ic(waiting?'ListPlus':'ArrowUp',16),'sendIcon'+(label?' sendLabel':'')+cls,title);
+ return '<span class="row sendSplit">'+btn(go,ic(wayIcons[way],16)+'<span>'+(way==='Queue'?'대기열에 추가':deliveryLabel(way))+'</span>','sendIcon wide'+cls,title)+
+  btn(ways,ic('ChevronDown',13),'sendIcon more'+cls,'실행 중 전송 방식 · '+deliveryLabel(way),'aria-haspopup="menu" aria-expanded="false"')+'</span>'
 }
 
-function liveModeMenu(anchor,n,cap,select,host=remoteUI.machine()){
- skiffMenus.list(anchor,executionModes.map(m=>({
-  ...(select?{run:()=>select(m),disabled:m>cap}:{go:'localModeSet:'+m}),icon:modeIcons[m],label:permissionLevels[m].name,
-  description:(m>cap?(select?'프로젝트에서 제한 · ':'권한 변경 필요 · '):'')+(m===5?fullAccessNote(host):permissionLevels[m].note)
- })),{name:'이 대화의 실행 모드',width:330,selected:executionModes.indexOf(n)})
+function liveModeTools(n,plan,cap,modes,plans){
+ const name=permissionLevels[n].name,on=plans&&plan;
+ return btn(modes,'<span>'+esc(name)+'</span>'+(on?'<span class="gold">계획 먼저</span>':'')+ic('ChevronDown',12),'cPill dockMode'+(n===5?' gold':''),
+  '이 대화의 실행 모드 · '+name+(on?' · 계획 먼저':'')+' · 폴더 상한 '+cap,'aria-haspopup="menu" aria-expanded="false"')
+}
+const addButton=go=>btn(go,ic('Plus',16),'cIc','파일과 화면 추가','aria-haspopup="menu" aria-expanded="false"');
+function addMenu(anchor,{pick,files,mark}){
+ skiffMenus.list(anchor,[pick&&{go:pick,icon:'Paperclip',label:'파일 선택'},files&&{go:files,icon:'AtSign',label:'파일 탭에서 참조'},
+  mark&&{go:mark,icon:'PenLine',label:'브라우저 화면에 표시해서 첨부'}].filter(Boolean),{name:'추가',width:236,choice:true})
+}
+
+// `togglePlan` adds the plan-first switch below the modes.
+function liveModeMenu(anchor,n,cap,{select,plan,togglePlan,host=remoteUI.machine()}){
+ skiffMenus.list(anchor,[...executionModes.map(m=>({
+  ...(select?{run:()=>select(m),disabled:m>cap}:{go:'localModeSet:'+m}),icon:modeIcons[m],label:permissionLevels[m].name,title:permissionLevels[m].note,
+  description:[m>cap&&(select?'프로젝트에서 제한':'권한 변경 필요'),m===5&&fullAccessNote(host)].filter(Boolean).join(' · ')
+ })),...(togglePlan?[{icon:'ListChecks',label:'계획 먼저',title:'에이전트가 질문하고 계획만 세웁니다. 파일을 바꾸지 않습니다.',on:!!plan,divider:true,run:togglePlan}]:[])],
+ {name:'이 대화의 실행 모드',width:260,selected:executionModes.indexOf(n),choice:true})
 }
 
 // The host resolves the displayed revision. A paired viewer never sends
@@ -60,7 +79,7 @@ function showModelList(anchor,models,now,provider,select){
  const available=!now||models.some(m=>m.id===now)?models:[{id:now,name:now,description:'현재 대화의 모델'},...models];
  if(!available.length)return skiffMenus.list(anchor,[{label:'사용할 수 있는 모델이 없어요.',disabled:true}],{name:'모델',width:300});
  return skiffMenus.list(anchor,available.map(m=>({
-  ...(select?{run:()=>select(m.id)}:{go:'codexModelSet:'+m.id}),icon:'Bot',label:m.name||m.id,
+  ...(select?{run:()=>select(m.id)}:{go:'codexModelSet:'+m.id}),label:m.name||m.id,
   description:[m.description,m.default?provider+' 기본':''].filter(Boolean).join(' · ')
  })),{name:'모델',width:340,search:available.length>9,selected:available.findIndex(m=>m.id===now)})
 }

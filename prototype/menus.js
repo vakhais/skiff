@@ -14,7 +14,7 @@ const skiffMenus=(()=>{
   box.remove();
   if(anchor.isConnected){
    anchor.removeAttribute('data-menu-open');
-   if(anchor.matches('[data-clock],[aria-haspopup="listbox"]'))anchor.setAttribute('aria-expanded','false')
+   if(anchor.matches('[data-clock],[aria-haspopup="listbox"],[aria-haspopup="menu"]'))anchor.setAttribute('aria-expanded','false')
   }
   if(restore&&target?.isConnected)target.focus({preventScroll:true})
  }
@@ -35,7 +35,7 @@ const skiffMenus=(()=>{
   observer.observe(host,{childList:true,subtree:true});
   const frame=open={box,anchor,target,observer,point};
   anchor.setAttribute('data-menu-open','');
-  if(!point&&anchor.matches('[aria-haspopup="listbox"]'))anchor.setAttribute('aria-expanded','true');
+  if(!point&&anchor.matches('[aria-haspopup="listbox"],[aria-haspopup="menu"]'))anchor.setAttribute('aria-expanded','true');
   box.addEventListener('click',e=>e.stopPropagation());
   frame.place=()=>{
    const r=point||(kind==='clockMenu'?anchor.parentElement:anchor).getBoundingClientRect(),gap=point?0:4,pad=6;
@@ -43,16 +43,18 @@ const skiffMenus=(()=>{
    const below=innerHeight-pad-r.bottom-gap,above=r.top-gap-pad;
    const flip=box.scrollHeight+2>below&&above>below;
    box.style.maxHeight=Math.max(0,Math.min(innerHeight-2*pad,Math.max(flip?above:below,122)))+'px';
-   box.style.left=clamp(r.left,pad,innerWidth-box.offsetWidth-pad)+'px';
+   box.style.left=clamp(frame.end?r.right-box.offsetWidth:r.left,pad,innerWidth-box.offsetWidth-pad)+'px';
    box.style.top=clamp(flip?r.top-gap-box.offsetHeight:r.bottom+gap,pad,innerHeight-box.offsetHeight-pad)+'px'
   };
   return frame
  }
  function list(anchor,items,options={}){
-  const {point,name,selected=-1,search=false}=options;
+  // `choice` lists actions or one setting as a menu; an item with `on` is a switch.
+  const {point,name,selected=-1,search=false,choice=false}=options,menu=point||choice;
   if(!items.length)return;
   const frame=surface(anchor,point?'contextMenu':'selectMenu',name,point),{box}=frame;
-  box.setAttribute('role',search?'group':point?'menu':'listbox');
+  frame.toggle=!!options.toggle;frame.end=!!options.end;
+  box.setAttribute('role',search?'group':menu?'menu':'listbox');
   box.style.width=Math.min(innerWidth-12,options.width||(point?212:Math.max(184,anchor.offsetWidth)))+'px';
   const filter=search?document.createElement('input'):null;
   if(filter){
@@ -69,14 +71,17 @@ const skiffMenus=(()=>{
   box.append(rows);
   const buttons=items.map((item,i)=>{
    const b=document.createElement('button');b.type='button';b.tabIndex=-1;
-   b.setAttribute('role',point?'menuitem':'option');
-   if(!point)b.setAttribute('aria-selected',String(selected===i));
+   const kind=item.on!=null?'menuitemcheckbox':choice&&selected>=0?'menuitemradio':menu?'menuitem':'option';
+   b.setAttribute('role',kind);
+   if(kind==='option')b.setAttribute('aria-selected',String(selected===i));
+   else if(kind!=='menuitem')b.setAttribute('aria-checked',String(item.on??selected===i));
+   if(item.title)b.title=item.title;
    if(search)b.id='skiffOption'+i;
    if(item.divider)b.className='newGroup';
    b.disabled=!!item.disabled;
    if(item.go)b.dataset.go=item.go;
    b.innerHTML=(item.icon?ic(item.icon,14):'')+'<span>'+esc(item.label)+(item.description?'<small>'+esc(item.description)+'</small>':'')+'</span>'+
-    (i===selected?ic('Check',14,'accent end'):item.hint?'<kbd>'+esc(item.hint)+'</kbd>':'');
+    (item.on!=null?'<i class="menuSwitch end"></i>':i===selected?ic('Check',14,'end'):item.note?'<small class="end cut">'+esc(item.note)+'</small>':item.hint?'<kbd>'+esc(item.hint)+'</kbd>':'');
    b.addEventListener('mousedown',e=>e.preventDefault());
    b.addEventListener('click',()=>{
     if(open!==frame||!anchor.isConnected||b.disabled)return;
@@ -264,7 +269,7 @@ const skiffMenus=(()=>{
    add('선택 영역 복사',()=>copy(part),{disabled:!part,hint:shortcut('C')});
    add('붙여넣기',()=>liveTerm.paste(id),{disabled:!liveTerm.canPaste(id),hint:shortcut('V')});
    add('전체 선택',()=>liveTerm.selectAll(id));
-   if(part&&currentTab().focus===id)from(terminal.closest('.termPanel')?.querySelector('[data-go="termDraft"]'),'선택 영역을 초안에 추가');
+   if(part&&currentTab().focus===id)from(terminal.querySelector('[data-go="termDraft"]'),'선택 영역을 초안에 추가');
    const control=terminal.querySelector('[data-go^="termControl:"]:not([hidden])');
    from(control,control?.textContent);
    return items
@@ -308,19 +313,19 @@ const skiffMenus=(()=>{
   }else if(on?.classList.contains('fileNode')&&/^local(Dir|File|Mention|Preview):/.test(go)){
    const path=decodeURIComponent(go.split(':')[1]);
    if(go.startsWith('localPreview:')){
-    from(on,'미리보기');
+    from(on,'열기');
     from(on.closest('.fileLine').querySelector('[data-go^="localMention:"]'),'메시지에 경로 추가')
    }else from(on,go.startsWith('localDir:')?(on.ariaExpanded==='true'?'폴더 접기':'폴더 열기'):go.startsWith('localMention:')?'메시지에 경로 추가':on.getAttribute('aria-pressed')==='true'?'선택 해제':'이번 요청에 포함');
    add('상대 경로 복사',()=>copy(path));
    add('이름 복사',()=>copy(path.split(/[\\/]/).pop()))
   }else if(on?.hasAttribute('data-tab')){
-   const panel=on.closest('.work');
+   const panel=on.closest('.work'),movable=desktop.enabled&&!desktop.child;
    if(!on.classList.contains('selected'))from(on,on.title+' 열기');
    else{
     from(panel.querySelector('.expandTool'));
-    from(panel.querySelector('.detach'),'창으로 분리')
+    if(movable&&!toolSurface.mainOnly(+panel.dataset.active))add('새 창으로 분리',()=>perform('detach'),{hint:displayKey('Ctrl+Shift+D')})
    }
-   from(panel.querySelector('.dockOptions'))
+   if(movable)add('탭 배치…',()=>perform('dockMenu'))
   }else if(target.closest('.resultGrid td')){
    const cell=target.closest('td');
    if(!cell.querySelector('button')){
@@ -330,16 +335,22 @@ const skiffMenus=(()=>{
     else add('행 복사',()=>copy([...row.cells].filter(c=>!c.querySelector('button')).map(c=>c.innerText).join('\t')));
     from(row.querySelector('[data-go^="pg:draft:"]'),'행을 대화 초안에 추가')
    }
-  }else if(on?.closest('.pgTabs')){
-   from(on.closest('.pgTab')?.querySelector('[data-go^="pg:tab:"]'),'탭 열기');
-   add('새 SQL 탭',()=>perform('pg:new'));
-   from(on.closest('.pgTab')?.querySelector('[data-go^="pg:close:"]'),'탭 닫기')
+  }else if(on?.closest('.pgTab')){
+   const tab=on.closest('.pgTab'),index=$$('.pgTab').indexOf(tab);
+   if(!tab.classList.contains('selected'))from(tab.querySelector('[data-go^="pg:tab:"]'),'열기');
+   if(!desktop.child)add('새 창으로 분리',()=>perform('tear:4:'+index));
+   if(!desktop.inner)add('새 SQL',()=>perform('pg:new'));
+   from(tab.querySelector('[data-go^="pg:close:"]'),'닫기')
+  }else if(on?.closest('.readTab')){
+   from(on.closest('.readTab').querySelector('[data-go="centre:close"]'),'닫기')
   }else if(on?.closest('.tabPair')){
    const pair=on.closest('.tabPair');
    from(pair.querySelector('[data-go^="termTab:"],[data-go^="dbTab:"]'),'탭 열기');
-   from(pair.querySelector('[data-go^="tear:"]'),'창으로 분리')
-  }else if(target.closest('.gitLine')){
-   const line=target.closest('.gitLine');add('코드 줄 복사',()=>copy(line.lastElementChild?.textContent||line.innerText))
+   const term=pair.querySelector('[data-go^="termTab:"]')?.dataset.go.slice(8);
+   if(term!=null&&desktop.enabled&&!desktop.inner)add('새 창으로 분리',()=>perform('tear:3:'+term));
+   else from(pair.querySelector('[data-go^="tear:"]'),'새 창으로 분리')
+  }else if(target.closest('.gitLine,.rvLine')){
+   const line=target.closest('.gitLine,.rvLine');add('코드 줄 복사',()=>copy(line.lastElementChild?.textContent||line.innerText))
   }else if(target.closest('.sourcePath,.logs')){
    const block=target.closest('.sourcePath,.logs');add('텍스트 복사',()=>copy(block.innerText))
   }
@@ -364,7 +375,7 @@ const skiffMenus=(()=>{
   touch=e.pointerType==='touch';
   suppress=null;
   if(open&&!open.box.contains(e.target)){
-   const anchor=open.anchor,toggling=!open.point&&anchor.contains(e.target);
+   const anchor=open.anchor,toggling=(!open.point||open.toggle)&&anchor.contains(e.target);
    // Going straight to Save or to the next form field accepts a picked
    // time. Escape/Cancel still discard the preview, including on invalid input.
    if(e.button===0&&anchor.form?.contains(e.target))open.commit?.();
@@ -402,7 +413,7 @@ const skiffMenus=(()=>{
   if(enabled(e.target)&&[' ','Enter','F4','ArrowUp','ArrowDown'].includes(k)){
    blocked(e);choose(e.target)
   }else if(e.target.id==='routineTime'&&(k==='F4'||k==='ArrowDown'&&e.altKey)){
-   blocked(e);clock(dialog.querySelector('[data-clock]'))
+   blocked(e);clock(document.querySelector('[data-clock]'))
   }
  },true);
  document.addEventListener('scroll',e=>{if(open&&!open.box.contains(e.target))close()},true);

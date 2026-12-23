@@ -70,10 +70,11 @@ const liveTerm=(()=>{
  // A project may contain several checkouts. The tab names the connection,
  // while each split identifies the repository that actually owns its PTY.
  const repoName=n=>localRoots.find(r=>r.id===n.live.repo)?.name||n.live.repoName||n.live.name;
- const html=(n,active)=>'<section class="termLeaf col liveLeaf'+(n.id===active?' focused':'')+'" data-tid="'+n.id+'"><div class="row termTop">'+
+ const html=(n,active)=>'<section class="termLeaf col liveLeaf'+(n.id===active?' focused':'')+'" data-tid="'+n.id+'"><div class="row termTop"'+(n.live.repo===toolSurface.repo()?' data-own':'')+'>'+
   '<b class="cut" title="'+esc(n.live.name+' · '+repoName(n))+'">'+esc(n.live.driver==='ssh'?n.live.name:repoName(n))+'</b><span class="small'+(n.live.env==='production'?' gold':'')+'">'+(n.live.driver==='ssh'?'SSH':'로컬')+' · '+env(n.live)+'</span>'+
   ib('termClose:'+n.id,'X','셸 종료','end',14)+'</div><div class="ptyMount"></div><div class="row ptyFoot"><small role="status">연결 중</small>'+
-  (desktop.child?'':btn('termControl:'+n.id,'제어 넘기기','miniBtn end')+btn('termReopen:'+n.id,'다시 연결','miniBtn end'))+'</div></section>';
+  (desktop.child?'':btn('termControl:'+n.id,'제어 넘기기','miniBtn end')+btn('termReopen:'+n.id,'다시 연결','miniBtn end'))+'</div>'+
+  '<div class="termPick row" hidden>'+btn('termCopy','복사','flatBtn')+(n.live.repo===toolSurface.repo()&&agentOn(cur())?btn('termDraft','초안에 추가','flatBtn','선택 영역을 대화 초안에 추가'):'')+'</div></section>';
  async function control(id,confirm=false){
   const n=leaves(currentTab().root).find(x=>x.id===id),v=viewers.get(id);
   if(!n?.live||!v)return;
@@ -88,8 +89,17 @@ const liveTerm=(()=>{
    await send(n,'grant',{session:s.uid,role:s.parent===null?'main':'worker'});v.mode(true)
   }catch(e){toast(String(e))}
  }
- const actions=n=>'<span class="small cut">'+esc(n.live.name)+'</span>'+btn('termCopy','선택 복사','miniBtn end')+
-  (n.live.repo===toolSurface.repo()&&agentOn(cur())?btn('termDraft','초안에 추가','miniBtn','선택 영역을 대화 초안에 추가'):'');
+ // What can be done with a selection sits just under it.
+ function pick(el,term){
+  const box=el.closest('.liveLeaf')?.querySelector('.termPick');
+  if(!box)return;
+  const at=term.hasSelection()&&term.getSelectionPosition();
+  box.hidden=!at;
+  if(at){
+   const mount=el.parentNode,row=at.end.y-term.buffer.active.viewportY+1;
+   box.style.top=mount.offsetTop+Math.max(4,Math.min(row*mount.clientHeight/term.rows+4,mount.clientHeight-40))+'px'
+  }
+ }
  function mount(box,n){
   let v=viewers.get(n.id);
   const mount=$('.ptyMount',box);
@@ -142,6 +152,7 @@ const liveTerm=(()=>{
    const bar=el.closest('.termLeaf')?.querySelector('.ptyFoot');
    if(!bar)return;
    $('small',bar).textContent=s;
+   bar.dataset.state=finished?'ended':v?.granted?'granted':ready?'user':'wait';
    const [control,reopen]=$$('button',bar);
    if(!control)return;
    const same=n.live.repo===toolSurface.repo();
@@ -170,6 +181,7 @@ const liveTerm=(()=>{
    },85)
   };
   const obs=new ResizeObserver(scheduleFit);obs.observe(el);
+  term.onSelectionChange(()=>pick(el,term));
   term.onResize(s=>{
    if(!ready||dead||finished)return;
    rememberSize(s);
@@ -256,7 +268,7 @@ const liveTerm=(()=>{
    v.term.focus();v.term.paste(text)
   }catch{toast((mac?'⌘':'Ctrl+')+'V로 붙여넣을 수 있어요.')}
  }
- return {available,choose,local,control,launch:i=>start(choices[+i]),html,actions,focus,close,split:(n,axis)=>start(n.live,n,axis),
+ return {available,choose,local,control,launch:i=>start(choices[+i]),html,focus,close,split:(n,axis)=>start(n.live,n,axis),
   canPaste:id=>!!viewers.get(id)?.canPaste(),paste,
   recolor:()=>viewers.forEach(v=>v.recolor()),
   quick:id=>{

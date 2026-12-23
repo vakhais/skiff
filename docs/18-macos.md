@@ -73,6 +73,20 @@ ssh skiff-mac 'cd ~/project/skiff && git fetch -q origin && git status --porcela
 
 긴 빌드는 백그라운드로 실행하고 출력을 파일로 받는다. 화면 확인은 Skiff 창만 찍는다. 전체 화면(`screencapture -x`)은 사용자의 다른 창까지 담기므로 쓰지 않는다. CoreGraphics로 Skiff 창 번호를 찾아 `screencapture -x -o -l <창 번호>`로 찍고 `scp`로 가져온 뒤 바로 지운다. 다른 창 뒤에서 연(`open -g`) 창은 그려지지 않아 빈 화면이 나오므로, 사용자에게 묻고 앞으로 가져와 찍는다. 이때 맥의 개인정보 보호 및 보안 → 화면 기록에서 SSH(`sshd-keygen-wrapper`)를 허용해야 한다. macOS WebView에는 Windows의 CDP 포트가 없으므로 smoke 빌드의 출력과 스크린샷으로 확인한다.
 
+### 두 기기 사이의 대기열
+
+실제 Windows와 맥을 연결해 원격 대기열을 검사한다. 한쪽은 창 없이 데몬만, 다른 쪽은 창을 띄운다. 스크립트 공급자와 임시 저장소를 쓰므로 구독 한도를 쓰지 않는다. 실사용 앱과 다른 포트를 쓴다. 두 기기에 같은 소스를 두고 각각 `node tests/native/build.cjs QUEUE`로 빌드한 뒤 Windows에서 실행한다.
+
+```powershell
+$env:SKIFF_QA_MAC_ROOT = '<맥의 테스트 사본>'
+node tests/native/queue-devices.cjs mac 10
+node tests/native/queue-devices.cjs windows 10
+```
+
+첫 인자는 창을 띄우는 기기다. 맥의 SSH 이름은 `SKIFF_QA_MAC`(기본 `skiff-mac`), 단계 기록을 둘 폴더는 `SKIFF_QA_LOG`로 정한다. 실행마다 요청 10건, 취소 2건, 대화 2개를 만들고 데몬 기록으로 실행 횟수를 센다. 실패한 실행은 다시 시도하지 않고 그대로 출력한다. 기록에는 연결 상태, 명령 이름, 짧은 ID, 결과, 걸린 시간만 남는다. 메시지, 주소, 경로, 토큰은 남기지 않는다.
+
+한 기기에서는 `queue-peer.cjs`로 같은 과정을, `queue-peer.cjs --cuts`로 [강제 종료 지점](45-request-ownership.md#임시-대화에서-실제-대화로)을, `queue-peer.cjs --unpair`로 [페어링 해제](45-request-ownership.md#페어링-해제)를 확인한다.
+
 ### 에이전트별 주의
 
 - **Codex:** 샌드박스가 네트워크와 `~/.ssh` 접근을 막을 수 있다. `ssh`와 `git push mac`은 승인 요청으로 실행하거나 사용자가 허용한 권한에서 실행한다.

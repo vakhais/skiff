@@ -29,15 +29,17 @@ async function catalogSmoke({s,root,provider,name,other,log,check,until}){
   row(title).click();
   await found(()=>$('#peerLog .markdown')?.textContent.includes('A '+title),'history '+id);
   const line=$('#peerLog .sender');
-  check($('.dockContext .mark-'+id)&&$('#peerDraft').placeholder.includes(providerNames[id]),'header and input '+id);
+  check($('#peerDraft').placeholder.includes(providerNames[id])&&$('#peerDraft').ariaLabel.includes(providerNames[id]),'input recipient '+id);
   check(line?.querySelector('.mark-'+id)&&line.textContent.includes(providerNames[id])&&
-   line.textContent.includes('23초 작업 완료')&&line.querySelector('time')?.textContent==='09:21'&&
+   line.querySelector('b')?.title==='23초 작업 완료'&&line.querySelector('time')?.textContent==='09:21'&&
    line.querySelector('.copy')&&$('#peerLog .mine .stamp')?.textContent==='09:20','reply mark, time, copy '+id);
   check($('#peerLog .mine .utter').textContent==='Q '+title&&!$('#peerDraft').value,'wrong message or leaked draft');
   check($('#peerLog .utter').getBoundingClientRect().left>line.getBoundingClientRect().left,'right user bubble');
-  for(const action of ['dockModes','dockPlan','dockModel','dockPick','tool:files','dockMark','send'])
+  for(const action of ['dockAdd','dockModes','dockModel','send'])
    check($('.compFoot [data-go="peer:'+action+'"]'),'paired composer '+action);
-  check($('.compFoot .dockModel .mark-'+id)&&$('.compFoot .ctxPill'),'model and context in paired composer')
+  $('.compFoot [data-go="peer:dockAdd"]').click();
+  check(['peer:dockPick','peer:tool:files','peer:dockMark'].every(go=>$('.selectMenu [data-go="'+go+'"]')),'additions in paired composer');
+  skiffMenus.close()
  };
  const old='Original '+other,existing=other+' existing',fresh=other+' added';
  state.repoGroups=[{id:crypto.randomUUID(),name:'Original '+name,ids:[root.id]}];
@@ -89,13 +91,13 @@ async function catalogSmoke({s,root,provider,name,other,log,check,until}){
   }
  }finally{[app.style.width,app.style.height,chat.style.flex]=saved}
  const choice=label=>$$('.selectMenu .menuRows button').find(b=>b.textContent.startsWith(label));
- check(remote.composer.mode===2&&remote.composer.cap===4&&$('.compFoot .ctxPill').textContent.includes('20%'),'owner mode, cap and measured context');
+ check(remote.composer.mode===2&&remote.composer.cap===4&&$('#contextUse').textContent.includes('20%'),'owner mode, cap and measured context');
  draftBox.value='한글 입력';draftBox.dispatchEvent(new Event('input'));
  draftBox.dispatchEvent(new Event('compositionstart'));
  const ime=new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true});
  draftBox.dispatchEvent(ime);draftBox.dispatchEvent(new Event('compositionend'));
  check(!ime.defaultPrevented&&draftBox.value==='한글 입력','IME enter sent text');
- control('dockPick').click();
+ control('dockAdd').click();choice('파일 선택').click();
  await found(()=>choice('docs'),'project picker');choice('docs').click();
  await found(()=>choice('참조 파일.txt'),'folder picker');choice('참조 파일.txt').click();
  const contents=draftBox.value;
@@ -105,8 +107,8 @@ async function catalogSmoke({s,root,provider,name,other,log,check,until}){
  check(choice('전체 액세스')?.disabled&&choice('전체 액세스').textContent.includes(remote.host),'explicit cap and execution host');
  choice('자동 승인').click();
  await found(()=>!remote.setting&&control('dockModes').textContent.includes('자동 승인'),'select automatic');
- control('dockPlan').click();
- await found(()=>!remote.setting&&control('dockPlan').getAttribute('aria-pressed')==='true','select planning');
+ control('dockModes').click();choice('계획 먼저').click();
+ await found(()=>!remote.setting&&remote.composer.plan&&control('dockModes').textContent.includes('계획 먼저'),'select planning');
  const initial=remote.composer.model;
  control('dockModel').click();
  await until(()=>remote.models?.length||!$('.selectMenu'),'host models');
@@ -122,13 +124,13 @@ async function catalogSmoke({s,root,provider,name,other,log,check,until}){
  check(JSON.stringify(remote.models)===JSON.stringify(firstList),'inconsistent model options');
  skiffMenus.close();
  await found(()=>modeOf(s)===4&&planSessions.has(s.uid)&&modelOf(s)!==originalModel,'other viewer changed owner settings');
- check($('.compFoot .ctxPill.unknown')&&draftBox===$('#peerDraft')&&draftBox.value===contents&&draftBox.selectionStart===1&&draftBox.selectionEnd===3,'model, IME and selection preservation');
+ check(!$('#contextUse')&&draftBox===$('#peerDraft')&&draftBox.value===contents&&draftBox.selectionStart===1&&draftBox.selectionEnd===3,'model, IME and selection preservation');
  check(!remote.run&&remote.rows.length===1&&s.draft==='draft-'+name,'no new turns or shared drafts');
  await barrier('settings');
  // The owner switches back while its own viewer still has a draft open.
  setMode(s,2);s.agentModel=originalModel;planSessions.delete(s.uid);await save();
  await found(()=>remote.composer.mode===2&&!remote.composer.plan&&remote.composer.model===initial&&
-  control('dockModes').textContent.includes('승인 요청')&&control('dockPlan').getAttribute('aria-pressed')==='false','owner updates paired controls');
+  control('dockModes').textContent.includes('승인 요청')&&!control('dockModes').textContent.includes('계획 먼저'),'owner updates paired controls');
  check(draftBox===$('#peerDraft')&&draftBox.value===contents,'owner update lost peer text');
  await log('composer: execution host, file, IME, model, mode, plan, context and independent draft');
  await barrier('owner');
@@ -136,7 +138,7 @@ async function catalogSmoke({s,root,provider,name,other,log,check,until}){
  setMode(s,4);planSessions.add(s.uid);await save();await remoteUI.publish();
  await barrier('offline');
  await found(()=>!remote.offline&&!draftBox.readOnly&&control('send')&&remote.composer.mode===4&&remote.composer.plan&&
-  control('dockPlan').getAttribute('aria-pressed')==='true','mode and plan after reconnect');
+  control('dockModes').textContent.includes('계획 먼저'),'mode and plan after reconnect');
  check($('#peerDraft')===draftBox&&draftBox.value===contents&&s.draft==='draft-'+name,'offline change lost or mixed drafts');
  await log('composer: 4 window sizes, 4 narrow splits, offline setting and draft recovery');
  await barrier('back');
@@ -199,8 +201,8 @@ async function catalogSmoke({s,root,provider,name,other,log,check,until}){
  };
  const verify=async(label,keep=false)=>{
   await found(()=>row(fresh)?.querySelector('.sessionHost')?.textContent===label&&
-   $('#peerTitle')?.textContent.endsWith(' / '+label)&&$('#peerTools .toolMachine .cut')?.textContent===label&&
-   $('#peerTasks .taskMeta .cut')?.textContent===label&&$('[data-dock-host] .cut')?.textContent===label&&
+   $('#peerTitle')?.title.endsWith(' / '+label)&&$('#peerTools .toolMachine .cut')?.textContent===label&&
+   $('#peerHost')?.textContent===label&&
    row(other+' archive','.conversationArchive')?.querySelector('.sessionHost')?.textContent===label,'alias all surfaces');
   await stamp('labelvisible');
   check(view===remoteUI.current()&&$('#peerDraft').value===draft&&(!keep||box===$('#peerDraft')),'rename changed open session, focus or draft')
@@ -826,7 +828,7 @@ async function outageSmoke({s,provider,name,log,check,until,inflight}){
  try{
   if(inflight){
    const task=()=>$('#peerTasks')?.textContent||'';
-   await until(()=>!view.offline&&view.run&&view.pending.size===0&&task().includes('진행 중')&&$('#peerControl [data-go="peer:cancel"]'),'live execution after disconnect');
+   await until(()=>!view.offline&&view.run&&view.pending.size===0&&task().includes('작업 중')&&$('#peerControl [data-go="peer:cancel"]'),'live execution after disconnect');
    check(!stale&&!accept()&&$('#peerDraft').value===draft&&inboxCount()===0,'stale approval on a running command');
    watch.disconnect();
    await publish('Confirmed running');

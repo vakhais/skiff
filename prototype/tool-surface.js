@@ -15,7 +15,7 @@ const toolSurface=(()=>{
  const drivers={database:['postgres','mariadb','mysql','mssql','oracle'],terminal:['local','ssh'],browser:['http','https']};
  const environment=p=>({production:'운영',staging:'스테이징',development:'개발'})[p.environment];
  const settings=kind=>ib('hostTools:list:'+kind,'Settings2',title[kind]+' 연결 관리','flatIc end',15);
- const heading=kind=>'<div class="row serviceHead"><h2>'+title[kind]+'</h2><span class="small cut">'+esc(localRoot(cur())?.name)+'</span>'+(repo()?settings(kind):'')+'</div>';
+ const heading=kind=>'<h3 class="toolHeading row"><span class="cut">'+esc([localRoot(cur())?.name,'연결'].filter(Boolean).join(' '))+'</span>'+(repo()?settings(kind):'')+'</h3>';
  function scope(data,id){
   const items=data.profiles.filter(r=>r.profile.repos.includes(id)).map(({id:profileId,revision,profile:p,hasPassword,tlsRequired})=>({
    ref:{owner:data.owner,repo:id,id:profileId,revision},name:p.name,driver:p.driver,enabled:p.enabled,
@@ -28,9 +28,9 @@ const toolSurface=(()=>{
  }
  function redraw(){
   if(!live())return;
+  if($('[data-service="database"]'))displayDatabase();
   for(const node of $$('[data-service]')){
    const kind=node.dataset.service;
-   if(kind==='database')displayDatabase();
    if(kind==='terminal')node.outerHTML=termPanel();
    if(kind==='browser')node.outerHTML=webPanel()
   }
@@ -85,13 +85,11 @@ const toolSurface=(()=>{
  }
  function terminal(){
   const rows=entries('terminal').filter(p=>p.enabled&&p.rules.command!=='deny');
-  const choices=each(rows,p=>menuItem('termQuick:'+p.ref.id,p.driver==='ssh'?'Server':'SquareTerminal',p.name,
-    (p.driver==='ssh'?'SSH':navigator.platform.includes('Win')?'PowerShell':'zsh')+' · '+p.env+' · 새 탭 열기'));
+  const choices=each(rows,p=>toolRow('termQuick:'+p.ref.id,p.driver==='ssh'?'Server':'SquareTerminal',p.name,
+    [p.driver==='ssh'?'SSH':navigator.platform.includes('Win')?'PowerShell':'zsh',p.environment==='development'?'':p.env].filter(Boolean).join(' · '),{warn:p.prod,tip:p.name+' · '+p.env}));
   return unavailable('terminal')||panel('terminal',
     innerReturns(3)+
-    (choices||'<p>실행할 셸을 선택하거나 SSH 연결을 등록하세요.</p>')+
-    '<div class="serviceFoot row wrap">'+btn('termLive',ic(rows.length?'Plus':'SquareTerminal',14)+(rows.length?'다른 연결':'터미널 열기'),rows.length?'softBtn':'primary act')+
-    btn('hostTools:list:ssh','SSH 관리','flatBtn')+'</div>')
+    choices+toolRow('termLive',rows.length?'Plus':'SquareTerminal',rows.length?'다른 셸 열기…':'터미널 열기…')+toolRow('hostTools:create:ssh','Plus','SSH 연결 추가…'))
  }
  function draft(label,text,source){
   const s=cur();

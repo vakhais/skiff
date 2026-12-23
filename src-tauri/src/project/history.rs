@@ -27,6 +27,8 @@ pub(super) fn git_with(
     input: Option<Vec<u8>>,
 ) -> Result<Output> {
     let exe = crate::agent::find_on_path("git", &[]).ok_or("Git을 찾지 못했습니다.")?;
+    #[cfg(test)]
+    let _step = super::steps::begin(dir, format!("git {}", args[0]));
     let mut cmd = Command::new(exe);
     #[cfg(windows)]
     {
@@ -403,7 +405,44 @@ fn named_changes(dir: &Path, args: &[&str], kind: &str) -> Result<(Vec<Value>, b
     }
     let clipped = files.len() > FILE_LIMIT || out.clipped;
     files.truncate(FILE_LIMIT);
+    count_lines(dir, args, &mut files);
     Ok((files, clipped))
+}
+// The same selection again, as added and removed lines. A list without
+// counts is still usable, so a failure here only leaves them out.
+fn count_lines(dir: &Path, args: &[&str], files: &mut [Value]) {
+    let args: Vec<_> = args
+        .iter()
+        .map(|a| {
+            if *a == "--name-status" {
+                "--numstat"
+            } else {
+                *a
+            }
+        })
+        .collect();
+    let Ok(out) = git(dir, &args, 1024 * 1024) else {
+        return;
+    };
+    let text = String::from_utf8_lossy(&out.data);
+    let counts: std::collections::HashMap<&str, (&str, &str)> = text
+        .split_terminator('\0')
+        .filter_map(|row| {
+            let mut p = row.splitn(3, '\t');
+            let (added, removed, path) = (p.next()?, p.next()?, p.next()?);
+            Some((path, (added, removed)))
+        })
+        .collect();
+    for f in files.iter_mut().filter(|f| f["locked"] == false) {
+        let Some((added, removed)) = f["path"].as_str().and_then(|p| counts.get(p)) else {
+            continue;
+        };
+        // Git writes a dash for a binary file.
+        if let (Ok(added), Ok(removed)) = (added.parse::<u64>(), removed.parse::<u64>()) {
+            f["added"] = json!(added);
+            f["removed"] = json!(removed);
+        }
+    }
 }
 
 fn comparison(dir: &Path, r: &Value) -> Result<Value> {

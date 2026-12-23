@@ -14,12 +14,14 @@ const choosesWay=s=>!!s.provider&&running(s)&&!teamBusy(s)&&!s.batchRunning&&!ca
  !(s.worktree&&teamBusy(state.sessions[s.parent]||{}))&&!!openTurn(s);
 const steers=s=>steerProviders.includes(s.provider)&&agentOn(s);
 function sendWay(s){return pickedWay(s.run?.id,steers(s),s.refs.length)}
-function sendWayBar(s){return choosesWay(s)?waysHtml(sendWay(s),steers(s),s.refs.length,'sendWay:'):''}
 // Shared with paired conversations.
-function waysHtml(now,steerable,images,go){
- return '<div class="row sendWays" role="group" aria-label="실행 중 전송 방식">'+each(sendWays,(way,i)=>way==='Steer'&&!steerable?'':
-  btn(go+i,deliveryLabel(way),now===way?'selected':'',way==='Steer'&&images?'첨부한 화면은 바로 반영할 수 없습니다.':'',
-   'aria-pressed="'+(now===way)+'"'+(way==='Steer'&&images?' disabled':'')))+'</div>'
+const wayIcons={Steer:'CornerUpLeft',Queue:'ListPlus',Interrupt:'CircleStop'};
+function wayMenu(anchor,now,steerable,images,select){
+ const ways=sendWays.filter(way=>way!=='Steer'||steerable);
+ skiffMenus.list(anchor,ways.map(way=>{
+  const disabled=way==='Steer'&&!!images;
+  return {label:deliveryLabel(way),icon:wayIcons[way],disabled,description:disabled?'첨부한 화면은 바로 반영할 수 없습니다.':'',run:()=>select(way)}
+ }),{name:'실행 중 전송 방식',width:184,selected:ways.indexOf(now),choice:true,end:true})
 }
 const pickedWay=(run,steerable,images)=>interruptRun===run?'Interrupt':state.sendWay==='Steer'&&steerable&&!images?'Steer':'Queue';
 function pickWay(run,way){
@@ -65,7 +67,11 @@ function steerEvent(s,pending,{id,text,status,remote}){
  // The device that sent it keeps what the turn did not take.
  if(status==='returned'&&!item.remote)return requeueSteer(s,pending,item)
 }
-function requeueSteer(s,pending,item){
+async function requeueSteer(s,pending,item){
+ // The host puts back what the turn did not take. Only an instruction from
+ // before it kept them is unknown to it.
+ const kept=hostQueue.on();
+ if(kept&&!await hostQueue.returned(s,item).catch(()=>false))return;
  return exclusive(()=>{
   if(!state.sessions.includes(s))return;
   const rows=pendingItems(s),own=new Set(pending.steers.map(x=>x.id));
@@ -77,6 +83,7 @@ function requeueSteer(s,pending,item){
    return
   }
   save();
+  if(kept)return hostQueue.adopt(s);
   if(!liveBlocked(s)&&queueGoesOn(s))afterLiveTurn(s);
   if(!ui.botPage&&!dialog.open)render()
  })

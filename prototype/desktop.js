@@ -74,10 +74,12 @@ const desktop=(()=>{
  }
  const busy=id=>(id===4||id===6)&&(pgPanel.busy()||[...databases.values()].some(db=>db.worker));
  const keys=[['detail'],['repo','commit','reviewFile','showHistory'],['width','ink','pen','mark','strokes','redo','webExample'],['server'],['db','table','dbClosed'],['file']];
+ // The SQL being edited sits in the centre of the main window.
+ const editorIn=(panel,i,rest)=>i===4&&$('#sqlText')||panel&&$('#sqlText, '+rest,panel);
  function snapshot(id){
   const active=id===6?lay().tool:id;
   const panel=$('[data-active="'+active+'"]');
-  const editor=panel&&$('#sqlText, .terminalInput input:focus',panel);
+  const editor=editorIn(panel,active,'.terminalInput input:focus');
   const view=Object.fromEntries((id===6?keys.flat():keys[id]).map(k=>[k,ui[k]]));
   const packet={sid:state.current,active,view,y:panel?$('.workBody',panel).scrollTop:0,
    selection:editor&&[editor.selectionStart,editor.selectionEnd]};
@@ -96,7 +98,7 @@ const desktop=(()=>{
   const panel=$('[data-active="'+p.active+'"]');if(!panel)return;
   $('.workBody',panel).scrollTop=p.y;
   if(p.selection){
-   const el=$('#sqlText, .terminalInput input',panel);
+   const el=editorIn(panel,p.active,'.terminalInput input');
    el?.focus({preventScroll:true});el?.setSelectionRange(...p.selection)
   }
  }
@@ -209,7 +211,9 @@ const desktop=(()=>{
    }else if(id!==6)placeTab(id,m.side,m.before);
    take(m.packet);ui.expanded=false
   }
-  render();if(m)restore(m.packet)
+  // A docked SQL comes back in front, as it was in its own window.
+  if(m?.packet.active===4&&m.packet.sid===state.current&&!ui.botPage&&pgPanel.opened())centre.sql();else render();
+  if(m)restore(m.packet)
  }
  function receive({data:m}){
   if(m.to!==slot)return;
@@ -436,7 +440,7 @@ const desktop=(()=>{
   }catch(err){if(!child)render(true);fail(err)}
  }
  return {enabled:true,child,inner,dbCall,syncSql,get ready(){return ready},get out(){return open.size>0},get allOut(){return !tabs().length},get filesOut(){return !child&&owner(5)!=null},syncFiles,
-  get gitOut(){return !child&&owner(1)!=null},syncGit,gitAction(data){post(-1,'gitAction',data)},
+  get gitOut(){return !child&&owner(1)!=null},get sqlOut(){return !child&&owner(4)!=null},syncGit,gitAction(data){post(-1,'gitAction',data)},
   fileAction(action){post(-1,'fileAction',{action,uid:cur().uid})},start,controls,recall,route,redirect,tabs,sync,syncTaskPage,paint:paintDesktop,
   attach(ref){post(-1,'attach',{ref});invoke('focus_workspace').catch(fail)}}
 })();

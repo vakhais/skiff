@@ -59,6 +59,10 @@ const html = read('index.html')
         // Only sample data in UI captures. Do not query account quotas.
         if(file==='app.js')code=code.replace('recoverCodex();loadProviders();','recoverCodex();');
       }
+      if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_QUEUE_TEST==='1'){
+        if(file==='native-smoke.js')code=read('queue-smoke.js');
+        if(file==='app.js')code=code.replace('recoverCodex();loadProviders();','recoverCodex();');
+      }
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_CONVERSATION_TEST==='1')code=read('conversation-smoke.js');
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_SESSION_RESUME_TEST==='1')code=read('session-resume-smoke.js');
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_LAB_TEST==='1')code=read('lab-smoke.js');

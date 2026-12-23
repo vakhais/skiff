@@ -33,6 +33,8 @@ struct Batch {
 static BATCHES: LazyLock<Mutex<HashMap<String, Batch>>> = LazyLock::new(Default::default);
 
 pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    #[cfg(test)]
+    let _step = super::steps::begin(dir, format!("git {}", args[0]));
     let mut c = Command::new("git");
     #[cfg(windows)]
     {

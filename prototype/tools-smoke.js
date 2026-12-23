@@ -84,7 +84,7 @@
   const initialDraft=cur().draft='오늘 변경된 업무 목록을 정리해 줘.';render();
   click('tool:4');
   if(phase==='ux'){
-   await wait(()=>$('.dbPanel .serviceFoot'),'empty catalog');
+   await wait(()=>$('.dbPanel [data-go="hostTools:create:database"]'),'empty catalog');
    await shot('ux');
    return emit('smoke-result','passed')
   }
@@ -150,12 +150,12 @@
    check(!JSON.stringify(state).includes('qa_records'),'SQL in workspace');
    await shot('sql-db');
    if(phase==='sql-matrix'){
-    click('tear:4:0');
+    perform('tear:4:0');
     await wait(()=>arrived.has('sql-inner')&&$('[data-go^="rejoin:"]'),'inner SQL');
     $('[data-go^="rejoin:"]').click();
     await wait(()=>!innerPorts.size&&$('.resultGrid tbody tr')?.cells[0]?.textContent==='검증 8','inner SQL restored');
     check($('#sqlText')?.dataset.pg===active[2]&&$('#sqlText').value.endsWith('= 8'),'inner draft restored');
-    click('detach');
+    perform('detach');
     await wait(()=>arrived.has('sql-outer'),'outer SQL');
     const origin=cur().uid,other=localRoots.find(r=>r.name==='lab.api');
     check(!!other,'second SQL repo');
@@ -202,7 +202,8 @@
    return emit('smoke-result','passed')
   }
   if(phase==='postgres'||phase==='pg-shots'){
-   await wait(()=>$('#sqlText')?.dataset.pg,'native editor');
+   await wait(()=>$('.pgExplorer'),'connection');click('pg:new');
+   await wait(()=>$('.sqlView #sqlText')?.dataset.pg,'native editor');
    check(!$('[data-go="pg:sample"],[data-go="links:DB"]'),'demo leaked into project');
    const first=$('#sqlText').dataset.pg;
    click('pg:pick');await wait(()=>ui.modal==='pgPick','native picker');
@@ -366,10 +367,10 @@
    }
    // Move a real PTY. The child receives its existing epoch only, never a
    // catalog, new connection or control-grant capability.
-   click('detach');
+   perform('detach');
    await wait(()=>arrived.has('outer')&&!desktop.out&&ready(1)&&screen().includes('MOVE_81'),'live terminal redock',20);
    check(currentTab().focus===key,'outer reattachment changed handle');
-   click('tear:3:'+terminalState().index);
+   perform('tear:3:'+terminalState().index);
    await wait(()=>arrived.has('inner')&&$('[data-go^="rejoin:"]'),'inner terminal restore control',20);
    $('[data-go^="rejoin:"]').click();
    await wait(()=>!innerPorts.size&&ready(1)&&screen().includes('MOVE_82'),'live terminal tab redock',20);

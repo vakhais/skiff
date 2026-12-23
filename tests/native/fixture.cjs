@@ -58,17 +58,18 @@ function fixture({daemonOnlyFrom}={}){
   onApp(app);
   const timer=setTimeout(()=>app.kill(),timeout);
   const checks=[];
-  let error='';
+  let error='',crash='';
   const lines=require('node:readline').createInterface({input:app.stdout});
   lines.on('line',line=>{
    if(line.startsWith('CHECK ')){
     const event=JSON.parse(line.slice(6));
     const data=typeof event==='string'?JSON.parse(event):event;
-    checks.push(data);console.log('CHECK',JSON.stringify(data));progress(data)
+    checks.push(data);if(!data.diag)console.log('CHECK',JSON.stringify(data));progress(data)
    }
    if(line.startsWith('SKIFF '))error=line.slice(6)
   });
-  app.stderr.resume();
+  // Why it ended, when it did not say so itself.
+  app.stderr.on('data',x=>{crash=(crash+x).slice(-1500)});
   try{
    // The daemon can outlive the app with a duplicate pipe handle on Windows.
    // Waiting for stdio close here would deadlock until daemon shutdown.
@@ -78,7 +79,7 @@ function fixture({daemonOnlyFrom}={}){
    // A real window close must exercise the normal save/exit listener, not the
    // smoke-result hook that exits the process directly.
    const passed=expectWindowClose?!error&&checks.at(-1)?.stage==='close-requested':error==='"passed"';
-   if(code!==0||!passed)throw Error('Native '+label+' ('+code+') '+error.slice(-600));
+   if(code!==0||!passed)throw Error('Native '+label+' ('+code+') '+(error&&error!=='"passed"'?error.slice(-600):crash.slice(crash.indexOf('panicked'))));
    return checks
   }finally{clearTimeout(timer)}
  }

@@ -82,7 +82,7 @@ const hostStore=(()=>{
   const snapshot=sharedSnapshot();
   if(snapshot){
    state=identify(JSON.parse(snapshot));previous=snapshot;draftCache=undefined;
-   if(!starting){recoverCodex();render()}
+   if(!starting){recoverCodex();hostQueue.reload();render()}
   }
  }
  let starting=true;

@@ -36,10 +36,15 @@ function host(provider='codex'){
  h.rev='v1';
  return h
 }
-function device(h,{disk=new Map(),key='p/a/1',provider='codex'}={}){
- const notes=[],later=[];let time=1e12,n=0,editing=false;
+// The pairing is kept by the daemon, not in the storage of the window. One
+// that was ended is replaced when the computer is paired again.
+const pairs=new WeakMap();let paired=0;
+const unpair=d=>pairs.set(d.disk,null);
+function device(h,{disk=new Map(),key='p/a/1',provider='codex',wait,closed=false}={}){
+ const notes=[],later=[],shows=[];let time=1e12,n=0,editing=false;
  const base={key,peer:'p',id:'a',start:1,session:true,provider,composer:{rev:'v1',mode:4,plan:false,model:'m'}};
- const d={disk,notes,later,room:{...base},shown:true,edit:v=>editing=v,at:v=>time=v};
+ if(!pairs.has(disk))pairs.set(disk,'');else if(pairs.get(disk)===null)pairs.set(disk,'pairing '+ ++paired);
+ const d={closed,disk,notes,later,shows,room:{...base},shown:true,edit:v=>editing=v,at:v=>time=v};
  const read=room=>{
   if(h.lose)throw OFF;
   room.rows=projectSessionRows(room,[],h.events.filter(e=>e.seq>(room.seq||0)));room.seq=h.events.length;
@@ -47,13 +52,16 @@ function device(h,{disk=new Map(),key='p/a/1',provider='codex'}={}){
   return room.rows
  };
  d.queue=createPeerQueue({
-  store:{load:()=>[...disk].map(([k,v])=>[k,structuredClone(v)]),put:async(k,v)=>{if(d.full)return null;v?disk.set(k,structuredClone(v)):disk.delete(k)}},
+  store:{load:async()=>{d.loads=(d.loads||0)+1;const rows=d.closed?null:[...disk].map(([k,v])=>[k,structuredClone(v)]);await d.reading?.(d.loads);return rows},put:async rows=>{rows=structuredClone(rows);d.writes=(d.writes||0)+1;await d.slow?.(rows);if(d.full)return null;for(const [k,v] of rows)v?disk.set(k,v):disk.delete(k)}},
+  pairing:peer=>peer==='p'?pairs.get(disk):'',
   id:()=>'id'+Math.random().toString(36).slice(2)+ ++n,time:()=>time,clock:()=>'10:00',
   rpc:(room,q)=>h.rpc(room,q),offline:e=>String(e).startsWith('remote_offline:'),editing:()=>editing,
-  notify:e=>notes.push(String(e)),later:f=>later.push(f),current:k=>d.shown&&k===key?d.room:null,sync:async room=>read(room),
-  payload:(room,item)=>({op:'turn',prompt:item.text,composerRevision:room.composer.rev}),
+  notify:e=>notes.push(String(e)),later:f=>later.push(f),soon:f=>shows.push(f),wait,made:(old,room)=>({...base,...room,key:'p/'+room.id+'/1',hosted:true,rows:[]}),switched(old,next){d.moved=[old.key,next.key];d.room=next},current:k=>d.shown&&k===key?d.room:null,sync:async room=>read(room),
+  payload:(room,item)=>({op:'turn',prompt:item.text,composerRevision:room.composer?.rev}),
   changed(){},failed(room,e){if(String(e).startsWith('remote_offline:'))room.offline=true},started(room,run){if(run)room.run=run}
  });
+ // The daemon has ended the pairing before the window hears of it.
+ const {prune}=d.queue;d.queue.prune=(peer,visible,ended)=>{if(ended)unpair(d);return prune(peer,visible,ended)};
  d.poll=async()=>{try{read(d.room)}catch{d.room.offline=true;return settle()}d.queue.advance(d.room);await settle()};
  d.list=()=>d.queue.items(key).map(x=>x.text);
  d.add=(text,more)=>d.queue.add(d.room,{text,...more});
@@ -244,4 +252,490 @@ test('order changes, open editors and other conversations are respected',async()
  d.queue.setNotes('p/b/1',[{id:'n'}]);
  await d.queue.prune('p',new Set(['p/b/1']));
  assert.deepEqual(d.list(),[]);assert.deepEqual([...d.disk.keys()],['p/b/1'])
+});
+
+// A host that keeps requests, the way host/remote/requests.rs answers.
+function keeper(){
+ const h=host(),rows=new Map(),q={version:0,pause:null};
+ const waiting=()=>[...rows.values()].filter(x=>x.state==='waiting').sort((a,b)=>a.rank-b.rank);
+ const list=()=>({session:'a',version:q.version,pause:q.pause,held:false,items:waiting().map((x,i)=>({id:x.id,state:x.state,version:x.version,text:x.text,mine:true,...(i?{}:{reason:h.active?'active':undefined})}))});
+ const bump=()=>{q.version++};
+ h.run=()=>{const x=waiting()[0];if(!x||h.active||q.pause)return;x.state='running';h.active=x.id;h.ran.push(x.text);h.emit(x.id,{prompt:x.text,provider:'codex'});bump()};
+ h.finish=()=>{const run=h.active;h.active=null;h.emit(run,{done:{result:{text:'ok'}}});if(rows.get(run))rows.get(run).state='done';bump();h.run()};
+ h.rows=rows;h.q=q;h.list=list;h.bump=bump;h.asked=[];
+ h.rpc=async(room,a)=>{
+  await null;h.asked.push(structuredClone(a));
+  if(h.lose==='request')throw OFF;
+  if(a.op==='create'){h.made??=new Map();if(!h.made.has(a.id))h.made.set(a.id,'s'+h.made.size);if(h.lose==='reply')throw OFF;return {id:h.made.get(a.id)}}
+  assert.equal(a.op,'queue','a kept request never goes as a turn');
+  const x=rows.get(a.request);let r;
+  if(a.action==='submit'){
+   const old=rows.get(a.id);
+   if(old)r={id:a.id,state:old.state,queue:list()};
+   else if(h.refuse)throw h.refuse;
+   else if(!a.create&&a.composerRevision!==h.rev)throw '다른 기기에서 대화 설정이 바뀌었어요.';
+   else if(a.age>6*86400)r={id:a.id,state:'unknown',queue:list()};
+   else{
+    rows.set(a.id,{id:a.id,state:'waiting',version:1,rank:rows.size,text:a.prompt});bump();h.run();
+    r={id:a.id,state:rows.get(a.id).state,run:rows.get(a.id).state==='running'?a.id:undefined,queue:list()}
+   }
+   if(a.create){h.made??=new Map();if(!h.made.has(a.create.id))h.made.set(a.create.id,'s'+h.made.size);r.room={id:h.made.get(a.create.id)}}
+  }else if(a.action==='cancel'){
+   if(!x)rows.set(a.request,{id:a.request,state:'cancelled'});
+   if(x&&(x.state!=='waiting'||a.version&&a.version!==x.version))r={conflict:true,queue:list()};
+   else{if(x)x.state='cancelled';bump();r={ok:true,queue:list()}}
+  }else if(a.action==='edit'){
+   if(x.state!=='waiting'||x.version!==a.version)r={conflict:true,queue:list()};
+   else{x.text=a.text;x.version++;bump();r={ok:true,queue:list()}}
+  }else if(a.action==='move'){
+   if(a.queue!==q.version)r={conflict:true,queue:list()};
+   else{const o=waiting().filter(y=>y!==x),at=a.before?o.findIndex(y=>y.id===a.before):o.length;o.splice(at,0,x);o.forEach((y,i)=>{y.rank=i});bump();r={ok:true,queue:list()}}
+  }else if(a.action==='resume'){q.pause=null;bump();h.run();r={ok:true,queue:list()}}
+  if(h.lose==='reply')throw OFF;
+  return structuredClone(r)
+ };
+ return h
+}
+const waitFor=list=>{const head=list.items[0];return head?list.pause?{reason:'멈춤',go:true}:{reason:'',go:false}:null};
+function owner(h,options){
+ const d=device(h,{...options,wait:waitFor});d.room.hosted=true;
+ const poll=d.poll;d.poll=async()=>{await poll();if(!h.lose)d.queue.take(d.room.key,structuredClone(h.list()));await settle()};
+ d.say=async(text,way)=>{await d.queue.send(d.room,{text},way);await settle()};
+ return d
+}
+
+test('a host that keeps requests gets each one at once, in order',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();
+ for(const x of ['하나','둘','셋'])await d.say(x);
+ assert.deepEqual(h.ran,['하나']);assert.equal(d.disk.size,0,'nothing is left to this device');
+ assert.deepEqual(d.list(),['둘','셋']);
+ // This device is gone. The host goes on.
+ h.finish();h.finish();assert.deepEqual(h.ran,['하나','둘','셋'])
+});
+
+test('written offline, restarted, first answer lost: three messages, each once',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();h.lose='request';await d.poll();
+ for(const x of ['하나','둘','셋'])await d.say(x);
+ for(const f of d.shows)f();
+ assert.deepEqual(d.list(),['하나','둘','셋']);assert.equal(d.queue.status(d.room).reason,'연결되면 전송');
+ const next=owner(h,{disk:d.disk});h.lose='reply';next.room.rows=[];await next.queue.advance(next.room);await settle();
+ h.lose=null;await next.poll();await next.poll();
+ assert.deepEqual(h.ran,['하나']);assert.deepEqual(next.list(),['둘','셋']);
+ h.finish();h.finish();assert.deepEqual(h.ran,['하나','둘','셋']);assert.equal(next.disk.size,0)
+});
+
+test('one that has not reached the host is not hidden behind those that have',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();await d.say('실행');await d.say('받음');
+ assert.deepEqual({...d.queue.status(d.room)},{reason:'',go:false});
+ h.lose='request';await d.poll();d.room.offline=true;await d.say('여기만');for(const f of d.shows)f();
+ assert.deepEqual(d.list(),['받음','여기만']);
+ assert.deepEqual({...d.queue.status(d.room)},{reason:'1건 연결되면 전송',go:false});
+ h.lose=null;d.room.offline=false;await d.poll();await d.queue.advance(d.room);await settle();
+ assert.deepEqual({...d.queue.status(d.room)},{reason:'',go:false});
+ h.finish();h.finish();assert.deepEqual(h.ran,['실행','받음','여기만'])
+});
+
+test('the host names a message before its answer arrives: one row',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();await d.say('실행');
+ const rpc=h.rpc;let open;h.rpc=async(...a)=>{const r=await rpc(...a);if(a[1].action==='submit')await new Promise(f=>open=f);return r};
+ await d.say('다음');for(const f of d.shows)f();
+ d.queue.take(d.room.key,structuredClone(h.list()));
+ assert.deepEqual(d.list(),['다음']);
+ open();await settle();assert.deepEqual(d.list(),['다음']);assert.equal(d.disk.size,0)
+});
+
+test('taken back while it is on its way, it never runs',async()=>{
+ for(const lose of ['request','reply']){
+  const h=keeper(),d=owner(h);await d.poll();h.begin('다른 실행');h.lose=lose;await d.say('취소');for(const f of d.shows)f();
+  const id=h.asked.at(-1).id;
+  assert.equal(await d.queue.act(d.room,'delete',0),true);
+  assert.equal(d.queue.status(d.room).reason,'취소 확인 중');
+  const next=owner(h,{disk:d.disk});h.lose=null;await next.poll();await next.poll();
+  assert.equal(h.rows.get(id).state,'cancelled');assert.deepEqual(next.list(),[]);
+  h.end();h.run();assert.deepEqual(h.ran,['다른 실행'],lose)
+ }
+});
+
+test('one that started before it was taken back is told, not stopped',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();h.lose='reply';await d.say('이미 시작');for(const f of d.shows)f();
+ await d.queue.act(d.room,'delete',0);h.lose=null;await d.poll();await d.poll();
+ assert.deepEqual(h.ran,['이미 시작']);assert.deepEqual(h.cancelled,[]);assert.match(d.notes.at(-1),/이미 시작/);assert.equal(d.disk.size,0)
+});
+
+test('an unconfirmed message over six days old is only asked about',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();h.lose='request';await d.say('오래됨');
+ const row=d.disk.get(d.room.key).items[0],id=row.id;row.sentAt-=7*86400e3;h.lose=null;
+ const next=owner(h,{disk:d.disk});await next.poll();await next.poll();
+ assert.deepEqual(h.ran,[]);assert.equal(next.disk.get(next.room.key).items[0].id,id);assert.equal(next.queue.status(next.room).go,true);
+ await next.queue.advance(next.room,true);await settle();
+ assert.deepEqual(h.ran,['오래됨']);assert.ok(!h.rows.has(id))
+});
+
+test('one the host did take before that long is not sent again',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();h.lose='reply';await d.say('이미 받음');h.lose=null;h.finish();
+ d.disk.get(d.room.key).items[0].sentAt-=7*86400e3;
+ const next=owner(h,{disk:d.disk});await next.poll();
+ assert.deepEqual(h.ran,['이미 받음']);assert.equal(next.disk.size,0)
+});
+
+test('a refusal holds what follows and keeps its id',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();h.rev='v2';await d.say('첫째');await d.say('둘째');for(const f of d.shows)f();
+ assert.deepEqual(h.ran,[]);assert.match(d.queue.status(d.room).reason,/설정이 바뀌었어요/);
+ const id=d.queue.items(d.room.key)[0].id;d.room.composer.rev='v2';
+ await d.queue.advance(d.room,true);await settle();
+ assert.equal(h.active,id);assert.deepEqual(h.ran,['첫째'])
+});
+
+test('what an older version left moves over once, or waits for the user',async()=>{
+ const h=keeper(),old=device(h);old.room.rows=[];h.begin('실행');await old.poll();await old.add('가');await old.add('나');
+ const next=owner(h,{disk:old.disk});await next.poll();
+ assert.deepEqual(h.asked.map(a=>a.prompt),['가','나']);h.finish();h.finish();
+ assert.deepEqual(h.ran,['실행','가','나']);
+ // Held after a failure: still held.
+ const g=keeper(),held=device(g);held.room.rows=[];g.begin('실행');await held.poll();await held.add('보류');g.end('실패');
+ held.disk.get(held.room.key).after=null;
+ const after=owner(g,{disk:held.disk});await after.poll();
+ assert.deepEqual(g.ran,['실행']);assert.equal(after.queue.status(after.room).go,true);
+ await after.queue.advance(after.room,true);await settle();assert.deepEqual(g.ran,['실행','보류'])
+});
+
+test('two devices see one order, and the late edit is told',async()=>{
+ const h=keeper(),a=owner(h),b=owner(h);await a.poll();await b.poll();
+ await a.say('실행');await a.say('가');await b.say('나');await a.poll();await b.poll();
+ assert.deepEqual(a.list(),['가','나']);assert.deepEqual(b.list(),['가','나']);
+ assert.equal(await b.queue.act(b.room,'up',1),true);
+ assert.equal(await a.queue.act(a.room,'down',0),false);assert.match(a.notes.at(-1),/변경됐어요/);
+ assert.deepEqual(a.list(),['나','가']);
+ assert.equal(await a.queue.act(a.room,'edit',1,'가!'),true);
+ assert.equal(await b.queue.act(b.room,'edit',1,'늦음'),false);
+ h.finish();h.finish();assert.deepEqual(h.ran,['실행','나','가!'])
+});
+
+test('a stopped queue goes on only when the user says so',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();await d.say('실행');await d.say('다음');h.q.pause='stopped';h.finish();await d.poll();await d.poll();
+ assert.deepEqual(h.ran,['실행']);assert.equal(d.queue.status(d.room).go,true);
+ await d.queue.advance(d.room,true);assert.deepEqual(h.ran,['실행','다음'])
+});
+
+test('joining or stopping a turn names the turn it was meant for',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();await d.say('실행');await d.poll();const run=h.active;
+ await d.say('바로','steer');await d.say('먼저','interrupt');
+ assert.deepEqual(h.asked.slice(-2).map(a=>[a.way,a.target]),[['steer',run],['interrupt',run]])
+});
+
+test('a full disk keeps the draft for such a host too',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();d.full=true;
+ await assert.rejects(d.queue.send(d.room,{text:'x'},'queue',()=>assert.fail('draft cleared')),/저장/);
+ await settle();assert.deepEqual(h.asked,[]);assert.deepEqual(d.list(),[])
+});
+
+const away={key:'p/new/0',peer:'p',id:'new',start:0,session:true,unmade:true,target:'t',provider:'codex',hosted:true,offline:true};
+function later(h,disk){const d=owner(h,{disk,key:'p/new/0'});d.room={...away,rows:[],offline:false};return d}
+test('a conversation written offline is made once, with its messages in order',async()=>{
+ for(const lose of [null,'request','reply']){
+  const h=keeper(),d=owner(h);d.room=away;let cleared=0;
+  await d.queue.begin(away,{text:'첫째'},()=>cleared++);await d.say('둘째');await d.say('셋째');
+  assert.equal(cleared,1);assert.deepEqual(h.asked,[]);
+  assert.ok(![...d.disk.keys()].some(k=>k.startsWith('p/')),'an older version would delete it');
+  // Restart, and the first answer can get lost.
+  let next=later(h,d.disk);await next.queue.ready;
+  assert.deepEqual(next.queue.unmade('p').map(r=>r.id),['new']);
+  await next.queue.prune('p',new Set());
+  if(lose){h.lose=lose;await next.queue.advance(next.room);await settle();h.lose=null;next=later(h,next.disk)}
+  await next.queue.advance(next.room);await settle();
+  assert.equal(h.made.size,1);assert.deepEqual(next.moved,['p/new/0','p/s0/1']);
+  h.finish();h.finish();h.finish();assert.deepEqual(h.ran,['첫째','둘째','셋째'],String(lose));
+  assert.equal(next.disk.size,0);assert.deepEqual(next.queue.unmade('p'),[])
+ }
+});
+test('without its first message a conversation does not start by itself',async()=>{
+ const h=keeper(),d=owner(h);d.room=away;await d.queue.begin(away,{text:'첫째'},()=>{});await d.say('둘째');for(const f of d.shows)f();
+ await d.queue.act(d.room,'delete',0);
+ const next=later(h,d.disk);await next.queue.advance(next.room);await settle();
+ assert.deepEqual(h.asked,[]);assert.equal(next.queue.status(next.room).go,true);
+ await next.queue.advance(next.room,true);await settle();assert.deepEqual(h.ran,['둘째'])
+});
+test('a first message taken back after an unclear send never runs',async()=>{
+ const h=keeper(),d=owner(h);d.room=away;await d.queue.begin(away,{text:'첫째'},()=>{});
+ const next=later(h,d.disk);h.lose='request';await next.queue.advance(next.room);await settle();
+ const id=next.disk.get('new:p/new/0').items[0].id;
+ await next.queue.act({...next.room,offline:true},'delete',0);h.lose=null;
+ const last=later(h,next.disk);await last.queue.advance(last.room);await settle();
+ assert.equal(h.rows.get(id).state,'cancelled');assert.deepEqual(h.ran,[]);assert.equal(last.disk.size,0)
+});
+
+// docs/45: what could not be stored has not happened.
+async function apart(texts,more={}){
+ const h=keeper(),d=owner(h);await d.poll();d.room.offline=true;
+ for(const text of texts){await d.queue.send(d.room,{text,...more[text]});await settle()}
+ for(const f of d.shows)f();
+ return {h,d}
+}
+const later2=(h,d)=>owner(h,{disk:d.disk});
+async function runAll(h,d){await d.poll();for(let i=0;i<6;i++){if(h.active)h.finish();await d.poll()}return h.ran}
+for(const [op,at,text] of [['delete',0],['edit',1,'고침'],['up',1],['down',0],['restore',1]])test('a change that could not be stored did not happen: '+op,async()=>{
+ const {h,d}=await apart(['하나','둘','셋']);d.full=true;
+ assert.equal(await d.queue.act(d.room,op,at,text),false);
+ assert.deepEqual(d.list(),['하나','둘','셋']);
+ assert.match(d.notes.at(-1),/저장하지 못했어요/);assert.match(d.queue.status(d.room).reason,/저장하지 못했어요/);
+ assert.deepEqual(await runAll(h,later2(h,d)),['하나','둘','셋'],'what a restart runs is what was shown');
+ // The same action works once there is room, and the notice goes.
+ const again=await apart(['하나','둘','셋']);again.d.full=true;await again.d.queue.act(again.d.room,op,at,text);
+ again.d.full=false;assert.equal(await again.d.queue.act(again.d.room,op,at,text),true);
+ assert.equal(again.d.queue.status(again.d.room).reason,'연결되면 전송');
+ const shown=again.d.list();assert.notDeepEqual(shown,['하나','둘','셋']);
+ assert.deepEqual(await runAll(again.h,later2(again.h,again.d)),shown)
+});
+test('taking back a message that may have arrived needs to be stored first',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();h.lose='request';await d.say('하나');for(const f of d.shows)f();
+ d.full=true;assert.equal(await d.queue.act(d.room,'delete',0),false);
+ assert.deepEqual(d.list(),['하나']);assert.notEqual(d.queue.status(d.room).reason,'취소 확인 중');
+ h.lose=null;assert.deepEqual(await runAll(h,later2(h,d)),['하나']);
+ // Stored, it holds after a restart too, before anything else is asked.
+ const g=keeper(),e=owner(g);await e.poll();g.lose='request';await e.say('하나');for(const f of e.shows)f();
+ assert.equal(await e.queue.act(e.room,'delete',0),true);g.lose=null;g.asked.length=0;
+ assert.deepEqual(await runAll(g,later2(g,e)),[]);assert.equal(g.asked[0].action,'cancel')
+});
+test('trying again under a new id is stored before it is sent',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();h.lose='request';await d.say('하나');h.lose=null;d.at(1e12+7*86400e3);
+ const next=later2(h,d);next.at(1e12+7*86400e3);await next.poll();for(const f of d.shows)f();
+ assert.deepEqual(h.ran,[]);assert.equal(next.queue.status(next.room).go,true);
+ next.full=true;h.asked.length=0;await next.queue.advance(next.room,true);await settle();
+ assert.deepEqual(h.ran,[]);assert.equal(h.asked.some(a=>a.action==='submit'),false);
+ next.full=false;await next.queue.advance(next.room,true);await settle();assert.deepEqual(h.ran,['하나'])
+});
+test('a slow save neither loses what follows nor brings back what was before',async()=>{
+ const {h,d}=await apart(['하나','둘']);const gates=[];d.slow=()=>new Promise(r=>gates.push(r));
+ const edit=d.queue.act(d.room,'edit',0,'하나!'),move=d.queue.act(d.room,'down',0),third=d.queue.send(d.room,{text:'셋'});
+ await settle();
+ assert.deepEqual(d.list(),['하나','둘'],'nothing counts before it is stored');
+ await assert.rejects(d.queue.send(d.room,{text:'셋'}),/저장 중/);
+ while(gates.length){gates.shift()();await settle()}
+ assert.equal(await edit,true);assert.equal(await move,true);await third;d.slow=null;for(const f of d.shows)f();
+ assert.deepEqual(d.list(),['둘','하나!','셋']);
+ assert.deepEqual(await runAll(h,later2(h,d)),['둘','하나!','셋'])
+});
+test('a failed change does not take a newer message with it',async()=>{
+ const {h,d}=await apart(['하나','둘']);let n=0;
+ d.slow=async()=>{d.full=++n===1};
+ const [gone]=await Promise.all([d.queue.act(d.room,'delete',0),d.queue.send(d.room,{text:'셋'})]);for(const f of d.shows)f();
+ assert.equal(gone,false);assert.deepEqual(d.list(),['하나','둘','셋']);
+ assert.deepEqual(await runAll(h,later2(h,d)),['하나','둘','셋'])
+});
+test('an edit and a deletion at once end in one of them',async()=>{
+ const {h,d}=await apart(['하나','둘']);
+ assert.deepEqual(await Promise.all([d.queue.act(d.room,'delete',0),d.queue.act(d.room,'edit',0,'늦음')]),[true,false]);
+ assert.deepEqual(d.list(),['둘']);assert.deepEqual(await runAll(h,later2(h,d)),['둘'])
+});
+test('reordering while the connection returns runs what is shown',async()=>{
+ const {h,d}=await apart(['하나','둘','셋']);
+ const move=d.queue.act(d.room,'down',0);await Promise.all([move,runAll(h,d)]);
+ assert.deepEqual([...h.ran].sort(),['둘','셋','하나'].sort());assert.equal(new Set(h.ran).size,3);
+ assert.deepEqual(h.ran,await move?['둘','하나','셋']:['하나','둘','셋'])
+});
+test('an edited message keeps its screens, and loses none to a failed save',async()=>{
+ const shots={refs:[{jpeg:'x',browserImage:true}],shots:{scope:'s1',start:1}},{d}=await apart(['화면'],{화면:shots});
+ for(const full of [true,false]){
+  d.full=full;assert.equal(await d.queue.act(d.room,'edit',0,'고침'),!full);
+  const [item]=d.queue.items(d.room.key);
+  assert.equal(item.text,full?'화면':'고침');assert.deepEqual([item.refs,item.shots],[shots.refs,shots.shots]);
+  assert.deepEqual([...d.disk.values()][0].items[0].refs,shots.refs)
+ }
+});
+test('storage that did not open is read before anything is written',async()=>{
+ const {h,d}=await apart(['하나']),next=owner(h,{disk:d.disk,closed:true});
+ await next.queue.ready;next.room.offline=true;
+ await assert.rejects(next.queue.send(next.room,{text:'둘'}),/저장하지 못했어요/);
+ next.closed=false;await next.queue.send(next.room,{text:'둘'});for(const f of next.shows)f();
+ assert.deepEqual(next.list(),['하나','둘'])
+});
+test('a refused first message keeps the conversation that is not made yet',async()=>{
+ const h=keeper(),d=owner(h);d.room=away;await d.queue.begin(away,{text:'첫째'},()=>{});await d.say('둘째');
+ const next=later(h,d.disk);h.refuse='공유 권한이 없습니다.';await next.queue.advance(next.room);await settle();
+ const left=later(h,next.disk);await left.queue.ready;assert.deepEqual(left.list(),['첫째','둘째']);
+ await left.queue.prune('p',new Set());assert.equal(left.queue.unmade('p').length,1);
+ await left.queue.prune('p',new Set(),true);assert.equal(left.disk.size,0,'gone with the pairing')
+});
+
+// The app ends at one point of the way from the temporary conversation to
+// the real one, and is opened again. Everything runs once and in order.
+const points={accepted:'the host has the first message, no answer yet',named:'the real id is known',before:'before the save',during:'during the save, not completed',
+ saved:'the save completed, unknown to the app',removed:'after the old list went',asking:'a follow-up is on its way',asked:'a follow-up arrived, no answer yet'};
+for(const [point,why] of Object.entries(points))test('killed when '+why,async()=>{
+ const h=keeper(),d=owner(h);d.room={...away,name:'이름',composer:{model:'m',mode:4,plan:false}};
+ const shot={refs:[{jpeg:'x',browserImage:true}],shots:{scope:'s1',start:1}};
+ await d.queue.begin(d.room,{text:'one'},()=>{});await d.queue.send(d.room,{text:'two',...shot});await d.queue.send(d.room,{text:'three'});await settle();
+ const wrote=structuredClone([...d.disk.values()][0].items.slice(1));let kept;
+ assert.deepEqual(wrote[0].scope,{provider:'codex',mode:4,plan:false,model:'m'});
+ const next=later(h,d.disk),never=new Promise(()=>{}),rpc=h.rpc;let dead=false,submits=0;
+ const die=()=>{dead=true;return never};
+ h.rpc=async(room,a)=>{
+  if(dead)return never;
+  const n=a.action==='submit'?++submits:0;
+  if(n===2&&point==='asking')return die();
+  const reply=await rpc(room,a);
+  return n===1&&point==='accepted'||n===2&&point==='asked'?die():reply
+ };
+ next.slow=async rows=>{
+  if(dead)return never;
+  if(!rows.some(([k,v])=>k==='p/s0/1'&&v?.items.length===2))return;
+  kept??=rows[0][1].items;
+  if(point==='named'||point==='before'||point==='during')return die();
+  if(point==='saved'||point==='removed'){for(const [k,v] of rows)v?next.disk.set(k,v):next.disk.delete(k);return die()}
+ };
+ next.queue.advance(next.room);await settle();assert.equal(dead,true,'reached');
+ h.rpc=rpc;
+ // Opened again: the temporary conversation if it is still there, the real one too.
+ const temp=later(h,next.disk);await temp.queue.ready;
+ if(temp.queue.unmade('p').length){assert.deepEqual(temp.list(),['one','two','three']);await temp.queue.advance(temp.room);await settle()}
+ const real=owner(h,{disk:temp.disk,key:'p/s0/1'});real.room.id='s0';
+ await real.poll();for(let i=0;i<4;i++){if(h.active)h.finish();await real.poll()}
+ assert.deepEqual(h.ran,['one','two','three']);assert.equal(h.made.size,1);assert.equal(real.disk.size,0);
+ if(kept)assert.deepEqual(kept,wrote,'text, screens, recipient and order as they were written');
+ for(const text of ['one','two','three'])assert.equal(new Set(h.asked.filter(a=>a.prompt===text).map(a=>a.id)).size,1,'the same request each time')
+});
+test('messages written in the real conversation meanwhile are kept behind',async()=>{
+ const h=keeper(),d=owner(h);d.room=away;await d.queue.begin(away,{text:'one'},()=>{});await d.say('two');
+ const next=later(h,d.disk);next.full=false;let n=0;
+ next.slow=async rows=>{next.full=rows.some(([k])=>k==='p/s0/1')&&++n===1};
+ await next.queue.advance(next.room);await settle();next.slow=null;next.full=false;
+ assert.equal(next.moved,undefined);assert.deepEqual(next.list(),['one','two']);
+ const real={...next.room,unmade:false,key:'p/s0/1',id:'s0',offline:true};await next.queue.send(real,{text:'three'});
+ next.at(1e12+5000);await next.queue.advance(next.room);await settle();
+ assert.deepEqual(next.moved,['p/new/0','p/s0/1']);assert.equal(h.made.size,1);
+ for(let i=0;i<4;i++)if(h.active)h.finish();
+ assert.deepEqual(h.ran,['one','two','three']);assert.equal(next.disk.size,0);
+ // A late send from the old view goes to the conversation it became.
+ await next.queue.send({...away},{text:'four'});await settle();for(let i=0;i<2;i++)if(h.active)h.finish();
+ assert.deepEqual(h.ran.at(-1),'four');assert.equal(h.made.size,1)
+});
+
+// The storage did not open at the start and does later. Everything in it
+// comes back once, whatever else is being stored at that moment.
+const room=(d,id,peer='p')=>({...d.room,key:peer+'/'+id+'/1',peer,id,offline:true});
+const texts=(d,key)=>(d.disk.get(key)?.items||[]).map(x=>x.text);
+async function reopened(written,more){
+ const {h,d}=await apart(written,more),next=owner(h,{disk:d.disk,closed:true});
+ await next.queue.ready;next.room.offline=true;next.closed=false;next.loads=0;
+ return {h,d,next,shown(){for(const f of next.shows.splice(0))f();return next.list()}}
+}
+for(const count of [2,5,8])test(count+' conversations that store at once bring the list back once',async()=>{
+ const {h,next,shown}=await reopened(['original']),others=Array.from({length:count-1},(_,i)=>room(next,'b'+i));
+ await Promise.all([next.queue.send(next.room,{text:'a2'}),...others.map((r,i)=>next.queue.send(r,{text:'b'+i}))]);
+ assert.equal(next.loads,1);
+ assert.deepEqual(shown(),['original','a2']);assert.deepEqual(texts(next,'p/a/1'),['original','a2']);
+ others.forEach((r,i)=>assert.deepEqual([next.queue.items(r.key).map(x=>x.text),texts(next,r.key)],[['b'+i],['b'+i]]));
+ const again=later2(h,next);await again.queue.ready;assert.deepEqual(again.list(),['original','a2']);
+ assert.deepEqual(await runAll(h,again),['original','a2'])
+});
+test('messages one after another follow what came back',async()=>{
+ const {h,next,shown}=await reopened(['original']);
+ const other=next.queue.send(room(next,'b'),{text:'b1'});
+ for(const text of ['a2','a3','a4'])await next.queue.send(next.room,{text});
+ await other;assert.deepEqual(shown(),['original','a2','a3','a4']);
+ assert.deepEqual(await runAll(h,later2(h,next)),['original','a2','a3','a4'])
+});
+// A second read that began before the change must not bring back what was.
+for(const [op,at,text,want] of [['edit',0,'고침',['고침','둘','새']],['delete',0,null,['둘','새']],['down',0,null,['둘','하나','새']]])test('changed while the storage is read for another conversation: '+op,async()=>{
+ const {h,next,shown}=await reopened(['하나','둘']);let release;
+ next.reading=n=>n>1?new Promise(r=>release=r):null;
+ const own=next.queue.send(next.room,{text:'새'}),other=next.queue.send(room(next,'b'),{text:'b1'});
+ await own;shown();assert.equal(await next.queue.act(next.room,op,at,text),true);
+ release?.();await other;await settle();
+ assert.deepEqual(shown(),want);assert.deepEqual(texts(next,'p/a/1'),want);
+ assert.deepEqual(await runAll(h,later2(h,next)),want)
+});
+test('screens, recipient and ids come back as they were written',async()=>{
+ const shot={refs:[{jpeg:'x',browserImage:true}],shots:{scope:'s1',start:1}};
+ const {d,next}=await reopened(['화면','글'],{화면:shot}),before=structuredClone(d.disk.get('p/a/1').items);
+ await Promise.all([next.queue.send(next.room,{text:'새'}),next.queue.send(room(next,'b'),{text:'b1'})]);
+ assert.deepEqual(next.disk.get('p/a/1').items.slice(0,2),before)
+});
+test('a conversation that is not made yet comes back next to a real one',async()=>{
+ const {h,d}=await apart(['original']),temp={...away};
+ await d.queue.begin(temp,{text:'첫째'},()=>{});
+ const next=owner(h,{disk:d.disk,closed:true});await next.queue.ready;next.closed=false;next.room.offline=true;
+ await Promise.all([next.queue.send(next.room,{text:'a2'}),next.queue.send({...temp,offline:true},{text:'둘째'})]);
+ assert.deepEqual(texts(next,'p/a/1'),['original','a2']);assert.deepEqual(texts(next,'new:p/new/0'),['첫째','둘째']);
+ const last=later(h,next.disk);await last.queue.ready;assert.equal(last.queue.unmade('p').length,1);
+ await last.queue.advance(last.room);await settle();for(let i=0;i<3;i++)if(h.active)h.finish();
+ assert.deepEqual(h.ran,['첫째','둘째']);assert.equal(h.made.size,1)
+});
+test('a read that fails again loses nothing and can be repeated',async()=>{
+ const {h,next,shown}=await reopened(['original']);next.closed=true;
+ for(let i=0;i<2;i++)for(const x of await Promise.allSettled([next.queue.send(next.room,{text:'a2'}),next.queue.send(room(next,'b'),{text:'b1'})]))assert.match(String(x.reason),/저장하지 못했어요/);
+ assert.deepEqual(texts(next,'p/a/1'),['original']);
+ next.closed=false;await Promise.all([next.queue.send(next.room,{text:'a2'}),next.queue.send(room(next,'b'),{text:'b1'})]);
+ assert.deepEqual(shown(),['original','a2']);assert.deepEqual(await runAll(h,later2(h,next)),['original','a2'])
+});
+test('the app ends while the storage is read again',async()=>{
+ const {h,next}=await reopened(['original']);next.reading=()=>new Promise(()=>{});
+ next.queue.send(next.room,{text:'lost with the app'});next.queue.send(room(next,'b'),{text:'b1'});await settle();
+ const again=later2(h,next);await again.queue.ready;
+ assert.deepEqual(again.list(),['original']);assert.deepEqual(await runAll(h,again),['original'])
+});
+test('the same text twice is two requests, the same id twice is one',async()=>{
+ const {h,d,next,shown}=await reopened(['같은 글','같은 글']);
+ // A build before this one could store a list doubled.
+ const row=d.disk.get('p/a/1');row.items.push(structuredClone(row.items[0]));
+ await Promise.all([next.queue.send(next.room,{text:'끝'}),next.queue.send(room(next,'b'),{text:'b1'})]);
+ assert.deepEqual(shown(),['같은 글','같은 글','끝']);assert.deepEqual(await runAll(h,later2(h,next)),['같은 글','같은 글','끝'])
+});
+test('what was removed while the storage was closed does not come back',async()=>{
+ const {h,next,shown}=await reopened(['original']);next.closed=true;
+ await next.queue.clear('p/a/1');next.closed=false;
+ await next.queue.send(room(next,'b'),{text:'b1'});await next.queue.tick([],null);await settle();
+ assert.deepEqual(shown(),[]);assert.ok(!next.disk.has('p/a/1'));assert.deepEqual(await runAll(h,later2(h,next)),[])
+});
+
+// Unpairing ends what was written before, whatever the storage or the app
+// did at that moment. Pairing the same computer again starts from nothing.
+async function repaired(h,disk,real){
+ const next=real?owner(h,{disk}):later(h,disk);await next.queue.ready;
+ await next.queue.tick(real?[{...next.room,offline:false}]:next.queue.unmade('p').map(r=>({...r,hosted:true,offline:false})),null);await settle();
+ return next
+}
+for(const real of [false,true])for(const failure of ['none','read','write','killed'])test('unpaired with '+(real?'a conversation':'a new conversation')+', '+failure,async()=>{
+ const h=keeper(),d=owner(h),shot={refs:[{jpeg:'x',browserImage:true}],shots:{scope:'s1',start:1}};
+ if(real){await d.poll();d.room.offline=true;await d.queue.send(d.room,{text:'old'})}else{d.room={...away};await d.queue.begin(d.room,{text:'old'},()=>{})}
+ await d.queue.send(room(d,'x','other'),{text:'another computer',...shot});
+ const y=owner(h,{disk:d.disk,closed:failure==='read'});await y.queue.ready;y.full=failure==='write';
+ if(failure==='killed')unpair(y);else await y.queue.prune('p',new Set(),true);
+ const next=await repaired(h,d.disk,real);
+ assert.deepEqual(h.ran,[]);assert.deepEqual(h.asked.filter(a=>a.prompt),[],'nothing was even asked for');
+ assert.deepEqual([...next.disk.keys()],['other/x/1']);assert.deepEqual(next.disk.get('other/x/1').items[0].refs,shot.refs);
+ // Under the new pairing a message runs once, also over a restart.
+ if(real){next.room.offline=true;await next.queue.send(next.room,{text:'new'})}else await next.queue.begin({...away},{text:'new'},()=>{});
+ await repaired(h,next.disk,real);await repaired(h,next.disk,real);
+ assert.deepEqual(h.ran,['new'])
+});
+test('unpaired in this window: nothing waiting is sent, and nothing is left',async()=>{
+ const {h,d}=await apart(['old']);d.full=true;unpair(d);d.queue.sift();await settle();
+ assert.deepEqual(d.list(),[]);await d.queue.advance({...d.room,offline:false});await settle();assert.deepEqual(h.ran,[]);
+ d.full=false;await d.queue.tick([],null);await settle();assert.equal(d.disk.size,0)
+});
+test('a lost connection, a restart or a refusal is not an unpairing',async()=>{
+ const h=keeper(),disk=new Map();pairs.set(disk,'one');
+ const d=owner(h,{disk});await d.poll();d.room.offline=true;for(const x of ['하나','둘'])await d.queue.send(d.room,{text:x});
+ assert.equal(disk.get('p/a/1').pair,'one');
+ h.refuse='공유 권한이 없습니다.';let next=later2(h,d);await next.poll();assert.deepEqual(h.ran,[]);h.refuse=null;
+ next=later2(h,d);await next.poll();assert.equal(next.queue.status(next.room).go,true);
+ await next.queue.advance(next.room,true);await settle();assert.deepEqual(await runAll(h,next),['하나','둘'])
+});
+test('without a sign of its pairing a message waits for the user',async()=>{
+ for(const sending of [false,true])for(const older of ['list','pairing']){
+  const {h,d}=await apart(['하나','둘']);
+  // An older version stored the list, or paired again. It knows no ids.
+  const row=d.disk.get('p/a/1');if(sending)Object.assign(row.items[0],{sending:true,sentAt:1e12});
+  if(older==='list'){delete row.pair;pairs.set(d.disk,'one')}else row.pair='one';
+  const next=later2(h,d);await next.poll();await next.poll();
+  assert.deepEqual(h.ran,[]);assert.deepEqual(next.list(),['하나','둘']);assert.equal(next.queue.status(next.room).go,true);
+  await next.queue.advance(next.room,true);await settle();assert.deepEqual(h.ran,['하나']);
+  const last=later2(h,next);await last.poll();h.finish();await last.poll();assert.deepEqual(h.ran,['하나'],'each one is asked about')
+ }
+});
+test('what the host took over before the unpairing goes on there',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();for(const x of ['하나','둘'])await d.say(x);
+ await d.queue.prune('p',new Set(),true);h.finish();h.finish();
+ await repaired(h,d.disk,true);assert.deepEqual(h.ran,['하나','둘'])
 });

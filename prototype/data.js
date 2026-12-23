@@ -26,17 +26,17 @@ const themes = [
  ['오션','dark','0e1d2a 132635 193144 0c1822 e0effa a3bcd0 7cc4ff 58aff5 0a2135 73dcba ff9a99 f2c982 9cd8ff'],
  ['포레스트','dark','101e1c 182924 1b302b 0b1916 e6f5ed a7c1b6 73d7ac 67c69e 0a271c 80e8a9 ff9a91 f2ce8a 91cfef'],
  ['샌드','light','fcf8f0 f4efe5 ece6d9 f6f2e9 362f2a 64584b 883b22 a04424 ffffff 246c4e b03436 875310 225b8b'],
- ['페이퍼','light','ffffff f3f4f7 f5f6f8 f6f8fb 181c25 5d6677 4b66a8 375190 ffffff 1e7e57 c03d3d 9d6b15 2b5ca8'],
+ ['페이퍼','light','ffffff f3f4f7 f5f6f8 f6f8fb 181c25 5d6677 4b66a8 375190 ffffff 1e7e57 c03d3d 8d5f11 2b5ca8'],
  ['오로라','dark','131f24 182429 1c2c31 101a1f e4f0ef a0b4b6 94e1cc 8edcc7 133d38 86dcc2 f6998a edc78b 9ac6ec']
 ];
 // Append-only IDs preserve legacy JSON and saved theme indexes.
 const slateId=themes.length;
 const accents=[
- ['Slate','8294C4','A3B4DF','202739','11151E 0C0E15 0D1017 0A0D13 EDF0F7 8C96AA 8294C4 8294C4 0B0E14 72B394 DC7B7B D4B071 7B9DBB'],
- ['Titanium','C7CCD6','E4E7EE','262930','151618 0E0F10 101112 0D0E10 F1F2F4 8E929B C7CCD6 C7CCD6 101113 74B596 DC7E7E D4B274 8DA7C4'],
- ['Dusk','A99AD1','C6BAE8','2B243D','181423 110E18 130F1B 0E0B15 F1EEF8 948BA9 A99AD1 A99AD1 120E1A 78BC9D E2828B DBB576 8CA8D8'],
- ['Copper','CC9E7D','E1BAA0','322921','1A1612 13100D 15120E 100D0A F3EDE6 9A8E82 CC9E7D CC9E7D 14100C 7EB894 E07E77 E0B56E 8AA6BE'],
- ['Neutral','8294C4','A3B4DF','2B2B2D','181818 111112 111112 131314 ECECED A2A2A7 8294C4 8294C4 111112 6FBF94 E27D7D D9A956 7B9DBB']
+ ['슬레이트','8294C4','A3B4DF','202739','11151E 0C0E15 0D1017 0A0D13 EDF0F7 8C96AA 8294C4 8294C4 0B0E14 72B394 DC7B7B D4B071 7B9DBB'],
+ ['티타늄','C7CCD6','E4E7EE','262930','151618 0E0F10 101112 0D0E10 F1F2F4 8E929B C7CCD6 C7CCD6 101113 74B596 DC7E7E D4B274 8DA7C4'],
+ ['더스크','A99AD1','C6BAE8','2B243D','181423 110E18 130F1B 0E0B15 F1EEF8 948BA9 A99AD1 A99AD1 120E1A 78BC9D E2828B DBB576 8CA8D8'],
+ ['코퍼','CC9E7D','E1BAA0','322921','1A1612 13100D 15120E 100D0A F3EDE6 9A8E82 CC9E7D CC9E7D 14100C 7EB894 E07E77 E0B56E 8AA6BE'],
+ ['뉴트럴','8294C4','A3B4DF','2B2B2D','181818 111112 111112 131314 ECECED A2A2A7 8294C4 8294C4 111112 6FBF94 E27D7D D9A956 7B9DBB']
 ];
 const neutralId=slateId+4;
 for(const [name,,,,colors] of accents)themes.push([name,'dark',colors]);
@@ -52,7 +52,7 @@ const variables = ['base','surface','bar','code','fg','dim','tone','action','on'
 const auroraId=themes.findIndex(t=>t[0]==='오로라');
 const defaultTheme = {id:neutralId,accent:'',font:'기본',size:14,density:'보통',radius:5,opacity:100,blur:false,bg:false,scenery:false};
 const defaultKeys = {search:'Ctrl+K',commands:'Ctrl+Shift+P',parent:'Alt+ArrowUp',term:'Ctrl+Backquote',mark:'Ctrl+Shift+M',inbox:'Ctrl+Shift+A',...Object.fromEntries(Array.from({length:9},(_,i)=>['slot'+i,'Ctrl+'+(i+1)]))};
-const keyNames = {search:'통합 검색',commands:'명령 팔레트',parent:'상위 대화로 돌아가기',term:'터미널',mark:'브라우저 마킹',inbox:'확인할 대화',...Object.fromEntries(Array.from({length:9},(_,i)=>['slot'+i,'세션 '+(i+1)]))};
+const keyNames = {search:'통합 검색',commands:'명령 팔레트',parent:'상위 대화로 돌아가기',term:'터미널',mark:'브라우저 마킹',inbox:'확인할 대화',...Object.fromEntries(Array.from({length:9},(_,i)=>['slot'+i,'대화 '+(i+1)]))};
 defaultKeys.expandTool='Ctrl+Shift+Enter';
 keyNames.expandTool='도구 전체 화면 전환';
 defaultKeys.nextAttention='Ctrl+Shift+U';

@@ -40,6 +40,8 @@ function queueReason(s,item=s.queue[0]){
  return ''
 }
 function submitLive(s){
+ if(hostQueue.pending())return hostQueue.pending().then(()=>submitLive(s));
+ if(hostQueue.on())return hostQueue.submit(s);
  if(canAskMain(s)){
   if(running(s)||mainReplies.has(s.team))return toast('앞선 메인 답변을 기다려 주세요.');
   return sendCodex(s)
@@ -79,21 +81,30 @@ function requeueRefused(s,pending,before){
   const at=s.messages.indexOf(pending),mine=s.messages[at-1];
   if(!state.sessions.includes(s)||at<1||!mine.me||mine.runId!==pending.runId)return false;
   const requestId=crypto.randomUUID(),live=queueScope(s),pick=pickedFiles.get(s.uid);
-  if(!changeQueue(s,'insert',{text:mine.text,refs:mine.refs||[],requestId,live},0))return false;
+  const item={text:mine.text,refs:mine.refs||[],requestId,live};
+  // The host puts it ahead of the others again.
+  if(hostQueue.on())item.out={request:hostQueue.request(s,item,'Interrupt')};
+  if(!changeQueue(s,'insert',item,0))return false;
   if(live.files.length&&pick)queuedPicks.set(requestId,pick.token);
   s.messages.splice(at-1,2);
   liveRuns.delete(s.uid);s.run=before;s.status=runLabels[before.phase];
   save();
   if(!ui.botPage&&!dialog.open)render();
+  if(item.out)hostQueue.pump(s);
   return true
  })
 }
 function queuedHead(s,item){
  if(!item)return false;
+ if(item.host)return hostQueue.scopeKept(s,item);
  const first=pendingItems(s)[0];
  return first?.id===item.id&&first.text===item.text&&first.requestId===item.requestId&&sameRefs(first.refs,item.refs)&&!queueReason(s,first)
 }
 function claimQueued(s,item){
+ if(item.host){
+  if(!hostQueue.scopeKept(s,item))return false;
+  hostQueue.used(s,item);return true
+ }
  if(!queuedHead(s,item)||!changeQueue(s,'next',item))return false;
  queuedPicks.delete(item.requestId);
  return true
@@ -108,6 +119,7 @@ function restoreQueued(s,item){
  })
 }
 async function drainLiveQueue(s,automatic=false){
+ if(hostQueue.on())return;
  if(!desktop.enabled||desktop.child||!s.provider||!state.sessions.includes(s)||drainingQueues.has(s.uid))return;
  if(!s.queue.length||liveBlocked(s))return;
  if(automatic&&editingQueue()){readyQueues.add(s);return}
@@ -155,6 +167,7 @@ function retryReadyQueues(){
  },0)
 }
 function afterLiveTurn(s){
+ if(hostQueue.on())return hostQueue.settle();
  if(s.queue?.length&&!drainingQueues.has(s.uid))readyQueues.add(s);
  retryReadyQueues()
 }

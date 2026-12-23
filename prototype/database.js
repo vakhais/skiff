@@ -60,6 +60,8 @@ function selectDB(id){
  state.projectViews[toolProject()]??={};state.projectViews[toolProject()].db=id
 }
 function displayDatabase(){
+ // A live connection keeps its tables in the panel and its SQL in the centre.
+ if(toolSurface.live()&&!centre.wide()&&($('.pgTab')||pgPanel.opened()))return render();
  if(!$('.dbPanel'))return;
  const region=$('.dbPanel').closest('.workBody'),scroll=region.scrollTop;
  const field=$('#sqlText'),focused=field&&field===document.activeElement,start=field?.selectionStart,end=field?.selectionEnd;

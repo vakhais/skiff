@@ -1,0 +1,444 @@
+'use strict';
+// Why the first request of a host's list waits, and whether it waits for the
+// user. Nothing when the list has none.
+function queueWait(list){
+ const head=list.items.find(x=>x.state==='waiting');
+ if(!head)return null;
+ if(head.hold)return {reason:head.hold,go:true};
+ if(list.pause)return {reason:{stopped:'응답 중단으로 멈춤',failed:'앞선 실행 실패로 멈춤',interrupted:'실행이 끊겨 멈춤',archived:'보관으로 멈춤'}[list.pause]||'확인 필요',go:true};
+ return {reason:{slots:'실행 순서 대기',folder:'작업 폴더 사용 중',window:'시작 중'}[head.reason]||'',go:false}
+}
+// Requests the host has accepted (docs/38). A message is stored here first,
+// then handed over under its own id. From then on only the host decides when
+// it runs, with or without this window. An older host does not know the
+// command, and the queue in live-queue.js keeps working as before.
+const hostQueue=(()=>{
+ const lists=new Map(),pumping=new Map(),reading=new Map(),claims=new Set(),asking=new Set(),fresh=new Set();
+ let on=false,waiting=null;
+ const outcomes=new Map(),versions=new Map(),tries=new Map(),refused=new Map();
+ const call=args=>localHost().command('queue',args);
+ const sessionOf=uid=>state.sessions.find(s=>s.uid===uid&&!s.deleted);
+ const queue=s=>lists.get(s.uid);
+ // Waits for its workers, not for a turn. The host cannot see that.
+ const held=s=>!!(s.workerWaiting||s.batchRunning||teamBusy(s)||s.worktree&&teamBusy(state.sessions[s.parent]||{}));
+
+ function put(list){
+  if(!list)return;
+  const seen=versions.get(list.session);
+  if(seen>list.version)return;
+  versions.set(list.session,list.version);
+  if(list.items.length||list.held)lists.set(list.session,list);else lists.delete(list.session);
+  const s=sessionOf(list.session);
+  if(!s||seen===list.version)return;
+  paint(s);step(s)
+ }
+ function paint(s){
+  if(ui.botPage||desktop.child)return;
+  const wrap=$('#pendingQueue');
+  if(wrap&&s===cur()&&!remoteUI.current()){
+   const html=pendingQueue(queueOf(s));
+   patchLiveContent(wrap,html,true);refreshDock(s);
+   if(dialog.open&&ui.modal==='queue')queueOf(s).length?modal('queue','대기열',queueItems(queueOf(s))):closeModal()
+  }
+  const waiting=$('.peerPane[data-worker="'+state.sessions.indexOf(s)+'"] .peerWaiting');
+  if(waiting)patchLiveContent(waiting,peerWaiting(s))
+ }
+ function event({session,version}){
+  if(!on||versions.get(session)>=version)return;
+  refresh(session)
+ }
+ function refresh(session){
+  const old=reading.get(session);
+  if(old){old.again=true;return}
+  const job={again:false};reading.set(session,job);
+  call({action:'list',session}).then(put,e=>console.warn('queue',String(e))).finally(()=>{
+   reading.delete(session);
+   if(job.again)refresh(session)
+  })
+ }
+
+ // What the host has, then what it has not confirmed yet.
+ function items(s){
+  const list=queue(s);
+  return list?list.items.map((x,i)=>({...x,host:true,requestId:x.id,refs:x.refs||[],
+   sending:x.state!=='waiting',quiet:!i&&x.state==='waiting'&&!x.reason&&!x.hold&&!list.pause&&!list.held})).filter(x=>!x.quiet&&x.state!=='returned'):[]
+ }
+ const outbox=s=>s.queue.filter(x=>!fresh.has(x.requestId));
+ function status(s){
+  const told=queue(s)&&queueWait(queue(s));
+  // As in peer-queue.js: one the host has not taken is not hidden by those it has.
+  const own=outbox(s),item=own[0];
+  if(told&&(told.reason||told.go||!item))return told;
+  if(!item)return {reason:'',go:false};
+  if(told)return {reason:item.failed||(item.unsure?'실행 여부를 확인하지 못했어요. 대화를 확인하고 다시 보내세요.':own.length+'건 접수 확인 중'),go:false};
+  if(item.unsure)return {reason:'실행 여부를 확인하지 못했어요. 대화를 확인하고 다시 보내세요.',go:true};
+  if(item.failed)return {reason:item.failed,go:true};
+  if(!item.out)return {reason:queueReason(s,item),go:true};
+  return {reason:'이 기기에 저장됨 · 접수 확인 중',go:false}
+ }
+
+ // One message as the host needs it to run later. Kept as it was sent, so
+ // that sending it again is the same request.
+ function request(s,item,way='Queue',target=null,ask=false){
+  const {token,...workspace}=turnWorkspace(s)||{};
+  return {text:item.text,refs:item.refs||[],live:item.live,sources:turnSources(s),
+   turn:{provider:s.provider,model:modelOf(s),prior:s.run?.providerSessionId||null,workspace:s.localId?workspace:null,...imagePayload(item.refs||[])},
+   ...(ask?{ask:true}:s.parent===null&&!planSessions.has(s.uid)&&(delegationIntent(item.text)||routingRoots(s).length>1)?{window:true}:{}),
+   ...(way==='Queue'?{}:{way:way.toLowerCase(),target})}
+ }
+ function submit(s){
+  if(!desktop.enabled||desktop.child)return toast('데스크톱 메인 창에서 실행해 주세요.');
+  const ways=choosesWay(s),way=ways?sendWay(s):'Queue',target=s.run?.id;
+  const text=turnText(s),refs=way==='Steer'?[]:turnRefs(s),draft=s.draft;
+  if(!text)return focusDraft();
+  if(!validTurnRefs(s,refs))return toast('첨부한 화면과 실행 레포, 수신자를 확인하세요.');
+  const size=new TextEncoder().encode(text).length;
+  if(size>64000)return toast('메시지는 64KB까지 보낼 수 있어요.');
+  const pick=pickedFiles.get(s.uid);
+  if(s.localId&&(!localRoot(s)||!agentOn(s)&&!pick))return toast('실행할 레포와 파일을 먼저 선택하세요.');
+  if(s.worktree&&modeOf(s)<4)return toast('워크트리 대화는 기존 프로젝트의 자동 승인 또는 전체 액세스 모드를 선택하세요.');
+  // Continuing an interrupted team is the user's decision of this moment.
+  if(!held(s)&&!running(s)&&!queueOf(s).length&&canResumeTeam(s)&&resumeIntent(text))return sendCodex(s);
+  const live=queueScope(s),ask=canAskMain(s)&&!refs.length&&size<=16000,requestId=crypto.randomUUID();
+  const item={text,refs,requestId,live};
+  item.out={request:request(s,item,way,target,ask)};
+  // The draft goes only once the message is stored. A second click finds
+  // nothing left to send, and later typing is not touched.
+  return Promise.resolve(exclusive(()=>{
+   if(!state.sessions.includes(s)||s.draft!==draft||way!=='Steer'&&!sameRefs(refs,s.refs))return;
+   fresh.add(requestId);
+   if(!changeQueue(s,'append',item)){fresh.delete(requestId);return}
+   if(live.files.length)queuedPicks.set(requestId,pick.token);
+   s.draft='';if(way!=='Steer')s.refs=[];
+   if(way==='Interrupt')interruptRun=null;
+   nameOnFirstSend(s,text,refs);s.sent=true;save();
+   setTimeout(()=>{if(fresh.delete(requestId)&&s.queue.some(x=>x.requestId===requestId))paint(s)},700);
+   if(!dialog.open)render();
+   if(cur()===s&&!ui.botPage&&!remoteUI.current()&&!dialog.open)focusDraft();
+   return true
+  })).then(stored=>stored&&pump(s))
+ }
+
+ // In order, each after the one before it was accepted. It does not wait for
+ // a turn. A lost answer is asked for again under the same id.
+ function pump(s){
+  const job=pumping.get(s.uid);
+  if(job){job.again=true;return job.done}
+  const next={again:false};pumping.set(s.uid,next);
+  const run=async()=>{do{next.again=false;await drain(s)}while(next.again)};
+  return next.done=(navigator.locks?navigator.locks.request('skiff-host-queue-'+s.uid,run):run())
+   .catch(e=>toast(String(e))).finally(()=>pumping.delete(s.uid))
+ }
+ async function drain(s){
+  for(;;){
+   const item=state.sessions.includes(s)&&pendingItems(s)[0];
+   if(!item?.out||item.failed||item.unsure)return;
+   const {request}=item.out,turn={...request.turn};
+   if(item.live?.files?.length){
+    if(!queuedPicks.has(item.requestId)){
+     if(item.out.at&&await arrived(s,item)!==false)return;
+     return fail(s,item,'파일 선택이 만료됐습니다. 초안으로 옮겨 다시 선택하세요.')
+    }
+    turn.workspace={...turn.workspace,token:queuedPicks.get(item.requestId)}
+   }
+   if(!item.out.at&&!keep(s,item,x=>{x.out.at=Date.now()}))return;
+   let reply;
+   try{
+    reply=await call({action:'submit',id:item.requestId,session:s.uid,request:{...request,turn},context:workerContext(s),
+     held:held(s),age:Math.max(0,Math.floor((Date.now()-(item.out.at||Date.now()))/1000)),...(item.out.pause?{pause:item.out.pause}:{})})
+   }catch(e){
+    // Refused, or only the answer is missing. The host knows which.
+    const there=await arrived(s,item);
+    if(there===false)return fail(s,item,String(e));
+    if(there)continue;
+    return
+   }
+   tries.delete(s.uid);
+   if(reply.state==='unknown'){keep(s,item,x=>{x.unsure=true});return paint(s)}
+   drop(s,item);
+   put(reply.queue);paint(s)
+  }
+ }
+ // Without an answer it stays as it is and is asked about again.
+ async function arrived(s,item){
+  let known;
+  try{known=await call({action:'status',session:s.uid,requests:[item.requestId]})}
+  catch{
+   const n=tries.get(s.uid)||0;
+   tries.set(s.uid,n+1);setTimeout(()=>pump(s),Math.min(30000,1000*2**n));
+   return null
+  }
+  if(known.requests[0].state==='unseen')return false;
+  drop(s,item);refresh(s.uid);
+  return true
+ }
+ function fail(s,item,failed){
+  keep(s,item,x=>{x.failed=failed});fresh.delete(item.requestId);
+  toast(failed);paint(s)
+ }
+ // The row can have become another request while the host was answering.
+ const row=(s,{id,requestId})=>pendingItems(s).find(x=>x.id===id&&x.requestId===requestId);
+ function keep(s,which,change){
+  const item=row(s,which);
+  if(!item)return false;
+  change(item);
+  try{writeItem(s,item)}catch{toast('대기열을 저장하지 못했어요. 저장 공간을 확인하세요.');return false}
+  s.queue=pendingItems(s);
+  return true
+ }
+ function drop(s,which){
+  const item=row(s,which);
+  if(item){fresh.delete(item.requestId);queuedPicks.delete(item.requestId);changeQueue(s,'delete',item)}
+ }
+
+ // A change needs the state the user saw. Without it, nothing happens.
+ async function change(s,args){
+  const reply=await call({session:s.uid,...args});
+  put(reply.queue);
+  if(reply.conflict)toast('다른 창에서 대기열이 변경됐어요. 다시 확인하세요.');
+  return !reply.conflict
+ }
+ async function act(s,action,i,text,seen){
+  const all=queueOf(s),item=all[i];
+  try{
+   if(action==='next'){
+    const list=queue(s),head=list?.items.find(x=>x.state==='waiting');
+    if(!head)return retry(s);
+    closeModal();
+    if(list.held&&!held(s))await call({action:'hold',session:s.uid,on:false,ok:true});
+    if(head.hold&&!await change(s,{action:'release',request:head.id,version:head.version}))return;
+    if(queue(s)?.pause)await change(s,{action:'resume'});
+    return
+   }
+   if(!item?.host)return local(s,action,item,text);
+   if(action==='edit'){
+    if(await change(s,{action:'edit',request:item.id,version:seen??item.version,text}))return;
+    // The version that runs is the confirmed one. The other is not lost.
+    spare(s,item.id,text);update();return
+   }
+   if(action==='delete'){
+    if(await change(s,{action:'cancel',request:item.id,version:item.version}))liveBrowser.discard(item.refs);
+    return
+   }
+   if(action==='restore'){
+    if(s.draft||s.refs.length)return toast('작성 중인 초안을 먼저 비워 주세요.');
+    if(!await change(s,{action:'cancel',request:item.id,version:item.version}))return;
+    giveBack(s,item);update();
+    if(cur()===s)focusDraft();
+    return
+   }
+   const rows=queue(s).items.filter(x=>x.state==='waiting'),at=rows.findIndex(x=>x.id===item.id);
+   const before=action==='up'?rows[at-1]:rows[at+2];
+   if(action==='up'?!before:!rows[at+1])return;
+   await change(s,{action:'move',request:item.id,before:before?.id||null,queue:queue(s).version})
+  }catch(e){toast(String(e))}
+ }
+ // Text that no request carries any more stays with the draft.
+ function spare(s,id,text){
+  if(!s.draft)s.draft=text;else s.draftCopies={...s.draftCopies,[id]:text};
+  save()
+ }
+ function giveBack(s,item){
+  if(s.draft||s.refs.length)return spare(s,item.id,item.text);
+  s.draft=item.text;s.refs=(item.refs||[]).map(r=>({...r}));save()
+ }
+ // Not confirmed yet. One that may be with the host is taken back there
+ // first, so that what it says now cannot run next to what it said before.
+ async function local(s,action,item,text){
+  if(!item)return;
+  if(action==='restore'&&(s.draft||s.refs.length))return toast('작성 중인 초안을 먼저 비워 주세요.');
+  const sent=item.out?.at&&!item.failed&&!item.unsure;
+  if(sent){
+   if(action==='up'||action==='down')return;
+   const r=await call({action:'cancel',session:s.uid,request:item.requestId});
+   put(r.queue);
+   if(r.conflict){
+    drop(s,item);refresh(s.uid);
+    if(action==='edit')spare(s,item.id,text);
+    return toast('이미 시작한 요청이에요.')
+   }
+   // From here on this window holds the only copy.
+   const token=queuedPicks.get(item.requestId),next={...item,text,requestId:crypto.randomUUID()};
+   if(action==='edit'){
+    // The new one is stored before the old one goes. The host never runs
+    // the old one again.
+    next.out={request:{...item.out.request,text}};
+    if(token)queuedPicks.set(next.requestId,token);
+    if(!changeQueue(s,'insert',next,0))spare(s,item.id,text);
+    setTimeout(()=>pump(s))
+   }
+   drop(s,item);
+   if(action==='delete')liveBrowser.discard(item.refs);
+   else if(action==='restore')giveBack(s,item);
+   return update()
+  }
+  if(action==='restore')return restoreQueued(s,item);
+  return exclusive(()=>{
+   if(action==='edit'){
+    // In one piece: what is shown is what will be sent.
+    const same=row(s,item)?.text===item.text;
+    if(!same)toast('다른 창에서 대기열이 변경됐어요. 다시 확인하세요.');
+    if(!same||!keep(s,item,x=>{x.text=text;if(x.out)x.out.request.text=text}))spare(s,item.id,text)
+   }else if(changeQueue(s,action,item)&&action==='delete'){
+    queuedPicks.delete(item.requestId);liveBrowser.discard(item.refs)
+   }
+   update()
+  })
+ }
+ // Sent on after the user looked at it. A refused one never got to the host
+ // and keeps its id. One that is unsure may have run, so sending it again
+ // is a request of its own.
+ function retry(s){
+  const item=pendingItems(s)[0];
+  if(!item)return;
+  if(!item.out){
+   const reason=queueReason(s,item);
+   if(reason)return toast(reason)
+  }
+  return Promise.resolve(exclusive(()=>{
+   if(!keep(s,item,x=>{
+    x.out={request:request(s,x)};
+    if(x.unsure)x.requestId=crypto.randomUUID();
+    delete x.failed;delete x.unsure
+   }))return;
+   closeModal();paint(s);
+   return true
+  })).then(stored=>stored&&pump(s))
+ }
+
+ // What only a window can do with a waiting request: split it into workers,
+ // or ask the main about the work that is going on.
+ function step(s){
+  if(!on||desktop.child)return;
+  const list=queue(s),head=list?.items[0];
+  if(!head||head.state!=='waiting'||head.hold||list.pause||refused.get(s.uid)===list.version)return;
+  if(head.ask&&canAskMain(s)){
+   if(!running(s)&&!mainReplies.has(s.team)&&!asking.has(s.uid))ask(s,head);
+   return
+  }
+  if(head.reason==='window'&&!claims.has(s.uid)&&!liveBlocked(s))split(s,head)
+ }
+ // Another window or device may have changed it since it was read here. The
+ // host compares, and what runs is what it confirms, not what was read.
+ async function claim(s,seen,more){
+  const {version}=queue(s),r=await call({action:'claim',session:s.uid,request:seen.id,version:seen.version,...more});
+  // Refused: looked at again once the list is another one.
+  if(r.ok)refused.delete(s.uid);else refused.set(s.uid,version);
+  put(r.queue);
+  return r.ok?r.item:null
+ }
+ async function ask(s,seen){
+  asking.add(s.uid);
+  try{
+   const item=await claim(s,seen,{ask:true});
+   if(!item)return;
+   const reply=askMain(s,item.text);
+   await call({action:'claimed',session:s.uid,request:item.id,...(reply?{ok:true}:{ok:false,retry:true,held:held(s)})});
+   await reply
+  }catch(e){toast(String(e))}finally{asking.delete(s.uid);settle();step(s)}
+ }
+ async function split(s,seen){
+  claims.add(s.uid);
+  let work;
+  try{
+   const item=await claim(s,seen);
+   if(!item)return;
+   work={...item,requestId:item.id,refs:item.refs||[],host:true};
+   // The conversation has other settings now. The host runs it as it was
+   // sent, and it is not split.
+   if(!scopeKept(s,work))work.direct=true;
+   else await sendCodex(s,null,false,work)
+  }catch(e){toast(String(e))}
+  finally{
+   try{
+    if(work&&!work.used)await call({action:'claimed',session:s.uid,request:work.id,ok:false,
+     ...(work.direct?{direct:true}:{pause:s.team?.phase==='interrupted'?'stopped':'failed'})})
+   }catch(e){toast(String(e))}
+   // Without a trace it was put back in front, and nothing has failed.
+   if(work?.used)outcomes.set(s.uid,s.team?.requestId===work.id?s.team.phase==='done':
+    !s.messages.some(m=>m.runId===work.id)||s.run?.id===work.id&&s.run.phase==='completed');
+   claims.delete(s.uid);settle()
+  }
+ }
+ // The message is in the conversation now, whatever happens to its team.
+ function used(s,work){
+  work.used=true;
+  call({action:'claimed',session:s.uid,request:work.id,ok:true}).catch(e=>toast(String(e)))
+ }
+ const scopeKept=(s,work)=>JSON.stringify(work.live)===JSON.stringify(queueScope(s));
+
+ // Lets the next request go once the workers are through. Only a completed
+ // team lets it start by itself.
+ let settling=0;
+ function settle(){
+  if(!on||settling)return;
+  settling=setTimeout(()=>{
+   settling=0;
+   for(const [uid,list] of lists){
+    const s=sessionOf(uid);
+    if(!s||!list.held||claims.has(uid)||asking.has(uid)||held(s)||running(s))continue;
+    const ok=outcomes.get(uid)??(s.team?s.team.phase==='done':s.run?.phase==='completed');
+    outcomes.delete(uid);
+    call({action:'hold',session:uid,on:false,ok}).then(r=>put(r.queue),e=>console.warn('queue',String(e)))
+   }
+   for(const uid of lists.keys()){const s=sessionOf(uid);if(s)step(s)}
+  },0)
+ }
+ // Results of workers go along with the main's next turn, once.
+ function context(s){
+  if(on&&queue(s)?.items.length)call({action:'context',session:s.uid,text:workerContext(s)}).catch(e=>console.warn('queue',String(e)))
+ }
+
+ // An instruction from before the host kept them. It is only asked about.
+ async function returned(s,item){
+  const r=await call({action:'status',session:s.uid,requests:[item.id]});
+  return r.requests[0].state==='unseen'
+ }
+ // `ready`: the folders and turns of this computer are known.
+ function start(ready){
+  return waiting=Promise.resolve(ready).then(begin).catch(e=>console.warn('queue',String(e))).finally(()=>{waiting=null})
+ }
+ async function begin(){
+  if(!desktop.enabled||desktop.child)return;
+  let first;
+  try{first=await call({action:'list'})}
+  catch(e){return console.info('queue',String(e))}
+  on=true;
+  for(const list of first.queues)put(list);
+  for(const s of state.sessions){
+   if(!s.provider||s.deleted)continue;
+   // Taken by a window that is gone. Either it is in the conversation, or
+   // the user decides whether to try again.
+   const lost=queue(s)?.items.find(x=>x.state==='window');
+   if(lost){
+    const ok=s.team?.requestId===lost.id&&!!s.team.members||s.messages.some(m=>m.runId===lost.id);
+    put((await call({action:'claimed',session:s.uid,request:lost.id,ok,pause:'interrupted'})).queue)
+   }
+   adopt(s)
+  }
+  settle();render()
+ }
+ // Messages an older version left waiting certainly never ran. They keep
+ // their order and stay on hold, as they were. One that no longer fits its
+ // conversation stays here with everything behind it.
+ function move(s){
+  for(const item of pendingItems(s)){
+   if(item.out)continue;
+   if(!item.requestId||queueReason(s,item))return;
+   if(!keep(s,item,x=>{x.out={request:request(s,x),pause:'check'}}))return
+  }
+ }
+ function adopt(s){
+  if(!on||!s.queue.length)return;
+  move(s);pump(s);paint(s)
+ }
+ // The workspace was read again. The rows it brought are still to be sent.
+ function reload(){
+  for(const s of state.sessions)if(s.provider&&!s.deleted)adopt(s);
+  settle()
+ }
+ return {start,spare,submit,request,adopt,reload,pending:()=>waiting,items,outbox,status,act,event,settle,context,used,scopeKept,returned,step,pump,on:()=>on,
+  paused:s=>!!queue(s)?.pause,open:s=>!!queue(s)?.items.length}
+})();
+// Everything that waits for this conversation, wherever it is kept.
+const queueOf=s=>s.provider&&hostQueue.on()?[...hostQueue.items(s),...hostQueue.outbox(s)]:s.queue;

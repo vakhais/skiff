@@ -14,7 +14,8 @@ function setup({provider='codex',refuse=false}={}){
   command:async(kind,args)=>{commands.push([kind,args]);if(kind==='steer'&&refuse)throw '실행이 종료됐습니다.';return {ok:true}},
   turn:(args,onEvent)=>new Promise((resolve,reject)=>turns.push({args,onEvent,resolve,reject}))
  };
- const env=vm.createContext({state:{sessions:[s]},desktop:{enabled:true},dialog:{},ui:{},crypto,TextEncoder,Date,console,
+ let shown;
+ const env=vm.createContext({skiffMenus:{list:(anchor,items,options)=>{shown={items,options}}},state:{sessions:[s]},desktop:{enabled:true},dialog:{},ui:{},crypto,TextEncoder,Date,console,
   localStorage,navigator:{},storageKey:'t',writing:false,planSessions:new Set(),pickedFiles:new Map(),permissionLevels:{4:{name:'auto'}},
   cur:()=>s,localRoot:()=>({id:'front'}),projectFor:()=>null,now:()=>'10:00',modeOf:()=>4,explorerModel:()=>({forLocal:()=>null}),
   remoteUI:{offline:()=>false,current:()=>null,repaintTree:noop},agentOn:()=>true,reviewIds:new Set(),reviewView:{attach:noop,beforeTeam:noop},
@@ -23,12 +24,18 @@ function setup({provider='codex',refuse=false}={}){
   btn:(go,label,cls,tip,attr)=>'<'+go+'|'+label+'|'+cls+'|'+attr+'>',setTimeout,clearTimeout,document:{addEventListener:noop}});
  const data=read('data'),from=data.indexOf('const queuePrefix='),to=data.indexOf('function sharedSnapshot');
  vm.runInContext(data.slice(from,to)+'\nfunction exclusive(action){return action()}',env);
- for(const f of ['runs','codex','scheduler','team','live-queue','steer'])vm.runInContext(read(f),env);
+ for(const f of ['runs','codex','scheduler','team','live-queue','steer','host-queue'])vm.runInContext(read(f),env);
  vm.runInContext('requestUsage=()=>{};teamPaint=()=>{}',env);
  const say=text=>{s.draft=text;return env.submitLive(s)};
  const queue=()=>[...vm.runInContext('pendingItems(state.sessions[0])',env)].map(q=>q.text);
  const rows=m=>vm.runInContext('steerRows',env)(m);
- return {env,rows,s,say,queue,commands,turns,notes,done:(i,v={text:'ok',changes:[]})=>{turns[i].resolve(v);return wait()}}
+ // What the menu beside the send button offers, and the marked choice.
+ const ways=()=>{
+  if(!vm.runInContext('choosesWay(state.sessions[0])',env))return null;
+  vm.runInContext("wayMenu({},sendWay(state.sessions[0]),steers(state.sessions[0]),state.sessions[0].refs.length,()=>{})",env);
+  return {labels:[...shown.items].map(x=>x.label),disabled:[...shown.items].filter(x=>x.disabled).map(x=>x.label),now:shown.items[shown.options.selected]?.label}
+ };
+ return {env,rows,ways,s,say,queue,commands,turns,notes,done:(i,v={text:'ok',changes:[]})=>{turns[i].resolve(v);return wait()}}
 }
 
 test('a message goes into the running turn and its outcome is shown once',async()=>{
@@ -119,11 +126,12 @@ test('a message another device was just ahead of waits behind that turn',async()
 test('only what the provider can do is offered',async()=>{
  const t=setup({provider:'antigravity'});
  t.env.state.sendWay='Steer';
- assert.equal(t.env.sendWayBar(t.s),'','nothing is running');
+ assert.equal(t.ways(),null,'nothing is running');
  t.say('첫 요청');await wait();
  assert.equal(t.env.sendWay(t.s),'Queue');
- assert.ok(!t.env.sendWayBar(t.s).includes('바로 반영'));assert.ok(t.env.sendWayBar(t.s).includes('중단 후 실행'));
+ assert.deepEqual(t.ways(),{labels:['대기열','중단 후 실행'],disabled:[],now:'대기열'});
  const c=setup({provider:'claude'});c.env.state.sendWay='Steer';c.say('첫 요청');await wait();
  c.s.refs=[{browserImage:'x',session:'s1',repo:'front'}];
- assert.equal(c.env.sendWay(c.s),'Queue','screens cannot be added to a running turn')
+ assert.equal(c.env.sendWay(c.s),'Queue','screens cannot be added to a running turn');
+ assert.deepEqual(c.ways(),{labels:['바로 반영','대기열','중단 후 실행'],disabled:['바로 반영'],now:'대기열'})
 });

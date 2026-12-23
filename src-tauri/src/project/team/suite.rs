@@ -64,6 +64,8 @@ fn execute(
     cancel: &AtomicBool,
     limit: Duration,
 ) -> Result<Value> {
+    #[cfg(test)]
+    let _step = crate::project::steps::begin(dir, "integration test");
     let start = Instant::now();
     cmd.current_dir(dir)
         .env("SKIFF_REPOS", paths.to_string())

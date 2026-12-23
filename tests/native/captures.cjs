@@ -50,7 +50,7 @@ async function captureNative(dir,mode,postgres){
   const capture=async(name,scale=1)=>{
    const dims=await page.evaluate(()=>{
     const visible=node=>node.clientWidth>0;
-    const issues=[...document.querySelectorAll('.liveLeaf,.ptyFoot,.gitLive,.gitTop,.gitColumns,.gitTabs,.gitList,.gitSearch,.gitDetails,.gitSelected,.gitPath,.gitCommit,.gitFile,.compFoot,.liveComposer,.appbar,.hostShortcut,.hostPolicies,.hostToolTabs,#hostConnection,.dialogContent,.connLine,.pgWorkspace,.pgResultBar,.pgQuery,.pgSearch,.pgEditor,.pgGrid,.pgHeading,.pagePanel,.serviceRow,.pageBar,.pageTabStrip,.pageStatus,.pageView,.refList')].filter(n=>visible(n)&&n.scrollWidth>n.clientWidth+2).map(n=>n.className+' '+n.scrollWidth+' > '+n.clientWidth);
+    const issues=[...document.querySelectorAll('.liveLeaf,.ptyFoot,.gitLive,.toolLine,.subTabs,.toolSearch,.readBar,.gitColumns,.gitList,.gitDetails,.gitPath,.gitCommit,.gitFile,.compFoot,.liveComposer,.appbar,.hostShortcut,.hostPolicies,.hostToolTabs,#hostConnection,.dialogContent,.connLine,.pgWorkspace,.pgResultBar,.pgQuery,.pgEditor,.pgGrid,.pagePanel,.serviceRow,.pageBar,.pageTabStrip,.pageStatus,.pageView,.refList')].filter(n=>visible(n)&&n.scrollWidth>n.clientWidth+2).map(n=>n.className+' '+n.scrollWidth+' > '+n.clientWidth);
     const address=document.querySelector('.pageConnection .sourcePath');
     if(address&&address.title?.startsWith('http://127.0.0.1:')&&address.getBoundingClientRect().height>24)
      issues.push('Lab address wrapped');

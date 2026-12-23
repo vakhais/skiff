@@ -95,6 +95,13 @@ fn real_graph_authors_search_and_first_parent_changes() {
     }
     for sha in [&id, &feature, &root] {
         let details = r.read(json!({"action":"commit","id":sha}));
+        assert_eq!(
+            (
+                details["files"][0]["added"].is_u64(),
+                details["files"][0]["removed"].is_u64()
+            ),
+            (true, true)
+        );
         assert_eq!(details["files"][0]["path"], "안녕 1.txt");
         let delta = r.read(json!({"action":"patch","kind":"commit","id":sha,"path":"안녕 1.txt"}));
         assert!(delta["text"].as_str().unwrap().contains("+hello"))

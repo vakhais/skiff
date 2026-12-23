@@ -25,6 +25,12 @@ function focusWebAddress(e){
  e.preventDefault();e.stopImmediatePropagation();field.focus();field.select()
 }
 window.addEventListener('keydown',focusWebAddress,true);
+// Less used marking commands. Their buttons hold the current state.
+function markMore(){
+ const anchor=$$('.markMore').find(b=>b.offsetWidth);
+ if(!anchor)return;
+ skiffMenus.list(anchor,$$('.markExtra button',anchor.closest('.pageDraw')).map(b=>({label:b.title,disabled:b.disabled,run:()=>b.click()})),{name:'마킹 메뉴',width:190,choice:true})
+}
 const liveBrowser=(()=>{
  const tabs=new Map(),selectedTab=new Map();
  const key=()=>cur()?.uid?cur().uid+'|'+toolSurface.repo():'';
@@ -58,23 +64,23 @@ const liveBrowser=(()=>{
    const info=[p.enabled?p.env:'사용 중지',origin(p),p.actors].filter(Boolean).join(' · ');
    const label=!p.enabled?'사용 중지':(p.prod?p.env+' · ':'')+origin(p).replace(/^https?:\/\//,'');
    return '<div class="pageConnection row">'+
-    btn('page:open:'+p.ref.id,webEntry(p.name,label,false,p.prod),'webEntry grow',p.name+' 열기 · '+info,
+    btn('page:open:'+p.ref.id,webEntry(p.name,label,false,p.prod),'webEntry toolRow start grow',p.name+' 열기 · '+info,
      'aria-label="'+esc(p.name+' 열기 · '+info)+'"'+(p.enabled?'':' disabled'))+
     ib('webAddress:'+p.ref.id,'Copy','주소 복사','flatIc',14)+
     control('import:'+p.ref.id,'Camera','Chrome · Edge에서 기존 탭 가져오기',!p.enabled||p.rules.capture==='deny')+'</div>'
   });
-  const content='<div class="row pageBar webAddressBar"><input data-new-address class="grow" placeholder="URL 또는 연결 이름" aria-label="웹 주소" autocomplete="off" spellcheck="false"></div><div class="webShortcuts">'+(choices||'<p>주소를 입력하고 Enter를 누르세요.</p>')+
-   '</div>';
-  return '<div class="servicePanel">'+content+'</div>'
+  return '<div class="servicePanel"><div class="row pageBar webAddressBar"><input data-new-address class="grow" placeholder="주소 입력" aria-label="웹 주소" autocomplete="off" spellcheck="false"></div>'+
+   toolSurface.heading('browser')+'<div class="webShortcuts">'+choices+toolRow('hostTools:create:browser','Plus','연결 추가…')+'</div></div>'
  }
  function drawing(m,recipient=cur().name){
   const tools=[['pen','PenLine','펜'],['box','Square','사각형'],['arrow','ArrowUpRight','화살표'],['element','MousePointer2','요소 선택'],['erase','Eraser','마킹 하나 지우기']];
   return `<div class="row wrap pageBar pageDraw" role="group" aria-label="화면 마킹">
-   ${each(tools,([id,icon,label])=>control('pen:'+id,icon,label,m.saving||id==='element'&&!m.targets.length,id===m.pen))}
+   ${each(tools,([id,icon,label])=>{const b=control('pen:'+id,icon,label,m.saving||id==='element'&&!m.targets.length,id===m.pen);return id==='erase'?'<span class="markExtra">'+b+'</span>':b})}
    <input type="color" value="${esc(m.ink)}" aria-label="표시 색상" data-page-ink>
-   ${control('undo','Undo2','실행 취소',!m.history.length)+control('redo','Redo2','다시 실행',!m.redo.length)+control('clear','Trash2','모두 지우기',!m.strokes.length)}
+   ${control('undo','Undo2','실행 취소',!m.history.length)}<span class="markExtra">${control('redo','Redo2','다시 실행',!m.redo.length)+control('clear','Trash2','모두 지우기',!m.strokes.length)}</span>
+   ${btn('page:more',ic('Ellipsis',15),'flatIc markMore','마킹 메뉴','aria-haspopup="menu" aria-expanded="false"')}
    <div class="row end">${btn('page:cancel','취소','flatBtn','화면 마킹 취소',m.saving?'disabled':'')}
-    ${btn('page:attach',ic('Paperclip',13)+(m.saving?'추가 중':'대화에 첨부'),'primary act',recipient+' 초안에 첨부',m.saving?'disabled':'')}</div></div>`
+    ${btn('page:attach',(m.saving?'추가 중':'첨부'),'primary act',recipient+' 초안에 첨부',m.saving?'disabled':'')}</div></div>`
  }
  function zoomBar(m){
   return control('smaller','Minus','축소',!m.zoom)+
@@ -183,8 +189,8 @@ const liveBrowser=(()=>{
   if(toolSurface.repo())watchTabs(key(),cur().uid,toolSurface.repo(),tab,ticket);
   const strip=`<div class="row pageTabStrip"><div class="row pageTabs grow"><div style="display:contents" data-live-tabs></div>${!t&&!tab?'<span class="row pageTab selected">'+ic('Globe',13)+' 새 탭</span>':''}${each(pages,p=>`<div class="row pageTab${selected(p===t)}">
     ${btn('page:select:'+p.id,ic(p.mark?'PenLine':'Globe',13)+'<span class="cut">'+esc(p.name)+'</span>','grow',p.name,'aria-pressed="'+(p===t)+'"')}
-    ${control('close:'+p.id,'X',p.name+' 탭 닫기')}</div>`)}</div>
-    ${control('list','Plus','새 브라우저 탭')+toolSurface.settings('browser')}</div>`;
+    ${control('close:'+p.id,'X',p.name+' 탭 닫기')}</div>`)}</div>${tab?control('list','Plus','새 탭'):''}
+    </div>`;
   if(tab)return '<div class="pagePanel col" data-service="browser">'+strip+'<div id="peerBrowser" class="col" role="region" aria-label="브라우저"></div></div>';
   if(!t)return '<div class="pagePanel col" data-service="browser">'+strip+'<div class="scroll">'+picker(rows)+'</div></div>';
   const buttons=control('back','ChevronLeft','뒤로',!t.back)+control('forward','ChevronRight','앞으로',!t.forward)+control('reload','RefreshCw','새로고침');
@@ -193,12 +199,15 @@ const liveBrowser=(()=>{
     ${t.mark?drawing(t.mark):`<div class="row pageBar">
      ${buttons}
      <input type="text" class="grow" data-page-url placeholder="경로 입력" spellcheck="false" autocomplete="off" aria-label="웹 주소 또는 경로" value="${esc(t.edit??t.url)}">
-     ${control('capture','SquareMousePointer','현재 화면 마킹',!t.ready||t.loading||t.busy||t.policy.capture==='deny')}
+     <span data-page-status class="cut" role="status">${esc(status(t))}</span>
+     ${t.prod||t.env!=='개발'?'<small class="pageEnv'+(t.prod?' gold':'')+'">'+esc(t.env)+'</small>':''}
+     ${control('capture','SquareMousePointer','화면에 표시해서 첨부',!t.ready||t.loading||t.busy||t.policy.capture==='deny')+control('list','Plus','새 탭')+
+      '<span class="loneClose">'+control('close:'+t.id,'X','탭 닫기')+'</span>'}
     </div>`}
     <div class="pageView" data-page-id="${id}">${t.mark?'<div class="markFrame'+(t.mark.zoom?' zoomed':'')+'"><canvas tabindex="0" aria-label="마킹할 화면"'+(t.mark.zoom?' style="width:'+t.mark.viewport[0]*t.mark.zoom+'px"':'')+'></canvas></div>':'<span class="small">페이지 여는 중…</span>'}</div>
-    <div class="row pageStatus small"><span class="cut${t.prod?' gold':''}">${esc(t.env)}</span>
-     <span data-page-status class="end cut" role="status">${esc(status(t))}</span>
-     ${t.mark?'<div role="group" aria-label="화면 배율" class="row pageZoomBar">'+zoomBar(t.mark)+'</div>':''}</div>
+    ${t.mark?`<div class="row pageStatus small">${t.env!=='개발'?'<span class="cut'+(t.prod?' gold':'')+'">'+esc(t.env)+'</span>':''}
+     <span data-page-status class="cut" role="status">${esc(status(t))}</span>
+     <div role="group" aria-label="화면 배율" class="row pageZoomBar end">${zoomBar(t.mark)}</div></div>`:''}
    </div>`
  }
  function status(t){
@@ -277,7 +286,7 @@ const liveBrowser=(()=>{
       if(t.mark)browserCanvas.mount(el.querySelector('canvas'),t.mark,()=>refresh(t))
      }
     }
-    const obscured=dialog.open||ui.popup||$('.skiffMenu')||document.body.classList.contains('dragTab')||document.hidden;
+    const obscured=dialog.open||ui.settingsPage||ui.popup||$('.skiffMenu')||document.body.classList.contains('dragTab')||document.hidden;
     const rect=el&&t.ready&&!t.mark&&!obscured&&bounds(el);
     if(shown&&(!rect||shown!==t)){
      const prev=shown;shown=null;stamp=null;
@@ -639,10 +648,10 @@ const browserComputer=(()=>{
   if(r)pin.host=r.host;
   return r
  }
- function button(host,offline,kind='browser'){
+ function button(host,offline,kind='browser',peer='',synced=''){
   const pin=selected(kind);
-  if(desktop.child)return toolMachine(host,offline);
-  return btn('webComputer:choose'+(kind==='browser'?'':':'+kind),toolMachine(pin?(resolve(pin)||pin).host:host,pin?!resolve(pin):offline)+ic('ChevronDown',10),'browserComputer',titles[kind]+' 실행 컴퓨터 선택')
+  return toolPlace({host:pin?(resolve(pin)||pin).host:host,offline:pin?!resolve(pin):offline,peer:pin?pin.peer||'':peer,synced:pin?'':synced,
+   go:desktop.child?'':'webComputer:choose'+(kind==='browser'?'':':'+kind)})
  }
  function action(op){
   const [cmd,kind='browser',peer='']=op.split(':');
@@ -712,12 +721,7 @@ const browserComputer=(()=>{
  function renamed(peer,name){
   for(const item of pins.values())if(item.peer===peer)item.host=name;
   peerBrowser.renamed(peer,name);
-  const active=remoteUI.current();
-  for(const el of $$('.toolHead .toolMachine')){
-   const action=el.closest('.browserComputer')?.dataset.go;
-   const pin=action&&selected(action.split(':')[2]||'browser');
-   if((pin||active)?.peer===peer)patchLiveContent(el,toolMachine(name,pin?!resolve(pin):active?.offline))
-  }
+  for(const el of $$('.toolMachine'))if(el.dataset.peer===peer)patchLiveContent(el,toolMachine(name,'offline' in el.dataset,peer))
  }
  function reconcile(){
   const pin=selected();

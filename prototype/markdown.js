@@ -20,9 +20,9 @@ const renderReply=(()=>{
   if(!env.streaming&&lang&&raw.length<=32000&&hljs.getLanguage(lang)){
    try{code=hljs.highlight(raw,{language:lang,ignoreIllegals:true}).value}catch{}
   }
-  return '<div class="mdCode"><div class="row mdTools"><span class="mono cut">'+esc(lang||'text')+'</span>'+
-   btn('wrapCode','줄바꿈','end','코드 줄바꿈','aria-pressed="false"')+
-   btn('copyCode',ic('Copy',12)+'복사','','코드 복사')+'</div><pre tabindex="0"><code>'+code+'</code></pre></div>'
+  return '<div class="mdCode"><div class="row mdTools"><span class="cut">'+esc(lang)+'</span>'+
+   btn('wrapCode',ic('AlignLeft',14),'flatIc end','코드 줄바꿈','aria-pressed="false"')+
+   btn('copyCode',ic('Copy',14),'flatIc','코드 복사')+'</div><pre tabindex="0"><code>'+code+'</code></pre></div>'
  };
  return (m,progress)=>{
   // Keep a replaceable stream target without inventing an assistant message.

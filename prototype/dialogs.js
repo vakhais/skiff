@@ -1,8 +1,21 @@
 'use strict';
 const dialog=$('#dialog');
+// The browser gives focus back when a dialog closes, but a text field that
+// lost it to an input in the dialog starts again at its first character.
+let caretBack=null;
+function showDialog(){
+ if(dialog.open)return;
+ const el=document.activeElement;
+ caretBack=el.matches('textarea')?[el,el.selectionStart,el.selectionEnd]:null;
+ dialog.showModal()
+}
 function closeModal(){
  skiffMenus.close();
- if(dialog.open)dialog.close();
+ if(dialog.open){
+  dialog.close();
+  if(caretBack?.[0]===document.activeElement)caretBack[0].setSelectionRange(caretBack[1],caretBack[2]);
+  caretBack=null
+ }
  if(ui.modal==='peerAdd'||ui.modal==='peerInvite'||ui.modal==='confirmChoice')dialog.replaceChildren();
  ui.modal='';ui.record='';ui.checked=[];delete ui.searchIndex;
 }
@@ -18,7 +31,7 @@ function modal(name,title,body,wide=false){
   const name=el.closest('label')?.firstChild?.textContent.trim()||({project:'프로젝트 범위',routineBot:'실행 봇'})[el.dataset.select];
   if(name)el.setAttribute('aria-label',name)
  }
- if(!dialog.open)dialog.showModal();
+ showDialog();
 }
 // Keep confirmation buttons within the same WebView and make cancel the
 // initial keyboard target. The submitter re-checks that its target still exists.
@@ -82,35 +95,58 @@ function searchIndex(){
   const parent=s.parentUid?byId.get(s.parentUid):s;
   const group=s.provider?byRepo.get(parent?.localId)||archive:demo[s.p];
   const label=s.provider?[group.label,remoteUI.machine(),localRoot(s)?.name,agentLabel(s)]:[group?.label,hosts[s.h]];
-  return {s,i,group,sub:[...new Set(label.filter(Boolean))].join(' · ')}
+  const join=parts=>[...new Set(parts.filter(Boolean))].join(' · ');
+  // The row names the place; machine and agent can still be searched for.
+  return {s,i,group,sub:join(label),place:join(s.provider?[group.label,localRoot(s)?.name]:label)}
  });
  if(sessions.some(r=>r.group===archive))groups.push(archive);
  return {sessions:sessions.filter(r=>!r.s.deleted),groups:[...groups,...demo],samples:realWorkspace()}
 }
+// Search and commands share one panel. Results come first; the rest of the
+// window stays in place and readable behind it.
+function palette(name,title,head,list){
+ skiffMenus.close();
+ ui.modal=name;
+ dialog.className='palette';
+ dialog.innerHTML='<div class="palHead row">'+head+'</div>'+list;
+ dialog.removeAttribute('aria-labelledby');dialog.setAttribute('aria-label',title);
+ showDialog()
+}
+function marked(text,q){
+ const s=String(text??''),i=q?s.toLowerCase().indexOf(q.toLowerCase()):-1;
+ return i<0?esc(s):esc(s.slice(0,i))+'<mark>'+esc(s.slice(i,i+q.length))+'</mark>'+esc(s.slice(i+q.length))
+}
+const palItem=(go,lead,name,q,{sub='',tail='',title=''}={})=>
+ btn(go,lead+'<span class="palName cut">'+marked(name,q)+'</span><span class="palSub cut">'+marked(sub,q)+'</span>'+(tail?'<span class="palTail">'+esc(tail)+'</span>':''),'palItem',title);
 function search(reset=true){
  if(reset){ui.filter='';ui.project=-1;ui.session=-1;ui.checked=[];ui.searchIndex=searchIndex()}
  const {groups,sessions,samples}=ui.searchIndex;
  const scope=groups[ui.project];
  const all=sessions.filter(r=>scope?r.group===scope:!samples||!!r.s.provider);
- modal('search','통합 검색',`<div class="searchField row">${ic('Search',19)}<input id="query" aria-label="대화 검색" placeholder="프로젝트, 세션, 이전 메시지 검색" value="${esc(ui.filter)}" autocomplete="off">${shortKey('search')}</div>
- <div class="row wrap filters">
- ${select('project',['모든 프로젝트',...groups.map(g=>g.label)],ui.project+1)}
- <select aria-label="세션 범위" data-select="session"><option value="-1">모든 세션</option>${each(all,({s,i})=>`<option value="${i}" ${ui.session===i?'selected':''}>${esc(s.name)}</option>`)}</select>
- ${btn('commands','명령 팔레트','link end')}${btn('search','초기화','link')}</div>
- <div id="hits"></div><div id="searchActions"></div>`,true);
+ palette('search','통합 검색',ic('Search',16)+
+  `<input id="query" aria-label="대화 검색" placeholder="프로젝트, 대화, 이전 메시지 검색" value="${esc(ui.filter)}" autocomplete="off" spellcheck="false">
+  <select aria-label="프로젝트 범위" data-select="project">${options(['모든 프로젝트',...groups.map(g=>g.label)],ui.project+1)}</select>
+  <select aria-label="대화 범위" data-select="session"><option value="-1">모든 대화</option>${each(all,({s,i})=>`<option value="${i}" ${ui.session===i?'selected':''}>${esc(s.name)}</option>`)}</select>`,
+  '<div id="hits"></div><div id="searchActions"></div>');
  updateHits();$('#query').focus();$('#query').setSelectionRange(ui.filter.length,ui.filter.length);
 }
+function openCommands(){
+ palette('commands','명령 팔레트',ic('Search',16)+'<input id="cmd" aria-label="명령 검색" placeholder="명령 검색" autocomplete="off" spellcheck="false">','<div id="commands"></div>');
+ filterCommands('');$('#cmd').focus()
+}
 let searchRevision=0;
-async function updateHits(more=false){
+async function updateHits(next=false){
  const ticket=++searchRevision,index=ui.searchIndex;
  const {groups,sessions,samples}=ui.searchIndex,scope=groups[ui.project];
- const q=ui.filter.trim().toLowerCase(),rows=[];
+ const text=ui.filter.trim(),q=text.toLowerCase();
+ const chats=[],messages=[],bots=[],refs=[],shown=ui.hitShown;
  const has=t=>String(t??'').toLowerCase().includes(q);
- const limit=ui.hitLimit=more?ui.hitLimit+80:80;
+ const limit=ui.hitLimit=next?ui.hitLimit+80:80;
  const excerpt=t=>{
-  const text=String(t??'');
-  const start=Math.max(0,text.toLowerCase().indexOf(q)-45);
-  return (start?'…':'')+text.slice(start,start+160).replace(/\s+/g,' ')+(text.length>start+160?'…':'')
+  const text=String(t??'').replace(/\s+/g,' ');
+  const at=text.toLowerCase().indexOf(q),cut=Math.max(0,at-20),space=cut?text.indexOf(' ',cut)+1:0;
+  const start=space&&space<=at?space:cut;
+  return (start?'…':'')+text.slice(start,start+160)+(text.length>start+160?'…':'')
  };
  const include=!cur().provider&&!remoteUI.current()&&!desktop.child;
  const action=include?'메시지 선택':'복사할 메시지 선택';
@@ -131,57 +167,60 @@ async function updateHits(more=false){
   }catch{if(ticket===searchRevision)toast('저장된 대화 검색을 완료하지 못했어요.')}
   if(ticket!==searchRevision||index!==ui.searchIndex||ui.modal!=='search')return
  }
- for(const {s,i,group,sub} of sessions){
-  if(rows.length>limit)break;
+ // Newest conversation first. Messages follow the order inside each one.
+ for(const {s,i,group,sub,place} of sessions.toReversed()){
   if(scope?group!==scope:samples&&!s.provider)continue;
   if(ui.session>=0&&ui.session!==i)continue;
-  const path=sub+' · '+s.name;
-  if(has(path))rows.push(menuItem('session:'+i,'MessageSquare',s.name,sub));
+  if(chats.length<=limit&&has(sub+' · '+s.name))chats.push(palItem('session:'+i,agentMark(s),s.name,text,{sub:place,tail:sessionTime(s),title:s.name+' · '+sub}));
   if(!q&&ui.session<0)continue;
-  const hit=(m,pos,text=m.text)=>{
+  const hit=(m,pos,body=m.text)=>{
    const id=i+'-'+pos;
-   const check=include&&s.provider?'':`<input type="checkbox" data-hit="${id}" aria-label="${action}" ${ui.checked.includes(id)?'checked':''}>`;
-   rows.push(`<div class="row hit">${check}${menuItem((s.provider?'storedHit:':'jump:')+i+':'+pos,m.me?'User':'Bot',excerpt(text),path+(m.time?' · '+m.time:''))}</div>`)
+   const check=include&&s.provider?'':`<label><input type="checkbox" data-hit="${id}" aria-label="${action}" ${ui.checked.includes(id)?'checked':''}></label>`;
+   messages.push('<div class="palMsg row">'+check+btn((s.provider?'storedHit:':'jump:')+i+':'+pos,'<span class="cut">'+marked(excerpt(body),text)+'</span><small class="cut">'+esc([m.me?'내 메시지':'',s.name,m.time].filter(Boolean).join(' · '))+'</small>')+'</div>')
   };
   const offset=chatMemory.offset(s);
-  for(const m of matches.get(s.uid)||[])if(m.pos<offset&&rows.length<=limit)hit(m,m.pos);
-  for(let j=0;j<s.messages.length&&rows.length<=limit;j++){
-   const m=s.messages[j],text=[m.text,...(m.steers||[]).filter(x=>x.status!=='returned').map(x=>x.text)].find(x=>x&&has(x));
-   if(text)hit(m,offset+j,text)
+  for(const m of matches.get(s.uid)||[])if(m.pos<offset&&messages.length<=limit)hit(m,m.pos);
+  for(let j=0;j<s.messages.length&&messages.length<=limit;j++){
+   const m=s.messages[j],found=[m.text,...(m.steers||[]).filter(x=>x.status!=='returned').map(x=>x.text)].find(x=>x&&has(x));
+   if(found)hit(m,offset+j,found)
   }
  }
  if(ui.session<0){
   for(const group of scope?[scope]:groups){
    for(const r of group.rooms){
-    const sub=group.label+' · '+(r.peer?r.host:remoteUI.machine())+' · 공유 대화',name=remoteUI.title(r);
-    if(has(sub+' '+name)&&rows.length<=limit)rows.push(menuItem('peer:room:'+remoteUI.keyOf(r),'Server',name,sub))
+    const place=[group.label,r.peer?r.host:remoteUI.machine(),'공유'].join(' · '),name=remoteUI.title(r);
+    if(has(place+' '+name)&&chats.length<=limit)chats.push(palItem('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider)||ic('Server',14),name,text,{sub:place,tail:r.time||'',title:name+' · '+place}))
    }
   }
  }
  if(q&&ui.session<0&&ui.project<0){
   for(const [i,t] of threads.entries()){
-   if(rows.length>limit)break;
-   const sub=botName(t.bot)+' · '+t.name+(t.routine!=null?' · '+t.date+' #'+(i+1):'');
-   if(has(sub))rows.push(menuItem('thread:'+i,'Bot',sub,'모의 봇 대화'));
-   t.messages.forEach((m,j)=>{if(rows.length<=limit&&has(m.text))rows.push(menuItem('botHit:'+i+':'+j,m.me?'User':'Bot',excerpt(m.text),sub))})
+   if(bots.length>limit)break;
+   const name=t.name+(t.routine!=null?' #'+(i+1):''),place=[botName(t.bot),t.routine!=null&&t.date,'모의 봇 대화'].filter(Boolean).join(' · ');
+   if(has(name+' '+place))bots.push(palItem('thread:'+i,ic('Bot',14),name,text,{sub:place}));
+   t.messages.forEach((m,j)=>{if(bots.length<=limit&&has(m.text))bots.push(palItem('botHit:'+i+':'+j,ic(m.me?'User':'Bot',14),excerpt(m.text),text,{sub:name}))})
   }
  }
  if(include&&q&&ui.session<0&&(!scope||cur().p===scope.demo)){
-  references().filter(r=>!['세션','워커'].includes(r.type)&&has(r.label)).forEach(r=>rows.push(menuItem('found:'+r.type+':'+r.id,r.icon,r.label,r.type+' · '+r.sub+' · 참조 추가')))
+  references().filter(r=>!['세션','워커'].includes(r.type)&&has(r.label)).forEach(r=>refs.push(palItem('found:'+r.type+':'+r.id,ic(r.icon,14),r.label,text,{sub:r.type+' · '+r.sub})))
  }
- $('#hits').innerHTML=rows.slice(0,limit).join('')+(rows.length>limit?btn('moreHits','더 보기','softBtn wide'):'')||'<div class="empty">검색 결과가 없습니다.</div>';
- ui.hit=more?limit-80:0;highlightHits();searchActions();
+ const lists=[['대화',chats],['메시지',messages],['봇',bots],['참조 추가',refs]];
+ const more=lists.some(([,rows])=>rows.length>limit);
+ $('#hits').innerHTML=each(lists.filter(([,rows])=>rows.length),([name,rows])=>'<h3>'+name+'</h3>'+rows.slice(0,limit).join(''))+(more?btn('moreHits','더 보기','palMore'):'')||'<div class="palNone">일치하는 결과가 없습니다.</div>';
+ ui.hitShown=lists.map(([,rows])=>Math.min(rows.length,limit));
+ // "More" continues at the first row that was not there before.
+ const grown=next?ui.hitShown.findIndex((n,i)=>n>(shown?.[i]??0)):-1;
+ ui.hit=grown<0?0:ui.hitShown.slice(0,grown).reduce((a,b)=>a+b,0)+(shown?.[grown]??0);
+ highlightHits();searchActions();
 }
 function highlightHits(){
  const ar=$$('#hits button');
  ar.forEach((b,i)=>b.classList.toggle('selected',i===ui.hit));ar[ui.hit]?.scrollIntoView({block:'nearest'})
 }
 function searchActions(){
- if(cur().provider||remoteUI.current()||desktop.child){
-  $('#searchActions').innerHTML=ui.checked.length?btn('copyHits',ic('Copy',14)+ui.checked.length+'건 복사','softBtn'):'';
-  return
- }
- $('#searchActions').innerHTML=ui.checked.length?btn('quotes',ic('Paperclip')+ui.checked.length+'건을 '+esc(sessionTitle(state.current))+' 대화에 첨부','primary act'):'';
+ const n=ui.checked.length,attach=!cur().provider&&!remoteUI.current()&&!desktop.child;
+ $('#hits').classList.toggle('any',!!n);
+ $('#searchActions').innerHTML=n?'<span class="grow">'+n+'건 선택</span>'+(attach?btn('quotes','대화에 첨부','setPick',sessionTitle(state.current)+' 대화에 첨부'):btn('copyHits','복사','setPick','선택한 메시지 복사')):''
 }
 function layoutModal(){
  const l=lay();
@@ -193,68 +232,6 @@ function layoutModal(){
  ${btn('resetLayout','기본 배치로 돌아가기','link') }`)
 }
 
-function settings(tab=ui.settings){
- const previous=dialog.open&&ui.modal==='settings';
- const category=previous&&document.activeElement.closest('.settingsNav');
- const same=previous&&ui.settings===tab;
- const scroll=same?$('.settingsBody')?.scrollTop:0;
- const action=same&&document.activeElement.dataset.go;
- const draft=same&&$('#saveTheme input')?.value;
- ui.settings=tab;const t=state.theme;
- const input=(key,a,b)=>`<input type="range" min="${a}" max="${b}" data-theme="${key}" value="${t[key]}"><output>${t[key]}</output>`;
- const toggle=key=>`<input type="checkbox" data-theme="${key}" ${t[key]?'checked':''}>`;
- const body=[
- ()=>` ${field('패널 외관',each(['Seamless','Tiled'],(n,i)=>btn('appearance:'+i,n,'softBtn'+selected(state.appearance===n),n,'aria-pressed="'+(state.appearance===n)+'"')))}
- <div class="themeGrid">${each([neutralId,...accents.map((_,i)=>i+slateId).filter(i=>i!==neutralId),...themes.slice(0,slateId).map((_,i)=>i)],i=>{
- const [name,_,colors]=themes[i];
- const c=colors.split(' ');
- return btn('color:'+i,`<i aria-hidden="true" style="--t0:#${c[0]};--t1:#${c[1]};--t2:#${c[2]};--t3:#${c[6]}"><em></em></i>${name}${t.id===i?ic('Check',14,'end'):''}`,'softBtn'+selected(t.id===i),'','aria-pressed="'+(t.id===i)+'"')
- })}</div>
- ${field('강조색',`<input type="color" value="${t.accent||'#'+themes[t.id][2].split(' ')[6]}" data-theme="accent">`+btn('autoColor','초기화','link'))}
- <small id="accentHelp" role="status">${t.accent&&t.accent!==readableAccent(t.accent,themes[t.id][2].split(' ')[1],'')?'대비가 낮아 기본 강조색을 적용했어요.':''}</small>
- ${field('글꼴',select('font',['기본','맑은 고딕','돋움','Consolas'],['기본','맑은 고딕','돋움','Consolas'].indexOf(t.font)))}
- ${field('대화 글자 크기',input('size',12,19))}
- ${field('화면 밀도',select('density',['좁게','보통','여유롭게'],['좁게','보통','여유롭게'].indexOf(t.density)))}
- ${field('패널 모서리',input('radius',0,18))}
- ${field('패널 불투명도 (%)',input('opacity',70,100))}
- ${field('블러',toggle('blur'))}
- ${field('배경 효과',toggle('bg'))}
- ${t.id===auroraId?field('사이드바 풍경',toggle('scenery')):''}
- <div class="row wrap">${btn('extract',ic('Image')+'이미지에서 색상 추출','softBtn')+btn('export',ic('Download')+'JSON 저장','softBtn')+btn('import',ic('Upload')+'가져오기','softBtn')}</div>
- ${pane('사용자 테마',`<form class="row" id="saveTheme"><input aria-label="테마 이름" placeholder="테마 이름" required maxlength="30"><button class="act primary">저장</button></form>`+each(state.custom,(x,i)=>`<div class="row setting">${btn('custom:'+i,esc(x.name),'grow')+ib('delTheme:'+i,'Trash2','테마 삭제')}</div>`))}
- ${btn('resetTheme','테마 기본값 복원','link') }`,
- ()=>`<p class="small">Ctrl + Enter는 SQL 실행 전용이에요. 단축키를 선택하고 새 조합을 누르세요. Esc로 취소하고 Delete로 해제해요.</p>
- ${each(Object.keys(keyNames),k=>field(keyNames[k],btn('record:'+k,ui.record===k?'키 입력 대기':esc(displayKey(state.keys[k])),'softBtn'+selected(ui.record===k))+ib('keyReset:'+k,'RotateCcw','기본값 복원')))}`,
- ()=>`${btn('links:all',ic('Cable')+'예시 연결 관리','softBtn wide')}<p class="small">모의 연결별 작업 권한 · Auto 자동 실행 / Ask 승인 요청 / Deny 차단</p>${each(Object.entries(state.perms),([kind,profiles])=>each(Object.entries(profiles).filter(([id])=>profileOf(kind,id)),([id,values])=>pane(kind+' · '+esc(id),each(values,(v,i)=>field(actions[kind][i],select('perm:'+kind+':'+id+':'+i,['Auto','Ask','Deny'],['Auto','Ask','Deny'].indexOf(v))))))) }${btn('resetPerm','환경 기본값 복원','link')}`,
- ()=>`<h2>Skiff · 로컬 UI 프로토타입</h2><p>대화, 로그, 호스트, 승인 결과는 모두 예시입니다. 실제 서비스나 CLI에 연결하지 않아요.</p><p>대화와 첨부, 설정은 이 브라우저에 저장됩니다. 민감한 정보는 입력하지 마세요.</p>${btn('reset',ic('RotateCcw')+'데모 초기화','softBtn red')}`
- ];
- if(desktop.enabled){
-  const sample=body[2];
-  body[2]=()=>hostTools.shortcut('all')+
-   '<p class="small">연결마다 사용자, 메인, 워커의 작업 권한을 확인하거나 수정합니다.</p>'+
-   '<details><summary>'+ic('ChevronRight',13)+'예시 프로젝트 권한</summary>'+sample()+'</details>';
-  body[3]=()=>pane(esc(remoteUI.machine())+' · 도구',[
-   ['Git · 파일','현재 레포의 변경 내역과 파일을 확인합니다.'],
-   ['터미널 · SSH','등록한 셸을 직접 열거나 에이전트에게 한 번 제어를 넘길 수 있습니다.'],
-   ['DB 조회','PostgreSQL·MySQL·MariaDB에서 조회 전용 계정으로 스키마와 데이터를 확인합니다.'],
-   ['브라우저','주소를 열고 화면에 표시한 뒤 대화에 첨부할 수 있습니다.']
-  ].map(([name,desc])=>'<div class="setting"><b>'+name+'</b><small>'+desc+'</small></div>').join('')+
-   '<p class="small">브라우저·터미널·DB는 도구 탭에서 실행 컴퓨터를 선택할 수 있습니다.</p>'+hostTools.shortcut('all'))+
-   pane('예시 데이터','<p class="small">보관함의 예시 프로젝트와 로컬 봇·루틴은 모의 실행용입니다. 실제 프로젝트 대화와 공유 대화에서는 에이전트가 작업을 실행합니다.</p>')
- }
- body.push(agentSettings);
- if(desktop.enabled&&!desktop.child)body.push(appUpdate.view);
- const names=['테마','단축키','연결 권한',desktop.enabled?'도구 안내':'데모','에이전트',...(body.length>5?['업데이트']:[])];
- const icons=['Palette','Keyboard','ShieldCheck','BookOpen','Bot','Download'];
- if(notices.usable()){body.push(notices.view);names.push('알림');icons[names.length-1]='Bell'}
- const nav=each(names,(v,i)=>btn('settings:'+i,ic(icons[i],16)+v,selected(tab===i),'','aria-pressed="'+(tab===i)+'"'));
- modal('settings','설정',`<nav class="settingsNav" aria-label="설정 카테고리">${nav}</nav><div class="settingsBody scroll" data-panel="${tab}"><h2>${names[tab]}</h2>${body[tab]()}</div>`,true);
- dialog.classList.add('settingsDialog');
- if(draft&&$('#saveTheme input'))$('#saveTheme input').value=draft;
- if(scroll)$('.settingsBody').scrollTop=scroll;
- if(category)$('.settingsNav [aria-pressed=true]')?.focus();
- else if(action)dialog.querySelector('[data-go="'+CSS.escape(action)+'"]')?.focus({preventScroll:true})
-}
 function reviewType(r){
  if(r.sid===0&&r.target==='prod-api'&&r.title==='운영 API 로그 조회')return 'scope';
  if(r.sid===5&&!r.kind&&r.title==='결제 수정 최종 병합')return 'merge';

@@ -1,6 +1,6 @@
 # 38. F1 · 첫 메시지와 대기열
 
-설계 확정 · 구현 전. [요청 공통 규칙](33-session-actions.md), [F3 작업 의존성](37-workspace-dependencies.md), [REQ-017·024](02-requirements.md)를 함께 적용한다. 대상은 프로젝트의 로컬·원격 메인 대화와 개별 워커 대화다. 봇·루틴의 별도 실행 제한은 유지한다.
+설계 확정 · 1단계 구현([담당과 버전 조합](45-request-ownership.md)). [요청 공통 규칙](33-session-actions.md), [F3 작업 의존성](37-workspace-dependencies.md), [REQ-017·024](02-requirements.md)를 함께 적용한다. 대상은 프로젝트의 로컬·원격 메인 대화와 개별 워커 대화다. 봇·루틴의 별도 실행 제한은 유지한다.
 
 ## 사용 흐름
 

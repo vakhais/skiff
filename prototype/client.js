@@ -32,9 +32,10 @@ function hostConnection(transport){
    const e=d.event;
    if(last!==null&&e.seq<=last)return;
    last=e.seq;
-   if((e.body.catalogChanged||e.body.remote&&e.body.prompt)&&typeof remoteUI!=='undefined')remoteUI.hostEvent(e);
+   if((e.body.catalogChanged||(e.body.remote||e.body.request)&&e.body.prompt)&&typeof remoteUI!=='undefined')remoteUI.hostEvent(e);
    if(e.body.doc&&typeof hostStore!=='undefined')hostStore.changed(e.body.doc);
    if(e.body.conversation&&typeof conversations!=='undefined')conversations.event(e.body.conversation);
+   if(e.body.queue&&typeof hostQueue!=='undefined')hostQueue.event(e.body.queue);
    const r=runs.get(e.body.delegatedFor?.owner||e.run);
    if(!r)return;
    if(r.buffer){r.buffer.push(e);return}
@@ -75,11 +76,12 @@ function hostConnection(transport){
    else open().catch(reconnect)
   })
  }
- // Resolves with the turn's result when its done event arrives.
+ // Resolves with the turn's result when its done event arrives. These are
+ // the window's own steps. A message goes through the host's queue.
  function turn(args,onEvent){
   return new Promise((resolve,reject)=>{
    runs.set(args.run,{onEvent,resolve,reject});
-   command('turn',args).then(r=>{if(r.done)finish(args.run,r.done)},e=>{runs.delete(args.run);reject(e)})
+   command('turn',{...args,internal:true}).then(r=>{if(r.done)finish(args.run,r.done)},e=>{runs.delete(args.run);reject(e)})
   })
  }
  function resume(session,run,onEvent){

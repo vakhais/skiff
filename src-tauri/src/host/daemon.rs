@@ -54,6 +54,7 @@ pub fn run(registry: PathBuf) -> Result<(), String> {
     // Follow-ups whose predecessors finished while the daemon was down.
     host.recover_multi()?;
     host.advance();
+    host.watch_requests();
     // Production uses this standalone daemon, not the embedded smoke host.
     // Resume only an explicitly enabled computer share with its original key.
     super::remote::resume(&host);

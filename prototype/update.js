@@ -7,18 +7,19 @@ const appUpdate=(()=>{
  const badge=()=>target?'<span class="rdot" title="Skiff '+esc(target)+' 업데이트">↑</span>':'';
  function state(){
   const op=target&&(ready||!message)?'apply':'check';
-  const title=busy||message||(target?'새 버전이 있어요':'Skiff 업데이트');
+  const title=busy||message||(target?'새 버전이 있어요':'');
   const label=busy?'처리 중…':op==='apply'?'설치 후 재시작':message&&target?'다시 확인':'업데이트 확인';
   return {op,title,label}
  }
+ const look=()=>'setPick'+(target?' primary':'');
  function view(){
   const {op,title,label}=state();
-  return '<div id="updateInfo"><div class="row wrap updateMain"><div class="grow">'+
-   '<b id="updateStatus" role="status" aria-atomic="true">'+esc(title)+'</b>'+
-   '<small id="updateVersion">Skiff '+esc(current||'…')+(target?' → '+esc(target):'')+'</small></div>'+
-   '<button type="button" id="updateAction" class="primary act" data-go="upgrade:'+op+'" aria-disabled="'+!!busy+'" aria-describedby="updateVersion updateHint">'+ic('Download',14)+'<span>'+esc(label)+'</span></button></div>'+
+  return '<div id="updateInfo" class="setGroup"><div class="setLine row"><div class="grow">'+
+   '<span id="updateVersion">Skiff '+esc(current||'…')+(target?' → '+esc(target):'')+'</span>'+
+   '<small id="updateStatus" role="status" aria-atomic="true">'+esc(title)+'</small></div>'+
+   '<button type="button" id="updateAction" class="'+look()+'" data-go="upgrade:'+op+'" aria-disabled="'+!!busy+'" aria-describedby="updateVersion updateHint">'+'<span>'+esc(label)+'</span></button></div>'+
    '<p class="small" id="updateHint"'+(target?'':' hidden')+'>작업과 승인을 마치고 터미널과 분리 창을 닫아 주세요. 설치가 끝나면 Skiff와 데몬이 다시 시작됩니다.</p>'+
-   field('<span>새 버전 자동 확인<small>앱 시작 시와 이후 6시간마다 확인합니다.</small></span>','<input type="checkbox" role="switch" id="autoUpdate" aria-label="새 버전 자동 확인" '+(auto()?'checked':'')+'>')+'</div>'
+   setToggle('새 버전 자동 확인','id="autoUpdate"',auto())+'</div>'
  }
  function paint(){
   const tab=$('#updateInfo');
@@ -28,7 +29,7 @@ const appUpdate=(()=>{
    $('#updateStatus',tab).textContent=title;
    $('#updateVersion',tab).textContent='Skiff '+(current||'…')+(target?' → '+target:'');
    $('#updateHint',tab).hidden=!target;
-   button.dataset.go='upgrade:'+op;
+   button.className=look();button.dataset.go='upgrade:'+op;
    button.setAttribute('aria-disabled',String(!!busy));
    $('span',button).textContent=label
   }

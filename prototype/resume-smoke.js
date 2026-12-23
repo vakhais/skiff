@@ -128,6 +128,8 @@ async function resumeSmoke({s,root,provider,name,other,stage,log,check,until}){
  await until(()=>!isArchived(theirs())&&!isArchived(s),'restored');
  await barrier(4);
  v=await open(theirs());await ask(v,recall,first,'after restore');await passed(3,'archived by the owner, restored here');
+ const wayOpen=()=>$('.sendSplit'),wayRows=()=>$$('.selectMenu .menuRows button');
+ const pickWay=label=>{$('[data-go="peer:dockWays"]').click();const names=wayRows().map(b=>b.querySelector('span').firstChild.data);wayRows()[names.indexOf(label)].click();return names};
  // Another mode and model on the same provider conversation.
  const pick=async(go,choose,label)=>{
   $('[data-go="peer:'+go+'"]').click();
@@ -149,10 +151,9 @@ async function resumeSmoke({s,root,provider,name,other,stage,log,check,until}){
  const mine=s.messages.length;
  type($('#draft'),slow);$('#app [data-go="send"]').click();
  await until(()=>running(s),'owner turn');
- v=await open(theirs());await until(()=>v.run&&$('.sendWays'),'turn of the other computer');
- const n=v.rows.length,ways=$$('.sendWays button').map(b=>b.textContent),steerable=provider!=='antigravity';
+ v=await open(theirs());await until(()=>v.run&&wayOpen(),'turn of the other computer');
+ const n=v.rows.length,steerable=provider!=='antigravity',ways=pickWay(steerable?'바로 반영':'대기열');
  check(ways.includes('바로 반영')===steerable&&ways.includes('대기열'),'choices '+ways);
- $$('.sendWays button').find(b=>b.textContent===(steerable?'바로 반영':'대기열')).click();
  await say(steerable?'After the command output, also write the word STEERED.':recall);
  if(steerable){
   await settled(v,n,'turn with the added instruction');
@@ -170,7 +171,7 @@ async function resumeSmoke({s,root,provider,name,other,stage,log,check,until}){
  // The connection drops while a turn runs and a message waits.
  v=await open(theirs());let count=v.rows.length;
  await say(slow);await until(()=>v.run,'turn before the outage');
- if($('.sendWays'))$$('.sendWays button').find(b=>b.textContent==='대기열').click();
+ if(wayOpen())pickWay('대기열');
  await say(recall);check($$('#pendingQueue .queueRow').length===1,'queued before the outage');
  await barrier(7);await log('cut');
  await until(()=>v.offline&&$('#peerDraft').readOnly,'offline state');
@@ -194,8 +195,8 @@ async function resumeSmoke({s,root,provider,name,other,stage,log,check,until}){
  await barrier(10);
  // Stop a turn so its queue stays, then leave it for the next start.
  v=await open(theirs());count=v.rows.length;
- await say(slow);await until(()=>v.run&&$('.sendWays'),'turn to stop');
- $$('.sendWays button').find(b=>b.textContent==='대기열').click();
+ await say(slow);await until(()=>v.run&&wayOpen(),'turn to stop');
+ pickWay('대기열');
  await say('Do not open @"check.cjs". '+recall);
  await until(()=>$$('#pendingQueue .queueRow').length===1,'queue to keep');
  await remoteUI.action('cancel');

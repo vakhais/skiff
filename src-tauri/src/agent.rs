@@ -54,6 +54,13 @@ fn reserve(active: &mut Turns, turn: Turn) -> Result<(), String> {
     active.insert(turn.id.clone(), turn);
     Ok(())
 }
+/// Turns the provider layer is running, and whether one works in a folder.
+pub(crate) fn active() -> usize {
+    ACTIVE.lock().unwrap().len()
+}
+pub(crate) fn root_busy(root: &Path) -> bool {
+    ACTIVE.lock().unwrap().values().any(|t| t.root.as_deref() == Some(root))
+}
 /// Request id → (run, the user's decision once given).
 static DECISIONS: LazyLock<Mutex<HashMap<String, (String, Option<Value>)>>> = LazyLock::new(Default::default);
 
@@ -97,10 +104,11 @@ fn steer_settled(run: &str, id: &str) {
         list.sent.retain(|x| x != id);
     }
 }
-/// Closes the run for new instructions and names the ones it never took.
-fn close_steering(run: &str) -> Vec<String> {
+/// Closes the run for new instructions and names the ones it did not confirm.
+/// `true`: handed to the provider, so it may have been read all the same.
+fn close_steering(run: &str) -> Vec<(String, bool)> {
     let list = STEERING.lock().unwrap().remove(run).unwrap_or_default();
-    list.sent.into_iter().chain(list.waiting.into_iter().map(|(id, _)| id)).collect()
+    list.sent.into_iter().map(|id| (id, true)).chain(list.waiting.into_iter().map(|(id, _)| (id, false))).collect()
 }
 
 // Native tools use the same one-answer channel as the provider. The host
@@ -141,8 +149,39 @@ impl Drop for ToolApproval {
     }
 }
 
+/// The run slots belong to the process. A test that uses, fills or counts
+/// them has them to itself and leaves them empty, also when it fails.
+#[cfg(test)]
+pub(crate) struct TestSlots {
+    _one: std::sync::MutexGuard<'static, ()>,
+}
+#[cfg(test)]
+impl TestSlots {
+    pub(crate) fn take() -> Self {
+        static ONE: Mutex<()> = Mutex::new(());
+        // It guards an order, not data: a failed test left nothing half done.
+        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(active(), 0, "a turn runs outside of TestSlots");
+        Self { _one: one }
+    }
+}
+#[cfg(test)]
+impl Drop for TestSlots {
+    fn drop(&mut self) {
+        // The last turn may still be closing.
+        let start = std::time::Instant::now();
+        while !std::thread::panicking() && active() > 0 && start.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Without its slot a turn stops.
+        if let Ok(mut turns) = ACTIVE.lock() {
+            turns.clear();
+        }
+    }
+}
 #[cfg(test)]
 pub(crate) fn with_test_tool_run(run:&str,work:impl FnOnce()) {
+    let _slots=TestSlots::take();
     struct TestRun(String);
     impl Drop for TestRun {
         fn drop(&mut self){
@@ -150,9 +189,11 @@ pub(crate) fn with_test_tool_run(run:&str,work:impl FnOnce()) {
             DECISIONS.lock().unwrap().retain(|_,(owner,_)|owner!=&self.0);
         }
     }
-    reserve(&mut ACTIVE.lock().unwrap(),Turn{
+    // Not unwrapped in the same statement, which would still hold the lock.
+    let reserved=reserve(&mut ACTIVE.lock().unwrap(),Turn{
         id:run.into(),session:run.into(),thread:None,root:None,stopping:false
-    }).unwrap();
+    });
+    reserved.unwrap();
     let _guard=TestRun(run.into());
     work()
 }
@@ -804,6 +845,10 @@ pub(crate) fn chat_with_images(db: &Path, request: ChatRequest, tools:Option<Val
             _ => None,
         };
         if cancelled() { return Err("stopped".into()); }
+        #[cfg(any(test, feature = "smoke"))]
+        if let Some(reply) = scripted(db, &id, &saved_session, &prompt, prior.as_deref(), images.len(), &mode, &cancelled, &event, &steer) {
+            return reply.map(|text| (text, None));
+        }
         let reply = match p.id {
             "codex" => crate::codex::exchange_with(&model, prompt, images, mode, prior, retries, cancelled, event, decide, steer),
             "claude" => crate::claude::exchange(&model, prompt, images, mode, prior, retries, cancelled, event, decide, steer),
@@ -823,8 +868,10 @@ pub(crate) fn chat_with_images(db: &Path, request: ChatRequest, tools:Option<Val
         reply.map(|text| (text, summary))
     })();
     // Before the run ends, so that the sender can keep them for the next turn.
-    for id in close_steering(&run) {
-        let _ = send(json!({"steer":{"id":id,"status":"returned"}}));
+    for (id, unsure) in close_steering(&run) {
+        let mut steer = json!({"id":id,"status":"returned"});
+        if unsure { steer["unsure"] = json!(true); }
+        let _ = send(json!({"steer":steer}));
     }
     DECISIONS.lock().unwrap().retain(|_, (owner, _)| owner != &run);
     let mut active = ACTIVE.lock().unwrap();
@@ -840,6 +887,47 @@ pub(crate) fn chat_with_images(db: &Path, request: ChatRequest, tools:Option<Val
         return ctx.proposals(&reply);
     }
     Ok(json!({"text":reply,"changes":[],"workspaceChanges":summary}))
+}
+/// Stands in for a provider in offline tests, when `<registry>.fake/` exists.
+/// Each call is one line in `calls`. The prompt says how it goes:
+/// `[until:x]` waits for the file x, `[fail]` fails, `[deaf]` never confirms
+/// an instruction. Real builds do not contain it.
+#[cfg(any(test, feature = "smoke"))]
+#[allow(clippy::too_many_arguments)]
+fn scripted(db: &Path, run: &str, session: &str, prompt: &str, prior: Option<&str>, images: usize, mode: &Mode,
+    cancelled: &dyn Fn() -> bool, event: &dyn Fn(Value) -> bool, steer: &dyn Fn() -> Option<(String, String)>) -> Option<Result<String, String>> {
+    use std::io::Write;
+    let dir = db.with_extension("fake");
+    if !dir.is_dir() {
+        return None;
+    }
+    let (tier, plan) = match mode { Mode::Agent { tier, plan, .. } => (json!(tier), *plan), _ => (Value::Null, false) };
+    let call = json!({"run":run,"session":session,"prompt":prompt,"prior":prior,"images":images,"tier":tier,"plan":plan});
+    let mut log = std::fs::File::options().create(true).append(true).open(dir.join("calls")).ok()?;
+    // One write each, so calls made at once stay whole lines.
+    log.write_all(format!("{call}\n").as_bytes()).ok()?;
+    if prompt.starts_with("Decide whether to delegate") {
+        return Some(Ok("[]".into()));
+    }
+    event(json!({"thread":prior.map_or_else(|| format!("fake-{run}"), str::to_owned)}));
+    let gate = prompt.split_once("[until:").and_then(|v| v.1.split_once(']')).map(|v| dir.join(v.0));
+    let start = std::time::Instant::now();
+    while gate.as_ref().is_some_and(|f| !f.exists()) {
+        if cancelled() {
+            return Some(Err("stopped".into()));
+        }
+        while let Some((id, text)) = steer() {
+            let _ = writeln!(log, "{}", json!({"run":run,"steer":text}));
+            if !prompt.contains("[deaf]") {
+                event(json!({"steer":{"id":id,"status":"delivered"}}));
+            }
+        }
+        if start.elapsed() > std::time::Duration::from_secs(120) {
+            return Some(Err("test timeout".into()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Some(if prompt.contains("[fail]") { Err("로그인이 필요합니다.".into()) } else { Ok(format!("답변: {}", prompt.lines().last().unwrap_or(""))) })
 }
 /// The user's answer to one request of the running turn: `accept` or
 /// `decline` for approvals, `{"answers":{question id:[text]}}` for questions.
@@ -938,6 +1026,16 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_test_leaves_no_run_and_no_poisoned_lock() {
+        let run = uuid::Uuid::new_v4().to_string();
+        let failed = std::panic::catch_unwind(|| with_test_tool_run(&run, || panic!("expected")));
+        assert!(failed.is_err());
+        let _slots = TestSlots::take();
+        assert!(!ACTIVE.is_poisoned() && !DECISIONS.is_poisoned());
+        assert!(cancel(&run).is_err());
+    }
+
+    #[test]
     fn instructions_go_only_to_an_open_run_that_takes_them() {
         let (run, id) = (uuid::Uuid::new_v4().to_string(), || uuid::Uuid::new_v4().to_string());
         assert!(steer(&run, &id(), "x").is_err());
@@ -955,7 +1053,8 @@ mod tests {
             assert_eq!(next_steer(&run).unwrap().0, ids[1]);
             steer_settled(&run, &ids[0]);
             // The unconfirmed and the unsent ones both come back, in order.
-            assert_eq!(close_steering(&run), ids[1..]);
+            // Only the first may have been read all the same.
+            assert_eq!(close_steering(&run), [(ids[1].clone(), true), (ids[2].clone(), false)]);
             assert!(steer(&run, &id(), "late").is_err());
             assert!(next_steer(&run).is_none());
         });

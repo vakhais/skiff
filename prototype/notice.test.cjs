@@ -73,7 +73,7 @@ function app({mac=true,state='on',opened=null,askError=null,toast=()=>{}}={}){
    core:{invoke:async(_,{request})=>{calls.push(request);if(askError&&request.action==='ask')throw askError;return request.action==='opened'?{key:opened}:{state}}}}},
   waitingChats:()=>c.waits,unreadChats:()=>[],openChat:()=>c.open,openMain:()=>c.main??c.open,realWorkspace:()=>true,projectFor:()=>({name:'Skiff Lab'}),
   teamBusy:s=>s.team?.phase==='working',perform:go=>performed.push(go),
-  field:(a,b)=>a+b,btn:(go,label)=>'['+go+' '+label+']',each:(a,f)=>a.map(f).join(''),save(){},
+  setLine:(a,b)=>a+b,setToggle:a=>a,setGroup:(_,lines)=>lines,btn:(go,label)=>'['+go+' '+label+']',each:(a,f)=>a.map(f).join(''),save(){},
   remoteUI:{rooms:()=>c.rooms,offline:p=>c.away.has(p),keyOf:r=>r.peer+'/'+r.id+'/0',title:r=>r.name}};
  const notices=vm.runInNewContext(attention.slice(0,attention.indexOf('const readKey='))+source+'\nnotices',page);
  const shown=()=>calls.filter(r=>r.action==='show').map(r=>r.key+' | '+r.title+' | '+r.body);

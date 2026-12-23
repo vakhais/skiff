@@ -426,14 +426,21 @@
    $('[data-go="vcs:changes"]').click();
    await until(()=>!$('.gitWait')&&$('.gitFile')?.textContent.includes('board.txt'),'remote changes');
    $('[data-go="vcs:file:0"]').click();
-   await until(()=>!$('.gitWait')&&$('.gitPatch')?.textContent.includes(other+' tracked change'),'peer patch');
-   $('[data-go="vcs:mention:diff"]').click();
+   // Changes open in the review of that conversation.
+   await until(()=>$('.rvFiles')?.textContent.includes(other+' tracked change'),'peer patch');
+   perform('mode:0');await remoteUI.action('tool:git');
+   $('[data-go="vcs:log"]').click();
+   await until(()=>!$('.gitWait')&&$('.gitCommit')?.textContent.includes(other),'remote Git log again');
+   $('[data-go="vcs:commit:0"]').click();
+   const reader=()=>$('.readView[data-read="git"]');
+   await until(()=>reader()?.textContent.includes('board.txt'),'peer commit');
+   $('[data-go="vcs:readRef:diff:0"]').click();
    check($('#peerDraft').value.includes('board.txt')&&!$('#peerDraft').value.includes('tracked change'),'remote reference');
    $('[data-go="vcs:compare"]').click();
    await until(()=>!$('.gitWait')&&$('.gitFile')?.textContent.includes('board.txt'),'peer branch compare');
    await log('gitread');
    await until(async()=>{await remoteUI.refresh();return scope(false)},'read revoked');
-   check(!$('.gitLive')&&!$('.gitPatch')&&$('#peerTasks')&&!$('#peerTasks').hidden&&$('#peerDraft').value.includes('board.txt'),'clear stale Git / keep draft');
+   check(!$('.gitLive')&&!$('.gitPatch')&&!reader()&&$('#peerTasks')&&!$('#peerTasks').hidden&&$('#peerDraft').value.includes('board.txt'),'clear stale Git / keep draft');
    await blocked('gitRead',{start:room.start,request:{action:'status'}});
    remoteUI.leave();render();check(terminalState()===originalShell,'local tools untouched');
    await log('remote Git permission, comparison and revocation passed')

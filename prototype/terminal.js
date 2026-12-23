@@ -62,7 +62,6 @@ function termNode(n,focus){
  <form class="row terminalInput" data-shell="${n.id}"><span class="good">$</span><input autocomplete="off" spellcheck="false" value="${esc(b.draft)}" aria-label="터미널 명령" placeholder="help"><button class="icon" aria-label="명령 실행">${ic('CornerDownLeft',14)}</button></form></section>`
 }
 function terminalActions(n){
- if(n.live)return liveTerm.actions(n);
  const id=n.server;
  if(id==='local')return `<span class="small">로컬 · ${esc(toolHost())}</span>${btn('termClip',ic('AtSign',14)+'출력 첨부','miniBtn end')}`;
  const r=profileOf('서버',id);
@@ -79,18 +78,30 @@ function termPanel(){
  <div class="termTabs row">${each(t.tabs,(entry,i)=>{
   const panes=leaves(entry.root),name=termName(panes[0]),count=panes.length;
   const title=name+' · 탭 '+(i+1)+(count>1?' · '+count+'개 분할':'');
-  const label=ic('SquareTerminal',14)+'<span class="tabNum">'+(i+1)+'</span><span class="cut">'+esc(name)+'</span>'+(count>1?badge(count):'');
-  return `<div class="row tabPair${selected(t.index===i)}">${btn('termTab:'+i,label,'',title,'aria-pressed="'+(t.index===i)+'"')}${innerButtons(3,i,'터미널 탭 '+(i+1),'termDrop')}</div>`
+  const same=t.tabs.filter(x=>termName(leaves(x.root)[0])===name).length>1,prod=panes.some(n=>n.live?.env==='production'),stage=panes.some(n=>n.live?.env==='staging');
+  const label='<span class="cut">'+esc(name)+'</span>'+(same||count>1?'<small>'+[same?i+1:'',count>1?count+'분할':''].filter(Boolean).join(' · ')+'</small>':'')+(prod?'<small class="gold">운영</small>':stage?'<small>스테이징</small>':'');
+  return `<div class="row tabPair${selected(t.index===i)}">${btn('termTab:'+i,label,'',title,'aria-pressed="'+(t.index===i)+'"')}${innerButtons(3,i,name+' 탭','termDrop')}</div>`
  })}${innerReturns(3)}</div>
  <div class="row connHead">${real?'':'<h2>터미널</h2>'+badge(esc(toolHost())+' · 모의 연결')}<span class="push grow"></span>
  ${real&&!native?'<small>새 셸은 메인 창에서 열 수 있습니다.</small>':
- ib('termPlus','Plus','새 터미널 탭')+ib('termSplit:across','Columns2','좌우 분할')+ib('termSplit:down','Rows2','상하 분할')+(native?ib('hostTools:list:terminal','Settings2','터미널 연결 관리'):real?'':ib('links:서버','Settings2','SSH 연결 관리'))}</div>
+ ib('termPlus','Plus','새 터미널','flatIc',15)+ib('termSplit:across','Columns2','좌우 분할','flatIc',14)+(real?btn('termMore',ic('Ellipsis',15),'flatIc','터미널 메뉴','aria-haspopup="menu" aria-expanded="false"'):ib('termSplit:down','Rows2','상하 분할','flatIc',14)+ib('links:서버','Settings2','SSH 연결 관리','flatIc',14))}</div>
  </div>
  <div class="termCanvas">${termNode(tab.root,tab.focus)}</div>
- <div class="row wrap termOps">${terminalActions(activeLeaf(tab))}</div>
+ ${real?'':`<div class="row wrap termOps">${terminalActions(activeLeaf(tab))}</div>`}
  ${activeLeaf(tab).live?'':`<p class="small">모의 셸 · help로 명령 확인 · ↑ ↓ 입력 기록</p>
  ${group('termTests','로컬 테스트',runLog(cur().p?['$ cargo test search','✓ project_scope','✓ session_scope']:workerLogs[2])+btn('termRef',ic('AtSign')+'테스트 로그 참조','softBtn'))}`}
  </div>`
+}
+function termMore(){
+ const anchor=$$('[data-go="termMore"]').find(b=>b.offsetWidth),n=activeLeaf(currentTab());
+ if(!anchor||!n?.live)return;
+ const box=$('.termLeaf[data-tid="'+n.id+'"]'),from=key=>$('[data-go="'+key+':'+n.id+'"]',box);
+ const control=from('termControl'),reopen=from('termReopen');
+ skiffMenus.list(anchor,[{label:'상하 분할',icon:'Rows2',go:'termSplit:down'},
+  ...(control&&!control.hidden?[{label:control.textContent,icon:'Bot',title:control.title,disabled:control.disabled,go:'termControl:'+n.id}]:[]),
+  ...(reopen&&!reopen.hidden?[{label:'다시 연결',icon:'RefreshCw',disabled:reopen.disabled,go:'termReopen:'+n.id}]:[]),
+  ...(desktop.enabled&&!desktop.inner?[{label:'이 탭을 새 창으로 분리',icon:'ExternalLink',go:'tear:3:'+terminalState().index}]:[]),
+  {label:'터미널 연결 관리',icon:'Settings2',divider:true,go:'hostTools:list:terminal'}],{name:'터미널 메뉴',width:220,choice:true,end:true})
 }
 function activateTerminal(id){
  const tab=currentTab(),n=leaves(tab.root).find(x=>x.id===id);

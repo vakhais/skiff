@@ -35,7 +35,7 @@ function setup(provider,main,multi=false){
   pendingItems:t=>t.queue,changeQueue:(t,op)=>{assert.equal(op,'next');t.queue.shift();return true},
   setTimeout,clearTimeout,document:{addEventListener:noop}
  });
- for(const file of ['codex','scheduler','team','live-queue','steer']){
+ for(const file of ['codex','scheduler','team','live-queue','steer','host-queue']){
   vm.runInContext(fs.readFileSync(path.join(__dirname,file+'.js'),'utf8'),env)
  }
  env.teamPaint=noop;

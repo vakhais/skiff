@@ -75,6 +75,6 @@ const deliveryLabel=mode=>({Queue:'대기열',Steer:'바로 반영',Interrupt:'�
 function unusedAssignment(t,main){
  return !!(main&&t.parentUid===main.uid&&t.worktree&&t.assignment&&
   !main.team?.members?.includes(t.uid)&&!t.workerWaiting&&!t.storedCount&&!t.messages?.length&&
-  !t.draft&&!t.refs?.length&&!t.queue?.length&&t.status==='대기'&&
+  !t.draft&&!t.refs?.length&&!t.queue?.length&&!t.sent&&t.status==='대기'&&
   (!t.run||(t.run.id===t.uid+'/legacy'&&t.run.phase==='idle'&&!t.run.providerSessionId)))
 }

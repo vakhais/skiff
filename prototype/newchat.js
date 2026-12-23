@@ -80,7 +80,7 @@ const newChat=(()=>{
   const offline=!!member?.peer&&remoteUI.offline(member.peer);
   const providers=!root?[]:member.peer?root.choices.map(id=>({id,name:providerNames[id]||id,ready:true})):agentProviders;
   const ready=providers.filter(p=>p.ready),provider=(ready.find(p=>p.id===st.provider)||ready[0])?.id||null;
-  const note=member?.pending?'연결 확인 중…':offline?hostName(member)+' 연결이 끊겼어요.':!member?'실행 컴퓨터를 다시 선택하세요.':!root?'레포를 다시 선택하세요.':!provider?'사용할 수 있는 에이전트가 없어요.':'';
+  const note=member?.pending?'연결 확인 중…':offline&&!(root&&remoteUI.keeps(member.peer))?hostName(member)+' 연결이 끊겼어요.':!member?'실행 컴퓨터를 다시 선택하세요.':!root?'레포를 다시 선택하세요.':!provider?'사용할 수 있는 에이전트가 없어요.':'';
   return {all,group,members,member,root,providers,provider,offline,note,chat:!note&&!member.peer?chatFor(root,provider):null}
  }
  const hostName=m=>m.peer?m.host||remoteUI.peers()[m.peer]?.name||'기본 컴퓨터':remoteUI.machine();
@@ -92,31 +92,32 @@ const newChat=(()=>{
   return st.chat
  }
  const option=(value,label,on)=>'<option value="'+esc(value)+'"'+(on?' selected':'')+'>'+esc(label)+'</option>';
- function picker(id,icon,label,rows,value){
+ function picker(id,label,rows,value){
   const row=rows.find(r=>r[0]===value);
-  if(rows.length===1&&row)return '<span class="newPick" title="'+esc(label+' · '+row[1])+'">'+ic(icon,14)+'<span class="cut">'+esc(row[1])+'</span></span>';
-  return '<label class="newPick">'+ic(icon,14)+'<select id="'+id+'" aria-label="'+label+'"'+(sending?' disabled':'')+'>'+
-   (row?'':'<option value="" selected disabled hidden>'+label+' 선택</option>')+each(rows,([v,name])=>option(v,name,v===value))+'</select></label>'
+  if(rows.length===1&&row)return fact(label,row[1]);
+  return '<label class="newPick" title="'+label+'"><select id="'+id+'" aria-label="'+label+'"'+(sending?' disabled':'')+'>'+
+   (row?'':'<option value="" selected disabled hidden>'+label+' 선택</option>')+each(rows,([v,name])=>option(v,name,v===value))+'</select>'+ic('ChevronDown',12)+'</label>'
  }
+ const fact=(label,value)=>'<span class="newPick plain" title="'+esc(label+' · '+value)+'"><span class="cut">'+esc(value)+'</span></span>';
  function bar(v){
   const {all,group,members,member,root}=v;
   const repos=member?.roots||[];
-  return picker('startProject','Folder','프로젝트',all.map(g=>[g.id,g.name]),group?.id)+
-   (repos.length>1||repos.length&&repos[0].name!==group.name?picker('startRepo','GitBranch','시작 레포',repos.map(r=>[r.id,r.name]),root?.id):'')+
-   (members.length?picker('startComputer','Monitor','실행 컴퓨터',members.map(m=>[m.id,hostName(m)]),member?.id):'')+
-   (root?.branch?'<span class="newPick plain" title="'+esc('브랜치 · '+root.branch)+'">'+(repos.length>1||repos[0].name!==group.name?'':ic('GitBranch',14))+'<span class="cut">'+esc(root.branch)+'</span></span>':'')+
+  return picker('startProject','프로젝트',all.map(g=>[g.id,g.name]),group?.id)+
+   (repos.length>1||repos.length&&repos[0].name!==group.name?'<span class="newSlash" aria-hidden="true">/</span>'+picker('startRepo','시작 레포',repos.map(r=>[r.id,r.name]),root?.id):'')+
+   (root?.branch?fact('브랜치',root.branch):'')+
+   (members.length?picker('startComputer','실행 컴퓨터',members.map(m=>[m.id,hostName(m)]),member?.id):'')+
    (member?.local&&root?privacy(root):'')
  }
  function privacy(root){
   const shared=remoteUI.sharesLocal(root),[icon,label,tip]=st.hidden?['Lock','비공개','이 대화와 워커는 이 컴퓨터에서만 볼 수 있음']:
-   shared?['Users','내 기기와 공유','프로젝트 공유 설정을 따름']:['Monitor','공유 안 함','현재 이 프로젝트는 다른 기기에 공유하지 않음'];
-  return btn('newChat:private',ic(icon,14)+'<span>'+label+'</span>','newPick end'+(st.hidden?' gold':''),label+' · '+tip,'id="newChatPrivate" aria-pressed="'+st.hidden+'"'+(sending?' disabled':''))
+   shared?['','내 기기와 공유','프로젝트 공유 설정을 따름']:['','공유 안 함','현재 이 프로젝트는 다른 기기에 공유하지 않음'];
+  return btn('newChat:private',(icon?ic(icon,14):'')+'<span>'+label+'</span>','newPick end'+(st.hidden?' gold':''),label+' · '+tip,'id="newChatPrivate" aria-pressed="'+st.hidden+'"'+(sending?' disabled':''))
  }
  function foot(v){
   const s=v.chat,agent=s&&agentOn(s),picked=s&&pickedFiles.get(s.uid);
   const tools=s?ib('newChat:pick','Paperclip',agent?'파일 선택 · 메시지에 경로 참조':picked?'파일 다시 선택 · '+picked.files.length+'개 선택됨':'보낼 파일 선택 · 최대 8개','cIc',15)+
    (picked&&!agent?'<small>'+picked.files.length+'개</small>':'')+
-   liveModeTools(modeOf(s),planSessions.has(s.uid),levelName(v.root),'newChat:modes',agent&&'newChat:plan'):'';
+   liveModeTools(modeOf(s),planSessions.has(s.uid),levelName(v.root),'newChat:modes',agent):'';
   return tools+'<span class="grow"></span>'+
    (v.provider?btn('newChat:agents',providerMark(v.provider)+'<span class="cut">'+esc(providerNames[v.provider]||v.provider)+'</span>'+ic('ChevronDown',12),'cPill dockAgent','에이전트 · '+(providerNames[v.provider]||v.provider),'aria-haspopup="listbox" aria-expanded="false"'):'')+
    (s?btn('newChat:models','<span class="cut">'+esc(modelName(s))+'</span>'+ic('ChevronDown',12),'cPill dockModel','모델 · '+modelName(s),'aria-haspopup="listbox" aria-expanded="false"'):'')+
@@ -125,14 +126,17 @@ const newChat=(()=>{
  function gitPanel(v){
   if(!v.chat||!agentOn(v.chat))return '';
   if(git?.id!==v.root.id)loadGit(v.root);
-  const title='<h3>'+esc(v.root.name)+(git.base?' · 커밋 전 '+git.base.files.length+(git.base.clipped?'+':''):'')+'</h3>';
-  if(git.problem)return title+'<p class="small">'+esc(git.problem)+'</p>';
-  if(!git.base)return title+'<p class="small">Git 내역을 불러오는 중…</p>';
-  const color=f=>f.change==='D'||f.change==='U'?'red':f.change==='A'||f.change==='?'?'good':'gold';
-  return title+each(git.base.files.slice(0,8),f=>'<div class="row newGitRow" title="'+esc(f.path)+'"><span class="cut grow">'+esc(f.path)+'</span><span class="mono '+color(f)+'">'+esc(f.change)+'</span></div>')+
-   (git.base.files.length>8?'<p class="small">외 '+(git.base.files.length-8)+'개</p>':'')+
-   (git.commits.length?'<h3>최근 커밋</h3>'+each(git.commits,c=>'<div class="row newGitRow" title="'+esc(c.subject+' · '+c.author)+'">'+ic('GitCommitHorizontal',14)+'<span class="cut grow">'+esc(c.subject||'제목 없음')+'</span><small>'+esc(c.date.slice(5,10).replace('-','.'))+'</small></div>'):'')
+  const title='<header class="cut">'+esc(v.root.name)+'</header>';
+  if(git.problem)return title+'<p>'+esc(git.problem)+'</p>';
+  if(!git.base)return title+'<p>Git 내역을 불러오는 중…</p>';
+  // A file with staged and unstaged edits comes back as two rows.
+  const files=[...new Map([...git.base.files].reverse().map(f=>[f.path,f])).values()].reverse(),more=files.length-8;
+  return title+'<h3>커밋 전 변경'+(files.length?'':' 없음')+'</h3>'+
+   each(files.slice(0,8),f=>'<div class="row rvFile" title="'+esc(f.path)+'">'+reviewView.pathHtml(f.path)+'<span class="grow"></span><small class="newChange'+(f.change==='U'?' red':'')+'">'+(changeWord[f.change]||'수정')+'</small></div>')+
+   (more>0?'<p>외 '+more+'개'+(git.base.clipped?' 이상':'')+'</p>':'')+
+   (git.commits.length?'<h3>최근 커밋</h3>'+each(git.commits,c=>'<div class="row rvFile" title="'+esc(c.subject+' · '+c.author)+'"><b class="cut">'+esc(c.subject||'제목 없음')+'</b><span class="grow"></span><small class="newChange">'+esc(c.date.slice(5,10).replace('-','.'))+'</small></div>'):'')
  }
+ const changeWord={A:'새 파일','?':'새 파일',D:'삭제',U:'충돌',T:'유형 변경'};
  // The same read-only query as the Git tab, for a registered local repository.
  async function loadGit(root){
   const mine=++ticket;git={id:root.id,base:null,commits:[]};
@@ -146,13 +150,13 @@ const newChat=(()=>{
  }
  function page(){
   const v=view(),panel=gitPanel(v);
-  return landingShell('<span class="crumbParent cut">'+esc(v.group?.name||'프로젝트')+'</span><span class="crumbSep">/</span><strong class="cut">새 대화</strong>',
+  return landingShell(viewTabs(viewTab('showChat','<span class="cut">새 대화</span>',true,'새 대화',{cls:'chatTab',close:ib('newChat:leave','X','새 대화 닫기','flatIc',13)})),
+   '','<div id="newChatGit" class="rvSide newGit">'+panel+'</div>',!panel,
    '<section class="newChat composer liveComposer" aria-label="새 대화">'+
+   '<div id="newChatNote" role="status">'+esc(v.group?v.note:'프로젝트를 다시 선택하세요.')+'</div>'+
    '<div id="newChatBar" class="row">'+bar(v)+'</div><div class="entry compDock">'+
    '<textarea id="newChatText" rows="3" aria-label="새 대화 메시지" placeholder="메시지를 입력하세요…"'+(sending?' readonly':'')+'>'+esc(text)+'</textarea>'+
-   '<div id="newChatFoot" class="row inputBar compFoot">'+foot(v)+'</div></div>'+
-   '<div id="newChatNote" role="status">'+esc(v.group?v.note:'프로젝트를 다시 선택하세요.')+'</div></section>',
-   '<div id="newChatGit" class="newGit">'+panel+'</div>',!panel)
+   '<div id="newChatFoot" class="row inputBar compFoot">'+foot(v)+'</div></div></section>')
  }
  // Catalog updates arrive while the user types. Never replace the text field.
  function refresh(){
@@ -165,7 +169,6 @@ const newChat=(()=>{
    el.replaceChildren(...kept.childNodes);
    if(key)$(key,el)?.focus({preventScroll:true})
   }
-  $('.crumbParent',$('.appbar')).textContent=v.group?.name||'프로젝트';
   $('#newChatText').readOnly=sending;
   $('.work[data-active="home"]')?.classList.toggle('bare',!panel)
  }
@@ -211,14 +214,15 @@ const newChat=(()=>{
  const rpcKey=()=>crypto.randomUUID();
  async function action(go){
   if(!st)return;
+  if(go==='leave')return leave();
   const v=view(),s=v.chat,anchor=document.querySelector('[data-go="newChat:'+go+'"]');
   if(go==='send')return create(true);
   if(sending||!anchor)return;
   if(go==='private'){st.hidden=!st.hidden;return refresh()}
   if(go==='agents')return skiffMenus.list(anchor,v.providers.map(p=>({label:p.name,description:p.ready?'':p.note||'',disabled:!p.ready,icon:'Bot',run:()=>choose('agent',p.id)})),{name:'에이전트',width:260,selected:v.providers.findIndex(p=>p.id===v.provider)});
   if(!s)return;
-  if(go==='modes')return liveModeMenu(anchor,modeOf(s),v.root.level,n=>{setMode(s,n);refresh()});
-  if(go==='plan'){planSessions.has(s.uid)?planSessions.delete(s.uid):planSessions.add(s.uid);return refresh()}
+  if(go==='modes')return liveModeMenu(anchor,modeOf(s),v.root.level,{select:n=>{setMode(s,n);refresh()},plan:planSessions.has(s.uid),
+   togglePlan:agentOn(s)&&(()=>{planSessions.has(s.uid)?planSessions.delete(s.uid):planSessions.add(s.uid);refresh()})});
   if(go==='models')return modelMenu(s,anchor,id=>{s.agentModel=id;(state.agentModels||={})[s.provider]=id;save();refresh()});
   if(go==='pick'){
    if(picking)return;
