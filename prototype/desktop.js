@@ -165,7 +165,7 @@ const desktop=(()=>{
   const bar=$('#nativeStrip');
   bar.hidden=!child&&!ui.expanded;
   const title=projectHome()?'프로젝트':workspaceLabel(cur());
-  if(!bar.hidden)bar.innerHTML='<b>Skiff</b><span class="cut">'+esc(title)+'　/　'+esc(toolNames[lay().tool])+'</span>'+
+  if(!bar.hidden)bar.innerHTML='<b class="skiffMark">Skiff</b><span class="cut">'+esc(title)+'　/　'+esc(toolNames[lay().tool])+'</span>'+
     (child?btn('dock',ic('PanelRight',15)+'도킹','softBtn end')+ib('dockMenu','ChevronDown','도킹 위치 선택'):'<span class="end"></span>')+controls();
   document.title='Skiff · '+(child?toolNames[lay().tool]:title);
   if(!child&&session!==state.current){

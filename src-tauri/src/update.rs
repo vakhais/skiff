@@ -1,6 +1,6 @@
 //! Only signed, newer builds for this platform can reach the installer.
 //! GitHub discovery carries no authority to change the publisher or the executable path.
-use crate::host::daemon::log_update;
+use crate::host::daemon::{log_update, same_dir};
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
@@ -93,7 +93,7 @@ fn reclaim(base: &Path) {
             continue;
         };
         if file.try_lock().is_err()
-            || serde_json::from_reader::<_, PathBuf>(&file).as_deref().ok() != Some(base)
+            || !serde_json::from_reader::<_, PathBuf>(&file).is_ok_and(|b| same_dir(&b, base))
         {
             continue;
         }
@@ -162,7 +162,7 @@ fn abandoned(base: &Path) -> Vec<(PathBuf, Handoff)> {
             let busy = recent
                 && state.helper != std::process::id()
                 && (state.helper == 0 || running(state.helper));
-            (state.base == base && !busy).then(|| (e.path(), state))
+            (!busy && same_dir(&state.base, base)).then(|| (e.path(), state))
         })
         .collect()
 }

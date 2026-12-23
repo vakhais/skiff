@@ -40,6 +40,9 @@ const notices=(()=>{
  const watch=noticeWatch(),shown=new Set();
  // Runs that went on without a window replay their requests right after start.
  let status='',settled=Infinity,target=null;
+ // macOS keeps notifications after Skiff quits, so each one goes only when its
+ // own conversation is read. Windows cannot reopen one and clears them all.
+ let ready=false,reading=0,last=null;
  const native=()=>desktop.enabled&&!desktop.child;
  const call=request=>window.__TAURI__.core.invoke('notice',{request});
  const wants=type=>state.notices?.[type]??noticeTypes[type][1];
@@ -65,8 +68,11 @@ const notices=(()=>{
  function sync(){
   if(!native())return;
   // A click can arrive before the other computer's list does.
-  if(target&&(Date.now()>target.until||openChat()!==target.from))target=null;
-  else if(target&&find(target.key)){const {key}=target;target=null;setTimeout(open,0,key)}
+  if(target&&!awaited())target=null;
+  else if(target&&!target.found&&find(target.key)){
+   const t=target;t.found=true;setTimeout(()=>{if(target===t)open(t.key)},0)
+  }
+  if(mac){const key=openMain();if(key!==last){last=key;look()}}
   if(!realWorkspace())return;
   const list=rows();
   for(const {key,type} of watch(list,Date.now()<settled)){
@@ -85,10 +91,25 @@ const notices=(()=>{
   return remoteUI.rooms().some(r=>r.peer&&remoteUI.keyOf(r)===key)?'peer:room:'+key:''
  }
  function open(key){
+  // The latest click wins over one still waiting for its computer.
+  target=null;
   const go=find(key);
   if(dialog.open)closeModal();
-  if(go)return perform(go);
+  if(go){look();return perform(go)}
   if(key.includes('/'))target={key,until:Date.now()+30000,from:openChat()}
+ }
+ function awaited(){return !!target&&Date.now()<=target.until&&openChat()===target.from}
+ // A click brings Skiff forward before it names its conversation. The wait
+ // keeps the one that was open until then from counting as read.
+ function look(){
+  if(!ready)return;
+  clearTimeout(reading);reading=setTimeout(read,1000)
+ }
+ function read(){
+  if(awaited())return look();
+  const key=openMain();
+  // The host does nothing unless Skiff is in front.
+  if(key&&!document.hidden)call({action:'read',key}).catch(()=>{})
  }
  function clear(){
   if(!shown.size)return;
@@ -98,15 +119,25 @@ const notices=(()=>{
   if(!native())return;
   settled=Date.now()+5000;
   window.addEventListener('focus',()=>{
-   clear();
    // The user may be coming back from System Settings.
-   if(mac)refresh('status')
+   if(mac)refresh('status');
+   else clear()
   });
-  const heard=window.__TAURI__.event.listen('notice-open',e=>open(e.payload));
-  call({action:'clear'}).catch(()=>{});
-  await check();
-  // The click that started the app came before anyone listened.
-  if(mac){await heard;const {key}=await call({action:'opened'});if(key)open(key)}
+  const {listen}=window.__TAURI__.event,heard=[listen('notice-open',e=>open(e.payload))];
+  if(!mac)call({action:'clear'}).catch(()=>{});
+  const checked=check();
+  if(mac){
+   // Any Skiff window came forward, not only this one.
+   heard.push(listen('notice-focus',look));
+   document.addEventListener('visibilitychange',look);
+   await Promise.all(heard);
+   // The click that started the app came before anyone listened. Nothing
+   // counts as read until it has opened its conversation.
+   const {key}=await call({action:'opened'}).catch(()=>({}));
+   if(key)open(key);
+   ready=true;look()
+  }
+  await checked
  }
  const check=(action='status')=>call({action}).then(r=>{status=r.state},error=>{
   if(action==='ask')toast(String(error));

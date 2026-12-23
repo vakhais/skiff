@@ -544,6 +544,29 @@ mod windows {
     }
 
     #[test]
+    fn a_swap_is_repaired_when_the_folder_is_opened_in_another_case() {
+        let lab = Lab::new();
+        let mark = |base: &Path| {
+            let dir = lab.staged().dir.keep();
+            fs::remove_file(dir.join(LEASE)).unwrap();
+            write_app(&dir.join("previous"), OLD);
+            let state = Handoff { base: base.into(), version: NEW.into(), helper: u32::MAX >> 2 };
+            fs::write(dir.join(HANDOFF), serde_json::to_vec(&state).unwrap()).unwrap();
+            dir
+        };
+        let other = lab.root.path().join("Other");
+        write_app(&other, OLD);
+        let foreign = mark(&other);
+        let own = mark(&lab.base);
+        fs::rename(own.join("Skiff/skiffd.exe"), lab.base.join("skiffd.exe")).unwrap();
+        let base = lab.root.path().join("sKIFF");
+        assert!(repair(&base) && lab.is(OLD));
+        sweep(&base, OLD);
+        assert!(!own.exists());
+        assert!(foreign.exists(), "another installation");
+    }
+
+    #[test]
     fn a_library_the_running_app_has_loaded_is_put_back() {
         extern "system" {
             fn LoadLibraryW(name: *const u16) -> isize;

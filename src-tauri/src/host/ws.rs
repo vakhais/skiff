@@ -113,13 +113,12 @@ fn connection(host: Arc<Host>, stream: TcpStream) -> Result<(), String> {
                         }
                     }
                     let barrier=super::daemon::update_barrier(&host);
-                    if barrier.is_some(){
-                        if super::daemon::can_update(&host,&cmd["args"]){
-                            ws.send(Message::text(json!({"reply":{"id":id,"result":{"stopping":true}}}).to_string())).map_err(|e|e.to_string())?;
-                            std::process::exit(0);
-                        }
+                    let reason=if barrier.is_some(){super::daemon::update_reason(&host,&cmd["args"])}else{"lock_busy"};
+                    if reason=="idle"{
+                        ws.send(Message::text(json!({"reply":{"id":id,"result":{"stopping":true}}}).to_string())).map_err(|e|e.to_string())?;
+                        std::process::exit(0);
                     }
-                    ws.send(Message::text(json!({"reply":{"id":id,"result":{"stopping":false,"busy":barrier.is_none()}}}).to_string())).map_err(|e|e.to_string())?;
+                    ws.send(Message::text(json!({"reply":{"id":id,"result":{"stopping":false,"busy":barrier.is_none(),"reason":reason}}}).to_string())).map_err(|e|e.to_string())?;
                     continue
                 }
                 // A viewer usually has at least one read-only long poll open.

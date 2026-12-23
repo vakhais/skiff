@@ -172,6 +172,7 @@ body.wideCompare .desk:has(.pair:not(.vertical):not(.multiDock) .comparing) .bel
 .panelTitle{padding:0 11px;min-height:var(--head);flex:none;border-bottom:1px solid var(--border)}
 .panelTitle h2{font-size:13px}
 .tree .sideHead{position:relative;isolation:isolate;border-bottom:0;padding:0 var(--inset) 0 16px;gap:2px;height:var(--head)}
+.skiffMark{display:inline-flex;align-items:center;gap:6px}.skiffMark:before{content:"";width:19px;height:19px;flex:none;background:url("marks/skiff.svg") center/contain no-repeat;pointer-events:none}
 .wordmark{font-weight:600;font-size:15px;letter-spacing:-.02em;color:var(--fg);gap:6px;flex:none}
 .travel{gap:2px}
 .sideNav{padding:0 var(--inset) 8px;flex:none}

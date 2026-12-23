@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 480 480">
+  <defs>
+    <linearGradient id="tile" x1=".26" y1="0" x2=".62" y2=".93">
+      <stop stop-color="#4a4c53"/>
+      <stop offset=".23" stop-color="#2b2d33"/>
+      <stop offset=".55" stop-color="#191a1e"/>
+      <stop offset="1" stop-color="#101115"/>
+    </linearGradient>
+    <linearGradient id="edge" x1=".25" y1="0" x2=".45" y2=".76">
+      <stop stop-color="#bec1c8"/><stop offset=".36" stop-color="#55585f"/><stop offset="1" stop-color="#2a2c31"/>
+    </linearGradient>
+    <linearGradient id="silver" x1=".18" y1="0" x2=".89" y2="1">
+      <stop stop-color="#fafafa"/><stop offset=".26" stop-color="#e5e7eb"/>
+      <stop offset=".49" stop-color="#d9dce1"/><stop offset=".74" stop-color="#c4c8cf"/>
+      <stop offset="1" stop-color="#a2a7af"/>
+    </linearGradient>
+    <path id="frames" d="M187 159V108Q187 86 209 86H380Q402 86 402 108V288Q402 310 380 310H207Q187 310 187 290V254Q187 250 191 250H221Q225 250 225 254V268Q225 272 229 272H358Q362 272 362 268V130Q362 126 358 126H229Q225 126 225 130V159Q225 163 221 163H191Q187 163 187 159Z
+      M312 241Q312 245 308 245H276Q272 245 272 241V226Q272 222 268 222H129Q125 222 125 226V356Q125 360 129 360H268Q272 360 272 356V331Q272 327 276 327H308Q312 327 312 331V377Q312 399 290 399H106Q84 399 84 377V203Q84 181 106 181H290Q312 181 312 203Z"/>
+  </defs>
+  <path fill="url(#tile)" stroke="url(#edge)" stroke-width="2" d="M140 3H340C432 3 477 48 477 140V340C477 432 432 477 340 477H140C48 477 3 432 3 340V140C3 48 48 3 140 3Z"/>
+  <use href="#frames" y="3" stroke="#090a0c" stroke-width="4"/>
+  <use href="#frames" fill="url(#silver)" stroke="#fff" stroke-opacity=".5" stroke-width="1.4"/>
+</svg>

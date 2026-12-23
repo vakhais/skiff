@@ -63,20 +63,22 @@ test('looks while the app settles only record',()=>{
 
 // The whole module with the page around it replaced.
 function app({mac=true,state='on',opened=null,askError=null,toast=()=>{}}={}){
- const calls=[],heard={},performed=[],timers=[];
+ const calls=[],heard={},performed=[],timers=new Map(),document={hidden:false,addEventListener:(name,f)=>heard[name]=f};
+ let timer=0;
  const c={sessions:[],rooms:[],away:new Set(),waits:[],now:1e6,open:'main'};
  const attention=fs.readFileSync(require.resolve('./attention.js'),'utf8');
  const page={mac,toast,desktop:{enabled:true},state:{sessions:c.sessions},dialog:{open:false},ui:{},
-  Date:{now:()=>c.now},setTimeout:(f,_,...a)=>timers.push(()=>f(...a)),
+  document,Date:{now:()=>c.now},setTimeout:f=>{timers.set(++timer,f);return timer},clearTimeout:id=>timers.delete(id),
   window:{addEventListener:(name,f)=>heard[name]=f,__TAURI__:{event:{listen:async(name,f)=>{heard[name]=f}},
    core:{invoke:async(_,{request})=>{calls.push(request);if(askError&&request.action==='ask')throw askError;return request.action==='opened'?{key:opened}:{state}}}}},
-  waitingChats:()=>c.waits,unreadChats:()=>[],openChat:()=>c.open,realWorkspace:()=>true,projectFor:()=>({name:'Skiff Lab'}),
+  waitingChats:()=>c.waits,unreadChats:()=>[],openChat:()=>c.open,openMain:()=>c.main??c.open,realWorkspace:()=>true,projectFor:()=>({name:'Skiff Lab'}),
   teamBusy:s=>s.team?.phase==='working',perform:go=>performed.push(go),
   field:(a,b)=>a+b,btn:(go,label)=>'['+go+' '+label+']',each:(a,f)=>a.map(f).join(''),save(){},
   remoteUI:{rooms:()=>c.rooms,offline:p=>c.away.has(p),keyOf:r=>r.peer+'/'+r.id+'/0',title:r=>r.name}};
  const notices=vm.runInNewContext(attention.slice(0,attention.indexOf('const readKey='))+source+'\nnotices',page);
  const shown=()=>calls.filter(r=>r.action==='show').map(r=>r.key+' | '+r.title+' | '+r.body);
- return {...c,c,page,notices,calls,heard,performed,shown,run:()=>{for(const f of timers.splice(0))f()}}
+ const read=()=>calls.filter(r=>r.action==='read').map(r=>r.key);
+ return {...c,c,page,notices,calls,heard,performed,shown,read,run:()=>{for(const [id,f] of [...timers])if(timers.delete(id))f()}}
 }
 const main=extra=>({uid:'main',name:'필터 개선',parent:null,provider:'codex',run:{id:'1',phase:'completed'},...extra});
 test('an authorization error is visible and leaves the macOS retry button available',async()=>{
@@ -121,6 +123,59 @@ test('a click that started the app waits for the other computer',async()=>{
  await b.notices.start();b.c.open='other';b.notices.sync();b.c.open='main';
  b.rooms.push({peer:'p',id:'r',status:'완료'});b.notices.sync();b.run();
  assert.deepEqual(b.performed,[],'the user went elsewhere first')
+});
+test('starting or returning to Skiff on macOS keeps the notifications of other conversations',async()=>{
+ const a=app();a.sessions.push(main(),{...main(),uid:'other'});
+ a.notices.sync();await a.notices.start();a.heard.focus();a.heard['notice-focus']();a.run();
+ assert.deepEqual(a.read(),['main'],'only the conversation on screen');
+ assert.ok(a.calls.every(r=>r.action!=='clear'));
+ a.notices.sync();a.run();
+ assert.deepEqual(a.read(),['main'],'drawing the same conversation again asks nothing');
+ a.c.open='worker';a.c.main='other';a.notices.sync();a.run();
+ assert.deepEqual(a.read(),['main','other'],'a worker reads its main conversation');
+ a.c.main=null;a.c.open=null;a.heard['notice-focus']();a.run();
+ a.c.open='main';a.page.document.hidden=true;a.heard['notice-focus']();a.run();
+ assert.equal(a.read().length,2,'no conversation in view');
+ a.page.document.hidden=false;a.heard.visibilitychange();a.run();
+ assert.deepEqual(a.read().slice(2),['main']);
+ assert.deepEqual(a.shown(),[])
+});
+test('a click is opened before the conversation it replaces can count as read',async()=>{
+ const a=app({opened:'other'});a.sessions.push(main(),{...main(),uid:'other'});
+ a.page.perform=go=>{a.performed.push(go);a.c.open=a.sessions[+go.split(':')[1]].uid;a.notices.sync()};
+ a.notices.sync();
+ const started=a.notices.start();
+ // Focus and drawing arrive while the click that started the app is fetched.
+ a.heard['notice-focus']();a.notices.sync();a.run();
+ await started;a.run();
+ assert.deepEqual([a.performed,a.read()],[['session:1'],['other']]);
+ // While running, macOS brings the window forward first.
+ a.heard['notice-focus']();a.heard['notice-open']({payload:'main'});a.run();
+ assert.deepEqual([a.performed.at(-1),a.read()],['session:0',['other','main']])
+});
+test('nothing counts as read while a click waits for the other computer',async()=>{
+ const a=app({opened:'p/r/0'});a.sessions.push(main(),{...main(),uid:'other'});
+ await a.notices.start();a.run();a.heard['notice-focus']();a.run();
+ assert.deepEqual(a.read(),[]);
+ a.c.now+=31000;a.run();
+ assert.deepEqual(a.read(),['main'],'the computer never came');
+ // A later click replaces the one that waits.
+ a.heard['notice-open']({payload:'p/r/0'});a.heard['notice-open']({payload:'main'});
+ a.rooms.push({peer:'p',id:'r',status:'완료'});a.notices.sync();a.run();
+ assert.deepEqual(a.performed,['session:0'])
+});
+test('requests kept across a restart are not announced again',async()=>{
+ const a=app();a.sessions.push(main());
+ a.c.waits=[{key:'main',kind:'승인 대기',count:1,title:'필터 개선',go:'session:0'}];
+ await a.notices.start();a.notices.sync();a.c.now+=6000;a.notices.sync();
+ assert.deepEqual(a.shown(),[])
+});
+test('Windows still clears every notification on return',async()=>{
+ const a=app({mac:false});a.sessions.push(main());
+ await a.notices.start();a.notices.sync();a.c.now+=6000;a.notices.sync();
+ a.c.waits=[{key:'main',kind:'승인 대기',count:1,title:'필터 개선',go:'session:0'}];a.notices.sync();
+ a.heard.focus();a.run();
+ assert.deepEqual(a.calls.map(r=>r.action),['clear','status','show','clear'])
 });
 test('settings name the system that blocks notifications',async()=>{
  const text=async options=>{const a=app(options);await a.notices.start();return a.notices.usable()?a.notices.view():''};

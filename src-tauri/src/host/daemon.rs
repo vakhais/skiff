@@ -132,22 +132,78 @@ pub fn stop_for_update()->Result<(),String>{
     if result.as_ref().is_ok_and(|v|v["stopping"]==true){return Ok(())}
     UPDATING.store(false,Ordering::SeqCst);
     let reply=result.map_err(|_|{log_update("daemon_unreachable",0);"데몬의 종료 응답을 받지 못했습니다. 연결 상태를 확인하고 다시 시도하세요."})?;
-    if reply["busy"]==true{return Err("데몬 요청이 계속 처리 중입니다. 자동 재시도 3회 후 설치를 보류했습니다.".into())}
-    Err("진행 중인 작업·승인·터미널을 마치고 다시 시도하세요. 다른 설치본의 데몬이 실행 중이면 먼저 종료하세요.".into())
+    Err(blocked_message(&reply).into())
+}
+/// Daemons up to 0.4.1 send no reason and a newer one may send an unknown one.
+fn blocked_message(reply:&Value)->&'static str{
+    match reply["reason"].as_str(){
+        Some("blocked_path")=>"실행 중인 데몬과 이 앱의 설치 폴더가 같은지 확인할 수 없습니다. 다른 위치의 Skiff를 닫고 작업이 끝난 skiffd를 종료한 뒤 이 앱을 다시 여세요.",
+        Some("blocked_approval")=>"답을 기다리는 승인이나 질문이 있습니다. 확인할 대화에서 응답하세요.",
+        Some("blocked_run")=>"실행 중인 대화가 있습니다. 끝날 때까지 기다리거나 중단하세요.",
+        Some("blocked_worker")=>"실행 중인 워커가 있습니다. 끝날 때까지 기다리거나 중단하세요.",
+        Some("blocked_checkout")=>"에이전트가 프로젝트 폴더를 사용하고 있습니다. 작업이 끝날 때까지 기다리거나 중단하세요.",
+        Some("blocked_browser")=>"에이전트나 연결한 컴퓨터가 브라우저를 사용하고 있습니다. 작업을 마치거나 화면을 닫으세요.",
+        Some("blocked_terminal")=>"실행 중인 터미널이 있습니다. 터미널을 종료하세요.",
+        Some("blocked_query")=>"실행 중인 DB 조회가 있습니다. 끝날 때까지 기다리거나 취소하세요.",
+        Some("blocked_turn")=>"마무리되지 않은 실행이 있습니다. 해당 대화가 끝났는지 확인하세요.",
+        Some("blocked_follow")=>"순서를 기다리는 작업이 있습니다. 끝날 때까지 기다리거나 중단하세요.",
+        Some("blocked_finale")=>"팀 작업의 검증이나 병합이 끝나지 않았습니다. 해당 대화에서 마치거나 중단하세요.",
+        Some("blocked_store")=>"데몬이 작업 상태를 읽지 못했습니다. 디스크 여유 공간을 확인하세요.",
+        _ if reply["busy"]==true=>"데몬 요청이 계속 처리 중입니다. 잠시 기다리세요.",
+        _=>"진행 중인 작업·승인·터미널을 마치세요. 다른 설치본의 데몬이 실행 중이면 먼저 종료하세요.",
+    }
 }
 pub fn resume_after_failure(){UPDATING.store(false,Ordering::SeqCst);let _=ensure();}
-pub(super) fn can_update(h:&Host,args:&Value)->bool{
+/// Windows spells one folder in several ways, for example in another case.
+/// Ask the file system which folder each path opens. Whatever cannot be
+/// confirmed counts as another folder.
+pub(crate) fn same_dir(a:&Path,b:&Path)->bool{
+    if !a.is_absolute()||!b.is_absolute(){return false}
+    if a==b{return true}
+    #[cfg(windows)]
+    {
+        // Keep both open while comparing: a deleted folder's ID can be reused.
+        let (Some(a),Some(b))=(open_dir(a),open_dir(b)) else{return false};
+        matches!((file_id(&a),file_id(&b)),(Some(a),Some(b)) if a==b)
+    }
+    #[cfg(not(windows))]
+    false
+}
+#[cfg(windows)]
+fn open_dir(path:&Path)->Option<fs::File>{
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS,FILE_READ_ATTRIBUTES};
+    let dir=fs::File::options().access_mode(FILE_READ_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path).ok()?;
+    dir.metadata().is_ok_and(|m|m.is_dir()).then_some(dir)
+}
+/// Volume and 128-bit file ID. The older 64-bit index is not unique on ReFS.
+#[cfg(windows)]
+fn file_id(dir:&fs::File)->Option<(u64,[u8;16])>{
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FileIdInfo,GetFileInformationByHandleEx,FILE_ID_INFO};
+    let mut info:FILE_ID_INFO=unsafe{std::mem::zeroed()};
+    let ok=unsafe{GetFileInformationByHandleEx(dir.as_raw_handle(),FileIdInfo,(&raw mut info).cast(),std::mem::size_of::<FILE_ID_INFO>() as u32)};
+    (ok!=0).then_some((info.VolumeSerialNumber,info.FileId.Identifier))
+}
+/// "idle", or why this daemon must keep running.
+pub(super) fn update_reason(h:&Host,args:&Value)->&'static str{
     let reason=update_state(h,args);
     super::update_log::record(&h.registry,reason,0);
-    reason=="idle"
+    reason
 }
 fn update_state(h:&Host,args:&Value)->&'static str{
-    let Ok(exe)=std::env::current_exe() else{return "blocked_path"};
-    if args["app"].as_str().and_then(|v|Path::new(v).parent())!=exe.parent(){return "blocked_path"}
+    let exe=std::env::current_exe();
+    let (Some(app),Some(own))=(args["app"].as_str().and_then(|v|Path::new(v).parent()),exe.as_deref().ok().and_then(Path::parent)) else{return "blocked_path"};
+    if !same_dir(app,own){return "blocked_path"}
+    let stored=stored_state(h);
+    // Its run is active too, but waiting for that run would never end.
+    if stored=="blocked_approval"{return stored}
     if !h.running.lock().unwrap().is_empty(){return "blocked_run"}
     if !h.delegated_active.lock().unwrap().is_empty(){return "blocked_worker"}
     if !h.checkout_locks.lock().unwrap().is_empty(){return "blocked_checkout"}
-    if let Some(reason)=h.tools.update_blocker(){return reason}
+    h.tools.update_blocker().unwrap_or(stored)
+}
+fn stored_state(h:&Host)->&'static str{
     let n=h.store.lock().unwrap().db.query_row("SELECT CASE
         WHEN EXISTS(SELECT 1 FROM approvals WHERE decision IS NULL) THEN 1
         WHEN EXISTS(SELECT 1 FROM active_turns) THEN 2
@@ -290,21 +346,71 @@ fn updates_require_idle_local_host() {
     let tmp=tempfile::tempdir().unwrap();
     let h=Host::new(Store::open(&tmp.path().join("test.db")).unwrap(),tmp.path().join("registry.json")).unwrap();
     let args=json!({"app":std::env::current_exe().unwrap()});
-    let ready=||can_update(&h,&args);
-    assert!(ready());
-    assert!(!can_update(&h,&json!({"app":"another/Skiff"})));
+    let reason=||update_reason(&h,&args);
+    assert_eq!(reason(),"idle");
+    let other=tmp.path().join("Skiff");
+    for app in [json!("another/Skiff"),json!("Skiff"),json!(""),json!(null),json!(other)] {
+        assert_eq!(update_reason(&h,&json!({"app":app})),"blocked_path","{app}");
+    }
     h.running.lock().unwrap().insert("work".into());
-    assert!(!ready());
+    assert_eq!(reason(),"blocked_run");
     h.running.lock().unwrap().clear();
-    for statement in [
-        "INSERT INTO active_turns VALUES('r','s','c')",
-        "INSERT INTO follows VALUES('r','s','[]','{}','waiting',1)",
-        "INSERT INTO finales VALUES('f','b','[]','{}','merging',NULL,1)",
-        "INSERT INTO approvals VALUES('a','r','s',1,'{}',NULL,NULL)"
+    h.delegated_active.lock().unwrap().insert("work".into(),None);
+    assert_eq!(reason(),"blocked_worker");
+    h.delegated_active.lock().unwrap().clear();
+    h.checkout_locks.lock().unwrap().insert("app".into(),"work".into());
+    assert_eq!(reason(),"blocked_checkout");
+    h.checkout_locks.lock().unwrap().clear();
+    for (statement,expected) in [
+        ("INSERT INTO active_turns VALUES('r','s','c')","blocked_turn"),
+        ("INSERT INTO follows VALUES('r','s','[]','{}','waiting',1)","blocked_follow"),
+        ("INSERT INTO finales VALUES('f','b','[]','{}','merging',NULL,1)","blocked_finale"),
+        ("INSERT INTO approvals VALUES('a','r','s',1,'{}',NULL,NULL)","blocked_approval")
     ] {
         h.store.lock().unwrap().db.execute_batch(&format!("BEGIN;{statement};")).unwrap();
-        assert!(!ready());
+        assert_eq!(reason(),expected);
+        if expected=="blocked_approval" {
+            // The run that asked is still active. The user has to answer it.
+            h.running.lock().unwrap().insert("r".into());
+            assert_eq!(reason(),expected);
+            h.running.lock().unwrap().clear();
+        }
         h.store.lock().unwrap().db.execute_batch("ROLLBACK").unwrap();
-        assert!(ready());
+        assert_eq!(reason(),"idle");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn an_update_recognizes_its_folder_in_another_case_only() {
+    let tmp=tempfile::tempdir().unwrap();
+    let h=Host::new(Store::open(&tmp.path().join("test.db")).unwrap(),tmp.path().join("registry.json")).unwrap();
+    let app=std::env::current_exe().unwrap().to_str().unwrap().to_ascii_uppercase();
+    assert_eq!(update_reason(&h,&json!({"app":app})),"idle");
+    let dir=|name:&str|{let p=tmp.path().join(name);fs::create_dir(&p).unwrap();p};
+    let (one,two)=(dir("Skiff"),dir("Skiff2"));
+    assert!(same_dir(&one,&tmp.path().join("sKIFF")));
+    assert!(!same_dir(&one,&two));
+    // The same files in another folder are another installation.
+    for d in [&one,&two] {fs::write(d.join("Skiff.exe"),"same").unwrap()}
+    assert!(!same_dir(&one,&two));
+    assert!(!same_dir(&one.join("Skiff.exe"),&one.join("SKIFF.EXE")),"not a folder");
+    assert!(!same_dir(&tmp.path().join("gone"),&tmp.path().join("GONE")),"cannot be confirmed");
+    assert!(!same_dir(Path::new("Skiff"),Path::new("Skiff")),"depends on the working folder");
+}
+
+#[test]
+fn a_blocked_update_names_its_reason() {
+    let message=|reason:&str|blocked_message(&json!({"stopping":false,"busy":false,"reason":reason}));
+    let old=blocked_message(&json!({"stopping":false,"busy":false}));
+    assert!(old.contains("진행 중인 작업"));
+    assert_eq!(message("blocked_by_a_newer_daemon"),old);
+    let mut seen=std::collections::HashSet::from([old]);
+    for reason in ["blocked_path","blocked_approval","blocked_run","blocked_worker","blocked_checkout","blocked_browser",
+        "blocked_terminal","blocked_query","blocked_turn","blocked_follow","blocked_finale","blocked_store"] {
+        assert!(seen.insert(message(reason)),"{reason}");
+    }
+    let busy=blocked_message(&json!({"stopping":false,"busy":true}));
+    assert!(seen.insert(busy));
+    assert_eq!(blocked_message(&json!({"stopping":false,"busy":true,"reason":"lock_busy"})),busy);
 }

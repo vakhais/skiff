@@ -2,11 +2,13 @@
 //! conversation title and its state. Requests, logs and queries stay in the app.
 use serde_json::{json, Value};
 
-/// `show` {key,title,body}, `clear`, `status`, `ask` for the system's
-/// permission, and `opened` for a click that started the app. Clicking a
-/// notification brings the window forward and names its conversation in a
-/// `notice-open` event. States: on, ask (not decided yet), blocked, seen (Skiff
-/// was in front), unsupported and off.
+/// `show` {key,title,body}, `status`, `ask` for the system's permission, and
+/// `opened` for a click that started the app. On macOS notifications outlive
+/// the app and `read` {key} removes the one of a conversation on screen.
+/// Elsewhere `clear` removes them all. Clicking a notification brings the
+/// window forward and names its conversation in a `notice-open` event. States:
+/// on, ask (not decided yet), blocked, seen (Skiff was in front), away (it was
+/// not), unsupported and off.
 #[tauri::command]
 pub async fn notice(window: tauri::WebviewWindow, request: Value) -> Result<Value, String> {
     if window.label() != "main" {
@@ -19,7 +21,10 @@ pub async fn notice(window: tauri::WebviewWindow, request: Value) -> Result<Valu
     let text = |k: &str, max| crate::agent::clip(request[k].as_str().unwrap_or_default(), max);
     match request["action"].as_str() {
         Some("status") => os::status(),
+        #[cfg(not(target_os = "macos"))]
         Some("clear") => os::clear(),
+        #[cfg(target_os = "macos")]
+        Some("read") => os::read(&text("key", 300)),
         Some("ask") => os::ask().await,
         Some("opened") => Ok(json!({"key":os::opened()})),
         Some("show") => {
@@ -108,7 +113,7 @@ mod os {
     fn register() -> Result<(), String> {
         static DONE: OnceLock<Result<(), String>> = OnceLock::new();
         DONE.get_or_init(|| {
-            let icon = std::env::var_os("LOCALAPPDATA").map(|d| std::path::Path::new(&d).join(APP).join("notice.png"));
+            let icon = std::env::var_os("LOCALAPPDATA").map(|d| std::path::Path::new(&d).join(APP).join("notice-graphite.png"));
             let icon = icon.filter(|p| p.exists() || std::fs::write(p, include_bytes!("../icons/icon.png")).is_ok());
             set("DisplayName", "Skiff")?;
             icon.map_or(Ok(()), |p| set("IconUri", &p.to_string_lossy()))
@@ -216,7 +221,7 @@ mod os {
         runtime::{AnyObject, Bool, NSObject, NSObjectProtocol},
         MainThreadMarker,
     };
-    use objc2_foundation::{NSBundle, NSDictionary, NSError, NSString};
+    use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSString};
     use objc2_user_notifications::{
         UNAuthorizationStatus as Status, UNMutableNotificationContent, UNNotification, UNNotificationDefaultActionIdentifier,
         UNNotificationRequest, UNNotificationResponse, UNNotificationSettings, UNNotificationSound,
@@ -224,10 +229,7 @@ mod os {
     use std::{
         collections::HashMap,
         ptr::NonNull,
-        sync::{
-            atomic::{AtomicBool, Ordering},
-            mpsc, Mutex, OnceLock,
-        },
+        sync::{mpsc, Mutex, OnceLock},
         time::Duration,
     };
     use tauri::{AppHandle, Emitter, Manager};
@@ -242,7 +244,6 @@ mod os {
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
     static CLICKS: Mutex<Clicks> = Mutex::new(Clicks::new());
-    static SHOWN: AtomicBool = AtomicBool::new(false);
     /// Notifications waiting for the user's first answer, None when not asked.
     static ASKING: Mutex<Option<HashMap<String, (String, String)>>> = Mutex::new(None);
 
@@ -438,30 +439,37 @@ mod os {
         unsafe { content.setUserInfo(info.cast_unchecked()) };
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(&tag(key)), &content, None);
         let done = RcBlock::new(move |e: *mut NSError| done(unsafe { e.as_ref() }.map(|e| e.localizedDescription().to_string())));
-        SHOWN.store(true, Ordering::Relaxed);
         let _: () = unsafe { msg_send![center, addNotificationRequest: &*request, withCompletionHandler: &*done] };
     }
-    pub fn clear() -> Result<Value, String> {
-        if let Some(waiting) = ASKING.lock().unwrap().as_mut() {
-            waiting.clear();
-        }
+    /// Removes one conversation's notification, also when an earlier run of
+    /// the app sent it. The others stay, whether Skiff is quit or started.
+    pub fn read(key: &str) -> Result<Value, String> {
         let Some(center) = center() else { return state("unsupported") };
-        SHOWN.store(false, Ordering::Relaxed);
-        let _: () = unsafe { msg_send![&*center, removeAllPendingNotificationRequests] };
-        let _: () = unsafe { msg_send![&*center, removeAllDeliveredNotifications] };
+        if !in_front().ok_or(LATE)? {
+            return state("away");
+        }
+        let ids = NSArray::from_slice(&[&*NSString::from_str(&tag(key))]);
+        let _: () = unsafe { msg_send![&*center, removePendingNotificationRequestsWithIdentifiers: &*ids] };
+        let _: () = unsafe { msg_send![&*center, removeDeliveredNotificationsWithIdentifiers: &*ids] };
         state("on")
     }
     /// A Skiff window has the keyboard again. The page only hears about its own
-    /// focus, not about a detached tool window or an embedded browser.
+    /// focus, not about a detached tool window or an embedded browser. It also
+    /// knows which conversation is open. Coming forward alone removes nothing
+    /// that was delivered: quitting Skiff brings it forward too.
     pub fn returned() {
-        if SHOWN.load(Ordering::Relaxed) || ASKING.lock().unwrap().is_some() {
-            let _ = clear();
+        // Not sent yet, and the user is here now.
+        if let Some(waiting) = ASKING.lock().unwrap().as_mut() {
+            waiting.clear();
+        }
+        if let Some(app) = APP.get() {
+            let _ = app.emit_to("main", "notice-focus", ());
         }
     }
 
     #[test]
     fn a_binary_without_a_bundle_is_unsupported() {
-        for result in [status(), clear(), show("test", "제목", "완료", |_| ())] {
+        for result in [status(), read("test"), show("test", "제목", "완료", |_| ())] {
             assert_eq!(result.unwrap()["state"], "unsupported");
         }
         returned();

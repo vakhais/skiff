@@ -87,6 +87,12 @@ function openChat(){
  if(ui.botPage||projectHome())return null;
  return remoteUI.current()?.key??cur().uid
 }
+// The open conversation as the rows below name it: a worker counts as its main.
+function openMain(){
+ const room=remoteUI.current(),s=cur();
+ const parent=room?.parent&&remoteUI.rooms().find(r=>r.peer===room.peer&&r.id===room.parent);
+ return openChat()&&(room?parent?remoteUI.keyOf(parent):room.key:s.parent===null?s.uid:state.sessions[s.parent]?.uid)
+}
 // One row per conversation. A worker's request belongs to its main conversation.
 function waitingChats(){
  const rows=new Map();
@@ -144,11 +150,7 @@ function attentionList(){
   '<div class="empty">지금 확인할 대화가 없습니다.</div>'
 }
 function openNextChat(){
- // A worker counts as its main conversation here, like the rows above.
- const room=remoteUI.current(),s=cur();
- const parent=room?.parent&&remoteUI.rooms().find(r=>r.peer===room.peer&&r.id===room.parent);
- const key=openChat()&&(room?parent?remoteUI.keyOf(parent):room.key:s.parent===null?s.uid:state.sessions[s.parent]?.uid);
- const next=nextChat([...waitingChats(),...unreadChats()],key);
+ const next=nextChat([...waitingChats(),...unreadChats()],openMain());
  if(!next)return toast('다음으로 확인할 대화가 없습니다.');
  perform(next.go)
 }

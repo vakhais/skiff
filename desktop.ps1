@@ -141,9 +141,9 @@ if (!$win) {
     $version = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
     $set = Join-Path ([IO.Path]::GetTempPath()) "skiff-$([guid]::NewGuid()).iconset"
     New-Item -ItemType Directory -Path $set | Out-Null
-    foreach ($size in 16, 32, 128, 256) {
-        sips -z $size $size src-tauri/icons/icon.png --out "$set/icon_${size}x${size}.png" | Out-Null
-        if ($size -le 128) { sips -z ($size * 2) ($size * 2) src-tauri/icons/icon.png --out "$set/icon_${size}x${size}@2x.png" | Out-Null }
+    foreach ($size in 16, 32, 128, 256, 512) {
+        sips -z $size $size src-tauri/icons/mac.png --out "$set/icon_${size}x${size}.png" | Out-Null
+        sips -z ($size * 2) ($size * 2) src-tauri/icons/mac.png --out "$set/icon_${size}x${size}@2x.png" | Out-Null
     }
     iconutil -c icns $set -o "$app/Contents/Resources/Skiff.icns"
     Remove-Item -LiteralPath $set -Recurse -Force

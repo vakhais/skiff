@@ -22,7 +22,7 @@
   await sourceApi('desktop_update',{action:'testRetry'});
   await appUpdate.action('check');
   install();
-  await wait(()=>$('#updateInfo').textContent.includes('진행 중인 작업'));
+  await wait(()=>$('#updateInfo').textContent.includes('답을 기다리는 승인'));
   await emit('smoke-progress','pending approval blocked');
   await sourceApi('desktop_update',{action:'testIdle'});
   install();

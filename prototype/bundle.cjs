@@ -8,7 +8,7 @@ const scripts = [];
 const html = read('index.html')
   .replace('<link rel="stylesheet" href="vendor/xterm.css">',()=>'<style>'+read('vendor/xterm.css')+'</style>')
   .replace('</body>',process.argv.includes('--smoke')?'<script src="native-smoke.js"></script></body>':'</body>')
-  .replace('href="sail.svg"', () => 'href="data:image/svg+xml;base64,' + Buffer.from(read('sail.svg')).toString('base64') + '"')
+  .replace('href="marks/skiff.svg"', () => 'href="data:image/svg+xml;base64,' + Buffer.from(read('marks/skiff.svg')).toString('base64') + '"')
   .replace('<link rel="stylesheet" href="style.css">', () => '<style>\n' + read('style.css')
     .replace(/url\("(marks\/[a-z-]+\.svg)"\)/g, (_,file) => 'url("data:image/svg+xml;base64,' + Buffer.from(read(file)).toString('base64') + '")')
     .replace(/url\("(fonts\/[A-Za-z-]+\.woff2)"\)/g, (_,file) => 'url("data:font/woff2;base64,' + fs.readFileSync(path.join(__dirname,file)).toString('base64') + '")')

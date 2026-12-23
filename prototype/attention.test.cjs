@@ -75,6 +75,14 @@ test('next conversation goes around the list and never reopens the same one',()=
  assert.equal(nextChat([{key:'a'}],'a'),null);
  assert.equal(nextChat([],'a'),null)
 });
+test('an open worker counts as its main conversation, here and on another computer',()=>{
+ const part=source.slice(source.indexOf('function openMain('),source.indexOf('// One row per conversation.'));
+ const sessions=[{uid:'main',parent:null},{uid:'worker',parent:0}],rooms=[{peer:'p',id:'r',key:'p/r/0'},{peer:'p',id:'w',parent:'r',key:'p/w/0'}];
+ const at=(s,room,open=true)=>vm.runInNewContext(part+'\nopenMain()',{state:{sessions},cur:()=>s,openChat:()=>open?room?.key??s.uid:null,
+  remoteUI:{current:()=>room,rooms:()=>rooms,keyOf:r=>r.key}});
+ assert.deepEqual([at(sessions[0]),at(sessions[1]),at(sessions[0],rooms[0]),at(sessions[0],rooms[1])],['main','main','p/r/0','p/r/0']);
+ assert.equal(at(sessions[0],null,false),null)
+});
 test('only states that need the user are highlighted',()=>{
  for(const s of ['승인 대기','질문 대기','판단 대기','병합 대기'])assert.equal(asksUser(s),true);
  for(const s of ['대기','순서 대기','선행 작업 대기','실행 중','실패',undefined])assert.equal(asksUser(s),false)

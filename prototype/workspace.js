@@ -93,7 +93,7 @@ function sideTree(cursor=state.current){
  const wtNames=[...new Set(treeIds().map(i=>state.sessions[i].branch))];
  return `<aside class="tree col ${ui.drawer?'shown':''}" aria-label="프로젝트 탐색기">
   <div class="panelTitle sideHead row" ${drag}>
-   <span class="wordmark">Skiff</span>
+   <span class="wordmark skiffMark">Skiff</span>
    <nav class="travel row end" aria-label="대화 이동">
     ${btn('backChat',ic('ChevronLeft',13),'flatIc','이전 대화 · Alt + ←',backStack.length?'':'disabled')}
     ${btn('nextChat',ic('ChevronRight',13),'flatIc','다음 대화 · Alt + →',forwardStack.length?'':'disabled')}
