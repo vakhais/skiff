@@ -47,7 +47,7 @@
 - prototype/codex.js의 agentLabel, agentMark, providerMark를 사용한다. 실행 상태 점은 유지하고 공급자 마크는 상태 색으로 바꾸지 않는다. 응답에서는 14px 마크와 이름을 함께 표시한다. 목록과 본문의 Codex 마크는 흰 배경이 없는 `codex-symbol.svg`를 쓴다.
 - [Lobe Icons](https://github.com/lobehub/lobe-icons)의 @lobehub/icons-static-svg 1.107.0에서 Codex, Claude Code, Antigravity 색상 SVG를 가져왔다. [MIT 고지](../../prototype/marks/LICENSE.txt)와 SVG를 번들에 포함한다. 외부 URL에서 가져오지 않는다.
 
-아래는 화면별 규칙이다. 크기와 색은 [Design System](DESIGN_SYSTEM.md)을 따른다. [V3 HTML](references/skiff-ade-design-v3.html)은 처음 참고한 시안이며 샘플 기능과 가짜 데이터로 기존 구현을 대체하지 않는다.
+아래는 화면별 규칙이다. 크기와 색은 [Design System](DESIGN_SYSTEM.md)을, 모양은 [현재 화면](references/README.md)을 따른다. [V3 HTML](references/skiff-ade-design-v3.html)은 처음 참고한 시안이며 샘플 기능과 가짜 데이터로 기존 구현을 대체하지 않는다.
 
 ## 1. Workspace Shell
 

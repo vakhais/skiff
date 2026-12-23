@@ -21,7 +21,7 @@
 ## UI/UX 작업 지침
 
 - UI, CSS, 테마, 레이아웃, 도구 창 변경 전 [디자인 시스템](docs/design/DESIGN_SYSTEM.md), [컴포넌트 가이드](docs/design/COMPONENT_GUIDELINES.md)를 읽는다. 리팩토링은 [실행 계획](docs/design/UI_REFACTORING.md)을 따른다.
-- [V3 HTML](docs/design/references/skiff-ade-design-v3.html)은 시각 레퍼런스일 뿐이다. 예시 JavaScript, 임의 상태 및 승인 로직으로 실제 제품 구현을 대체하지 않는다.
+- 현재 화면은 [참고 화면](docs/design/references/README.md)과 `prototype/index.html`에서 확인한다. [V3 HTML](docs/design/references/skiff-ade-design-v3.html)은 시작할 때의 시안이다. 예시 JavaScript, 임의 상태 및 승인 로직으로 실제 제품 구현을 대체하지 않는다.
 - 기본 디자인은 Neutral + Seamless + Session Tree다. 테마·외관·워크스페이스 배치를 독립적으로 관리하고 기존 사용자 설정을 보존한다.
 - 대화형 세션의 사용자 메시지는 오른쪽, 에이전트 응답은 왼쪽의 노드 타임라인으로 유지한다.
 - 공통 디자인 토큰 및 컴포넌트 상태를 재사용한다. 특별한 근거 없이 신규 색상/카드/반경/배지/스타일 override를 추가하지 않는다. 변경 시 관련 디자인 문서와 일관성을 유지한다.

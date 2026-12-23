@@ -14,7 +14,7 @@ Windows x64는 `windows-x64-setup.exe`, Apple Silicon 맥은 `macos-arm64.dmg`�
 
 Skiff는 여러 AI 코딩 세션을 한 작업 공간에서 관리하기 위한 로컬 개발 환경(ADE) 프로토타입입니다. 메인 세션에서 워커에게 일을 나누고, 대화 옆에서 변경 사항과 실행 결과를 확인하는 흐름을 실험합니다.
 
-![Skiff Lab 새 프로필에서 대화와 Git 이력을 함께 연 모습](docs/lab/git-panel.png)
+![Skiff Lab 예시로 대화와 Git 기록을 함께 연 모습](docs/design/references/current/overview.png)
 
 대화 제목 옆 **×**를 누르면 가운데 대화 화면만 닫힙니다. 진행 중인 작업과 초안은 유지됩니다. **이전 대화 열기**나 왼쪽 목록에서 같은 대화를 선택하면 기존 문맥으로 이어집니다. 처음부터 시작하려면 **새 대화**를 선택하세요.
 

@@ -1,9 +1,10 @@
 <!DOCTYPE html>
+<!-- 2026-12-17 V3 시안의 기록이다. 현재 화면은 prototype/index.html과 이 폴더의 README.md를 본다. -->
 <html lang="ko">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Skiff — Agent Development Environment (V3 Final)</title>
+  <title>Skiff V3 시안 (2026-12-17) · 현재 화면 아님</title>
   <style>
     /* ==========================================================================
        1. Reset & Definitive V3 Design Tokens
@@ -3338,6 +3339,9 @@ ORDER BY id DESC LIMIT 4;</pre>
       const hud = document.getElementById('compare-hud');
       hud.className = state.hudVisible ? '' : 'hidden';
       hud.innerHTML = `
+        <div class="hud-group">
+          <span class="hud-tag">V3 시안 · <a href="../../../prototype/index.html" style="color:#A3B4DF">현재 화면 열기</a></span>
+        </div>
         <div class="hud-group">
           <span class="hud-tag">테마</span>
           ${THEMES.map(t => `

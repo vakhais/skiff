@@ -2,7 +2,7 @@
 
 [Design System](DESIGN_SYSTEM.md) · [Component Guidelines](COMPONENT_GUIDELINES.md) · [V3 Reference](references/skiff-ade-design-v3.html)
 
-> **상태** · V3 리팩토링 때 만든 실행 계획이다. 이후 UI 개편 1~6단계(v0.4.0)와 디자인 2차 1~7단계(2026-12-24, `main` 반영)를 마쳤다. 현재 화면의 기준은 DESIGN_SYSTEM과 COMPONENT_GUIDELINES이고, 단계별 변경과 검증 결과는 [인수인계](../HANDOFF.md)에 있다. 이 문서는 범위, 보존할 계약과 검증 항목을 확인할 때 쓴다.
+> **상태** · V3 리팩토링 때 만든 실행 계획이다. 이후 UI 개편 1~6단계(v0.4.0)와 디자인 2차 1~7단계(2026-12-24, `main` 반영)를 마쳤다. 현재 화면의 기준은 DESIGN_SYSTEM과 COMPONENT_GUIDELINES, [화면 이미지](references/README.md)이고, 단계별 변경과 검증 결과는 [인수인계](../HANDOFF.md)에 있다. 이 문서는 범위, 보존할 계약과 검증 항목을 확인할 때 쓴다.
 
 ## 1. 목표와 범위
 

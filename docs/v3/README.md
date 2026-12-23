@@ -1,6 +1,8 @@
 # Skiff V3 실행 화면
 
-## 현재 구현
+V3를 적용하던 때의 기록이다. 지금 모양은 [현재 화면](../design/references/README.md)을 본다.
+
+## V3 구현 화면
 
 [통합 작업](runtime/workspace.png) · [오류 진단](runtime/error.png) · 워커 두 명 비교 [1280×720](runtime/compare1280.png) / [1440×900](runtime/compare1440.png) / [390×844](runtime/compare390.png)
 
