@@ -2,6 +2,8 @@
 
 [Design System](DESIGN_SYSTEM.md) · [Component Guidelines](COMPONENT_GUIDELINES.md) · [V3 Reference](references/skiff-ade-design-v3.html)
 
+> **상태** · V3 리팩토링 때 만든 실행 계획이다. 이후 UI 개편 1~6단계(v0.4.0)와 디자인 2차 1~7단계(2026-12-24, `main` 반영)를 마쳤다. 현재 화면의 기준은 DESIGN_SYSTEM과 COMPONENT_GUIDELINES이고, 단계별 변경과 검증 결과는 [인수인계](../HANDOFF.md)에 있다. 이 문서는 범위, 보존할 계약과 검증 항목을 확인할 때 쓴다.
+
 ## 1. 목표와 범위
 
 기존 Skiff ADE를 유지하면서 프런트엔드의 시각적 디자인을 V3 기준으로 정제한다. 기존 구현과 도메인 모델을 V3의 데모 JavaScript로 교체하지 않는다. 실제 기능을 유지하며 기존 네이티브 창·도킹·세션 관리·권한 정책을 우선한다.
@@ -89,7 +91,7 @@ V3 HTML에는 UI 검토용 예시 세션, 예시 호스트, 가짜 상태·시�
 
 ### 시각 검증
 
-- [ ] Slate 기본, Titanium/Dusk/Copper, 기존 테마/커스텀 설정이 동작한다.
+- [ ] Neutral 기본, Slate/Titanium/Dusk/Copper/페이퍼, 기존 테마/커스텀 설정이 동작한다.
 - [ ] Seamless/Tiled와 각 기존 배치가 독립적으로 동작한다.
 - [ ] 기본 대화에서 사용자는 오른쪽, 에이전트는 왼쪽 타임라인.
 - [ ] 1366×820, 1440×900, 1920×1080, 2560×1440 및 좁은 창/패널에서 중요 버튼·텍스트가 겹치거나 잘리지 않는다.
