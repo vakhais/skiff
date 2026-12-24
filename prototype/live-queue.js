@@ -9,17 +9,26 @@ function turnRefs(s,queued=null){
  return (queued?queued.refs||[]:s.refs).map(r=>({...r}))
 }
 function validTurnRefs(s,refs){
- return Array.isArray(refs)&&refs.length<=4&&refs.every(r=>r?.browserImage&&
+ if(!Array.isArray(refs))return false;
+ const shots=shotRefs(refs);
+ return shots.length<=4&&refs.length-shots.length<=12&&refs.every(r=>r?.cite?r.session===s.uid:r?.browserImage&&
   r.session===s.uid&&!!s.localId&&r.repo===s.localId&&agentOn(s))
 }
+// A reference (refs.js) is an ID of the host, not a picture.
+function shotRefs(refs){
+ return (refs||[]).filter(r=>!r?.cite)
+}
+// Of a waiting message. Another device only learns how many.
+const citedCount=x=>x.picked||x.cites?.length||(x.refs||[]).filter(r=>r?.cite).length;
 function sameRefs(a,b){
  return JSON.stringify(a||[])===JSON.stringify(b||[])
 }
 function imagePayload(refs){
- return refs.length?{browserImages:refs.map(r=>r.browserImage),browserRepo:refs[0].repo}:{}
+ const shots=shotRefs(refs),cites=refs.filter(r=>r.cite).map(r=>r.cite);
+ return {...(shots.length?{browserImages:shots.map(r=>r.browserImage),browserRepo:shots[0].repo}:{}),...(cites.length?{cites}:{})}
 }
 const imageOnlyPrompt='첨부한 화면을 확인해 주세요.';
-const turnText=s=>s.draft.trim()||(s.refs.length?imageOnlyPrompt:'');
+const turnText=s=>s.draft.trim()||(shotRefs(s.refs).length?imageOnlyPrompt:'');
 function queueScope(s){
  return {
   uid:s.uid,parent:s.parentUid||null,host:s.h,provider:s.provider,model:modelOf(s),
@@ -41,6 +50,8 @@ function queueReason(s,item=s.queue[0]){
 }
 function submitLive(s){
  if(hostQueue.pending())return hostQueue.pending().then(()=>submitLive(s));
+ // Never as an ordinary message: that would run next to the original.
+ if(s.edit)return hostQueue.recovers()?recovery.submit(s):toast('수정본을 보내려면 실행 데몬에 연결하세요.');
  if(hostQueue.on())return hostQueue.submit(s);
  if(canAskMain(s)){
   if(running(s)||mainReplies.has(s.team))return toast('앞선 메인 답변을 기다려 주세요.');
@@ -135,7 +146,7 @@ async function drainLiveQueue(s,automatic=false){
     const item=pendingItems(s)[0];if(!item)break;
     const reason=queueReason(s,item);
     if(reason){if(!automatic)toast(reason);break}
-    if(liveRuns.size>=6||projectBusy(s.worktree?s.uid:s.localId)){
+    if(liveRuns.size>=6||projectBusy(places.folder(s))){
      readyQueues.add(s);break
     }
     const previous=s.run?.id,team=s.team;

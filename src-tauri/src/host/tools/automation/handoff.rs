@@ -330,6 +330,7 @@ struct Info {
     lender: Option<ToolRoom>,
     owner: Option<ToolRoom>,
     offered: bool,
+    document: u64,
 }
 impl Info {
     fn from(key: &str, slot: &Slot) -> Self {
@@ -343,6 +344,7 @@ impl Info {
             lender: a.loan.as_ref().map(|s| s.owner.clone()),
             owner: a.seat.as_ref().map(|s| s.owner.clone()),
             offered: a.offered,
+            document: slot.document.load(std::sync::atomic::Ordering::Acquire),
         }
     }
     fn permitted(&self, h: &Host, grant: &ToolRoom, c: &Connection) -> Option<&'static str> {
@@ -368,6 +370,55 @@ fn can_view(c: &Connection, s: &Scope, local: bool) -> bool {
         && [Op::Inspect, Op::Capture]
             .into_iter()
             .all(|op| c.profile.decision(s, op) != Policy::Deny)
+}
+/// May an agent of this role be told about a site this viewer sees?
+fn told_site(c: &Connection, grant: &ToolRoom, worker: bool) -> bool {
+    let scope = |actor| Scope { repo: grant.project.clone(), actor, tier: 2, plan: false };
+    can_view(c, &scope(Actor::User), grant.local_view())
+        && c.profile.decision(&scope(if worker { Actor::Worker } else { Actor::Main }), Op::Inspect) != Policy::Deny
+}
+/// Open pages this viewer may see already. Naming one does not open it, take a
+/// picture, or change who controls it, and its address is not part of it.
+pub(in crate::host) fn citable_pages(h: &Host, grant: &ToolRoom, worker: bool) -> Result<Vec<Value>> {
+    let pages: Vec<_> = h.tools.browsers.pages.lock().unwrap().iter().map(|(k, p)| Info::from(k, p)).collect();
+    let connections = list(h)?;
+    Ok(pages
+        .iter()
+        .filter_map(|p| {
+            let c = connections.iter().find(|c| c.id == p.id && told_site(c, grant, worker))?;
+            p.permitted(h, grant, c)?;
+            Some(json!({"kind":"page","label":c.profile.name,"detail":c.profile.environment,
+                "source":{"id":c.id,"revision":c.revision,"page":p.stamp.0,"document":p.document}}))
+        })
+        .collect())
+}
+/// Is a page or tab still at the document it was picked at? Says nothing about
+/// who may see it.
+pub(in crate::host) fn page_there(h: &Host, src: &Value) -> bool {
+    if !src["page"].is_string() {
+        return src["project"].as_str().is_some_and(|repo| h.tools.tabs.at(repo, src));
+    }
+    h.tools.browsers.pages.lock().unwrap().iter().map(|(k, p)| Info::from(k, p)).any(|p| src["page"] == p.stamp.0 && src["document"] == p.document)
+}
+/// One of them, or a tab in this computer's own window. Either way it has to be
+/// at the document it was picked at. Only the window knows its tabs: it reports
+/// which are open and a count for each, never where they are.
+pub(in crate::host) fn citable_page(h: &Host, grant: &ToolRoom, worker: bool, src: &Value) -> Result<Value> {
+    // References from before documents were counted could be anywhere by now.
+    if !src["document"].is_u64() {
+        return Err(STALE.into());
+    }
+    if src["page"].is_string() {
+        return citable_pages(h, grant, worker)?.into_iter()
+            .find(|p| ["id", "revision", "page", "document"].iter().all(|k| p["source"][k] == src[*k]))
+            .ok_or_else(|| STALE.into());
+    }
+    let c = get(h, field(src, "id")?, src["revision"].as_i64().ok_or(STALE)?)?;
+    check_repo(h, &grant.project, 2)?;
+    if !h.tools.tabs.at(&grant.project, src) || !grant.local_view() || !told_site(&c, grant, worker) {
+        return Err(STALE.into());
+    }
+    Ok(json!({"kind":"page","label":c.profile.name,"detail":c.profile.environment}))
 }
 // Recheck the actual web connection at send time, even if the tab
 // has since closed. Never resolve arbitrary image IDs from a peer.

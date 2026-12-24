@@ -58,6 +58,24 @@ pub(super) enum Actor {
     Worker,
 }
 
+impl Environment {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Development => "개발",
+            Self::Staging => "스테이징",
+            Self::Production => "운영",
+        }
+    }
+}
+impl Actor {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::User => "사용자",
+            Self::Main => "메인",
+            Self::Worker => "워커",
+        }
+    }
+}
 impl Driver {
     pub(super) fn sql(self) -> bool {
         matches!(self, Self::Postgres | Self::Mysql | Self::Mariadb)
@@ -299,6 +317,15 @@ impl Profile {
             && allowed
             && (if scope.repo=="@computer" {self.computer_wide} else {self.repos.contains(&scope.repo)})
             && (scope.actor == Actor::User || scope.tier >= 2)
+    }
+    /// Which of the layers of `decision` makes it ask: what the user set for
+    /// this connection, what its environment starts with, or the run mode.
+    pub fn cause(&self, op: Op) -> &'static str {
+        match self.overrides.get(&op) {
+            Some(Policy::Ask) => "connection",
+            None if op.default_policy(self.environment) == Policy::Ask => "environment",
+            _ => "mode",
+        }
     }
     pub fn decision(&self, scope: &Scope, op: Op) -> Policy {
         if !self.visible(scope)

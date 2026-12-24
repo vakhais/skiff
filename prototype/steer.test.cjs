@@ -24,11 +24,11 @@ function setup({provider='codex',refuse=false}={}){
   btn:(go,label,cls,tip,attr)=>'<'+go+'|'+label+'|'+cls+'|'+attr+'>',setTimeout,clearTimeout,document:{addEventListener:noop}});
  const data=read('data'),from=data.indexOf('const queuePrefix='),to=data.indexOf('function sharedSnapshot');
  vm.runInContext(data.slice(from,to)+'\nfunction exclusive(action){return action()}',env);
- for(const f of ['runs','codex','scheduler','team','live-queue','steer','host-queue'])vm.runInContext(read(f),env);
+ for(const f of ['runs','codex','places','links','scheduler','team','live-queue','steer','host-queue'])vm.runInContext(read(f),env);
  vm.runInContext('requestUsage=()=>{};teamPaint=()=>{}',env);
  const say=text=>{s.draft=text;return env.submitLive(s)};
  const queue=()=>[...vm.runInContext('pendingItems(state.sessions[0])',env)].map(q=>q.text);
- const rows=m=>vm.runInContext('steerRows',env)(m);
+ const rows=(m,row)=>vm.runInContext('steerRows',env)(m,row);
  // What the menu beside the send button offers, and the marked choice.
  const ways=()=>{
   if(!vm.runInContext('choosesWay(state.sessions[0])',env))return null;
@@ -38,6 +38,14 @@ function setup({provider='codex',refuse=false}={}){
  return {env,rows,ways,s,say,queue,commands,turns,notes,done:(i,v={text:'ok',changes:[]})=>{turns[i].resolve(v);return wait()}}
 }
 
+test('the same mid-run instruction in two turns is addressed by its row and id',()=>{
+ const t=setup(),m={steers:[{id:'first',text:'지시 A'},{id:'second',text:'지시 B'},{id:'old',status:'returned'}]};
+ const rows=t.rows(m,78);
+ assert.equal(rows.length,2);
+ assert.match(rows[0][1],/data-steer-row="78" data-steer="first"/);
+ assert.match(rows[1][1],/data-steer-row="78" data-steer="second"/);
+ assert.match(t.rows(m,'peer-42')[0][1],/data-steer-row="peer-42" data-steer="first"/)
+});
 test('a message goes into the running turn and its outcome is shown once',async()=>{
  const t=setup();t.say('첫 요청');await wait();
  assert.equal(t.env.sendWay(t.s),'Queue','the agreed default');

@@ -1,6 +1,11 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+mod attempts;
+mod cleanups;
+mod links;
+mod workspaces;
+
 fn id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
@@ -88,8 +93,9 @@ impl Lab {
             std::thread::sleep(Duration::from_millis(15));
         }
     }
+    /// It ran to its end, however that went.
     fn done(&self, key: &str) {
-        self.until("done", || self.state(key) == "done");
+        self.until("done", || matches!(self.state(key).as_str(), "done" | "failed"));
     }
     fn quiet(&self) {
         std::thread::sleep(Duration::from_millis(150));
@@ -297,6 +303,127 @@ fn instructions_are_delivered_once_or_come_back_in_order() {
     lab.done(&queued);
 }
 
+/// Statuses of one instruction in the transcript, in order.
+fn told(lab: &Lab, key: &str) -> Vec<(String, String)> {
+    let store = lab.h.store.lock().unwrap();
+    let mut rows = store.db.prepare("SELECT run,json_extract(body,'$.steer.status') FROM events WHERE json_extract(body,'$.steer.id')=?1 ORDER BY seq").unwrap();
+    let all = rows.query_map([key], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+    all
+}
+
+#[test]
+fn an_instruction_waits_for_a_run_that_is_still_starting() {
+    let lab = Lab::new();
+    lab.go("hold");
+    let (run, v) = lab.send("s", Some("app"), "[until:one] 실행");
+    assert_eq!(v["state"], "running");
+    // The same submission twice, as after a lost reply.
+    let (key, mut request) = (id(), Lab::request("바로 반영", "s", Some("app")));
+    request["way"] = json!("steer");
+    request["target"] = json!(run);
+    let sent = json!({"action":"submit","id":key,"session":"s","request":request});
+    for _ in 0..2 { assert_eq!(lab.queue(sent.clone())["state"], "steer"); }
+    assert!(lab.calls().is_empty());
+    std::fs::remove_file(lab.dir.path().join("projects.fake/hold")).unwrap();
+    lab.done(&key);
+    lab.go("one");
+    lab.done(&run);
+    lab.quiet();
+    assert_eq!(lab.queue(sent)["state"], "done");
+    let calls = lab.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!((&calls[1]["run"], &calls[1]["steer"]), (&json!(run), &json!("바로 반영")));
+    assert_eq!(told(&lab, &key), [(run.clone(), "sent".into()), (run, "delivered".into())]);
+}
+
+#[test]
+fn stopping_a_starting_run_sends_nothing_and_returns_its_instructions() {
+    let lab = Lab::new();
+    lab.go("hold");
+    let (run, _) = lab.send("s", Some("app"), "[until:never] 실행");
+    let (one, _) = lab.way("s", "반영 1", "steer", &run);
+    let (two, _) = lab.way("s", "반영 2", "steer", &run);
+    assert_eq!(lab.h.command(&id(), "cancel", json!({"run":run}), "local")["ok"], true);
+    // It takes nothing more from here on, and still holds its place.
+    let (late, v) = lab.way("s", "늦은 반영", "steer", &run);
+    assert_eq!((lab.state(&run), lab.state(&late)), ("running".into(), "waiting".into()), "{v}");
+    std::fs::remove_file(lab.dir.path().join("projects.fake/hold")).unwrap();
+    lab.done(&run);
+    lab.until("back", || lab.texts("s").len() == 3);
+    lab.quiet();
+    assert!(lab.calls().is_empty());
+    // Certainly unread: none of them asks whether it may be sent again.
+    let list = lab.list("s");
+    assert!(list["items"].as_array().unwrap().iter().all(|x| x["hold"].is_null()), "{list}");
+    for key in [&one, &two] {
+        assert_eq!(told(&lab, key), [(run.clone(), "sent".into()), (run.clone(), "returned".into())]);
+    }
+    // The next run is another one. They reach it as messages, once each.
+    lab.queue(json!({"action":"resume","session":"s"}));
+    for key in [&one, &two, &late] { lab.done(key); }
+    let mut texts = lab.prompts();
+    texts.sort();
+    assert_eq!(texts, ["늦은 반영", "반영 1", "반영 2"]);
+    assert!(lab.calls().iter().all(|c| c["steer"].is_null()));
+}
+
+#[test]
+fn interrupting_a_starting_run_goes_straight_to_the_message() {
+    let lab = Lab::new();
+    lab.go("hold");
+    let (run, _) = lab.send("s", Some("app"), "[until:never] 실행");
+    let (first, _) = lab.way("s", "중단하고 이것", "interrupt", &run);
+    let (second, _) = lab.way("s", "두 번째 중단", "interrupt", &run);
+    std::fs::remove_file(lab.dir.path().join("projects.fake/hold")).unwrap();
+    lab.done(&first);
+    lab.quiet();
+    assert_eq!(lab.prompts(), ["중단하고 이것"]);
+    let list = lab.list("s");
+    assert_eq!((&list["items"][0]["id"], &list["items"][0]["hold"]), (&json!(second), &json!(ORDER)));
+}
+
+#[test]
+fn an_accepted_instruction_never_moves_to_a_later_run() {
+    let lab = Lab::new();
+    let (old, _) = lab.send("s", Some("app"), "먼저");
+    lab.done(&old);
+    let (new, _) = lab.send("s", Some("app"), "[until:one] 다음");
+    lab.until("next", || lab.prompts().len() == 2);
+    // Accepted for the first run, handed over after the second has begun.
+    let key = id();
+    {
+        let mut body = Lab::request("이전 실행에", "s", Some("app"));
+        body["target"] = json!(old);
+        lab.h.store.lock().unwrap().db.execute("INSERT INTO requests(id,session,device,print,state,rank,version,body,at) VALUES(?1,'s','local','x','steer',1,1,?2,?3)",
+            params![key, body.to_string(), now()]).unwrap();
+    }
+    lab.h.after_accept("s", &key, &json!("이전 실행에"), false, &mut json!({"steer":old}));
+    assert_eq!(lab.state(&key), "waiting");
+    lab.quiet();
+    assert!(lab.calls().iter().all(|c| c["steer"].is_null()));
+    lab.go("one");
+    lab.done(&new);
+    lab.done(&key);
+    assert_eq!(lab.prompts(), ["먼저", "[until:one] 다음", "이전 실행에"]);
+}
+
+#[test]
+fn a_provider_that_takes_no_instructions_says_so_from_the_start() {
+    let lab = Lab::new();
+    lab.go("hold");
+    let (key, mut request) = (id(), Lab::request("[until:one] 실행", "s", Some("app")));
+    request["turn"]["provider"] = json!("antigravity");
+    lab.queue(json!({"action":"submit","id":key,"session":"s","request":request}));
+    assert_eq!(lab.state(&key), "running");
+    let (next, _) = lab.way("s", "반영", "steer", &key);
+    assert_eq!(lab.state(&next), "waiting");
+    assert!(told(&lab, &next).is_empty());
+    std::fs::remove_file(lab.dir.path().join("projects.fake/hold")).unwrap();
+    lab.go("one");
+    lab.done(&next);
+    assert_eq!(lab.prompts().len(), 2);
+}
+
 #[test]
 fn a_restart_repeats_nothing_that_may_have_run() {
     let mut lab = Lab::new();
@@ -325,7 +452,8 @@ fn a_restart_repeats_nothing_that_may_have_run() {
         }
         lab = lab.restart();
         assert_eq!(count(&lab), 4);
-        assert_eq!(lab.state(&called), "done");
+        // An older version kept no record of whether it was sent.
+        assert_eq!((lab.state(&called), lab.list("a")["recovery"][0]["class"].clone()), ("failed".into(), json!("partial")));
         assert_eq!(lab.list("a")["pause"], "interrupted");
         assert_eq!(lab.texts("a"), ["a steer", "a waiting"]);
         assert_eq!(lab.list("a")["items"][0]["hold"], UNSURE);
@@ -462,7 +590,7 @@ fn a_window_claims_only_the_version_it_saw() {
     let (key, seen) = ask("수정 전");
     let claim = |version: &Value| json!({"action":"claim","session":"s","request":key,"version":version});
     // Another device edits it after this window has read it.
-    let edit = |text: &str, version: i64| lab.h.change_requests(&id(), "s", "peer",
+    let edit = |text: &str, version: i64| lab.h.change_requests(&id(), "s", Reader::paired("peer", 0),
         &json!({"action":"edit","request":key,"version":version,"text":text}), &|_| None).unwrap();
     assert_eq!(edit("수정 후", 1)["ok"], true);
     for stale in [&seen["version"], &Value::Null] {
@@ -480,7 +608,7 @@ fn a_window_claims_only_the_version_it_saw() {
     // It belongs to the window now: nobody changes it below its hands.
     let version = v["item"]["version"].as_i64().unwrap();
     assert_eq!(edit("너무 늦음", version)["conflict"], true);
-    let late = lab.h.change_requests(&id(), "s", "peer", &json!({"action":"cancel","request":key}), &|_| None).unwrap();
+    let late = lab.h.change_requests(&id(), "s", Reader::paired("peer", 0), &json!({"action":"cancel","request":key}), &|_| None).unwrap();
     assert_eq!(late["conflict"], true);
     // The host goes away before a provider was asked. Nothing runs by itself.
     let lab = lab.restart();

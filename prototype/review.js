@@ -75,15 +75,22 @@ const reviewView=(()=>{
  const paired=(r,request)=>remoteUI.rpc(r.peer,{op:'gitRead',session:r.id,start:r.start,request});
  const ask=(v,request)=>v.peer?paired(v.peer,{scope:v.scope,...request}):sourceApi('git_history',{request:{project:v.id,worker:v.worker||null,session:v.uid,scope:v.scope,...request}});
  const stampOf=v=>v.peer?paired(v.peer,{action:'reviewStamp'}):sourceApi('git_history',{request:{project:v.id,worker:v.worker||null,action:'stamp'}});
- const totalId=s=>s.peer||s.worktree?s.uid:s.localId;
- const key=s=>s.peer?JSON.stringify([s.uid,!!s.peer.offline]):JSON.stringify([s.uid,s.localId,modeOf(s),roots(s).map(r=>[r.id,r.level])]);
+ const treeOf=s=>s.peer?'':places.tree(s);
+ const totalId=s=>s.peer?s.uid:treeOf(s)||s.localId;
+ const key=s=>s.peer?JSON.stringify([s.uid,!!s.peer.offline]):JSON.stringify([s.uid,s.localId,treeOf(s),modeOf(s),roots(s).map(r=>[r.id,r.level])]);
+ // Unless a folder was picked, a repository follows its default one. Only the
+ // conversation's own repository has its worktree.
+ const home=(s,id)=>s.peer?(s.worktree?s.uid:''):id===s.localId?treeOf(s):'';
+ const place=(s,id,worker=home(s,id))=>({id,worker,picked:worker!==home(s,id)});
  function start(s){
   const old=choices.get(s.uid)||{},list=roots(s).filter(r=>r.level>=2);
   const id=list.some(r=>r.id===old.id)?old.id:s.localId;
-  return {uid:s.uid,peer:s.peer,key:key(s),id,worker:old.id===id&&old.worker!=null?old.worker:s.worktree?s.uid:'',scope:old.scope||(s.worktree?'branch':'last'),
+  // The worktree of a main conversation only counts while it is the default.
+  const kept=old.id===id&&old.picked&&(s.worktree||![s.uid,id===s.localId&&s.parentUid].includes(old.worker));
+  return {uid:s.uid,peer:s.peer,key:key(s),...place(s,id,kept?old.worker:undefined),scope:old.scope||(s.worktree?'branch':'last'),
    chosen:!!old.scope,data:null,patches:new Map(),open:new Map(),loading:false,error:problem(s),problem:'',late:false}
  }
- const remember=v=>choices.set(v.uid,{id:v.id,worker:v.worker,scope:v.chosen?v.scope:null});
+ const remember=v=>choices.set(v.uid,{id:v.id,worker:v.worker,picked:v.picked,scope:v.chosen?v.scope:null});
  const writing=()=>{
   if(!edit?.text.trim())return false;
   view.open.set(edit.path,true);draw();$('#reviewNote')?.focus();toast('쓰던 의견을 먼저 추가하거나 취소하세요.');return true
@@ -168,7 +175,7 @@ const reviewView=(()=>{
   },6000)
  }
  function refresh(id){
-  due.add(id);for(const s of state.sessions)if(s.worktree&&s.localId===id)due.add(s.uid);
+  due.add(id);for(const s of state.sessions)if(s.localId===id&&places.tree(s))due.add(places.tree(s));
   count();
   if(!showing()||view.id!==id)return;
   view.late=true;settle()
@@ -207,7 +214,7 @@ const reviewView=(()=>{
   if(!nativeProjects()||!s.provider||!onScreen(s)||problem(s)||totals.has(id)&&!due.has(id))return;
   due.delete(id);if(!totals.has(id))totals.set(id,null);
   try{
-   const data=await ask({id:s.localId,uid:s.uid,worker:s.worktree?s.uid:'',scope:'work',peer:s.peer},{action:'review'});
+   const data=await ask({id:s.localId,uid:s.uid,worker:treeOf(s),scope:'work',peer:s.peer},{action:'review'});
    setTotal(id,data)
   }catch{totals.set(id,null);paintCount()}
  }
@@ -370,7 +377,7 @@ const reviewView=(()=>{
   if(!v.data||!mine(n)){
    if(writing())return;
    if(!v.data)Object.assign(v,{scope:n.scope,chosen:true});
-   Object.assign(v,{id:n.repo,worker:n.workerId||''});remember(v);await load(v,true)
+   Object.assign(v,place(subject(),n.repo,n.workerId||''));remember(v);await load(v,true)
   }
   if(view!==v)return;
   if(!files(v).some(f=>f.path===n.path)&&n.scope!==v.scope&&!writing()){v.scope=n.scope;v.chosen=true;await load(v,true)}
@@ -412,7 +419,7 @@ const reviewView=(()=>{
  }
  function open(scope='work'){
   const s=subject();
-  choices.set(s.uid,{id:s.localId,worker:s.worktree?s.uid:'',scope});view=null;perform('mode:3')
+  choices.set(s.uid,{...place(s,s.localId),scope});view=null;perform('mode:3')
  }
  // From a list of changed files: this folder's uncommitted changes, at that file.
  function openFile({id,worker='',path}){
@@ -420,10 +427,10 @@ const reviewView=(()=>{
   if(s.peer?s.localId!==id:remoteUI.current()||problem(s)||!roots(s).some(r=>r.id===id&&r.level>=2))return false;
   if(showing()&&view.id===id&&view.worker===worker&&view.scope==='work'){act('go:'+path);return true}
   if(showing()&&writing())return true;
-  choices.set(s.uid,{id,worker,scope:'work'});leave();view=null;aimed=path;perform('mode:3');return true
+  choices.set(s.uid,{...place(s,id,worker),scope:'work'});leave();view=null;aimed=path;perform('mode:3');return true
  }
  function openWorker(worker){
-  choices.set(cur().uid,{id:worker.localId,worker:worker.uid,scope:'branch'});view=null;perform('mode:3')
+  choices.set(cur().uid,{...place(cur(),worker.localId,worker.uid),scope:'branch'});view=null;perform('mode:3')
  }
  function act(go){
   const [name]=go.split(':',1),arg=go.slice(name.length+1),v=view,s=subject();
@@ -439,7 +446,7 @@ const reviewView=(()=>{
    return anchor&&skiffMenus.list(anchor,scopes.map(([id,label])=>({label,go:'review:scope:'+id})),{name:'비교 범위',width:168,selected:scopes.findIndex(([id])=>id===v.scope),choice:true})
   }
   if(name==='scope'){if(v.scope===arg||writing())return;edit=null;v.scope=arg;v.chosen=true;remember(v);return load(v,true)}
-  if(name==='root'){if(writing())return;edit=null;v.worker='';v.scope='last';v.chosen=false;remember(v);return load(v,true)}
+  if(name==='root'){if(writing())return;edit=null;Object.assign(v,place(s,v.id),{scope:'last',chosen:false});remember(v);return load(v,true)}
   if(name==='reload')return writing()||load(v);
   if(name==='git')return arg!=='changes'&&!writing()&&gitView.show(arg)
   if(name==='split'){lay().diffStyle=split()?1:2;save();return draw()}
@@ -472,7 +479,7 @@ const reviewView=(()=>{
  }
  document.addEventListener('change',e=>{
   if(e.target.dataset?.reviewSeen!=null)check(e.target.dataset.reviewSeen,e.target.checked);
-  if(e.target.hasAttribute?.('data-review-repo')&&view){if(writing()){e.target.value=view.id;return}edit=null;Object.assign(view,{id:e.target.value,worker:'',scope:'last',chosen:false});remember(view);load(view,true)}
+  if(e.target.hasAttribute?.('data-review-repo')&&view){if(writing()){e.target.value=view.id;return}edit=null;Object.assign(view,place(subject(),e.target.value),{scope:'last',chosen:false});remember(view);load(view,true)}
  });
  document.addEventListener('input',e=>{if(e.target.id==='reviewNote'&&edit)edit.text=e.target.value});
  document.addEventListener('click',e=>{

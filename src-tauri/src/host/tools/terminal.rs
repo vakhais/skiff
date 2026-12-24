@@ -1,6 +1,7 @@
 //! Interactive terminals are daemon-owned. Isolated commands never receive a
 //! user's PTY handle, stdin, shell history or queued keystrokes.
 use super::*;
+use crate::host::effects::Effect;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::{
@@ -13,6 +14,29 @@ use std::{
 const CAP: usize = 256 * 1024;
 const FAILED: &str = "터미널을 시작하지 못했습니다. 셸과 OpenSSH 설치를 확인하세요.";
 const CLOSED: &str = "터미널이 종료되었습니다. 새로 연결하세요.";
+/// The prompt of an interactive PowerShell, and OSC 133 marks around its line
+/// editor so that output can be told from typed lines (quote.rs). It exists in
+/// this one process: no profile, setting or module is written. The line editor
+/// itself stays the one PSReadLine brought. Its first statement has to be the
+/// call, because PSReadLine reads `$?` of the last command there. Without
+/// PSReadLine, or in a restricted language mode, there are no marks and nothing
+/// can be quoted.
+#[cfg(windows)]
+pub(super) const SHELL: &str = "function global:prompt { 'PS ' + (Split-Path -Leaf $pwd.Path) + '> ' }
+if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and (Test-Path function:PSConsoleHostReadLine)) {
+ & {
+  $mark = [string][char]27 + ']133;'
+  $end = [string][char]7
+  $read = ${function:PSConsoleHostReadLine}
+  $show = ${function:prompt}
+  ${function:global:prompt} = { [Console]::Write($mark + 'A' + $end); & $show }.GetNewClosure()
+  ${function:global:PSConsoleHostReadLine} = {
+   $line = & $read ([Console]::Write($mark + 'B' + $end))
+   [Console]::Write($mark + 'C' + $end)
+   $line
+  }.GetNewClosure()
+ }
+}";
 fn launch(c: &Connection, line: Option<&str>) -> Result<(String, Vec<String>)> {
     let p = &c.profile;
     if p.driver == Driver::Ssh {
@@ -70,7 +94,7 @@ fn launch(c: &Connection, line: Option<&str>) -> Result<(String, Vec<String>)> {
             args.extend([
                 "-NoExit".into(),
                 "-Command".into(),
-                "function global:prompt { 'PS ' + (Split-Path -Leaf $pwd.Path) + '> ' }".into(),
+                SHELL.into(),
             ]);
         }
         Ok((exe, args))
@@ -102,11 +126,38 @@ fn capture(mut reader: impl Read + Send + 'static) -> mpsc::Receiver<(String, bo
     });
     rx
 }
+/// Runs a recorded command. The record says whether it may have started, which
+/// an error alone does not.
+pub(super) fn run(
+    effect: Effect,
+    c: &Connection,
+    root: &std::path::Path,
+    line: &str,
+    valid: impl Fn() -> bool,
+    stopped: impl Fn() -> bool,
+) -> Result<Value> {
+    let mut spawned = false;
+    let result = execute(c, root, line, valid, || effect.start(), &mut spawned);
+    match &result {
+        Ok(v) if v["timedOut"] == true => effect.unknown("timeout"),
+        Ok(v) => effect.done(v["exitCode"].as_i64()),
+        Err(_) if !spawned => effect.refused("blocked"),
+        Err(_) => {
+            effect.unknown(if stopped() { "stopped" } else { "interrupted" });
+            return Err(effects::UNSURE.into());
+        }
+    }
+    result
+}
+/// `begin` is asked last before the process exists, `spawned` tells that it
+/// did.
 pub(super) fn execute(
     c: &Connection,
     root: &std::path::Path,
     line: &str,
     valid: impl Fn() -> bool,
+    begin: impl FnOnce() -> Result<()>,
+    spawned: &mut bool,
 ) -> Result<Value> {
     let (exe, args) = launch(c, Some(line))?;
     let mut cmd = Command::new(exe);
@@ -123,7 +174,9 @@ pub(super) fn execute(
     if !valid() {
         return Err(STALE.into());
     }
+    begin()?;
     let mut proc = crate::agent::Process::spawn(&mut cmd).map_err(|_| FAILED)?;
+    *spawned = true;
     let out = capture(proc.0.stdout.take().unwrap());
     let err = capture(proc.0.stderr.take().unwrap());
     let start = Instant::now();
@@ -157,6 +210,7 @@ struct Buffer {
     bytes: std::collections::VecDeque<u8>,
     exit: Option<u32>,
     seq: u64,
+    quote: quote::Quote,
 }
 enum Event {
     Input(Vec<u8>),
@@ -173,6 +227,7 @@ struct Pane {
     id: String,
     rev: i64,
     repo: String,
+    root: std::path::PathBuf,
     epoch: String,
     tx: mpsc::SyncSender<Event>,
     buf: Arc<Mutex<Buffer>>,
@@ -183,6 +238,27 @@ pub(super) struct Sessions(Mutex<HashMap<String, Pane>>);
 impl Sessions {
     pub(super) fn active(&self)->bool {
         self.0.lock().unwrap().values().any(|p|p.buf.lock().unwrap().exit.is_none())
+    }
+    /// Connection, revision, terminal, its epoch and how much it has printed.
+    pub(super) fn open_in(&self, repo: &str) -> Vec<(String, i64, String, String, u64)> {
+        self.0.lock().unwrap().iter().filter(|(_, p)| p.repo == repo).map(|(id, p)| {
+            let b = p.buf.lock().unwrap();
+            (p.id.clone(), p.rev, id.clone(), p.epoch.clone(), b.start + b.bytes.len() as u64)
+        }).collect()
+    }
+    /// The selected text, if this very terminal printed it as output.
+    pub(super) fn quote(&self, repo: &str, src: &Value, seen: &str) -> Result<Option<String>> {
+        let panes = self.0.lock().unwrap();
+        let p = src["pane"].as_str().and_then(|id| panes.get(id)).ok_or(CLOSED)?;
+        if src["id"] != p.id || src["revision"] != p.rev || p.repo != repo || src["epoch"] != p.epoch {
+            return Err(CLOSED.into());
+        }
+        let found = p.buf.lock().unwrap().quote.find(seen);
+        Ok(found)
+    }
+    /// A shell may have moved on, but this is where it was opened.
+    pub(super) fn within(&self, path: &std::path::Path)->bool {
+        self.0.lock().unwrap().values().any(|p|crate::agent::overlaps(&p.root, path)&&p.buf.lock().unwrap().exit.is_none())
     }
 }
 fn size(a: &Value) -> PtySize {
@@ -197,7 +273,8 @@ fn open(h: &Arc<Host>, c: &Connection, repo: &str, a: &Value) -> Result<Pane> {
     let (exe, args) = launch(c, None)?;
     let (root, _) = crate::project::agent_root(
         &h.registry,
-        &json!({"session":"terminal","project":repo,"tier":2}),
+        // Only the user opens one, next to a conversation of this computer.
+        &json!({"session":a["session"].as_str().unwrap_or("terminal"),"project":repo,"tier":2}),
     )?;
     let mut cmd = CommandBuilder::new(exe);
     cmd.args(args);
@@ -220,6 +297,7 @@ fn open(h: &Arc<Host>, c: &Connection, repo: &str, a: &Value) -> Result<Pane> {
         id: c.id.clone(),
         rev: c.revision,
         repo: repo.into(),
+        root: root.clone(),
         epoch: uuid::Uuid::new_v4().to_string(),
         tx,
         buf: buf.clone(),
@@ -234,6 +312,7 @@ fn open(h: &Arc<Host>, c: &Connection, repo: &str, a: &Value) -> Result<Pane> {
             }
             let mut b = output.lock().unwrap();
             b.bytes.extend(&part[..n]);
+            b.quote.printed(&part[..n]);
             let trim = b.bytes.len().saturating_sub(CAP);
             b.bytes.drain(..trim);
             b.start += trim as u64;
@@ -333,8 +412,9 @@ pub(super) fn handoff(
                 return None;
             }
             p.grant = None;
-            p.tx.try_send(Event::Input(format!("{line}\r").into_bytes()))
-                .ok()?;
+            let keys = format!("{line}\r").into_bytes();
+            p.buf.lock().unwrap().quote.typed(&keys);
+            p.tx.try_send(Event::Input(keys)).ok()?;
         }
         return Some(nonce);
     }
@@ -442,11 +522,15 @@ pub(super) fn dispatch(h: &Arc<Host>, a: &Value) -> Result<Value> {
             if seq != b.seq + 1 || b.exit.is_some() {
                 return Err(CLOSED.into());
             }
+            b.quote.typed(data.as_bytes());
             p.tx.try_send(Event::Input(data.as_bytes().to_vec()))
                 .map_err(|_| CLOSED)?;
             b.seq = seq;
         }
-        "resize" => p.tx.try_send(Event::Resize(size(a))).map_err(|_| CLOSED)?,
+        "resize" => {
+            b.quote.resized();
+            p.tx.try_send(Event::Resize(size(a))).map_err(|_| CLOSED)?
+        }
         "read" | "open" | "reclaim" => {}
         _ => return Err(INVALID.into()),
     }

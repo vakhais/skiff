@@ -8,7 +8,7 @@
  window.addEventListener('error',e=>errors.push(e.message+' '+e.lineno));
  window.addEventListener('unhandledrejection',e=>errors.push('promise '+e.reason));
  requestUsage=()=>{};
- const show=()=>remoteUI.current()?JSON.stringify({head:head(),rows:rows(),box:$('#peerDraft')?.value,ro:$('#peerDraft')?.readOnly,notice:$('#notice')?.textContent,net:$('#peerNetwork')?.textContent,off:remoteUI.current().offline,run:remoteUI.current().run,log:$('#peerLog')?.innerText.slice(-120)}).slice(0,480):JSON.stringify({queue:$('#pendingQueue')?.innerText,notice:$('#notice')?.textContent,mine:cur().messages.filter(m=>m.me).map(m=>m.text).slice(-3),run:cur().run?.phase,out:cur().queue.map(x=>x.text),list:queueOf(cur()).map(x=>[x.text,x.state,x.reason])}).slice(0,480);
+ const show=()=>remoteUI.current()?JSON.stringify({head:head(),rows:rows(),box:$('#peerDraft')?.value,ro:$('#peerDraft')?.readOnly,notice:$('#notice')?.textContent,net:$('#peerNetwork')?.textContent,off:remoteUI.current().offline,run:remoteUI.current().run,log:$('#peerLog')?.innerText.slice(-120)}).slice(0,480):JSON.stringify({attempt:hostQueue.recovery(cur()).map(x=>[x.state,x.act,x.auto?.used,x.next?.kind]).slice(-2),last:cur().messages.at(-1)?.attempt?.n,error:cur().messages.at(-1)?.error,queue:$('#pendingQueue')?.innerText,notice:$('#notice')?.textContent,mine:cur().messages.filter(m=>m.me).map(m=>m.text).slice(-3),run:cur().run?.phase,out:cur().queue.map(x=>x.text),list:queueOf(cur()).map(x=>[x.text,x.state,x.reason])}).slice(0,480);
  const until=async(f,label,tries=200)=>{for(let i=0;i<tries;i++){if(f())return;await pause(50)}throw Error(label+' '+show())};
  const ensure=(ok,label)=>{if(!ok)throw Error(label+' '+show())};
  const step=stage=>emit('smoke-progress',{stage});
@@ -26,6 +26,12 @@
  const replied=(s,text)=>s.messages.some(m=>!m.me&&!m.streaming&&m.text==='답변: '+text);
  const pick=async way=>{click('sendWays');await until(()=>$$('[role^="menuitem"]').length,'way menu');$$('[role^="menuitem"]').find(x=>x.innerText.includes(way)).click();await pause(60)};
  const chat=async name=>{newAgentChat('codex',localRoots.find(r=>r.name===name));await until(()=>box(),'composer');setMode(cur(),4);render();return cur()};
+ // These conversations share the folder on purpose: on Auto each would work in
+ // a folder of its own and neither would wait.
+ const stay=async s=>{
+  await until(()=>places.of(s),'place known');await places.choose(s,'current');
+  await until(()=>places.of(s)?.location==='current'&&places.of(s).kind==='folder'&&places.folder(s)===s.localId,'works in the current folder')
+ };
  try{
   const [phase,shots]=(await sourceApi('local_projects',{action:'restartPhase'})).split('+').reverse();phaseShots=!!shots;
   // Killed at the first request that moves over, then once more after it.
@@ -217,7 +223,7 @@
     await step('remote first message');
     await send('원격 긴 작업 [until:p]');await until(()=>room().run,'remote run');
     for(const x of ['가','나','다'])await send(x);
-    await until(()=>rows().join()==='가,나,다','three wait at the host '+rows());
+    await until(()=>rows().join()==='가,나,다'&&!head(),'three acknowledged at the host');
     ensure(!head(),'no reason needed '+head());
     click('peer:q:up:2');await until(()=>rows().join()==='가,다,나','moved');
     click('peer:q:delete:0');await until(()=>rows().join()==='다,나','deleted');
@@ -274,7 +280,30 @@
    return emit('smoke-result','passed')
   }
   if(phase==='one'){
-   const a=await chat('app');
+   const a=await chat('app');await stay(a);
+   // Explicit edits on this disposable registration only. The setting is
+   // independent of the chat, its draft and the synchronized catalog.
+   {
+    const project=a.localId,read=()=>localHost().command('projectMemory',{action:'get',project});
+    ensure(!(await read()).note,'fresh memory slot');
+    await localAction('localEdit',projectFor(a).id);
+    const notes=$('[data-notes]');notes.open=true;
+    const edit=(name,value)=>{
+     const el=$('[data-note="0"] [data-memo="'+name+'"]');el.value=value;
+     el.dispatchEvent(new Event('input',{bubbles:true}))
+    };
+    const save=()=>$('[data-note="0"] [data-note-save]').click();
+    const status=()=>$('[data-note="0"] [role="status"]').textContent;
+    await until(()=>$('[data-note="0"] [data-memo="title"]'),'owner notes');
+    edit('title','기준');edit('body','날짜는 표준시로 저장');save();
+    await until(()=>status()==='저장됨','owner draft saved');
+    ensure(!(await read()).usable,'disabled memory');
+    edit('active','1');save();await until(()=>status()==='저장됨','owner activated');
+    ensure((await read()).usable,'active memory');
+    edit('title','');edit('body','');save();await until(()=>status()==='삭제됨','owner cleared');
+    ensure(!(await read()).note.body&&!JSON.stringify(state).includes('날짜는 표준시로 저장'),'note leak');
+    closeModal();await stay(a)
+   }
    // An immediate start never shows a queue, and IME Enter sends nothing.
    let shown=0;const seen=new MutationObserver(()=>{if(rows().length)shown++});seen.observe(document.body,{childList:true,subtree:true});
    type('첫 요청');
@@ -297,12 +326,17 @@
    click('delete:2');await until(()=>rows().join()==='둘 고침,넷','deleted');
    await step('edit, move and delete');
    // Another conversation in the same folder: its first message waits too.
-   const other=await chat('app');await say('같은 폴더 첫 요청');
+   const other=await chat('app');await stay(other);await say('같은 폴더 첫 요청');
    await until(()=>head()==='작업 폴더 사용 중','folder reason');
    ensure(rows().join()==='같은 폴더 첫 요청'&&box().value===''&&!other.messages.length,'accepted first message');
    ensure($('[data-go="send"]').title.includes('대기열에 추가'),'the next one is queued too '+$('[data-go="send"]').title);
    await picture('folder');
    const free=await chat('docs');await say('다른 폴더');await until(()=>replied(free,'다른 폴더'),'another folder runs meanwhile');
+   // Left on Auto, it worked in a folder of its own, and the button says so.
+   const at=await localHost().command('workspace',{session:free.uid,project:free.localId});
+   ensure(at.location==='auto'&&at.kind==='own'&&!at.problem&&at.branch&&at.path&&at.path!==localRoot(free).path,'independent folder '+JSON.stringify(at));
+   const where=()=>$('[data-go="place"]');
+   await until(()=>cur()===free&&where()?.innerText.trim()==='독립 작업'+(at.target?' · '+at.target:'')&&where().title.includes(at.branch)&&where().title.includes(at.path),'independent folder on the button');
    await step('first message waits for its folder');
    await open('a');
    await until(()=>replied(other,'같은 폴더 첫 요청')&&replied(a,'넷'),'all ran');
@@ -366,6 +400,38 @@
    await step('older queue moved');
    await say('되돌리기 전 [until:never]');await until(()=>running(a),'before going back');await say('되돌린 뒤');await until(()=>rows().length===1,'waits');
    type('쓰던 글');localStorage.setItem('queue-smoke-seen',String(mine(a).length));await save();await hostStore.flush()
+  }
+  // Trying again and correcting (docs/39), in a folder nothing else uses.
+  if(phase==='recover'){
+   const c=await chat('docs'),row=()=>$('#history .recoverRow'),at=op=>$('#history .recoverRow [data-go^="recover:'+op+':"]');
+   // The bubble also names its source above the message; only the message counts.
+   const said=x=>{const copy=x.cloneNode(true);copy.querySelectorAll(':scope>.sourceNames').forEach(n=>n.remove());return copy.textContent};
+   const asked=text=>$$('#history .mine .utter').filter(x=>said(x)===text).length;
+   await say('정리 [drop]');await until(()=>at('again'),'broken off');
+   ensure(at('again').textContent==='이어서 진행'&&/완료 1건/.test(row().textContent),'what is left '+row().textContent);
+   await picture('recover-row');
+   type('쓰던 글');at('edit').click();await until(()=>$('.recoverEdit'),'correction');
+   ensure(box().value==='정리 [drop]','original text');await picture('recover-edit');
+   click('recover:leave:0:'+c.uid);await until(()=>!$('.recoverEdit'),'left');
+   ensure(box().value==='쓰던 글'&&at('again'),'draft back, nothing changed');
+   at('edit').click();await until(()=>$('.recoverEdit'),'correction again');
+   type('정리만');click('send');await until(()=>replied(c,'정리만'),'corrected');
+   await until(()=>!$('.recoverEdit')&&box().value==='쓰던 글','draft after sending');
+   ensure(!row()&&/수정됨/.test($$('#history .mine')[0].textContent)&&/수정본/.test($$('#history .mine').at(-1).textContent),'both are marked');
+   await step('correction replaces what failed');
+
+   await say('확인 [drop]');await until(()=>at('again'),'broken off again');
+   at('again').click();await until(()=>!running(c)&&!row()&&/시도 2/.test($('#history').textContent),'went on');
+   ensure(asked('확인 [drop]')===1,'one question for both attempts');
+   await step('the rest is done');
+
+   await say('연결 [down:net]');await until(()=>at('park'),'waits for the next attempt');
+   ensure(/연결 재시도 \d\/3 대기/.test(row().textContent),'attempt '+row().textContent);
+   at('park').click();await until(()=>at('again')?.textContent==='다시 시도','called off');
+   await open('net');await pause(300);at('again').click();
+   await until(()=>replied(c,'연결 [down:net]'),'sent once it could');
+   ensure(!row()&&asked('연결 [down:net]')===1&&!/시작 실패/.test($('#history').textContent),'nothing left of the attempts that never got out');
+   await step('start repeated and called off')
   }
   if(phase==='older'||phase==='newer'){
    const a=state.sessions.find(s=>s.uid===localStorage.getItem('queue-smoke'));

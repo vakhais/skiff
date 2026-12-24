@@ -94,6 +94,10 @@ impl Snapshot {
         result
     }
 
+    /// Size of a file when this was taken.
+    pub(super) fn size(&self, path: &str) -> Option<u64> {
+        self.files.get(path).map(|f| f.0)
+    }
     pub(crate) fn compare(&self, after: &Self) -> Value {
         let mut rows = vec![];
         let mut counts = [0usize; 3];

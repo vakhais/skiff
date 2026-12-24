@@ -2,7 +2,7 @@
 //! It hands a request over once. From then on this host owns its order, and
 //! checks again before the start that its author may still run it.
 use super::*;
-use queue::{Block, Start, Submit};
+use queue::{Block, Reader, Start, Submit};
 
 const LIMITED: &str = "선택 파일 모드에서는 실행 컴퓨터에서만 보낼 수 있어요.";
 const WORKTREE: &str = "호스트에서 진행 중인 팀 작업 또는 독립 워크트리를 확인하세요.";
@@ -39,19 +39,119 @@ pub(in crate::host) fn grant(r: &Remote, sid: &str, device: &str) -> Option<i64>
     Some(sessions::access(r, room, device))
 }
 
+/// Whether what a paired computer runs in this conversation may write to Git.
+/// Deciding about its result needs the same.
+fn applies(room: &Value) -> bool {
+    let (ws, mode) = (&room["workspace"], &room["composer"]);
+    ws["agent"] == true && mode["mode"].as_u64().unwrap_or(0) >= 4 && mode["plan"] != true && room["plan"] != true
+        && room["limited"] != true && room["blocked"] != true
+}
+
+/// Decisions of paired computers about results, compared with the share as it
+/// is stored. Read through the connection that writes the start of an
+/// application: a withdrawal that was stored comes before it, and the shared
+/// state needs no lock here. What cannot be read allows nothing.
+pub(in crate::host) struct Decisions<'a> {
+    db: &'a Connection,
+    stored: std::cell::OnceCell<Option<Remote>>,
+}
+impl<'a> Decisions<'a> {
+    pub(in crate::host) fn new(db: &'a Connection) -> Self {
+        Self { db, stored: Default::default() }
+    }
+    fn read(&self) -> Option<Remote> {
+        let raw: String = self.db.query_row("SELECT value FROM meta WHERE key='remote-v1'", [], |r| r.get(0)).ok()?;
+        let v: Value = serde_json::from_str(&raw).ok()?;
+        let list = |key: &str| if v[key].is_null() { json!([]) } else { v[key].clone() };
+        Some(Remote {
+            computer: v["computer"] == true,
+            excluded: serde_json::from_value(list("excluded")).ok()?,
+            devices: serde_json::from_value(v["devices"].clone()).ok()?,
+            rooms: serde_json::from_value(v["rooms"].clone()).ok()?,
+            private: serde_json::from_value(list("private")).ok()?,
+            ..Remote::default()
+        })
+    }
+    /// The pairing and the permission generation the device decides under.
+    fn now(&self, device: &str, sid: &str) -> Option<Value> {
+        let r = self.stored.get_or_init(|| self.read()).as_ref()?;
+        let link = &r.devices.get(device)?["link"];
+        r.rooms.get(sid).filter(|v| v["session"] == true && applies(v))?;
+        Some(json!([link, grant(r, sid, device)?]))
+    }
+    /// Written down with a decision about `about`. None: the device may not
+    /// decide for every one of these conversations.
+    pub(in crate::host) fn grant(&self, device: &str, sessions: &[String], about: &str) -> Option<String> {
+        if device == "local" { return Some(json!({"device":device,"about":about}).to_string()); }
+        let rooms = sessions.iter().map(|s| Some((s.clone(), self.now(device, s)?))).collect::<Option<serde_json::Map<_, _>>>()?;
+        Some(json!({"device":device,"about":about,"rooms":rooms}).to_string())
+    }
+    /// Whether that decision still counts for all of `sessions`. A permission
+    /// that was taken back and given again is another one.
+    pub(in crate::host) fn stands(&self, given: Option<&str>, about: &str, sessions: &[String]) -> bool {
+        let Some(v) = given.and_then(|g| serde_json::from_str::<Value>(g).ok()) else { return false };
+        let Some(device) = v["device"].as_str().filter(|_| v["about"] == about) else { return false };
+        device == "local" || sessions.iter().all(|s| self.now(device, s).is_some_and(|n| v["rooms"][s.as_str()] == n))
+    }
+}
+
+/// Where the share of a conversation starts, if it is shared at all.
+pub(in crate::host) fn shared_from(r: &Remote, sid: &str) -> Option<i64> {
+    r.rooms.get(sid).map(|v| sessions::since(r, v))
+}
+/// From where on this device may read it now.
+pub(in crate::host) fn reads_from(r: &Remote, sid: &str, device: &str) -> Option<i64> {
+    let room = r.rooms.get(sid).filter(|v| visible(r, v, device) && !r.private.contains(sid))?;
+    Some(sessions::since(r, room))
+}
+
 pub(super) fn serve(h: &Arc<Host>, r: &mut Remote, a: &Value, device: &str) -> R<Answer> {
-    if a["action"] == "submit" {
+    let action = cites::action(a, a["cites"].as_array().is_some_and(|v| !v.is_empty()))?;
+    if a["action"] != action {
+        let mut plain = a.clone();
+        plain["action"] = json!(action);
+        return serve(h, r, &plain, device);
+    }
+    // A host from before this rejects "revise". It would have to guess what
+    // the correction replaces.
+    if a["action"] == "submit" || a["action"] == "revise" && a["create"].is_null() {
         return submit(h, r, a, device);
     }
     let sid = text(a, "session")?;
-    room(h, r, sid, a, device)?;
+    let reads = |sid: &str| reads_from(r, sid, device);
+    let by = Reader::paired(device, sessions::since(r, room(h, r, sid, a, device)?)).with(&reads);
     match text(a, "action")? {
-        "list" => Ok(queue::list(&h.store.lock().unwrap().db, sid, device)?.into()),
-        "status" => Ok(queue::status(&h.store.lock().unwrap().db, sid, device, &a["requests"])?.into()),
-        "cancel" | "edit" | "move" | "resume" | "release" => {
+        // The project of the conversation itself, not one the device names.
+        "choices" => {
+            let project = r.rooms.get(sid).and_then(|v| v["workspace"]["project"].as_str()).ok_or(DENY)?;
+            Ok(queue::links::choices(&h.store.lock().unwrap().db, sid, project, by)?.into())
+        }
+        // Reading follows the conversation. Deciding needs the same permission
+        // as running Git there; the project is the conversation's own.
+        "apply" => {
+            let room = r.rooms.get(sid).ok_or(DENY)?;
+            let mut call = a["call"].clone();
+            if !call.is_object() { return Err(DENY.into()); }
+            call["session"] = json!(sid);
+            call["project"] = room["workspace"]["project"].clone();
+            let may = |room: &Value| {
+                applies(room)
+                    && crate::project::agent_ceiling(&h.registry, room["workspace"]["project"].as_str().unwrap_or("")).is_ok_and(|n| n >= 4)
+            };
+            // Others it binds to this one: read and decided the same way.
+            let decides = |other: &str| reads(other).is_some() && r.rooms.get(other).is_some_and(&may);
+            let names = git_allowed(r, room, device);
+            Ok(h.apply_call(&call, by, device, may(room), names, &decides)?.into())
+        }
+        // The team this device asked for here. An older host rejects it.
+        // "stop" is the ID of the team to stop; anything else only reads.
+        "team" => Ok(repositories::status(h, sid, device, a["stop"].as_str())?.into()),
+        "list" => Ok(queue::list(&h.store.lock().unwrap().db, sid, by)?.into()),
+        "status" => Ok(queue::status(&h.store.lock().unwrap().db, sid, by, &a["requests"])?.into()),
+        "cancel" | "edit" | "move" | "link" | "resume" | "release" | "again" | "park" | "checked" => {
             let id = text(a, "id")?;
             uuid::Uuid::parse_str(id).map_err(err)?;
-            Ok(h.change_requests(id, sid, device, a, &|who| grant(r, sid, who))?.into())
+            Ok(h.change_requests(id, sid, by, a, &|who| grant(r, sid, who))?.into())
         }
         _ => Err(DENY.into()),
     }
@@ -98,14 +198,23 @@ fn submit(h: &Arc<Host>, r: &mut Remote, a: &Value, device: &str) -> R<Answer> {
 
 fn store(h: &Arc<Host>, r: &mut Remote, sid: &str, id: &str, a: &Value, device: &str, made: bool) -> R<Answer> {
     let room = room(h, r, sid, a, device)?.clone();
+    let since = sessions::since(r, &room);
     let mut sent = json!({});
-    for key in ["prompt", "screens", "way", "target"] {
+    for key in ["prompt", "screens", "way", "target", "of", "version", "needs", "cites"] {
         if !a[key].is_null() {
             sent[key] = a[key].clone();
         }
     }
+    let of = if a["action"] == "revise" {
+        Some(queue::attempts::Correction { of: text(a, "of")?, version: queue::version_of(a)?, floor: Some(since) })
+    } else if a["of"].is_null() && a["version"].is_null() {
+        None
+    } else {
+        // It would be stored as a message of its own.
+        return Err(DENY.into());
+    };
     // A repeated submission is answered before today's settings are compared.
-    if let Some(reply) = queue::seen(&h.store.lock().unwrap().db, id, sid, device, &sent)? {
+    if let Some(reply) = queue::seen(&h.store.lock().unwrap().db, id, sid, Reader::paired(device, since), &sent)? {
         return Ok(reply.into());
     }
     if room["limited"] == true {
@@ -117,10 +226,15 @@ fn store(h: &Arc<Host>, r: &mut Remote, sid: &str, id: &str, a: &Value, device: 
     let workspace = composer::turn_workspace(h, &room, a)?;
     let mut body = json!({"boot":h.boot,"text":text(a, "prompt")?,"workspace":workspace,"model":room["model"],
         "provider":text(&room, "provider")?,"start":a["start"]});
-    for key in ["way", "target"] {
+    for key in ["way", "target", "needs"] {
         if !a[key].is_null() {
             body[key] = a[key].clone();
         }
+    }
+    let picked = cites::ids(&a["cites"])?;
+    if !picked.is_empty() {
+        body["cites"] = json!(picked);
+        body["made"] = room["createKey"].clone();
     }
     if let Some(items) = a.get("screens").filter(|v| !v.is_null()) {
         let grant = r.browser_room(h, &screen_scope(sid, a), device).ok_or(DENY)?;
@@ -141,26 +255,30 @@ fn store(h: &Arc<Host>, r: &mut Remote, sid: &str, id: &str, a: &Value, device: 
     let archived = r.lifecycle.get(main).copied().filter(|v| *v > 0);
     let late = archived.is_some_and(|v| a["chat"].as_i64().is_some_and(|seen| seen != v));
     let text = body["text"].clone();
+    let moved = cites::moved(h, &queue::cited(&body));
     let (fresh, reply) = {
         let store = h.store.lock().unwrap();
         let tx = store.db.unchecked_transaction().map_err(err)?;
         if made {
             tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('remote-v1',?1)", [r.snapshot()?.to_string()]).map_err(err)?;
         }
-        let out = queue::accept(
-            &tx,
-            id,
-            Submit {
-                session: sid,
-                device,
-                sent,
-                body,
-                age: a["age"].as_i64().unwrap_or(0),
-                held: false,
-                pause: late.then_some("archived"),
-                context: None,
-            },
-        )?;
+        let submit = Submit {
+            moved,
+            session: sid,
+            device,
+            sent,
+            body,
+            age: a["age"].as_i64().unwrap_or(0),
+            held: false,
+            pause: late.then_some("archived"),
+            context: None,
+            shared: Some(since),
+            reads: &|sid| reads_from(r, sid, device),
+        };
+        let out = match of {
+            Some(c) => queue::attempts::revise(&tx, c, id, submit)?,
+            None => queue::accept(&tx, id, submit)?,
+        };
         tx.commit().map_err(err)?;
         out
     };
@@ -217,14 +335,39 @@ pub(in crate::host) fn start(h: &Host, r: &Remote, store: &Store, sid: &str, dev
     }
     let mut room = room.clone();
     room["model"] = body["model"].clone();
+    // The results it waited for are for one main, not for its workers.
+    // So is what the user picked.
+    let picked = queue::cited(body);
+    room["linked"] = json!(body["linked"] == true || !picked.is_empty());
     let prompt = body["text"].as_str().unwrap_or("");
-    let turn = plan(r, store, &room, sid, device, prompt, body["workspace"].clone(), run).map_err(Block::Hold)?;
+    let mut workspace = body["workspace"].clone();
+    // The queue repeats a start itself.
+    workspace["startupRetries"] = json!(0);
+    if let Some(rest) = body["rest"].as_str() {
+        // The provider's own thread has the request, its context and its
+        // pictures. Splitting it up again could repeat what a worker did.
+        let (prior, _) = shared_context(r, store, &room, sid).map_err(Block::Hold)?;
+        let cut = cutoff(r, &room);
+        if cut > 0 {
+            // A new thread does not know what is left to do.
+            if prior.is_none() {
+                return Err(hold(queue::attempts::UNPROVEN));
+            }
+            let _ = mark_clean(store, sid, run, cut);
+        }
+        let args = json!({"remote":true,"display":prompt,"provider":room["provider"],"model":room["model"],"session":sid,
+            "workspace":workspace,"run":run,"prior":prior,"prompt":rest,"request":{}});
+        return Ok(Start::Turn { args, room: r.tool_room(sid, device) });
+    }
+    let turn = plan(h, r, store, &room, sid, device, prompt, workspace, run).map_err(Block::Hold)?;
     Ok(match turn {
         Start::Turn { mut args, room } => {
             if !images.is_empty() {
                 args["peerScreens"] = Value::from(images);
             }
             args["request"] = json!({});
+            args["cites"] = json!(picked);
+            args["citedBy"] = json!(device);
             Start::Turn { args, room }
         }
         Start::Delegate { room, prompt, prior, tools, .. } => Start::Delegate { room, prompt, prior, tools, images },
@@ -232,18 +375,25 @@ pub(in crate::host) fn start(h: &Host, r: &Remote, store: &Store, sid: &str, dev
 }
 
 /// How a message to a shared conversation runs: by itself, or split up.
-pub(super) fn plan(r: &Remote, store: &Store, room: &Value, sid: &str, device: &str, prompt: &str, workspace: Value, run: &str) -> R<Start> {
-    let (prior, notes) = main_context(store, sid, sessions::floor(room), text(room, "provider")?)?;
-    let prior = prior.or_else(|| room["prior"].as_str().map(str::to_owned));
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plan(h: &Host, r: &Remote, store: &Store, room: &Value, sid: &str, device: &str, prompt: &str, workspace: Value, run: &str) -> R<Start> {
+    let (prior, notes) = shared_context(r, store, room, sid)?;
+    let cut = cutoff(r, room);
     let tools = r.tool_room(sid, device);
+    let team = repositories::plan(h, r, room, sid, device, &workspace, prompt);
     if room["workspace"]["agent"] == true
         && room["workspace"]["tier"] == 2
         && workspace["plan"] != true
         && room["parent"].is_null()
-        && wants_delegation(prompt)
+        && room["linked"] != true
+        && (team.is_some() || wants_delegation(prompt))
     {
         let mut room = room.clone();
         room["workspace"] = workspace;
+        room["team"] = json!(team);
+        if cut > 0 {
+            room["floor"] = json!(cut);
+        }
         return Ok(Start::Delegate { room, prompt: prompt.to_owned(), prior, tools, images: vec![] });
     }
     let mut message = match room["instruction"].as_str() {
@@ -255,6 +405,9 @@ pub(super) fn plan(r: &Remote, store: &Store, room: &Value, sid: &str, device: &
         if context.len() + message.len() <= 64000 {
             message.insert_str(0, &context);
         }
+    }
+    if cut > 0 {
+        let _ = mark_clean(store, sid, run, cut);
     }
     let args = json!({"remote":true,"display":prompt,"provider":room["provider"],"model":room["model"],"session":sid,
         "workspace":workspace,"run":run,"prior":prior,"prompt":message});

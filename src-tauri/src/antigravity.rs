@@ -341,7 +341,7 @@ fn connection_tool(call:&Value)->Option<&str>{
     let raw=&call["rawInput"];
     if call["name"]!="call_mcp_tool" || raw["ServerName"]!="skiff_connections" ||
         ["CommandLine","command_line","command"].iter().any(|k|raw.get(*k).is_some()) {return None}
-    raw["ToolName"].as_str().filter(|s|matches!(*s,"list_connections"|"connection_status"|"check_connection"|"run_command"|"postgres_schema"|"query_postgres"|"database_schema"|"query_database"|"browser_action"))
+    raw["ToolName"].as_str().filter(|s|matches!(*s,"list_connections"|"connection_status"|"check_connection"|"run_command"|"postgres_schema"|"query_postgres"|"database_schema"|"query_database"|"browser_action"|"search_context"|"read_context"))
 }
 /// What the user sees for one permission request.
 fn approval_view(call: &Value, root: &Path) -> Value {
@@ -549,6 +549,9 @@ pub(crate) fn exchange(
     }
     let text_in = if appended { prompt } else { format!("{rules}\n\n{prompt}") };
     let content = crate::agent::prompt_content(crate::agent::ImageFormat::Acp, &text_in, images);
+    if !event(json!({"sending":true})) {
+        return Err("stopped".into());
+    }
     let prompt_id = rpc.request("session/prompt", json!({"sessionId":sid,"prompt":content}))?;
     let begun = Instant::now();
     let mut last = Instant::now();
@@ -692,6 +695,10 @@ pub(crate) fn exchange(
                     rpc.reply(&v["id"], answer(&Ask::Permission(allow, reject), &json!("decline")).0)?;
                     continue;
                 };
+                if mode.looks_up() && connection_tool(call).is_some_and(Mode::is_lookup) {
+                    rpc.reply(&v["id"], answer(&Ask::Permission(allow, reject), &json!("accept")).0)?;
+                    continue;
+                }
                 if session_mode=="plan" {
                     // Only AGY's own plan note may be written; the project stays untouched.
                     let note = plan_note(&path_of(call), &sid);

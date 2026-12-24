@@ -13,10 +13,15 @@ use tungstenite::{protocol::WebSocketConfig, Message, WebSocket};
 
 type R<T> = Result<T, String>;
 mod composer;
+mod find;
 mod sessions;
 mod lifecycle;
 mod requests;
-pub(super) use requests::{grant, start as request_turn};
+pub(super) mod cites;
+pub(super) mod material;
+mod repositories;
+pub(super) use repositories::live as team_live;
+pub(super) use requests::{grant, reads_from, Decisions, shared_from, start as request_turn};
 // Disposable two-device runs must not compete with the user's listener.
 #[cfg(not(feature="smoke"))]
 const PORT: u16 = 45463;
@@ -226,6 +231,38 @@ impl Remote {
         h.transcript_changed.notify_all();
         Ok(())
     }
+    /// Makes a change that counts only once it is stored. A failed one leaves
+    /// what `snapshot` writes as it was: it is not in use until a restart, and
+    /// no later save brings it to the disk. A code that was used stays used.
+    fn commit(&mut self, h: &Host, change: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
+        let old = Self {
+            key: self.key.clone(),
+            computer: self.computer,
+            excluded: self.excluded.clone(),
+            devices: self.devices.clone(),
+            alias: self.alias.clone(),
+            peers: self.peers.clone(),
+            rooms: self.rooms.clone(),
+            targets: self.targets.clone(),
+            private: self.private.clone(),
+            generation: self.generation,
+            ..Self::default()
+        };
+        let result = change(self).and_then(|()| self.save(h));
+        if result.is_err() {
+            self.key = old.key;
+            self.computer = old.computer;
+            self.excluded = old.excluded;
+            self.devices = old.devices;
+            self.alias = old.alias;
+            self.peers = old.peers;
+            self.rooms = old.rooms;
+            self.targets = old.targets;
+            self.private = old.private;
+            self.generation = old.generation;
+        }
+        result
+    }
     pub(super) fn touch(&self) {
         self.revision.fetch_add(1, Ordering::Release);
     }
@@ -234,8 +271,10 @@ impl Remote {
             let mut seed = [0u8; 32];
             seed[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
             seed[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-            self.key = Some(SigningKey::from_bytes(&seed));
-            self.save(h)?;
+            self.commit(h, |r| {
+                r.key = Some(SigningKey::from_bytes(&seed));
+                Ok(())
+            })?;
         }
         Ok(self.key.clone().unwrap())
     }
@@ -244,7 +283,9 @@ fn public(k: &SigningKey) -> String {
     B64.encode(k.verifying_key().as_bytes())
 }
 pub(super) fn resume(h: &Arc<Host>) {
-    if !h.remote.lock().unwrap().computer {return}
+    // It may have ended between a decision and the clean-up after it.
+    cites::sweep(h);
+    if!h.remote.lock().unwrap().computer {return}
     // On boot the daemon can be ready before Tailscale. Do not delay the
     // local IPC endpoint or fall back to another adapter in that case.
     let weak=Arc::downgrade(h);
@@ -405,21 +446,28 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
             }
             let label = text(a, "name")?.chars().take(48).collect::<String>();
             r.invite = None;
-            let d = r
-                .devices
-                .entry(client.into())
-                .or_insert_with(|| json!({"computer":true,"link":uuid::Uuid::new_v4()}));
-            computer_defaults(d);
-            d["name"] = json!(label);
-            d["ip"] = json!(ip);
-            d["last"] = json!(now());
-            // Another one after it was revoked, the same one otherwise.
-            let link = d["link"].clone();
-            r.save(&h)?;
-            return Ok(json!({"paired":true,"link":link}));
+            r.commit(&h, |r| {
+                // Another link after it was revoked, the same one otherwise.
+                let d = r
+                    .devices
+                    .entry(client.into())
+                    .or_insert_with(|| json!({"computer":true,"link":uuid::Uuid::new_v4()}));
+                computer_defaults(d);
+                d["name"] = json!(label);
+                d["ip"] = json!(ip);
+                d["last"] = json!(now());
+                Ok(())
+            })?;
+            return Ok(json!({"paired":true,"link":r.devices[client]["link"]}));
         }
         let d = r.devices.get_mut(client).ok_or(DENY)?;
         if d["ip"] != ip.to_string() {
+            return Err(DENY.into());
+        }
+        // The device was revoked and paired again, but could not store that.
+        // What it still sends belongs to the pairing that ended. Older apps
+        // and pairings have no link to compare.
+        if request["link"].is_string() && d["link"].is_string() && request["link"] != d["link"] {
             return Err(DENY.into());
         }
         let persist = now() - d["last"].as_i64().unwrap_or(0) > 60;
@@ -505,6 +553,11 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
             drop(r);
             return file_tree(&h, a, client, scope);
         }
+        if a["op"] == "cite" {
+            // It reads files and Git, and asks for the grant itself each time.
+            drop(r);
+            return cites::command(&h, a, client);
+        }
         if a["op"] == "gitRead" {
             let scope = git_scope(&r, a, client)?;
             drop(r);
@@ -518,7 +571,7 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
                 h.after_accept(&sid, &id, &prompt, true, &mut reply);
             }
             h.advance_requests();
-            return Ok(if a["action"] == "submit" { h.refreshed(reply, client) } else { reply });
+            return Ok(if matches!(a["action"].as_str(), Some("submit" | "revise" | "submitCited" | "reviseCited")) { h.refreshed(reply, client) } else { reply });
         }
         let reply=dispatch(&h, &r, a, client)?;
         if a["op"]=="turn" && reply["accepted"]==true && reply["repeated"]!=true {
@@ -540,6 +593,9 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
     )
 }
 fn call(peer: &Value, key: SigningKey, args: Value) -> R<Value> {
+    transmit(peer, key, args, &Default::default())
+}
+fn transmit(peer: &Value, key: SigningKey, args: Value, sent: &std::cell::Cell<bool>) -> R<Value> {
     let ip = text(peer, "ip")?.parse::<Ipv4Addr>().map_err(err)?;
     if !tail(ip) {
         return Err(DENY.into());
@@ -552,6 +608,15 @@ fn call(peer: &Value, key: SigningKey, args: Value) -> R<Value> {
     if !matches!(sock.local_addr(),Ok(SocketAddr::V4(v)) if tail(*v.ip())) {
         return Err(DENY.into());
     }
+    converse(sock, (ip, id, pk), &peer["link"], key, args, sent)
+}
+#[cfg(test)]
+fn exchange(sock: TcpStream, to: (Ipv4Addr, &str, &str), link: &Value, key: SigningKey, args: Value) -> R<Value> {
+    converse(sock, to, link, key, args, &Default::default())
+}
+/// One signed request and its reply on a connected socket. `sent` is set
+/// before the request leaves, and stays unset when it certainly did not.
+fn converse(sock: TcpStream, (ip, id, pk): (Ipv4Addr, &str, &str), link: &Value, key: SigningKey, args: Value, sent: &std::cell::Cell<bool>) -> R<Value> {
     io(&sock).map_err(lost)?;
     let (mut ws, _) =
         tungstenite::client::client_with_config(format!("ws://{ip}:{}/", port()), sock, Some(config()))
@@ -567,11 +632,12 @@ fn call(peer: &Value, key: SigningKey, args: Value) -> R<Value> {
     if hello != json!(["skiff-host-v1", id, client, nonce, challenge]) {
         return Err(DENY.into());
     }
+    sent.set(true);
     write(
         &mut ws,
         sign(
             &key,
-            json!({"type":"skiff-request-v1","host":id,"challenge":challenge,"args":args}),
+            json!({"type":"skiff-request-v1","host":id,"challenge":challenge,"link":link,"args":args}),
         ),
     )?;
     if args["op"]=="browser" || args["op"]=="models" {
@@ -581,7 +647,7 @@ fn call(peer: &Value, key: SigningKey, args: Value) -> R<Value> {
     if args["op"]=="gitRead" {
         wait_for(ws.get_ref(), 25)?;
     }
-    if args["op"]=="agentTool" || args["op"]=="projectTool" {
+    if args["op"]=="agentTool" && args["method"]!="outcome" || args["op"]=="projectTool" {
         wait_for(ws.get_ref(), 70)?;
     }
     let reply = verify(pk, &read(&mut ws)?)?;
@@ -595,15 +661,40 @@ pub(super) fn agent_peer(h:&Host, id:&str) -> R<Value> {
     h.remote.lock().unwrap().peers.get(id).cloned().ok_or_else(||DENY.into())
 }
 pub(super) fn agent_request(h:&Host, peer:&Value, args:Value) -> R<Value> {
-    let key={
-        let r=h.remote.lock().unwrap();
-        if !r.peers.get(text(peer,"id")?).is_some_and(|p|same_endpoint(p,peer)){return Err(DENY.into())}
-        r.key.clone().ok_or(DENY)?
-    };
-    let reply=call(peer,key,args)?;
-    if reply.get("error").is_some() || !same_endpoint(&agent_peer(h,text(peer,"id")?)?,peer){return Err(DENY.into())}
-    Ok(reply)
+    agent_deliver(h,peer,args).1
 }
+/// The reply, and whether the request left at all. After it left, a missing
+/// reply says nothing about what the other computer did.
+pub(super) fn agent_deliver(h:&Host, peer:&Value, args:Value) -> (bool, R<Value>) {
+    let sent=std::cell::Cell::new(false);
+    let reply=(||{
+        let key={
+            let r=h.remote.lock().unwrap();
+            if !r.peers.get(text(peer,"id")?).is_some_and(|p|same_endpoint(p,peer)){return Err(DENY.into())}
+            r.key.clone().ok_or(DENY)?
+        };
+        #[cfg(test)]
+        let wire=h.wire.lock().unwrap().clone();
+        #[cfg(test)]
+        let reply=match wire {
+            Some(wire)=>wire(peer,args,&sent)?,
+            None=>transmit(peer,key,args,&sent)?,
+        };
+        #[cfg(not(test))]
+        let reply=transmit(peer,key,args,&sent)?;
+        if let Some(error)=reply["error"].as_str() {
+            // The other computer's reasons stay there, except the fixed ones
+            // that tell what became of the action.
+            return Err(if super::tools::told(error)==error {error} else {DENY}.into());
+        }
+        if reply.get("error").is_some() || !same_endpoint(&agent_peer(h,text(peer,"id")?)?,peer){return Err(DENY.into())}
+        Ok(reply)
+    })();
+    (sent.get(),reply)
+}
+/// Stands in for the network between two hosts of one test.
+#[cfg(test)]
+pub(super) type Wire=Arc<dyn Fn(&Value,Value,&std::cell::Cell<bool>)->R<Value>+Send+Sync>;
 fn qr(code: &str) -> R<Value> {
     use qrcodegen::{QrCode, QrCodeEcc};
     let q = QrCode::encode_text(code, QrCodeEcc::Low).map_err(err)?;
@@ -618,19 +709,89 @@ fn qr(code: &str) -> R<Value> {
     }
     Ok(json!({"size":n+8,"path":path}))
 }
+/// Registers the computer that made a code. `send` hands it the code.
+fn join(h: &Host, a: &Value, send: impl FnOnce(&Value, SigningKey, Value) -> R<Value>) -> R<Value> {
+    let mut r = h.remote.lock().unwrap();
+    let token = text(a, "token")?.trim();
+    if token.len() > 1024 {
+        return Err(DENY.into());
+    }
+    let v: Value = serde_json::from_slice(&B64.decode(token).map_err(err)?).map_err(err)?;
+    let id = text(&v, "id")?.to_string();
+    uuid::Uuid::parse_str(&id).map_err(err)?;
+    if id == h.id {
+        return Err("같은 호스트입니다.".into());
+    }
+    let name = a["name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or(v["machine"].as_str())
+        .or(v["ip"].as_str())
+        .ok_or(DENY)?
+        .chars()
+        .take(48)
+        .collect::<String>();
+    let mut peer = json!({"id":id,"ip":v["ip"],"pk":v["pk"],"name":name,
+        "namePinned":valid_name(&a["name"]).is_some(),"sharedName":v["machine"]});
+    if r.peers.get(&id).is_some_and(|old| old["pk"] != v["pk"]) {
+        return Err("호스트 키 변경 · 기존 등록을 확인하세요.".into());
+    }
+    if let Some(old) = r.peers.get(&id).filter(|p| p["namePinned"] == true && peer["namePinned"] == false) {
+        peer["name"] = old["name"].clone();
+        peer["namePinned"] = json!(true);
+    }
+    let device = a["device"].as_str().map(str::to_owned).unwrap_or_else(||r.display_name());
+    let key = r.identity(h)?;
+    drop(r);
+    let reply = send(
+        &peer,
+        key,
+        json!({"op":"pair","code":v["code"],"name":device}),
+    )?;
+    if reply["paired"] != true {
+        return Err(DENY.into());
+    }
+    let mut r = h.remote.lock().unwrap();
+    // What waits on this device belongs to one pairing. Entering a
+    // code again goes on with it, unless either side had ended it.
+    peer["link"] = reply["link"].clone();
+    peer["pairing"] = match r.peers.get(&id) {
+        Some(old) if old["link"] == peer["link"] => old["pairing"].clone(),
+        _ => json!(uuid::Uuid::new_v4()),
+    };
+    r.commit(h, |r| {
+        r.peers.insert(id.clone(), peer);
+        Ok(())
+    })?;
+    Ok(json!({"id":id}))
+}
 pub(super) fn local(h: &Arc<Host>, a: Value) -> R<Value> {
+    let less = matches!(a["op"].as_str(), Some("revoke" | "unshare" | "privacy" | "scope" | "disable"));
+    let out = settle(h, a);
+    if less && out.is_ok() {
+        cites::sweep(h);
+    }
+    out
+}
+fn settle(h: &Arc<Host>, a: Value) -> R<Value> {
+    // Git steps of a team do not run under the shared state.
+    if matches!(a["op"].as_str(), Some("teams" | "teamDecide")) {
+        return repositories::local(h, &a);
+    }
     let mut r = h.remote.lock().unwrap();
     let op = text(&a, "op")?;
     match op {
         "alias" => {
             r.identity(h)?;
-            if let Some(id)=a["id"].as_str(){
-                let p = r.peers.get_mut(id).ok_or(DENY)?;
-                let name = valid_name(if a["follow"] == true {&p["sharedName"]} else {&a["name"]}).ok_or(DENY)?.to_owned();
-                p["namePinned"] = json!(p["sharedName"] != name);
-                p["name"] = json!(name);
-            }else{r.alias=valid_name(&a["name"]).ok_or(DENY)?.to_owned()}
-            r.save(h)?;
+            r.commit(h, |r| {
+                if let Some(id)=a["id"].as_str(){
+                    let p = r.peers.get_mut(id).ok_or(DENY)?;
+                    let name = valid_name(if a["follow"] == true {&p["sharedName"]} else {&a["name"]}).ok_or(DENY)?.to_owned();
+                    p["namePinned"] = json!(p["sharedName"] != name);
+                    p["name"] = json!(name);
+                }else{r.alias=valid_name(&a["name"]).ok_or(DENY)?.to_owned()}
+                Ok(())
+            })?;
         }
         "localTool" => {
             let args=&a["args"];
@@ -649,27 +810,34 @@ pub(super) fn local(h: &Arc<Host>, a: Value) -> R<Value> {
         }
         "scope" => {
             let items: Vec<String> = serde_json::from_value(a["excluded"].clone()).map_err(err)?;
-            sessions::change_scope(&mut r, a["device"].as_str(), items, a["gitRead"].as_bool())?;
-            if let (Some(id), Some(allow)) = (a["device"].as_str(), a["fileRead"].as_bool()) {
-                r.devices.get_mut(id).ok_or(DENY)?["fileRead"] = json!(allow);
-            }
-            if let (Some(id), Some(allow)) = (a["device"].as_str(), a["browserAccess"].as_bool()) {
-                let generation = r.generation;
-                let d = r.devices.get_mut(id).ok_or(DENY)?;
-                if d["browserAccess"].as_bool().unwrap_or(false) != allow {
-                    d["browserAccess"] = json!(allow);
-                    d["browserGeneration"] = json!(generation);
+            r.commit(h, |r| {
+                sessions::change_scope(r, a["device"].as_str(), items, a["gitRead"].as_bool())?;
+                if let (Some(id), Some(allow)) = (a["device"].as_str(), a["fileRead"].as_bool()) {
+                    let generation = r.generation;
+                    let d = r.devices.get_mut(id).ok_or(DENY)?;
+                    if d["fileRead"].as_bool().unwrap_or(false) != allow {
+                        d["fileGeneration"] = json!(generation);
+                    }
+                    d["fileRead"] = json!(allow);
                 }
-            }
-            if let (Some(id),Some(grant))=(a["device"].as_str(),a["directTools"].as_bool()){
-                let generation=r.generation;
-                let d=r.devices.get_mut(id).ok_or(DENY)?;
-                if d["directTools"].as_bool().unwrap_or(false)!=grant {
-                    d["directTools"]=json!(grant);
-                    d["directGeneration"]=json!(generation);
+                if let (Some(id), Some(allow)) = (a["device"].as_str(), a["browserAccess"].as_bool()) {
+                    let generation = r.generation;
+                    let d = r.devices.get_mut(id).ok_or(DENY)?;
+                    if d["browserAccess"].as_bool().unwrap_or(false) != allow {
+                        d["browserAccess"] = json!(allow);
+                        d["browserGeneration"] = json!(generation);
+                    }
                 }
-            }
-            r.save(h)?;
+                if let (Some(id),Some(grant))=(a["device"].as_str(),a["directTools"].as_bool()){
+                    let generation=r.generation;
+                    let d=r.devices.get_mut(id).ok_or(DENY)?;
+                    if d["directTools"].as_bool().unwrap_or(false)!=grant {
+                        d["directTools"]=json!(grant);
+                        d["directGeneration"]=json!(generation);
+                    }
+                }
+                Ok(())
+            })?;
         }
         "incoming" => return sessions::replay(&h.store.lock().unwrap(),&r,&a),
         "privacy" => return sessions::privacy(h,&mut r,&a),
@@ -719,9 +887,11 @@ pub(super) fn local(h: &Arc<Host>, a: Value) -> R<Value> {
                 listen(h, &mut r)?;
             }
             if !r.computer || r.rooms != next {
-                r.computer = true;
-                r.rooms = next;
-                r.save(h)?;
+                r.commit(h, |r| {
+                    r.computer = true;
+                    r.rooms = next;
+                    Ok(())
+                })?;
             }
         }
         "enable" => {
@@ -749,69 +919,24 @@ pub(super) fn local(h: &Arc<Host>, a: Value) -> R<Value> {
             return Ok(json!({"token":token,"expires":expires,"qr":qr(&token)?}));
         }
         "revoke" => {
-            r.devices.remove(text(&a, "id")?);
+            // Not stored is not ended: it would be back after a restart.
+            let id = text(&a, "id")?;
             r.invite = None;
-            r.save(h)?;
+            r.commit(h, |r| {
+                r.devices.remove(id);
+                Ok(())
+            })?;
         }
         "forget" => {
-            // Not stored is not ended: it would be back after a restart.
-            let old = r.peers.remove_entry(text(&a, "id")?);
-            if let Err(e) = r.save(h) {
-                r.peers.extend(old);
-                return Err(e);
-            }
+            let id = text(&a, "id")?;
+            r.commit(h, |r| {
+                r.peers.remove(id);
+                Ok(())
+            })?;
         }
         "join" => {
-            let token = text(&a, "token")?.trim();
-            if token.len() > 1024 {
-                return Err(DENY.into());
-            }
-            let v: Value = serde_json::from_slice(&B64.decode(token).map_err(err)?).map_err(err)?;
-            let id = text(&v, "id")?.to_string();
-            uuid::Uuid::parse_str(&id).map_err(err)?;
-            if id == h.id {
-                return Err("같은 호스트입니다.".into());
-            }
-            let name = a["name"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .or(v["machine"].as_str())
-                .or(v["ip"].as_str())
-                .ok_or(DENY)?
-                .chars()
-                .take(48)
-                .collect::<String>();
-            let mut peer = json!({"id":id,"ip":v["ip"],"pk":v["pk"],"name":name,
-                "namePinned":valid_name(&a["name"]).is_some(),"sharedName":v["machine"]});
-            if r.peers.get(&id).is_some_and(|old| old["pk"] != v["pk"]) {
-                return Err("호스트 키 변경 · 기존 등록을 확인하세요.".into());
-            }
-            if let Some(old) = r.peers.get(&id).filter(|p| p["namePinned"] == true && peer["namePinned"] == false) {
-                peer["name"] = old["name"].clone();
-                peer["namePinned"] = json!(true);
-            }
-            let device = a["device"].as_str().map(str::to_owned).unwrap_or_else(||r.display_name());
-            let key = r.identity(h)?;
             drop(r);
-            let reply = call(
-                &peer,
-                key,
-                json!({"op":"pair","code":v["code"],"name":device}),
-            )?;
-            if reply["paired"] != true {
-                return Err(DENY.into());
-            }
-            let mut r = h.remote.lock().unwrap();
-            // What waits on this device belongs to one pairing. Entering a
-            // code again goes on with it, unless either side had ended it.
-            peer["link"] = reply["link"].clone();
-            peer["pairing"] = match r.peers.get(&id) {
-                Some(old) if old["link"] == peer["link"] => old["pairing"].clone(),
-                _ => json!(uuid::Uuid::new_v4()),
-            };
-            r.peers.insert(id.clone(), peer);
-            r.save(h)?;
-            return Ok(json!({"id":id}));
+            return join(h, &a, call);
         }
         "rpc" => {
             let id = text(&a, "id")?;
@@ -870,12 +995,18 @@ pub(super) fn local(h: &Arc<Host>, a: Value) -> R<Value> {
             }
             r.identity(h)?;
             let start = h.store.lock().unwrap().head();
-            r.rooms.insert(sid.into(),json!({"name":text(&a,"name")?,"provider":a["provider"],"workspace":workspace,"prior":a["prior"],"model":a["model"],"start":start}));
-            r.save(h)?;
+            let room = json!({"name":text(&a,"name")?,"provider":a["provider"],"workspace":workspace,"prior":a["prior"],"model":a["model"],"start":start});
+            r.commit(h, |r| {
+                r.rooms.insert(sid.into(), room);
+                Ok(())
+            })?;
         }
         "unshare" => {
-            r.rooms.remove(text(&a, "session")?);
-            r.save(h)?;
+            let sid = text(&a, "session")?;
+            r.commit(h, |r| {
+                r.rooms.remove(sid);
+                Ok(())
+            })?;
         }
         "here" if a["request"]["op"] == "gitRead" => {
             let scope = git_scope(&r, &a["request"], "local")?;
@@ -927,6 +1058,10 @@ impl ToolRoom {
         Self { session, project, scope:String::new(), device:String::new(), start:0, epoch:0, peer:Value::Null, worker:false }
     }
     pub(super) fn generation(&self) -> &Value { &self.peer[1] }
+    /// Changes whenever this is not the same grant any more.
+    pub(super) fn identity(&self) -> Value {
+        json!([self.session, self.project, self.scope, self.device, self.start, self.epoch, self.peer, self.worker])
+    }
     pub(super) fn page_start(&self) -> i64 { self.start }
     pub(super) fn local_view(&self) -> bool {
         self.device.is_empty() && self.peer.is_null()
@@ -947,7 +1082,8 @@ impl Remote {
                 || d[if web{"browserAccess"}else{"directTools"}]!=true {return None}
             let generation=&d[if web{"browserGeneration"}else{"directGeneration"}];
             if web && a.get("browserGeneration").is_some_and(|x|!x.is_null() && x!=generation){return None}
-            json!([d["ip"],generation])
+            // Paired again after it was revoked, a device has another link.
+            json!([d["ip"],generation,d["link"]])
         };
         Some(ToolRoom{session:session.into(),project:"@computer".into(),scope:String::new(),
             device:device.into(),start:0,epoch:self.epoch,peer,worker:false})
@@ -965,7 +1101,7 @@ impl Remote {
             Value::Null
         } else {
             let d = self.devices.get(device)?;
-            json!([d["ip"],d["pk"]])
+            json!([d["ip"],d["pk"],d["link"]])
         };
         Some(ToolRoom {
             session: session.into(), project: ws["project"].as_str()?.into(),
@@ -1031,11 +1167,12 @@ fn file_allowed(r: &Remote, room: &Value, device: &str) -> bool {
 
 fn file_scope(h: &Host, r: &Remote, a: &Value, device: &str) -> R<(ToolRoom, std::path::PathBuf)> {
     let sid = text(a, "session")?;
-    let grant = r.tool_room(sid, device).ok_or(DENY)?;
+    let mut grant = r.tool_room(sid, device).ok_or(DENY)?;
     let room = &r.rooms[sid];
     if !file_allowed(r, room, device) || Some(grant.start) != a["start"].as_i64() {
         return Err(DENY.into());
     }
+    grant.peer = json!([grant.peer, r.devices.get(device).map(|d| &d["fileGeneration"])]);
     sessions::check_root(h, r, room)?;
     let root = crate::project::agent_root(&h.registry, &room["workspace"]).map_err(|_| DENY)?.0;
     Ok((grant, root))
@@ -1059,6 +1196,8 @@ fn git_allowed(r: &Remote, room: &Value, device: &str) -> bool {
 struct GitScope {
     epoch: u64,
     ip: Option<String>,
+    // Withdrawn and given again while Git was read is another grant.
+    generation: Value,
     scope: String,
     project: String,
     worktree: bool,
@@ -1073,6 +1212,7 @@ fn git_scope(r: &Remote, a: &Value, device: &str) -> R<GitScope> {
     Ok(GitScope {
         epoch:r.epoch,
         ip:r.devices.get(device).and_then(|d| d["ip"].as_str()).map(String::from),
+        generation:r.devices.get(device).map_or(Value::Null, |d| d["gitGeneration"].clone()),
         scope:text(room,"scope")?.to_owned(),
         project:text(&room["workspace"],"project")?.to_owned(),
         worktree:room["worktree"]==true,
@@ -1107,24 +1247,104 @@ fn main_context(store: &Store, sid: &str, start: i64, provider: &str) -> R<(Opti
          ORDER BY t.seq DESC LIMIT 1",
         params![sid,start,provider], |r| Ok((r.get(0)?,r.get(1)?))
     ).optional().map_err(err)?;
-    // Synthesis runs without tools in a separate session. Carry only public
-    // final summaries since the last main thread, never raw worker prompts.
-    let since = thread.as_ref().map_or(start, |t| t.0);
+    let notes = delegation_notes(store, sid, thread.as_ref().map_or(start, |t| t.0), start, provider)?;
+    Ok((thread.map(|t|t.1), notes))
+}
+// Synthesis runs without tools in a separate session. Carry only public
+// final summaries since the last main thread, never raw worker prompts.
+fn delegation_notes(store: &Store, sid: &str, since: i64, start: i64, provider: &str) -> R<Vec<String>> {
     let mut stmt = store.db.prepare(
         "SELECT substr(json_extract(body,'$.done.result.text'),1,1600) FROM events
          WHERE session=?1 AND seq>?2 AND json_extract(body,'$.delegationSummary')=?3
+         AND NOT EXISTS(SELECT 1 FROM events p WHERE p.run=events.run AND p.session=events.session AND p.seq<=?4)
          ORDER BY seq DESC LIMIT 3"
     ).map_err(err)?;
-    let mut notes = stmt.query_map(params![sid,since,provider], |r| r.get::<_,String>(0))
+    let mut notes = stmt.query_map(params![sid,since,provider,start], |r| r.get::<_,String>(0))
         .map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
     notes.reverse();
-    Ok((thread.map(|t|t.1), notes))
+    Ok(notes)
+}
+
+/// From where on a project conversation is shared, 0 for all of it. An older
+/// share of one conversation names the thread it goes on with itself.
+fn cutoff(r: &Remote, room: &Value) -> i64 {
+    if room["session"] == true { sessions::since(r, room) } else { 0 }
+}
+const CLEAN_RUNS: usize = 32;
+fn clean_key(sid: &str) -> String {
+    format!("shared-runs/{sid}")
+}
+fn clean_runs(store: &Store, sid: &str) -> R<Vec<Value>> {
+    let raw: Option<String> = store.db.query_row("SELECT value FROM meta WHERE key=?1", [clean_key(sid)], |r| r.get(0))
+        .optional().map_err(err)?;
+    Ok(raw.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+}
+/// Notes that a run of a conversation shared from `cut` on starts without
+/// anything older: in a new thread, or in one that began this way. The events
+/// do not tell which thread a turn was started with.
+fn mark_clean(store: &Store, sid: &str, run: &str, cut: i64) -> R<()> {
+    let mut runs = clean_runs(store, sid)?;
+    runs.retain(|v| v["run"] != run);
+    runs.push(json!({"run":run,"cut":cut}));
+    let skip = runs.len().saturating_sub(CLEAN_RUNS);
+    store.db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)",
+        params![clean_key(sid), json!(runs[skip..]).to_string()]).map_err(err)?;
+    Ok(())
+}
+/// What a new turn of a shared conversation goes on with. A provider's thread
+/// remembers all it was ever told, so one that may be older than the share is
+/// not used again, however often it was used since.
+fn shared_context(r: &Remote, store: &Store, room: &Value, sid: &str) -> R<(Option<String>, Vec<String>)> {
+    let provider = text(room, "provider")?;
+    let cut = cutoff(r, room);
+    if cut <= 0 {
+        let (prior, notes) = main_context(store, sid, sessions::since(r, room), provider)?;
+        return Ok((prior.or_else(|| room["prior"].as_str().map(str::to_owned)), notes));
+    }
+    let mut threads = std::collections::BTreeSet::new();
+    for v in clean_runs(store, sid)?.iter().filter(|v| v["cut"].as_i64().is_some_and(|at| at >= cut)) {
+        let found: Option<String> = store.db.query_row(
+            "SELECT json_extract(t.body,'$.thread') FROM events t
+             WHERE t.run=?1 AND t.session=?2 AND t.seq>?3 AND json_type(t.body,'$.thread')='text'
+             AND EXISTS(SELECT 1 FROM events p WHERE p.run=t.run AND p.session=t.session AND p.seq<t.seq
+                 AND json_type(p.body,'$.prompt')='text' AND coalesce(json_type(p.body,'$.worker'),'null')='null'
+                 AND json_extract(p.body,'$.side') IS NOT 1 AND json_extract(p.body,'$.provider')=?4)
+             AND NOT EXISTS(SELECT 1 FROM events p WHERE p.run=t.run AND p.seq<=?3)
+             ORDER BY t.seq DESC LIMIT 1",
+            params![v["run"].as_str(), sid, cut, provider], |r| r.get(0),
+        ).optional().map_err(err)?;
+        threads.extend(found);
+    }
+    // The one used last, whoever used it.
+    let mut used = vec![];
+    for thread in threads {
+        let at: i64 = store.db.query_row(
+            "SELECT MAX(seq) FROM events WHERE session=?1 AND seq>?2 AND json_extract(body,'$.thread')=?3",
+            params![sid, cut, thread], |r| r.get(0)).map_err(err)?;
+        used.push((at, thread));
+    }
+    used.sort_by(|a, b| b.cmp(a));
+    let mut prior = None;
+    for (at, thread) in used {
+        let old: bool = store.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE seq<=?1 AND json_extract(body,'$.thread')=?2)",
+            params![cut, thread], |r| r.get(0)).map_err(err)?;
+        if !old {
+            prior = Some((at, thread));
+            break;
+        }
+    }
+    let notes = delegation_notes(store, sid, prior.as_ref().map_or(cut, |t| t.0), cut, provider)?;
+    Ok((prior.map(|t| t.1), notes))
 }
 
 fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
     let op = text(a, "op")?;
     if op == "list" {
         return sessions::list(h,r,a,device);
+    }
+    if op == "search" {
+        return find::all(h,r,a,device);
     }
     let sid = text(a, "session")?;
     let room = r
@@ -1137,6 +1357,15 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
         sessions::check_root(h,r,room)?;
         if a["start"].as_i64()!=Some(sessions::access(r,room,device)) {return Err(DENY.into())}
     }
+    // A worker is read from where its conversation is shared.
+    let since = if device=="local" { sessions::floor(room) } else { sessions::since(r,room) };
+    let raised;
+    let room = if room["session"]==true && since>sessions::floor(room) {
+        let mut v = room.clone();
+        v["floor"] = json!(since);
+        raised = v;
+        &raised
+    } else { room };
     let start = sessions::access(r,room,device);
     if a.get("start").is_some() && a["start"] != start {
         return Err("공유 범위가 변경됐습니다.".into());
@@ -1149,9 +1378,19 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
         values
     }else{Vec::new()};
     let store = h.store.lock().unwrap();
+    if matches!(op,"find"|"passage") && room["session"]==true {
+        if transcript::gone(&store.db,sid)? {return Err(DENY.into())}
+        let cut=if device=="local" {0} else {since};
+        let mut out=if op=="find" {find::find(&store.db,sid,a,cut)?} else {find::passage(&store.db,sid,a,cut)?};
+        out["start"]=json!(start);
+        return Ok(out);
+    }
     if op=="earlier" && room["session"]==true {
-        let before=a["before"].as_i64().filter(|n|*n>0).ok_or(DENY)?;
-        let mut page=sessions::earlier(&store,sid,before,git_allowed(r,room,device))?;
+        if transcript::gone(&store.db,sid)? {return Err(DENY.into())}
+        let forward=a.get("after").is_some();
+        let cursor=a[if forward {"after"} else {"before"}].as_i64().filter(|n|*n>0).ok_or(DENY)?;
+        let cut=if device=="local" {0} else {since};
+        let mut page=sessions::history_window(&store,sid,cursor,git_allowed(r,room,device),cut,forward)?;
         page["start"]=json!(start);
         return Ok(page);
     }
@@ -1161,7 +1400,16 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
         result["start"]=json!(start);
         if let Some(seen)=a["queue"].as_i64().filter(|_|room["session"]==true) {
             let store=h.store.lock().unwrap();
-            if queue::version(&store.db,sid)!=seen {result["queue"]=queue::list(&store.db,sid,device)?;}
+            let reads=|sid:&str|reads_from(r,sid,device);
+            let by=if device=="local" {queue::Reader::LOCAL} else {queue::Reader::paired(device,since).with(&reads)};
+            if queue::version(&store.db,sid)!=seen {result["queue"]=queue::list(&store.db,sid,by)?;}
+        }
+        if room["session"]==true && device!="local" {
+            // As it is now. The events of a turn that is history already do
+            // not tell it any more.
+            let store=h.store.lock().unwrap();
+            result["unsure"]=json!(h.unresolved_in(&store.db,sid,since)?);
+            result["asks"]=json!(sessions::asks(h,r,&store,sid,device)?);
         }
         if let Some(grant) = r.browser_allowed(sid,device) {
             result["browserWaiting"]=json!(super::tools::browser_waiting(h,&grant));
@@ -1191,6 +1439,10 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
             "SELECT coalesce((SELECT run FROM active_turns WHERE command=?1),
                 (SELECT json_extract(result,'$.run') FROM commands WHERE id=?1))",
             [id], |row| row.get(0)).map_err(err)?;
+        let run = match run {
+            Some(run) if device=="local" || since<=0 || queue::attempts::asked(&store.db,sid,&run,Some(since))? => Some(run),
+            _ => None,
+        };
         return Ok(json!({"repeated":true,"run":run}));
     }
     let mut args = match op {
@@ -1207,11 +1459,11 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
             }
             // An app that sends turns itself does not see what waits here. It
             // keeps its message the way it does for a turn that runs.
-            if queue::has_waiting(&store.db, sid) {
+            if queue::has_waiting(&store.db, sid) || team_live(&store.db, sid) {
                 return Err(queue::SAME_SESSION.into());
             }
             let workspace = composer::turn_workspace(h, room, a)?;
-            match requests::plan(r, &store, room, sid, device, prompt, workspace, &uuid::Uuid::new_v4().to_string())? {
+            match requests::plan(h, r, &store, room, sid, device, prompt, workspace, &uuid::Uuid::new_v4().to_string())? {
                 queue::Start::Turn { args, .. } => args,
                 queue::Start::Delegate { room, prompt, prior, tools, .. } => {
                     drop(store);
@@ -1231,8 +1483,9 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
             let active: bool = store.db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM active_turns WHERE run=?1 AND session=?2
                     AND EXISTS(SELECT 1 FROM events WHERE run=?1 AND session=?2 AND seq>?3
-                        AND json_type(body,'$.prompt')='text' AND json_extract(body,'$.side') IS NOT 1))",
-                params![run, sid, sessions::floor(room)], |row| row.get(0)).map_err(err)?;
+                        AND json_type(body,'$.prompt')='text' AND json_extract(body,'$.side') IS NOT 1)
+                    AND NOT EXISTS(SELECT 1 FROM events WHERE run=?1 AND session=?2 AND seq<=?3))",
+                params![run, sid, since], |row| row.get(0)).map_err(err)?;
             if !active {
                 return Err("실행이 종료됐습니다.".into());
             }
@@ -1256,11 +1509,26 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
             let active: bool = store
                 .db
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM active_turns WHERE run=?1 AND session=?2 AND EXISTS(SELECT 1 FROM events WHERE run=?3 AND session=?2 AND seq>?4))",
-                    params![active_turn_run, sid, run, sessions::floor(room)],
+                    "SELECT EXISTS(SELECT 1 FROM active_turns WHERE run=?1 AND session=?2 AND EXISTS(SELECT 1 FROM events WHERE run=?3 AND session=?2 AND seq>?4)
+                        AND NOT EXISTS(SELECT 1 FROM events WHERE run=?3 AND session=?2 AND seq<=?4))",
+                    params![active_turn_run, sid, run, since],
                     |row| row.get(0),
                 )
                 .map_err(err)?;
+            if op == "answer" {
+                // Answered before or expired, also with the run. This is no
+                // lost permission, and the same answer again is no second one.
+                let shown: bool = store.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM events WHERE run=?1 AND session=?2 AND seq>?3)
+                        AND NOT EXISTS(SELECT 1 FROM events WHERE run=?1 AND session=?2 AND seq<=?3)",
+                    params![run, sid, since], |row| row.get(0)).map_err(err)?;
+                if let Some(why) = super::approvals::late(&store.db, text(a, "approval")?, run, sid).filter(|_| shown) {
+                    let sent: Option<String> = store.db.query_row(
+                        "SELECT result FROM commands WHERE id=?1 AND kind='answer' AND device=?2",
+                        params![id, device], |row| row.get(0)).optional().map_err(err)?.flatten();
+                    return sent.map_or_else(|| Err(why.into()), |v| serde_json::from_str(&v).map_err(err));
+                }
+            }
             if !active {
                 return Err(DENY.into());
             }
@@ -1649,6 +1917,8 @@ pub(super) fn delegate_turn(
 ) -> R<Value> {
     let provider = text(&room, "provider")?.to_owned();
     let model = room["model"].as_str().map(str::to_owned);
+    // The repositories this request may use, if the owner shares several.
+    let team = room["team"].clone();
     let project = text(&room["workspace"], "project")?.to_owned();
     // Snapshot the host's validated session mode for this delegation.
     let tier = room["workspace"]["tier"].as_u64().ok_or(DENY)?;
@@ -1690,6 +1960,11 @@ pub(super) fn delegate_turn(
             let _ = store.finish(id, &reply);
             return Ok(reply);
         }
+        if room["session"] == true && sessions::floor(&room) > 0 {
+            // `prior` is from `shared_context`. Without this note the next
+            // turn only starts a new thread.
+            let _ = mark_clean(&store, sid, &main_run, sessions::floor(&room));
+        }
         h.running.lock().unwrap().insert(main_run.clone());
         h.delegated_active
             .lock()
@@ -1708,8 +1983,8 @@ pub(super) fn delegate_turn(
     std::thread::spawn(move || {
         let is_cancelled = || host.cancelled_workers.lock().unwrap().contains(&run_id);
         let plan_prompt = format!(
-            "Decide whether to delegate this user message. Return ONLY JSON. For ordinary conversation or a single task best done yourself return []. For explicit delegation (even one worker) or separable work return 1-5 objects in order as [{{\"task\":\"standalone instruction in user language\",\"provider\":null,\"model\":null,\"dependsOn\":[]}}]. Add a plan field to the FIRST object with a concise one or two sentence Korean explanation for the user of what you will do and in which order, without raw task prompts or internal details. Respect requested count and dependencies using 1-based task numbers in dependsOn. Keep all restrictions. Only if user explicitly assigns a provider use codex, claude or antigravity. Only for explicit model selection copy the literal model substring exactly from user, never invent it. Otherwise use null for both. All workers run in the same shared project folder with the same execution mode as this conversation. Do not tell workers to commit, merge, or push. No tools. User message: {}",
-            json!(prompt)
+            "Decide whether to delegate this user message. Return ONLY JSON. For ordinary conversation or a single task best done yourself return []. For explicit delegation (even one worker) or separable work return 1-5 objects in order as [{{\"task\":\"standalone instruction in user language\",\"provider\":null,\"model\":null,\"dependsOn\":[]}}]. Add a plan field to the FIRST object with a concise one or two sentence Korean explanation for the user of what you will do and in which order, without raw task prompts or internal details. Respect requested count and dependencies using 1-based task numbers in dependsOn. Keep all restrictions. Only if user explicitly assigns a provider use codex, claude or antigravity. Only for explicit model selection copy the literal model substring exactly from user, never invent it. Otherwise use null for both. {} Do not tell workers to commit, merge, or push. No tools. User message: {}",
+            repositories::brief(&team), json!(prompt)
         );
         let plan_run = uuid::Uuid::new_v4().to_string();
         host.delegated_active
@@ -1725,24 +2000,45 @@ pub(super) fn delegate_turn(
             workspace: None,
             model: model.clone(),
         };
-        let plan_res = agent::chat_with_images(&host.registry, plan_req, None,&images,&|_| !is_cancelled());
+        // Planning is the first thing that is sent for this request.
+        let plan_res = agent::chat_with_images(&host.registry, plan_req, None,&images,&|v| {
+            let note = v["sending"].is_boolean() || v["retryAfter"].is_i64();
+            (!note || host.publish(&session, &run_id, v)) && !is_cancelled()
+        });
+        // It came back, and nobody has been given the work yet.
+        if plan_res.is_ok() { host.publish(&session, &run_id, json!({"sending":false})); }
         host.delegated_active
             .lock()
             .unwrap()
             .insert(run_id.clone(), None);
 
+        // Everything after the plan works in the folder of this conversation,
+        // one after the other. In a worktree of its own that folder is
+        // reserved until the end; the registered one is taken turn by turn.
+        let turn = json!({"workspace":pinned_workspace});
+        let settle = || -> R<()> {
+            host.settle_place(&turn)?;
+            if super::folder_lock(&host.registry, &turn).is_none() {
+                let (root, _) = crate::project::agent_root(&host.registry, &pinned_workspace)?;
+                host.roots.lock().unwrap().insert(run_id.clone(), root);
+            }
+            Ok(())
+        };
+        let enter = |run: &str| super::folder_lock(&host.registry, &turn).is_none()
+            || acquire_checkout_lock(&host, &project, run, &is_cancelled);
+        let raw = plan_res.as_ref().ok().and_then(|v| v["text"].as_str()).unwrap_or("").to_owned();
+        let spans = repositories::spans(&team, &raw, &project);
         let done = if is_cancelled() {
             json!({"done":{"error":"stopped"}})
         } else {
             match plan_res
-                .and_then(|v| {
-                    let text = v["text"].as_str().unwrap_or("");
-                    parse_remote_plan(text, &prompt, &provider, model.as_deref(), list_provider_models)
-                }) {
+                .and_then(|_| parse_remote_plan(&raw, &prompt, &provider, model.as_deref(), list_provider_models))
+                // Several repositories work in folders of their own.
+                .and_then(|specs| if spans { Ok(specs) } else { settle().map(|_| specs) }) {
                 Err(e) => json!({"done":{"error":e}}),
                 Ok(specs) if specs.is_empty() => {
                     // Planner chose direct single-agent execution on the shared room checkout.
-                    if !acquire_checkout_lock(&host, &project, &run_id, &is_cancelled) {
+                    if !enter(&run_id) {
                         json!({"done":{"error":"stopped"}})
                     } else {
                         host.delegated_active
@@ -1759,10 +2055,10 @@ pub(super) fn delegate_turn(
                             model: model.clone(),
                         };
                         let tools = super::tools::bind_shared(&host, &direct_req, room_tools.as_ref(), None);
-                        let res = agent::chat_with_images(&host.registry, direct_req, tools.as_ref().map(|t| t.config()), &images,&|v| {
-                            host.publish(&session, &run_id, v);
-                            !is_cancelled()
-                        });
+                        let res = host.noted(&pinned_workspace, &run_id, || agent::chat_with_images(&host.registry, direct_req, tools.as_ref().map(|t| t.config()), &images,&|v| {
+                            let asks = super::approvals::asks(&v);
+                            (host.publish(&session, &run_id, v) || !asks) && !is_cancelled()
+                        }));
                         {
                             let mut locks = host.checkout_locks.lock().unwrap();
                             if locks.get(&project).is_some_and(|o| o == &run_id) {
@@ -1775,6 +2071,16 @@ pub(super) fn delegate_turn(
                         }
                     }
                 }
+                // From the first worker on it is not repeated as a whole.
+                Ok(_) if !host.publish(&session, &run_id, json!({"sending":true})) => json!({"done":{"error":agent::UNRECORDED}}),
+                Ok(specs) if spans => {
+                    let starts = queue::attempts::limits(&host.store.lock().unwrap().db)["worker"].clone();
+                    match repositories::launch(&host, &team, &specs, repositories::Launch { session: &session, run: &run_id,
+                        goal: &prompt, provider: &provider, model: model.as_deref(), raw: &raw, starts }) {
+                        Ok(text) => json!({"done":{"result":{"text":text,"changes":[]}}}),
+                        Err(e) => json!({"done":{"error":e}}),
+                    }
+                }
                 Ok(specs) => {
                     let total = specs.len();
                     let intro = specs[0]
@@ -1784,6 +2090,7 @@ pub(super) fn delegate_turn(
                     host.publish(&session, &run_id, json!({"delta": format!("{intro}\n")}));
                     let mut replies: Vec<Option<String>> = vec![None; total];
                     let mut reports = Vec::with_capacity(total);
+                    let worker_starts = queue::attempts::limits(&host.store.lock().unwrap().db)["worker"].clone();
                     for (idx, spec) in specs.iter().enumerate() {
                         if is_cancelled() {
                             break;
@@ -1810,7 +2117,7 @@ pub(super) fn delegate_turn(
                             reports.push(json!({"worker": label, "provider": spec.provider, "status": "중단", "reply": reason}));
                             continue;
                         }
-                        if !acquire_checkout_lock(&host, &project, &worker_run, &is_cancelled) {
+                        if !enter(&worker_run) {
                             break;
                         }
                         {
@@ -1842,11 +2149,13 @@ pub(super) fn delegate_turn(
                         };
                         let worker_workspace = json!({
                             "session": worker_sid,
+                            "shareWith": session,
                             "project": project,
                             "agent": true,
                             "tier": tier,
                             "worktree": false,
                             "plan": false,
+                            "startupRetries": worker_starts,
                         });
                         let w_req = ChatRequest {
                             provider: spec.provider.clone(),
@@ -1855,20 +2164,20 @@ pub(super) fn delegate_turn(
                             // The planner may include the original routing sentence verbatim.
                             prompt: format!("You are the assigned Skiff worker. Delegation is complete. Execute the assigned task yourself. Do not create workers or invoke another orchestrator. Respect all tool restrictions.\n\n{worker_prompt}"),
                             prior: None,
-                            workspace: Some(worker_workspace),
+                            workspace: Some(worker_workspace.clone()),
                             model: spec.model.clone(),
                         };
                         let tools = super::tools::bind_shared(&host, &w_req, room_tools.as_ref(), Some(&run_id));
-                        let w_res = agent::chat_with_tools(&host.registry, w_req, tools.as_ref().map(|t| t.config()), &|mut v| {
+                        let w_res = host.noted(&worker_workspace, &worker_run, || agent::chat_with_tools(&host.registry, w_req, tools.as_ref().map(|t| t.config()), &|mut v| {
                             // The desktop observes the parent run. Route only requests and
                             // their resolution to it, leaving every reply, thread id and
                             // delta on the worker. The child still owns the decision.
                             if v.get("approval").or_else(||v.get("question")).or_else(||v.get("resolved")).is_some(){
                                 v["delegatedFor"]=json!({"owner":run_id,"child":worker_run,"label":label,"provider":spec.provider});
                             }
-                            host.publish(&session, &worker_run, v);
-                            !is_cancelled()
-                        });
+                            let asks = super::approvals::asks(&v);
+                            (host.publish(&session, &worker_run, v) || !asks) && !is_cancelled()
+                        }));
                         let w_done = match &w_res {
                             Ok(v) => json!({"done":{"result":v}}),
                             Err(e) => json!({"done":{"error":e}}),
@@ -1944,16 +2253,18 @@ pub(super) fn delegate_turn(
             }
         };
         host.publish(&session, &run_id, done.clone());
+        let root = crate::project::agent_root(&host.registry, &pinned_workspace).ok().map(|v| v.0);
         let changed = {
             let store = host.store.lock().unwrap();
             host.running.lock().unwrap().remove(&run_id);
+            host.roots.lock().unwrap().remove(&run_id);
             host.cancelled_workers.lock().unwrap().remove(&run_id);
             host.delegated_active.lock().unwrap().remove(&run_id);
             let mut locks = host.checkout_locks.lock().unwrap();
             if locks.get(&project).is_some_and(|o| o == &run_id) {
                 locks.remove(&project);
             }
-            store.finish_turn(&command, &session, &run_id, &done["done"])
+            store.finish_turn(&command, &session, &run_id, &done["done"], root.as_deref())
         };
         if changed {
             host.queue_changed(&session);
@@ -1965,6 +2276,10 @@ pub(super) fn delegate_turn(
 
 #[cfg(test)]
 mod browser_tests;
+#[cfg(test)]
+mod effect_tests;
+#[cfg(test)]
+mod pairing_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2295,11 +2610,13 @@ mod tests {
         let save=|a:&Value|tools::command(&h,&uuid::Uuid::new_v4().to_string(),a.clone()).unwrap();
         save(&args);
         let bind=|request:&ChatRequest,parent|tools::bind_shared(&h,request,Some(&grant),parent);
-        assert!(bind(&main,None).is_none());
+        // Without a connection for them there is only the lookup of material.
+        let links=|request:&ChatRequest,parent|bind(request,parent).unwrap().config()["env"]["SKIFF_LOOKUP_LINKS"].clone();
+        assert_eq!(links(&main,None),"0");
         args["revision"]=json!(1);
         args["profile"]["shared"]=json!(true);
         save(&args);
-        assert!(bind(&worker,Some("main")).is_none());
+        assert_eq!(links(&worker,Some("main")),"0");
         assert!(bind(&worker,None).is_none());
         let main_access=bind(&main,None).unwrap();
         h.running.lock().unwrap().insert("main".into());
@@ -2647,6 +2964,17 @@ mod tests {
         )
         .unwrap();
         assert!(ok_ans["error"].as_str().is_some_and(|e| e != DENY), "{ok_ans}");
+        // Settled elsewhere: a reason of its own, also after the run ended.
+        // Outside of what this device may see, nothing at all.
+        let late = |r: &Remote, sid: &str| dispatch(&h, r,
+            &json!({"op":"answer","session":sid,"id":uuid::Uuid::new_v4().to_string(),"run":w_run,"approval":"apr-w1","decision":"accept"}), "peer").unwrap_err();
+        h.publish(&proj_sid, &w_run, json!({"resolved":{"id":"apr-w1","decision":"closed"}}));
+        assert_eq!(late(&r, &proj_sid), super::super::approvals::EXPIRED);
+        h.publish(&proj_sid, &w_run, json!({"done":{"error":"stopped"}}));
+        assert_eq!(late(&r, &proj_sid), super::super::approvals::EXPIRED);
+        assert_eq!(late(&r, &bot_sid), DENY);
+        r.rooms.get_mut(&proj_sid).unwrap()["start"] = json!(h.store.lock().unwrap().head());
+        assert_eq!(late(&r, &proj_sid), DENY);
         // Cleanup test active_turns & delegated_active entries.
         h.delegated_active.lock().unwrap().remove(&active_main);
         h.store

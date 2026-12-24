@@ -28,7 +28,7 @@ vm.runInNewContext(fs.readFileSync(__dirname+'/client.js','utf8'),ctx);
   assert.equal((await web('frame')).ok,true)
  }
  for(const running of [true,false]){
-  const seen=[];
+  const seen=[],replayed=[];
   let push;
   const client=ctx.hostConnection({async connect(from,receive){
    push=receive;
@@ -39,12 +39,13 @@ vm.runInNewContext(fs.readFileSync(__dirname+'/client.js','utf8'),ctx);
     receive({reply:{id:cmd.id,result:{running,events:[body(1),body(2)]}}});
    }}
   }});
-  const result=client.resume('s','r',e=>seen.push(e.delta));
+  const result=client.resume('s','r',(e,old)=>{seen.push(e.delta);if(old)replayed.push(e.delta)});
   if(running){
    await new Promise(r=>setImmediate(r));
    push({event:{seq:4,run:'r',body:{done:{result:'ok'}}}});
    assert.equal(await result,'ok');
    assert.deepEqual(seen,[1,2,3]);
+   assert.deepEqual(replayed,[1,2],'what arrived meanwhile is new');
   }else{
    await assert.rejects(result,e=>e==='stopped');
    assert.deepEqual(seen,[1,2]);

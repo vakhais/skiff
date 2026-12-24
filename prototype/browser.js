@@ -155,10 +155,10 @@ const liveBrowser=(()=>{
      recipient:cur().name,attach:async data=>{
       const s=cur();
       if(!valid()||!agentOn(s)||canAskMain(s))throw Error('첨부할 작업 대화를 확인하세요.');
-      if(s.refs.length>=4)throw Error('화면은 최대 4개까지 첨부할 수 있어요.');
+      if(shotRefs(s.refs).length>=4)throw Error('화면은 최대 4개까지 첨부할 수 있어요.');
       const {image}=await rpc({action:'attach',connection:data.connection,revision:data.revision,jpeg:data.jpeg,confirmed:true});
       const ref={browserImage:image,session,repo,icon:'Image',viewport:data.viewport,label:data.label};
-      if(!valid()||s!==cur()||s.refs.length>=4||canAskMain(s)){discard([ref]);throw Error('대화가 바뀌어 첨부를 취소했어요.')}
+      if(!valid()||s!==cur()||shotRefs(s.refs).length>=4||canAskMain(s)){discard([ref]);throw Error('대화가 바뀌어 첨부를 취소했어요.')}
       s.refs.push(ref);
       queueMicrotask(()=>{if(cur()===s){ui.mobileTool=false;ui.expanded=false;update();focusDraft()}})
      }},rpc)
@@ -221,6 +221,7 @@ const liveBrowser=(()=>{
  function refresh(t,info){
   if(info){
    if(info.url)t.url=info.url;
+   if(info.document>(t.document??-1)){t.document=info.document;report()}
    for(const k of ['back','forward','loading'])if(typeof info[k]==='boolean')t[k]=info[k]
   }
   if(!active(t))return;
@@ -236,16 +237,28 @@ const liveBrowser=(()=>{
   const line=el.querySelector('[data-page-status]');
   if(line.textContent!==status(t))line.textContent=status(t)
  }
+ // The host cannot see these tabs. It is told which are open and at which
+ // document (a count), so that a reference to one does not outlast it.
+ let telling=Promise.resolve();
+ const report=()=>telling=telling.then(()=>localHost().command('tools',{op:'browser',action:'tabs',tabs:[...tabs.values()]
+  .filter(t=>t.ready&&!t.external&&t.source&&Number.isInteger(t.document))
+  .map(t=>({tab:t.id,id:t.source.id,revision:t.source.revision,project:t.source.repo,document:t.document}))})).catch(()=>{});
+ // Asks every tab first: one that is not on the screen may have moved too.
+ async function settle(){
+  await Promise.all([...tabs.values()].filter(t=>t.ready&&!t.closed&&!t.external).map(t=>native(t,'status').then(info=>refresh(t,info)).catch(()=>{delete t.document})));
+  await report()
+ }
  function close(t){
   if(!t||t.closed)return;
   t.closed=true;tabs.delete(t.id);
+  if(t.ready)report();
   if(selectedTab.get(t.key)===t.id){
    const next=[...tabs.values()].reverse().find(p=>p.key===t.key);
    if(next)selectedTab.set(t.key,next.id);else selectedTab.delete(t.key)
   }
   if(t.mark)forget(t);
   if(t.ready)native(t,'close').catch(()=>{});
-  if(!tabs.size){clearInterval(tick);tick=null}
+  if(!tabs.size){clearInterval(tick);tick=null;clearInterval(beat);beat=null}
  }
  function checkSources(repo,profiles){
   for(const t of tabs.values())if(t.source.repo===repo&&!profiles.some(p=>same(p,t.source)))close(t)
@@ -265,7 +278,7 @@ const liveBrowser=(()=>{
   if(r.width<20||r.height<20||r.left<0||r.top<0||r.right>innerWidth+1||r.bottom>innerHeight+1)return;
   return [x,y,Math.floor(r.right*d)-x,Math.floor(r.bottom*d)-y]
  }
- let shown,stamp,dirty=false,busy=false,observed,tick,polling=false,started=false;
+ let shown,stamp,dirty=false,busy=false,observed,tick,beat,polling=false,started=false;
  const resize=new ResizeObserver(()=>schedule());
  // The native child sits above HTML. Never leave it above an overlay, another
  // session, a different pane, or a frozen snapshot. Serialize show/hide/resize
@@ -323,6 +336,8 @@ const liveBrowser=(()=>{
   }
   // SPA pushState and native back/forward may change the address without a
   // load event. Poll only one visible view, without rerendering the toolbar.
+  // The host forgets tabs of a window that is silent for 90 seconds.
+  beat??=setInterval(settle,15000);
   tick??=setInterval(async()=>{
    const t=shown;
    if(!active(t)||t.mark||polling)return;
@@ -374,7 +389,7 @@ const liveBrowser=(()=>{
     if(!rect)throw Error('브라우저 패널을 넓힌 뒤 다시 시도하세요.');
     const info=await native(t,'open',{bounds:rect,confirmed:grant.ask,url:new URL(path,grant.origin).href});
     if(t.closed){await native(t,'close');return}
-    t.ready=true;refresh(t,info);schedule()
+    t.ready=true;refresh(t,info);report();schedule()
    }catch(e){close(t);redraw();throw e}
   };
   if(grant.ask&&approvedRevision!==p.ref.revision)return ask('웹 연결 열기',p.name+' · '+remoteUI.machine()+' · '+p.env+' · '+grant.origin+
@@ -456,8 +471,8 @@ const liveBrowser=(()=>{
   const m=t.mark,s=cur();
   if(!m||m.saving)return;
   if(!agentOn(s)||canAskMain(s))return toast('이 화면은 에이전트 작업 대화에 첨부할 수 있어요. 진행 중 질문에는 텍스트만 보낼 수 있습니다.');
-  if(s.refs.length>=4)return toast('한 메시지에 화면을 4개까지 첨부할 수 있어요.');
-  const recipient=()=>active(t)&&s===cur()&&t.mark===m&&agentOn(s)&&s.refs.length<4;
+  if(shotRefs(s.refs).length>=4)return toast('한 메시지에 화면을 4개까지 첨부할 수 있어요.');
+  const recipient=()=>active(t)&&s===cur()&&t.mark===m&&agentOn(s)&&shotRefs(s.refs).length<4;
   m.saving=true;redraw();
   try{
    const jpeg=browserCanvas.jpeg(m);
@@ -617,7 +632,13 @@ const liveBrowser=(()=>{
    e.preventDefault();e.stopPropagation();action(e.shiftKey?'redo':'undo')
   }
  },true);
- return {rememberAddress,syncView:schedule,panel,drawing,action,preview,discard,checkSources,checkCatalog,checkRoots}
+ // Tabs that are open for this conversation, to name one of them. It is not
+ // selected, loaded or captured by that.
+ function openTabs(){
+  const at=key();
+  return at?[...tabs.values()].filter(t=>t.key===at&&!t.closed&&!t.mark&&!t.loading&&!t.external&&t.source).map(t=>({id:t.id,name:t.name,env:t.env,source:t.source,document:t.document})):[]
+ }
+ return {openTabs,settle,rememberAddress,syncView:schedule,panel,drawing,action,preview,discard,checkSources,checkCatalog,checkRoots}
 })();
 
 // Session-local pin. Never copy the viewer's grant or the host's cookies to another session.

@@ -1,0 +1,541 @@
+use super::*;
+use std::process::Command;
+
+const PEER: &str = "peer";
+fn id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+fn git(dir: &Path, args: &[&str]) -> String {
+    let mut c = Command::new("git");
+    c.current_dir(dir).args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "core.autocrlf=false"]).args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x08000000);
+    }
+    let out = c.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().into()
+}
+
+struct Lab {
+    dir: tempfile::TempDir,
+    h: Arc<Host>,
+    /// Base, second and third repository of the project, and a stranger.
+    repos: Vec<String>,
+    sid: String,
+    _slots: crate::agent::TestSlots,
+}
+fn open(dir: &Path) -> Arc<Host> {
+    Arc::new(Host::new(Store::open(&dir.join("host.db")).unwrap(), dir.join("projects.json")).unwrap())
+}
+impl Lab {
+    fn new() -> Self {
+        let slots = crate::agent::TestSlots::take();
+        let dir = tempfile::tempdir().unwrap();
+        let mut projects = json!({});
+        let mut repos = vec![];
+        for name in ["web", "api", "docs", "stranger"] {
+            let path = dir.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            git(&path, &["init", "-q", "-b", "main"]);
+            std::fs::write(path.join("a.txt"), "one\n").unwrap();
+            git(&path, &["add", "."]);
+            git(&path, &["commit", "-qm", "first"]);
+            let key = id();
+            projects[&key] = json!({"path":path.canonicalize().unwrap(),"level":4});
+            repos.push(key);
+        }
+        std::fs::write(dir.path().join("projects.json"), json!({"version":2,"projects":projects}).to_string()).unwrap();
+        let h = open(dir.path());
+        let lab = Self { dir, h, repos, sid: id(), _slots: slots };
+        {
+            let mut r = lab.h.remote.lock().unwrap();
+            r.identity(&lab.h).unwrap();
+            r.computer = true;
+            r.devices.insert(PEER.into(), json!({"computer":true}));
+            r.devices.insert("other".into(), json!({"computer":true,"excluded":["p:shop"]}));
+        }
+        lab.share(true, 4);
+        lab
+    }
+    /// What the owner's window publishes. The stranger has the name and the
+    /// address of the second repository, but belongs to another project.
+    fn share(&self, team: bool, mode: u64) {
+        self.publish(team, mode, None);
+    }
+    fn publish(&self, team: bool, mode: u64, without: Option<usize>) {
+        let target = |n: usize, scope: &str, name: &str, order: usize| {
+            let mut t = json!({"id":uuid::Uuid::from_u128(n as u128 + 1).to_string(),"scope":scope,"group":"shop","name":name,"repoKey":format!("git/{name}"),
+                "repoOrder":order,"root":self.repos[n],"choices":[{"provider":"codex","model":"first"}]});
+            if team { t["team"] = json!({"command":"node check.js","role":""}); }
+            t
+        };
+        let mut targets = vec![target(0, "p:shop", "web", 0), target(1, "p:shop", "api", 1), target(2, "p:shop", "docs", 2), target(3, "p:else", "api", 0)];
+        if let Some(n) = without { targets.remove(n); }
+        let items = json!([{"id":self.sid,"target":targets[0]["id"],"scope":"p:shop","name":"chat","mode":mode,"provider":"codex","model":"first","prior":null,"parent":null}]);
+        let mut r = self.h.remote.lock().unwrap();
+        sessions::catalog(&self.h, &mut r, &json!({"version":2,"targets":targets,"items":items,"history":[]})).unwrap();
+    }
+    fn plan(&self, device: &str, tier: u64, prompt: &str) -> Option<Value> {
+        let r = self.h.remote.lock().unwrap();
+        plan(&self.h, &r, &r.rooms[&self.sid], &self.sid, device, &json!({"tier":tier}), prompt)
+    }
+    fn launch(&self, team: &Value, repos: &[usize]) -> (String, R<String>) {
+        let specs: Vec<_> = repos.iter().enumerate().map(|(n, _)| RemoteWorkerSpec { task: format!("task {n}"), provider: "codex".into(),
+            model: None, after: vec![], plan: None }).collect();
+        let raw = json!(repos.iter().map(|n| json!({"task":"t","repo":n})).collect::<Vec<_>>()).to_string();
+        let run = id();
+        let out = launch(&self.h, team, &specs, Launch { session: &self.sid, run: &run, goal: "goal", provider: "codex", model: None, raw: &raw, starts: json!(0) });
+        (run, out)
+    }
+    fn state(&self, team: &str) -> Option<String> {
+        self.h.store.lock().unwrap().db.query_row("SELECT state FROM finales WHERE id=?1", [team], |r| r.get(0)).optional().unwrap()
+    }
+    fn reports(&self) -> Vec<String> {
+        let store = self.h.store.lock().unwrap();
+        let mut q = store.db.prepare("SELECT json_extract(body,'$.done.result.text') FROM events WHERE session=?1 AND json_type(body,'$.delegationSummary')='text' ORDER BY seq").unwrap();
+        let rows = q.query_map([&self.sid], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        rows
+    }
+    fn projects(team: &Value) -> Vec<String> {
+        team["repos"].as_array().unwrap().iter().map(|x| x["project"].as_str().unwrap().to_owned()).collect()
+    }
+}
+
+#[test]
+fn only_repositories_the_owner_put_together_are_used() {
+    let lab = Lab::new();
+    let team = lab.plan(PEER, 4, "워커 5명에게 나눠서 맡겨 줘").unwrap();
+    assert_eq!(Lab::projects(&team), lab.repos[..3]);
+    let named = lab.plan(PEER, 4, "@web의 화면과 @api 응답을 맞춰 줘").unwrap();
+    assert_eq!(Lab::projects(&named), lab.repos[..2]);
+    // Neither an ordinary message, a lower mode, nor a request to keep the
+    // result out of the branch is planned this way.
+    assert!(lab.plan(PEER, 4, "@web 문구를 고쳐 줘").is_none());
+    assert!(lab.plan(PEER, 2, "워커에게 나눠서 맡겨 줘").is_none());
+    assert!(lab.plan(PEER, 4, "워커에게 나눠서 맡기고 병합하지 마").is_none());
+    assert!(lab.plan("other", 4, "워커에게 나눠서 맡겨 줘").is_none());
+    // The setting of the project is off, as with every older window.
+    lab.share(false, 4);
+    assert!(lab.plan(PEER, 4, "워커에게 나눠서 맡겨 줘").is_none());
+}
+
+#[test]
+fn a_repository_below_the_needed_level_stays_out() {
+    let lab = Lab::new();
+    let file = lab.dir.path().join("projects.json");
+    let mut reg: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    reg["projects"][&lab.repos[1]]["level"] = json!(2);
+    std::fs::write(&file, reg.to_string()).unwrap();
+    let team = lab.plan(PEER, 4, "워커에게 나눠서 맡겨 줘").unwrap();
+    assert_eq!(Lab::projects(&team), [lab.repos[0].clone(), lab.repos[2].clone()]);
+}
+
+#[test]
+fn an_unclear_or_incomplete_plan_starts_nothing() {
+    let lab = Lab::new();
+    let team = lab.plan(PEER, 4, "워커에게 나눠서 맡겨 줘").unwrap();
+    let own = &lab.repos[0];
+    assert!(!spans(&team, r#"[{"task":"a","repo":1}]"#, own));
+    assert!(!spans(&team, "[]", own));
+    for raw in [r#"[{"task":"a"}]"#, r#"[{"task":"a","repo":9}]"#, r#"[{"task":"a","repo":"api"}]"#, r#"[{"task":"a","repo":2}]"#] {
+        assert!(spans(&team, raw, own), "{raw}");
+    }
+    assert!(lab.launch(&team, &[1, 9]).1.is_err());
+    assert!(lab.launch(&team, &[2, 2]).1.is_err());
+    assert_eq!(lab.launch(&team, &[2, 3]).1.unwrap_err(), BASE);
+    let named = lab.plan(PEER, 4, "@web @api @docs 맞춰 줘").unwrap();
+    assert!(lab.launch(&named, &[1, 2]).1.is_err());
+    let n: i64 = lab.h.store.lock().unwrap().db.query_row("SELECT count(*) FROM finales", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0);
+}
+
+#[test]
+fn five_workers_wait_for_the_owner_without_a_slot_and_survive_a_restart() {
+    let mut lab = Lab::new();
+    let team = lab.plan(PEER, 4, "워커 5명에게 나눠서 맡겨 줘").unwrap();
+    let (run, reply) = lab.launch(&team, &[1, 1, 2, 2, 3]);
+    assert!(reply.unwrap().contains("실행 컴퓨터에서 허용"));
+    assert_eq!(lab.state(&run).as_deref(), Some("asking"));
+    assert!(lab.h.running.lock().unwrap().is_empty() && lab.h.checkout_locks.lock().unwrap().is_empty());
+    // The same start again registers no second team.
+    assert!(live(&lab.h.store.lock().unwrap().db, &lab.sid));
+
+    // Its author sees what it waits for, but not the command or a folder.
+    let seen = status(&lab.h, &lab.sid, PEER, None).unwrap();
+    assert_eq!((seen["team"]["state"].as_str(), seen["team"]["workers"].as_u64()), (Some("asking"), Some(5)));
+    assert!(!seen.to_string().contains("check.js") && !seen.to_string().contains("worktrees"));
+    assert!(status(&lab.h, &lab.sid, "other", None).unwrap()["team"].is_null());
+
+    let dir = lab.dir.path().to_owned();
+    lab.h = open(&dir);
+    let listed = local(&lab.h, &json!({"op":"teams"})).unwrap();
+    assert_eq!(listed["teams"][0]["id"], json!(run));
+    assert_eq!(listed["teams"][0]["ask"]["approval"]["command"], "node check.js");
+    // A yes to something that was not shown is no answer.
+    let again = decide(&lab.h, &run, true, &json!({"approval":{"command":"node other.js"}}));
+    assert!(again.is_err() || again.unwrap()["state"] == "asking");
+    assert_eq!(lab.state(&run).as_deref(), Some("asking"));
+
+    assert_eq!(decide(&lab.h, &run, false, &Value::Null).unwrap()["state"], "held");
+    assert_eq!(decide(&lab.h, &run, true, &listed["teams"][0]["ask"]).unwrap()["state"], "held");
+    assert!(!live(&lab.h.store.lock().unwrap().db, &lab.sid));
+    assert_eq!(lab.reports().len(), 1);
+}
+
+#[test]
+fn a_share_that_ends_after_the_plan_stops_the_team() {
+    let lab = Lab::new();
+    let team = lab.plan(PEER, 4, "워커에게 나눠서 맡겨 줘").unwrap();
+    let (run, reply) = lab.launch(&team, &[1, 2]);
+    reply.unwrap();
+    let plan = row(&lab.h.store.lock().unwrap(), &run).unwrap().unwrap().1;
+    lab.h.origin_allows(&plan).unwrap();
+    // A team of a window here answers to nobody else.
+    lab.h.origin_allows(&json!({"lanes":[]})).unwrap();
+    let ask = local(&lab.h, &json!({"op":"teams"})).unwrap()["teams"][0]["ask"].clone();
+
+    lab.share(true, 2);
+    assert_eq!(lab.h.origin_allows(&plan).unwrap_err(), CHANGED);
+    lab.share(true, 4);
+    lab.h.origin_allows(&plan).unwrap();
+    lab.h.remote.lock().unwrap().devices.get_mut(PEER).unwrap()["excluded"] = json!(["p:shop"]);
+    assert_eq!(lab.h.origin_allows(&plan).unwrap_err(), CHANGED);
+    // The owner's yes to the command does not bring the share back.
+    assert_eq!(decide(&lab.h, &run, true, &ask).unwrap()["state"], "held");
+    assert!(lab.h.running.lock().unwrap().is_empty());
+    // A plan that was made before the share ended registers nothing.
+    assert_eq!(lab.launch(&team, &[1, 2]).1.unwrap_err(), CHANGED);
+}
+
+#[test]
+fn a_result_reaches_the_conversation_once_and_a_later_finish_once_more() {
+    let mut lab = Lab::new();
+    let team = lab.plan(PEER, 4, "워커에게 나눠서 맡겨 줘").unwrap();
+    let (run, reply) = lab.launch(&team, &[1, 2]);
+    reply.unwrap();
+    lab.h.finale_set(&run, "held", &json!({"reason":"확인 필요"}));
+    lab.h.finale_set(&run, "held", &json!({"reason":"확인 필요"}));
+    assert_eq!(lab.reports().len(), 1);
+    // The daemon ended after storing the result and before telling anyone.
+    lab.h.store.lock().unwrap().db.execute("UPDATE finales SET state='complete',result=?2 WHERE id=?1", params![run, json!({"summary":"모두 반영"}).to_string()]).unwrap();
+    let dir = lab.dir.path().to_owned();
+    lab.h = open(&dir);
+    lab.h.report_teams();
+    lab.h.report_teams();
+    assert_eq!(lab.reports()[1..], ["모두 반영"]);
+    let seen = status(&lab.h, &lab.sid, PEER, None).unwrap();
+    assert_eq!(seen["team"]["state"], "complete");
+    let notes = delegation_notes(&lab.h.store.lock().unwrap(), &lab.sid, 0, 0, "codex").unwrap();
+    assert_eq!(notes.last().map(String::as_str), Some("모두 반영"));
+}
+
+#[test]
+fn the_computer_that_asked_can_stop_it() {
+    let lab = Lab::new();
+    let team = lab.plan(PEER, 4, "워커에게 나눠서 맡겨 줘").unwrap();
+    let (run, reply) = lab.launch(&team, &[1, 2]);
+    reply.unwrap();
+    assert!(status(&lab.h, &lab.sid, "other", Some(&run)).unwrap()["team"].is_null());
+    // Without its ID, or with another one, it is only read.
+    for stop in [None, Some(""), Some("true"), Some("other")] {
+        assert_eq!(status(&lab.h, &lab.sid, PEER, stop).unwrap()["team"]["state"], "asking");
+    }
+    assert_eq!(lab.state(&run).as_deref(), Some("asking"));
+    let seen = status(&lab.h, &lab.sid, PEER, None).unwrap();
+    assert_eq!(seen["team"]["id"], json!(run));
+    let ended = status(&lab.h, &lab.sid, PEER, seen["team"]["id"].as_str()).unwrap();
+    assert_eq!((ended["team"]["state"].as_str(), ended["team"]["reason"].as_str()), (Some("held"), Some("요청한 컴퓨터에서 중단했습니다.")));
+    assert_eq!(lab.reports().len(), 1);
+    // Said twice, it ends once.
+    assert_eq!(status(&lab.h, &lab.sid, PEER, Some(&run)).unwrap()["team"]["state"], "held");
+    assert_eq!(lab.reports().len(), 1);
+}
+
+#[test]
+fn a_late_stop_reaches_neither_the_next_team_nor_one_that_applies() {
+    let lab = Lab::new();
+    let team = lab.plan(PEER, 4, "워커에게 나눠서 맡겨 줘").unwrap();
+    let (old, reply) = lab.launch(&team, &[1, 2]);
+    reply.unwrap();
+    lab.h.finale_set(&old, "held", &json!({"reason":"확인 필요"}));
+    let (new, reply) = lab.launch(&team, &[1, 2]);
+    reply.unwrap();
+    let set = |state: &str, result: Value| {
+        lab.h.store.lock().unwrap().db.execute("UPDATE finales SET state=?2,result=?3 WHERE id=?1", params![new, state, result.to_string()]).unwrap();
+    };
+    let stop = |id: &str| status(&lab.h, &lab.sid, PEER, Some(id)).unwrap()["team"].clone();
+    let working = || json!({"phase":"working","applied":[]});
+
+    // The answer to a stop of the previous one is about the one there is now.
+    for (state, result) in [("asking", json!({})), ("multi", working())] {
+        set(state, result);
+        let seen = stop(&old);
+        assert_eq!((seen["id"].as_str(), seen["state"].as_str()), (Some(new.as_str()), Some(state)));
+        assert_eq!(lab.state(&new).as_deref(), Some(state));
+    }
+    assert_eq!(lab.state(&old).as_deref(), Some("held"));
+
+    for (state, result) in [
+        ("recovering", working()),
+        ("multi", json!({"phase":"finishing","applied":[]})),
+        ("multi", json!({"phase":"checking","applied":["a"]})),
+        ("complete", json!({"phase":"synthesis","applied":["a"]})),
+    ] {
+        set(state, result.clone());
+        assert_eq!(stop(&new)["state"], state, "{result}");
+        assert_eq!(lab.state(&new).as_deref(), Some(state), "{result}");
+    }
+
+    // The intent to apply is stored before the phase says so.
+    let intent = |state: &str| {
+        lab.h.store.lock().unwrap().db.execute(
+            "INSERT OR REPLACE INTO applies(id,kind,session,project,sessions,seen,head,state,at) VALUES(?1,'team',?2,'','[]',0,0,?3,0)",
+            params![new, lab.sid, state]).unwrap();
+    };
+    set("multi", json!({"phase":"crosscheck","applied":[]}));
+    for state in ["applying", "applied"] {
+        intent(state);
+        assert_eq!(stop(&new)["state"], "multi", "{state}");
+    }
+    intent("open");
+    assert_eq!(stop(&new)["state"], "stopping");
+    assert_eq!(lab.state(&new).as_deref(), Some("stopping"));
+}
+
+/// A team of the peer in the first two repositories. Its workers are done, the
+/// combined test passes and the first repository has a check of its own.
+struct Asked {
+    lab: Lab,
+    id: String,
+    plan: Value,
+    heads: [String; 2],
+    log: PathBuf,
+    go: PathBuf,
+}
+impl Asked {
+    fn new(policy: &str) -> Self {
+        let lab = Lab::new();
+        for name in ["web", "api"] {
+            let path = lab.dir.path().join(name);
+            std::fs::write(path.join("check.js"), "process.exit(0)\n").unwrap();
+            git(&path, &["add", "."]);
+            git(&path, &["commit", "-qm", "check"]);
+        }
+        let team = lab.plan(PEER, 4, "워커에게 나눠서 맡겨 줘").unwrap();
+        let (id, reply) = lab.launch(&team, &[1, 2]);
+        reply.unwrap();
+        let plan = row(&lab.h.store.lock().unwrap(), &id).unwrap().unwrap().1;
+        // No provider is started here, for the summary either.
+        let plan: Value = serde_json::from_str(&plan.to_string().replace(r#""provider":"codex""#, r#""provider":"none""#)).unwrap();
+        for lane in plan["lanes"].as_array().unwrap() {
+            let worker = lane["git"]["workers"][0].as_str().unwrap();
+            std::fs::write(lab.dir.path().join("worktrees").join(worker).join("new.txt"), "new\n").unwrap();
+            lab.h.git_step(lane, "integrate").unwrap();
+        }
+        let scope = authorize(&lab.h, &plan, None).unwrap();
+        assert!(authorize(&lab.h, &plan, Some(&scope)).unwrap().is_null());
+        // It says that it runs and ends when it is told to.
+        let (log, go) = (lab.dir.path().join("runs.log"), lab.dir.path().join("go"));
+        let slow = format!("const f=require('fs');f.appendFileSync({},'x');const t=Date.now();(function w(){{if(f.existsSync({})||Date.now()-t>60000)process.exit(0);setTimeout(w,50)}})()", json!(log), json!(go));
+        let set = lab.h.command(&super::tests::id(), "apply", json!({"action":"setPolicy","project":lab.repos[0],"policy":policy,
+            "command":json!(["node", "-e", slow]).to_string(),"version":0}), "local");
+        assert!(set["rules"].is_array(), "{set}");
+        lab.h.store.lock().unwrap().db.execute("UPDATE finales SET state='multi',plan=?2,result=?3 WHERE id=?1", params![id, plan.to_string(),
+            json!({"phase":"checking","started":[],"merged":{},"applied":[],"checks":[],"reports":[]}).to_string()]).unwrap();
+        let heads = Self::now(&lab);
+        Self { lab, id, plan, heads, log, go }
+    }
+    fn now(lab: &Lab) -> [String; 2] {
+        ["web", "api"].map(|name| git(&lab.dir.path().join(name), &["rev-parse", "HEAD"]))
+    }
+    fn runs(&self) -> usize {
+        std::fs::read(&self.log).map_or(0, |b| b.len())
+    }
+    fn result(&self) -> Value {
+        row(&self.lab.h.store.lock().unwrap(), &self.id).unwrap().unwrap().2
+    }
+    /// What the thread of the host does with it, and `meanwhile` while the
+    /// check of the first repository runs.
+    fn drive(&self, meanwhile: impl FnOnce()) -> Value {
+        let (h, id, plan, mut out) = (self.lab.h.clone(), self.id.clone(), self.plan.clone(), self.result());
+        let work = std::thread::spawn(move || h.resume_multi(&id, &plan, &mut out));
+        let start = std::time::Instant::now();
+        while self.runs() == 0 {
+            assert!(!work.is_finished() && start.elapsed().as_secs() < 180, "the check did not start: {}", self.result());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        meanwhile();
+        std::fs::write(&self.go, "").unwrap();
+        work.join().unwrap();
+        self.result()
+    }
+    /// (state, whether an approval is there) of what the gate wrote down.
+    fn gate(&self) -> (String, bool) {
+        self.lab.h.store.lock().unwrap().db.query_row("SELECT state,approved IS NOT NULL FROM applies WHERE id=?1", [&self.id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+    }
+    fn wait_for_team(&self, expected: &str) {
+        let start = std::time::Instant::now();
+        loop {
+            let state = self.lab.state(&self.id).unwrap();
+            if state != "multi" {
+                assert_eq!(state, expected, "{}", self.result());
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 180, "{}", self.result());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    fn ask(&self, action: &str, key: &Value) -> Value {
+        self.lab.h.command(&super::tests::id(), "apply", json!({"action":action,"session":self.lab.sid,"project":self.lab.repos[0],"id":self.id,"key":key}), "local")
+    }
+}
+
+#[test]
+fn a_repository_withdrawn_during_the_last_check_stops_every_branch() {
+    let t = Asked::new("auto");
+    // The owner is not kept waiting by the check.
+    let held = t.drive(|| t.lab.publish(true, 4, Some(1)));
+    assert_eq!((t.lab.state(&t.id).as_deref(), held["reason"].as_str()), (Some("held"), Some(CHANGED)), "{held}");
+    assert_eq!((t.gate(), &held["applied"]), (("held".into(), false), &json!([])));
+    assert_eq!(Asked::now(&t.lab), t.heads);
+    // Asking again does not bring the share back.
+    let resume = || {
+        let r = t.ask("resume", &Value::Null);
+        assert!(r["error"].is_null(), "{r}");
+        let start = std::time::Instant::now();
+        while matches!(t.lab.state(&t.id).as_deref(), Some("multi")) {
+            assert!(start.elapsed().as_secs() < 180, "{}", t.result());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        t.lab.state(&t.id).unwrap()
+    };
+    assert_eq!(resume(), "held");
+    assert_eq!(Asked::now(&t.lab), t.heads);
+    assert_eq!(resume(), "held");
+    assert_eq!(t.gate().0, "held");
+    assert_eq!(t.result()["apply"], t.id);
+    assert_eq!(t.result()["block"], "share");
+    t.lab.share(true, 4);
+    assert_eq!(resume(), "held");
+    assert_eq!(t.result()["block"], "approval");
+    assert_eq!(Asked::now(&t.lab), t.heads);
+    assert_eq!(t.runs(), 1);
+}
+
+#[test]
+fn a_team_goes_on_from_its_checks_once_the_repository_is_shared_again() {
+    let t = Asked::new("auto");
+    t.drive(|| {
+        t.lab.publish(true, 4, Some(1));
+        t.lab.share(true, 4);
+    });
+    t.wait_for_team("held");
+    assert_eq!(t.result()["block"], "share");
+    assert_eq!(Asked::now(&t.lab), t.heads);
+    let old_key = t.ask("status", &Value::Null)["applies"][0]["key"].clone();
+    let r = t.ask("resume", &Value::Null);
+    assert!(r["error"].is_null(), "{r}");
+    t.wait_for_team("held");
+    assert_eq!(t.result()["block"], "approval");
+    assert_eq!(Asked::now(&t.lab), t.heads);
+    let new_key = t.ask("status", &Value::Null)["applies"][0]["key"].clone();
+    assert_ne!(new_key, old_key);
+    assert!(t.ask("approve", &old_key)["error"].is_string());
+    assert!(t.ask("approve", &new_key)["error"].is_null());
+    t.wait_for_team("complete");
+    assert_eq!((t.gate().0.as_str(), t.runs()), ("applied", 1));
+    let now = Asked::now(&t.lab);
+    assert!(now[0] != t.heads[0] && now[1] != t.heads[1]);
+}
+
+#[test]
+fn a_republished_sibling_cannot_reuse_an_earlier_approval() {
+    let t = Asked::new("approval");
+    t.drive(|| ());
+    let stale = t.ask("status", &Value::Null)["applies"][0]["key"].clone();
+    t.lab.publish(true, 4, Some(1));
+    t.lab.share(true, 4);
+    let _ = t.ask("approve", &stale);
+    t.wait_for_team("held");
+    assert_eq!(t.result()["block"], "share");
+    assert_eq!(Asked::now(&t.lab), t.heads);
+    assert!(t.ask("resume", &Value::Null)["error"].is_null());
+    t.wait_for_team("held");
+    assert_eq!(t.gate(), ("ready".to_string(), false));
+    assert!(t.ask("approve", &stale)["error"].is_string());
+    assert_eq!(Asked::now(&t.lab), t.heads);
+}
+
+#[test]
+fn the_same_target_grant_survives_restart_but_cannot_be_supplied_by_a_window() {
+    let lab = Lab::new();
+    let team = lab.plan(PEER, 4, "워커에게 나눠서 맡겨 줘").unwrap();
+    let (id, reply) = lab.launch(&team, &[1, 2]);
+    reply.unwrap();
+    let plan = row(&lab.h.store.lock().unwrap(), &id).unwrap().unwrap().1;
+    lab.share(true, 4);
+    lab.h.origin_allows(&plan).unwrap();
+    let restarted = open(lab.dir.path());
+    restarted.origin_allows(&plan).unwrap();
+    let mut targets = lab.h.remote.lock().unwrap().targets.values().cloned().collect::<Vec<_>>();
+    lab.publish(true, 4, Some(1));
+    let old = targets[1]["teamGrant"].clone();
+    let mut r = lab.h.remote.lock().unwrap();
+    let items = json!([{"id":lab.sid,"target":targets[0]["id"],"scope":"p:shop","name":"chat","mode":4,"provider":"codex","model":"first","prior":null,"parent":null}]);
+    targets[0]["group"] = json!("New name");
+    sessions::catalog(&lab.h, &mut r, &json!({"version":2,"targets":targets,"items":items,"history":[]})).unwrap();
+    assert_ne!(r.targets[targets[1]["id"].as_str().unwrap()]["teamGrant"], old);
+    assert_eq!(lab.h.origin_stands(&r, &plan).unwrap_err(), CHANGED);
+}
+
+#[test]
+fn a_stop_during_the_last_check_leaves_no_start_behind() {
+    let t = Asked::new("auto");
+    let held = t.drive(|| {
+        let seen = status(&t.lab.h, &t.lab.sid, PEER, Some(&t.id)).unwrap();
+        assert_eq!(seen["team"]["state"], "stopping");
+    });
+    assert_eq!((t.lab.state(&t.id).as_deref(), held["reason"].as_str()), (Some("held"), Some("작업 중단")), "{held}");
+    assert_eq!((t.gate().0.as_str(), &held["apply"]), ("held", &Value::Null));
+    // Nothing that is asked later brings it back.
+    t.ask("resume", &Value::Null);
+    assert_eq!(t.lab.state(&t.id).as_deref(), Some("held"));
+    assert_eq!(Asked::now(&t.lab), t.heads);
+}
+
+#[test]
+fn a_refused_start_keeps_the_approval_and_a_recorded_one_stands() {
+    let t = Asked::new("approval");
+    let held = t.drive(|| ());
+    assert_eq!(held["block"], "approval", "{held}");
+    let sql = |q: &str| { t.lab.h.store.lock().unwrap().db.execute(q, [&t.id]).unwrap(); };
+    // Running again, so that the answer itself starts nothing.
+    sql("UPDATE finales SET state='multi' WHERE id=?1");
+    let key = t.ask("status", &Value::Null)["applies"][0]["key"].clone();
+    let r = t.ask("approve", &key);
+    assert!(r["error"].is_null() && t.gate().1, "{r}");
+    let proof: String = t.lab.h.store.lock().unwrap().db.query_row("SELECT json_extract(proof,'$.test') FROM applies WHERE id=?1", [&t.id], |r| r.get(0)).unwrap();
+    let proof: Value = serde_json::from_str(&proof).unwrap();
+    let open = || t.lab.h.open_multi(&t.id, &t.plan, &proof).map_err(|b| b["reason"].as_str().unwrap().to_owned());
+    let refused = |why: &str| {
+        assert_eq!(open().unwrap_err(), why);
+        assert_eq!(t.gate(), ("held".into(), true), "{why}");
+        assert_eq!(Asked::now(&t.lab), t.heads);
+    };
+    sql("UPDATE finales SET state='stopping' WHERE id=?1");
+    refused("작업 중단");
+    sql("UPDATE finales SET state='multi' WHERE id=?1");
+    sql("INSERT INTO meta(key,value) VALUES('cancel-team/'||?1,'true')");
+    refused("작업 중단");
+    sql("DELETE FROM meta WHERE key='cancel-team/'||?1");
+    // An identical catalog cannot invalidate a decision.
+    t.lab.share(true, 4);
+    open().unwrap();
+    assert_eq!(t.gate(), ("applying".into(), false));
+    // Once it is written down, the rest of it follows.
+    t.lab.publish(true, 4, Some(1));
+    open().unwrap();
+    assert_eq!((t.gate().0.as_str(), t.runs()), ("applying", 1));
+}

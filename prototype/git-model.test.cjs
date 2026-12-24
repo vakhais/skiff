@@ -24,4 +24,20 @@ assert.ok(!ref.includes('private')&&!ref.includes('@other'));
 assert.deepEqual(JSON.parse(ref.slice(1)),{git:'diff',repo:'front',path:'src/a @other.js',from:'m',to:'f'});
 assert.equal(context.gitReference('file','a',null,{path:'test',locked:true}),'');
 assert.equal(context.gitReference('commit','a',{id:'m',body:'private'}),'@{"git":"commit","repo":"a","commit":"m"}');
+{
+ const sha='a'.repeat(40),to='b'.repeat(40),here={id:'app',worker:false,remote:false};
+ const pick=(...a)=>{const v=context.gitCite(...a);return v&&JSON.parse(JSON.stringify(v))};
+ assert.deepEqual(pick('commit',here,{id:sha}),{kind:'commit',source:{project:'app',commit:sha}});
+ assert.deepEqual(pick('file',here,{id:sha},{path:'a.js',kind:'commit'}),{kind:'file',source:{project:'app',path:'a.js',rev:sha}});
+ assert.deepEqual(pick('file',here,null,{path:'a.js',kind:'compare'},{from:sha,to}).source.rev,to);
+ // A paired host fills in its own project; the window does not name one.
+ assert.deepEqual(pick('file',{...here,remote:true},null,{path:'a.js',kind:'work'}),{kind:'file',source:{path:'a.js'}});
+ // Another version would take the place of these.
+ assert.equal(pick('file',here,null,{path:'a.js',kind:'index'}),null);
+ assert.equal(pick('file',{...here,worker:true},null,{path:'a.js',kind:'work'}),null);
+ assert.equal(pick('file',here,{id:sha},{path:'a.js',kind:'commit',change:'D'}),null);
+ assert.equal(pick('file',here,{id:sha},{path:'.env',kind:'commit',locked:true}),null);
+ assert.equal(pick('file',here,null,{path:'a.js',kind:'compare'},{from:'main',to:'topic'}),null);
+ assert.equal(pick('commit',here,{id:'HEAD'}),null)
+}
 console.log('Git graph, paging, compare, references and patch checks passed')

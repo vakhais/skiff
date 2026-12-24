@@ -5,6 +5,32 @@ fn page(from: i64, messages: Vec<Value>) -> Value {
 }
 
 #[test]
+fn local_search_uses_a_read_only_snapshot_and_rechecks_the_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Mutex::new(Store::open(&dir.path().join("workspace.db")).unwrap());
+    local(&store, &page(0, vec![json!({"text":"검색 기록"})])).unwrap();
+    let reader = store.lock().unwrap().search_reader.clone().unwrap();
+    let query = json!({"op":"find","session":"session-7","before":1,"text":"검색"});
+    assert_eq!(local(&store, &query).unwrap()["total"], 1);
+    let global = json!({"op":"search","sessions":[{"session":"session-7","before":1}],"text":"검색"});
+    assert_eq!(local(&store, &global).unwrap()["hits"][0]["pos"], 0);
+    let db = reader.lock().unwrap();
+    assert!(db.execute("DELETE FROM session_messages", []).is_err());
+    let tx = db.unchecked_transaction().unwrap();
+    let count = || tx.query_row("SELECT count(*) FROM session_messages", [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(count(), 1);
+    local(&store, &page(1, vec![json!({"text":"계속 쓰기"})])).unwrap();
+    assert_eq!(count(), 1);
+    tx.commit().unwrap();
+    for (version, arg) in [(1, &query), (-2, &global), (0, &query)] {
+        let held = SearchSnapshot::read(&db, arg).unwrap();
+        let writer = store.lock().unwrap();
+        writer.db.execute("INSERT OR REPLACE INTO session_lifecycle VALUES('session-7',?1)", [version]).unwrap();
+        assert_eq!(held.finish(&writer.db).unwrap_err(), CHANGED);
+    }
+}
+
+#[test]
 fn append_is_retryable_and_atomic_and_never_skips_a_row() {
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join("workspace.db");
@@ -44,6 +70,37 @@ fn append_is_retryable_and_atomic_and_never_skips_a_row() {
     db.execute("INSERT INTO session_lifecycle VALUES('session-7',0)", [])
         .unwrap();
     assert!(command(&mut store, &data).is_err());
+}
+
+#[test]
+fn search_finds_sent_steers_and_leaves_out_repeated_attempts() {
+    let d = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&d.path().join("workspace.db")).unwrap();
+    let rows = vec![
+        json!({"me":true,"runId":"a","text":"needle question"}),
+        json!({"runId":"a","text":"needle not sent"}),
+        json!({"me":true,"runId":"b","text":"needle question","attempt":{"first":"a","n":2}}),
+        json!({"runId":"b","text":"answer","attempt":{"first":"a","n":2,"unsent":["a"]},
+            "activity":[{"output":"needle tool"}],"refs":[{"data":"needle file"}],
+            "steers":[{"id":"1","text":"needle back","status":"returned"},{"id":"2","text":"Needle sent","status":"sent"}]}),
+        json!({"runId":"c","text":"other","steers":[{"id":"3","text":"needle back","status":"returned"}]}),
+        // Its first attempt is not here, so this one shows the question.
+        json!({"me":true,"runId":"e","text":"needle late","attempt":{"first":"d","n":2}}),
+    ];
+    command(&mut store, &page(0, rows)).unwrap();
+    let r = command(
+        &mut store,
+        &json!({"op":"search","text":"needle","sessions":[{"session":"session-7","before":6}]}),
+    )
+    .unwrap();
+    let hits = r["hits"].as_array().unwrap();
+    let got: Vec<_> = hits.iter().map(|h| (h["pos"].as_i64().unwrap(), h["part"].as_str().unwrap())).collect();
+    assert_eq!(got, [(0, "text"), (3, "steer:2"), (5, "text")]);
+    assert_eq!(hits[1]["text"], "Needle sent");
+    let mut read = json!({"op":"passage","session":"session-7","pos":3,"part":"steer:2","version":hits[1]["version"],"from":0,"to":0});
+    assert_eq!(command(&mut store, &read).unwrap()["size"], 11);
+    read["version"] = hits[0]["version"].clone();
+    assert!(command(&mut store, &read).is_err());
 }
 
 #[test]

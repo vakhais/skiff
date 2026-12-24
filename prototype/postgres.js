@@ -105,6 +105,7 @@ const pgPanel=(()=>{
    schema=t.schema;
    return title+'<div class="row pgTable">'+button('table:'+i,ic(on?'ChevronDown':'ChevronRight',13)+
     '<span class="cut">'+esc(t.name)+'</span><small class="end">'+t.columns.length+'</small>','treeItem grow',t.name,'aria-expanded="'+on+'"')+
+    (desktop.child||!agentOn(cur())||!result?.result?'':ib('pg:cite:'+i,'MessageSquare',t.name+' · 대화에 추가','flatIc',14))+
     (result.clipped||desktop.inner?'':ib('pg:preview:'+i,'FileCode2',t.name+' · 새 SQL에 SELECT 작성','flatIc',14))+'</div>'+
     (on?each(t.columns,(c,j)=>partial&&!match(c.column)?'':button('column:'+i+'-'+j,'<span class="cut">'+esc(c.column)+'</span><small class="end cut">'+esc(c.type)+'</small>','pgColumn row',c.column+' · 편집기에 삽입')):'')
   });
@@ -121,15 +122,15 @@ const pgPanel=(()=>{
  function grid(v,ids){
   const r=v.result;
   if(!ids.length)return '<p class="small">조건에 맞는 행이 없습니다.</p>';
-  const cells=each(ids,j=>'<tr>'+each(r.rows[j],c=>'<td>'+(c===null?'<span class="dim">NULL</span>':esc(c))+'</td>')+
+  const cells=each(ids,j=>'<tr data-row="'+j+'">'+each(r.rows[j],c=>'<td>'+(c===null?'<span class="dim">NULL</span>':esc(c))+'</td>')+
    '<td>'+ib('pg:copy:'+j,'Copy',(j+1)+'행 복사','flatIc',13)+
-   (!desktop.child&&agentOn(cur())?ib('pg:draft:'+j,'MessageSquare',(j+1)+'행을 대화 초안에 추가','flatIc',13):'')+'</td></tr>');
+   (!desktop.child&&agentOn(cur())?ib('pg:draft:'+j,'MessageSquare',(j+1)+'행을 대화에 추가','flatIc',13):'')+'</td></tr>');
   const header=each(r.columns,(c,i)=>{
    const dir=v.sort?.col===i?v.sort.direction:0;
    return '<th scope="col" aria-sort="'+(dir>0?'ascending':dir<0?'descending':'none')+'">'+button('sort:'+i,
     '<span>'+esc(c)+'</span>'+ic(!dir?'ArrowUpDown':dir===1?'ArrowUp':'ArrowDown',11),'pgSort',c+' 열 정렬')+'</th>'
   });
-  return '<div class="resultGrid" tabindex="0" aria-label="조회 결과"><table><thead><tr>'+header+
+  return '<div class="resultGrid" data-result="'+esc(r.result||'')+'" tabindex="0" aria-label="조회 결과"><table><thead><tr>'+header+
    '<th scope="col"><span class="srOnly">행 작업</span></th></tr></thead><tbody>'+cells+'</tbody></table></div>'
  }
  const resultTitle=v=>v.request?'조회 중 · 이전 결과':v.text===v.result.source?'실행 결과':'이전 SQL 결과';
@@ -142,7 +143,7 @@ const pgPanel=(()=>{
    (r.error?'':'<span role="status" class="cut">'+esc(r.summary)+'</span>')+'<span class="grow"></span>'+
    (r.rows?.length?'<label class="toolSearch row">'+ic('Search',13)+'<input id="pgFind" type="search" placeholder="결과 필터" aria-label="결과 필터" value="'+esc(v.filter||'')+'"><small id="pgCount">'+ids.length+'</small></label>'+
      button('copyGrid',ic('Copy',14),'flatIc','표 복사 · 열 이름과 표시된 행',ids.length?'':'disabled')+
-     (!desktop.child&&agentOn(cur())?button('draftGrid',ic('AtSign',14),'flatIc','표시된 행을 대화 초안에 추가',ids.length?'':'disabled'):''):'')+'</div>'+
+     (!desktop.child&&agentOn(cur())?button('draftGrid',ic('AtSign',14),'flatIc','선택한 칸, 없으면 표시된 행을 대화에 추가',ids.length?'':'disabled'):''):'')+'</div>'+
    (r.error?'<p role="alert" class="sqlError">'+esc(r.error)+'</p>':'<div class="pgGrid">'+grid(v,ids)+'</div>')+
    '<details><summary>'+ic('ChevronRight',12)+'실행한 SQL</summary><pre class="logs">'+esc(r.sql)+'</pre></details></section>'
  }
@@ -228,6 +229,12 @@ const pgPanel=(()=>{
   box.scrollTop=field.scrollTop
  }
  document.addEventListener('scroll',e=>{if(e.target.id==='sqlText'&&e.target.dataset.pg)number(e.target)},true);
+ // Pressing the button may drop the selection it is about.
+ // It belongs to the result it was made in, not to one that came meanwhile.
+ let aimed=null;
+ const aim=()=>{const grid=$('.pgResult .resultGrid');return {result:grid?.dataset.result,part:citedCells(grid?.querySelector('table'))}};
+ document.addEventListener('pointerdown',e=>{aimed=e.target.closest?.('[data-go="pg:draftGrid"]')?aim():null},true);
+ document.addEventListener('keydown',()=>{aimed=null},true);
  // Show the SQL of this connection, where there is room for it.
  function reveal(p){
   p.shown=true;
@@ -374,6 +381,22 @@ const pgPanel=(()=>{
     return
    }
    if(op==='copyGrid'&&v.result?.rows)return skiffMenus.copy([v.result.columns,...visible(v).map(i=>v.result.rows[i])].map(tsv).join('\n'),'표를 복사했어요.');
+   // The host kept what it showed. Only which rows and columns goes back to it.
+   if((op==='draftGrid'||op==='draft')&&v.result?.result&&v.result.rows){
+    const {id,revision,repo}=p.ref,{result,part}=op==='draftGrid'?aimed||aim():{result:v.result.result,part:null};
+    aimed=null;
+    if(result!==v.result.result)return toast('조회 결과가 바뀌었어요. 다시 선택하세요.');
+    if(part?.bad)return toast(noCells);
+    const range=part||{rows:op==='draft'?[+arg]:visible(v),columns:[...v.result.columns.keys()]};
+    const rows=range.rows||range.cells.map(([row])=>row);
+    if(!rows.length||rows.some(i=>!v.result.rows[i]))return;
+    if(rows.length>200)return toast('한 번에 200행까지 추가할 수 있어요.');
+    return pickedRefs.add({kind:'rows',source:{project:repo,id,revision,result,...range}})
+   }
+   if(op==='cite'){
+    const t=tables(p)[arg],{id,revision,repo}=p.ref;
+    return t&&pickedRefs.add({kind:'db',source:{project:repo,id,revision,schema:t.schema,table:t.name}})
+   }
    if(op==='draftGrid'&&v.result?.rows)return toolSurface.draft(p.name+' · 결과 '+visible(v).length+'행',[v.result.columns,...visible(v).map(i=>v.result.rows[i])].map(tsv).join('\n'),p.ref.repo);
    if(op==='copy'||op==='draft'){
     const r=v.result,row=r?.rows?.[arg];if(!row)return;

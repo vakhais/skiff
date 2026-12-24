@@ -228,5 +228,8 @@ const chatMemory=(()=>{
  }
  return {PAGE,offset,count,retained,start,view,schedule,settle,ensure,at,older,forget,sweep,context,taskPage,acceptPage,prepare,
   failed:s=>failed.has(s),retry(s){failed.delete(s);load(s)},
+  // Read-only windows must not become part of the serialized or live tail.
+  window:(s,before,limit)=>call('page',{session:s.uid,before,limit}),
+  find:(s,args)=>call('find',{...args,session:s.uid}),passage:(s,args)=>call('passage',{...args,session:s.uid}),
   search:(text,sessions,limit)=>call('search',{text,sessions,limit})}
 })();

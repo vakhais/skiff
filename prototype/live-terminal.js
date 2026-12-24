@@ -53,7 +53,8 @@ const liveTerm=(()=>{
   const tab=currentTab(),t=terminalState(),n={...makeLeaf(),live:{...profile,repoName:localRoot(cur()).name,epoch:undefined}};
   busy=true;
   try{
-   const result=await send(n,'open');n.live.epoch=result.epoch;
+   // A new shell starts where the conversation works. An open one stays.
+   const result=await send(n,'open',{session:places.tree(cur())||null});n.live.epoch=result.epoch;
    if(!available()||localRoot(cur()).id!==profile.repo||t!==terminalState()||tab!==currentTab()||!leaves(tab.root).some(x=>x.id===(prior||activeLeaf(tab)).id)){close(n);return}
    if(prior){
     const change=x=>x===prior?(axis?{axis,panes:[prior,n]}:n):x.panes?{...x,panes:x.panes.map(change)}:x;
@@ -74,7 +75,7 @@ const liveTerm=(()=>{
   '<b class="cut" title="'+esc(n.live.name+' · '+repoName(n))+'">'+esc(n.live.driver==='ssh'?n.live.name:repoName(n))+'</b><span class="small'+(n.live.env==='production'?' gold':'')+'">'+(n.live.driver==='ssh'?'SSH':'로컬')+' · '+env(n.live)+'</span>'+
   ib('termClose:'+n.id,'X','셸 종료','end',14)+'</div><div class="ptyMount"></div><div class="row ptyFoot"><small role="status">연결 중</small>'+
   (desktop.child?'':btn('termControl:'+n.id,'제어 넘기기','miniBtn end')+btn('termReopen:'+n.id,'다시 연결','miniBtn end'))+'</div>'+
-  '<div class="termPick row" hidden>'+btn('termCopy','복사','flatBtn')+(n.live.repo===toolSurface.repo()&&agentOn(cur())?btn('termDraft','초안에 추가','flatBtn','선택 영역을 대화 초안에 추가'):'')+'</div></section>';
+  '<div class="termPick row" hidden>'+btn('termCopy','복사','flatBtn')+(n.live.repo===toolSurface.repo()&&agentOn(cur())?btn('termDraft','대화에 추가','flatBtn','선택한 출력을 대화에 추가'):'')+'</div></section>';
  async function control(id,confirm=false){
   const n=leaves(currentTab().root).find(x=>x.id===id),v=viewers.get(id);
   if(!n?.live||!v)return;
@@ -275,7 +276,15 @@ const liveTerm=(()=>{
    const p=toolSurface.entries('terminal').find(p=>p.ref.id===id&&p.enabled&&p.rules.command!=='deny');
    if(p)return start({...p.ref,name:p.name,driver:p.driver,env:p.environment})
   },
-  draft:n=>toolSurface.draft(n.live.name+' · 터미널 출력',viewers.get(n.id)?.term.getSelection(),n.live.repo),
+  // The host compares it with what this terminal printed. Typed lines are in
+  // the same screen, so nothing it does not recognize gets into a draft.
+  draft:n=>{
+   const seen=viewers.get(n.id)?.term.getSelection();
+   if(!seen?.trim())return toast('추가할 출력을 드래그하세요.');
+   if(n.live.repo!==toolSurface.repo())return toast('실행 레포가 같은 대화에서만 추가할 수 있어요.');
+   const {id,revision,repo,epoch}=n.live;
+   return pickedRefs.add({kind:'output',seen,source:{project:repo,id,revision,pane:n.id,epoch}})
+  },
   reopen:id=>{const n=leaves(currentTab().root).find(n=>n.id===id);if(n?.live)return start(n.live,n)},
   selection:id=>viewers.get(id)?.term.getSelection(),selectAll:id=>viewers.get(id)?.term.selectAll(),
   copy:n=>{const text=viewers.get(n.id)?.term.getSelection();if(!text)return toast('복사할 출력을 드래그하세요.');

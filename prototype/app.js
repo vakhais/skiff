@@ -1,6 +1,6 @@
 'use strict';
 let toastTimer,saveTimer;
-dialog.addEventListener('close',()=>{retryReadyQueues();remoteUI.resume()});
+dialog.addEventListener('close',()=>{retryReadyQueues();remoteUI.resume();asks.closed()});
 function toast(msg){
  const notice=$('#notice'),title=dialog.open&&$('.dialogTitle,.palHead',dialog);
  clearTimeout(toastTimer);
@@ -123,13 +123,21 @@ function sizeLayout(){
  css.setProperty('--tree',l.tree===238&&!l.treeManual?'clamp(250px,18.4vw,326px)':l.tree+'px');css.setProperty('--tool',l.ratio==null?auto:l.ratio*100+'%');
 }
 const peerPositions=new Map();
-const peerObserver=new ResizeObserver(entries=>{
- for(const {target:h} of entries){
-  if(!h.isConnected||!h.clientHeight)continue;
-  const pos=peerPositions.get(h.dataset.history);
-  h.scrollTop=pos==null?h.scrollHeight:pos;
-  h.lastSize=[h.clientWidth,h.clientHeight]
- }
+// Writing a scroll position inside ResizeObserver can trigger another layout
+// in the same WebKit frame. Align both visible panes once, after measurement.
+let peerResize;
+const peerObserver=new ResizeObserver(()=>{
+ peerResize??=requestAnimationFrame(()=>{
+  peerResize=null;
+  for(const h of $$('.peerHistory')){
+   if(!h.clientHeight||!h.dataset.ready)continue;
+   if(!chatFind.reading(h)){
+    const pos=peerPositions.get(h.dataset.history);
+    h.scrollTop=pos==null?h.scrollHeight:pos
+   }
+   h.lastSize=[h.clientWidth,h.clientHeight]
+  }
+ })
 });
 function syncExpansion(){
  $('.workerTabs .selected')?.scrollIntoView({block:'nearest',inline:'nearest'});
@@ -141,7 +149,7 @@ function syncExpansion(){
   history.scrollTop=peerPositions.get(key)??history.scrollHeight;
   history.lastSize=[history.clientWidth,history.clientHeight];
   history.onscroll=()=>{
-   if(history.clientWidth!==history.lastSize[0]||history.clientHeight!==history.lastSize[1])return;
+   if(chatFind.reading(history)||history.clientWidth!==history.lastSize[0]||history.clientHeight!==history.lastSize[1])return;
    peerPositions.set(key,history.scrollHeight-history.clientHeight-history.scrollTop<3?null:history.scrollTop)
   }
  }
@@ -310,14 +318,15 @@ function drawWorkspace(end){
  const toolY=new Map($$('.work').map(el=>[el.dataset.active,$('.workBody',el).scrollTop]));
  const scrolled=$$('[data-scroll]').map(el=>[el.dataset.scroll,el.scrollTop]);
  const side=$('.sideBody'),sideY=side&&{bot:!!ui.botPage,y:side.scrollTop};
- const edit=active.matches('#sqlText,.terminalInput input,#draft,#peerDraft,#botDraft,#newChatText,[data-peer],.botForm textarea,.botForm input[id]')?{
+ const edit=active.matches('#sqlText,.terminalInput input,#draft,#peerDraft,#findText,#botDraft,#newChatText,[data-peer],.botForm textarea,.botForm input[id]')?{
   selector:active.dataset.peer?'[data-peer="'+active.dataset.peer+'"]':active.id?'#'+active.id:'[data-tid="'+active.closest('.termLeaf').dataset.tid+'"] input',
   sid:$('#history')?.dataset.sid,range:[active.selectionStart,active.selectionEnd]
  }:null;
  const restoreAddress=liveBrowser.rememberAddress();
  const restoreFiles=rememberFilePanel();
+ const restoreAnswers=asks.remember();
  const retained=mountWorkspace();
- restoreFiles?.();restoreAddress?.();
+ restoreFiles?.();restoreAddress?.();restoreAnswers();
  paint();
  if(retained==='same'){
   // The editor, focus, scroll containers and tabs are still connected.
@@ -504,6 +513,7 @@ function attach(ref){
 const getRef=(type,id)=>references().find(r=>r.type===type&&String(r.id)===String(id));
 function viewRef(r){
  if(r?.browserImage)return liveBrowser.preview(r);
+ if(r?.cite)return cur().refs.includes(r)?pickedRefs.view(cur(),r):toast(cleanCite(r).label);
  const preview=r.strokes?previewPage(r.strokes):r.image?`<img class="imagePreview" src="${r.image}" alt="첨부">`:`<p>${esc(r.text||r.sub)}</p>`;
  modal('preview',esc(r.label),preview+(r.type==='세션'?btn('session:'+r.id,'세션 열기','softBtn'):''))
 }
@@ -707,6 +717,7 @@ function perform(go,locked=false){
    (s.run.providerSessionId?'':'\n이전 요청: '+prompt);
   update(true);focusDraft();return
  }
+ if(go.startsWith('recover:'))return recovery.action(...go.split(':').slice(1));
  if(go==='page:more')return markMore();
  if(go.startsWith('page:'))return liveBrowser.action(...go.split(':').slice(1));
  if(go.startsWith('review:'))return reviewView.act(go.slice(7));
@@ -714,7 +725,9 @@ function perform(go,locked=false){
  if(go.startsWith('pg:'))return pgPanel.action(...go.split(':').slice(1));
  if(go.startsWith('hostTools:'))return hostTools.action(...go.split(':').slice(1));
  if(go.startsWith('team:'))return teamAction(...go.split(':').slice(1));
+ if(/^(?:ask|effect):/.test(go))return asks.action(...go.split(':'));
  if(desktop.child&&/^local(Dir|Refresh|File|Mention)(:|$)/.test(go))return desktop.fileAction(go);
+ if(go.startsWith('cite:'))return pickedRefs.act(go);
  if(go.startsWith('local'))return localAction(...go.split(':'));
  if(go.startsWith('codexModel'))return codexModelAction(...go.split(':'));
  if(go.startsWith('agentAuth')||go.startsWith('agentLogin')||go.startsWith('agentUsage'))return agentAuthAction(...go.split(':'));
@@ -848,6 +861,9 @@ function perform(go,locked=false){
  case 'tree':if(ui.drawer)ui.drawer=false;else if(innerWidth<=1050)ui.drawer=true;else l.hidden=!l.hidden;break;
  case 'mobile':ui.mobileTool=!ui.mobileTool;l.closed=false;break;
  case 'tool':return tool(i);
+ case 'environment':return projectEnvironments.act(v,b);
+ case 'links':return hostQueue.act(s,'links',i);
+ case 'place':return places.open(cur(),document.querySelector('[data-go="place"]'));
  case 'toolList':return toolMenu();
  case 'toolMore':return toolMore();
  case 'devLog':{
@@ -927,8 +943,12 @@ function perform(go,locked=false){
  case 'inbox':return openRequests();
  case 'nextAttention':return openNextChat();
  case 'moreHits':return updateHits(true);
- case 'copyHits':return Promise.all(ui.checked.map(id=>{const [sid,index]=id.split('-');return chatMemory.at(state.sessions[sid],+index)}))
-  .then(rows=>skiffMenus.copy(rows.map(m=>m.text).filter(Boolean).join('\n\n'))).catch(e=>toast(String(e)));
+ case 'copyHits':return peerSearch.copy();
+ case 'quoteHits':return peerSearch.quote();
+ case 'attachHits':return peerSearch.attach();
+ case 'searchPeer':return peerSearch.run(go.slice(a.length+1));
+ case 'peerHit':return peerSearch.open(i);
+ case 'find':return chatFind.open();
  case 'new':{
   if(newChat.active()&&projectHome())return newChat.focus();
   if(nativeProjects()&&(s.provider||projectHome())){
@@ -1005,9 +1025,15 @@ function perform(go,locked=false){
  case 'storedHit':{
   const t=state.sessions[i];
   if(!t||t.deleted)return;
-  const absolute=+b;
-  return chatMemory.ensure(t,Math.max(chatMemory.PAGE,chatMemory.count(t)-Math.max(0,absolute-10))).then(()=>{
-   if(!t.deleted&&state.sessions[i]===t&&ui.modal==='search')perform('jump:'+i+':'+(absolute-chatMemory.offset(t)))
+  const absolute=+b,ticket=searchRevision,text=ui.filter.trim();
+  const place=peerSearch.place(i+'-'+absolute,t);
+  if(!place)return;
+  // Only the normal live page is needed to mount the conversation. The
+  // selected place is read independently by the find bar.
+  return chatMemory.ensure(t).then(()=>{
+   if(t.deleted||state.sessions[i]!==t||ui.modal!=='search'||ticket!==searchRevision||!peerSearch.place(i+'-'+absolute,t))return;
+   openSession(i);
+   return chatFind.reveal(text,place,t.uid)
   }).catch(e=>toast(String(e)))
  }
  case 'earlier':{
@@ -1028,16 +1054,28 @@ function perform(go,locked=false){
   const error=el.querySelector('details.failure');if(error)error.open=true;
   el.scrollIntoView({block:'center'});el.classList.add('flash')
  }return;
- case 'found':return attach(getRef(v,b));
+ // Samples only. A button left from before the recipient changed does nothing.
+ case 'found':return ui.quoteTo?.demo&&peerSearch.waits(ui.quoteTo)?attach(getRef(v,b)):undefined;
  case 'quotes':{
+  if(!ui.quoteTo?.demo||ui.quoteTo.s!==s||ui.checked.some(id=>id.startsWith('@')))return;
   const refs=ui.checked.map(id=>{const [p,j]=id.split('-'),t=state.sessions[p];return {label:t.name+' · '+t.messages[j].time,text:t.messages[j].text,icon:'MessageSquare'}});
   if(s.provider)return toast(agentLabel(s)+' 대화에서는 이 참조를 첨부할 수 없어요.');
   s.refs.push(...refs);ui.mobileTool=false;update();return focusDraft()
  }
- case 'mention':focusDraft();{const el=$('#draft');ui.at=el.selectionStart;ui.atEnd=el.selectionEnd}return showMention();
- case 'type':showMention(ui.query,i);return $('#draft').focus();
- case 'choose':s.draft=s.draft.slice(0,ui.at)+s.draft.slice(ui.atEnd);return attach(ui.results[i]);
- case 'unref':liveBrowser.discard(s.refs.splice(i,1));break;
+ case 'mention':focusDraft();return showMention(mentionAnchor($('#draft'),s.uid,true));
+ case 'type':showMention(ui.mention,i);return $('#draft')?.focus();
+ case 'choose':{
+  const field=$('#draft'),ref=ui.results?.[i],draft=mentionDraft(ui.mention,field,s.uid);
+  if(!ref||s.provider||draft==null||s.draft!==field.value||composingFields.has(field))return closePop();
+  const caret=ui.mention.from;
+  s.draft=draft;attach(ref);
+  if(cur()===s)$('#draft')?.setSelectionRange(caret,caret);
+  return
+ }
+ case 'unref':{
+  const gone=s.refs.splice(i,1);liveBrowser.discard(gone);
+  if(s.edit?.pics&&!gone[0]?.cite)s.edit.pics--;
+ }break;
  case 'refPreview':return viewRef(s.refs[i]);
  case 'queueImage':return liveBrowser.preview(q[i]?.refs?.[b]);
  case 'viewRef':return viewRef(s.messages[i].refs[b]);
@@ -1108,7 +1146,7 @@ document.addEventListener('input',e=>{
   if(lay().mode!==4||!peerIds().includes(+el.dataset.peer))return;
   state.sessions[+el.dataset.peer].draft=el.value;clearTimeout(saveTimer);saveTimer=setTimeout(save,250);return
  }
- if(el.id==='draft'){cur().draft=el.value;clearTimeout(saveTimer);saveTimer=setTimeout(save,250);if(!cur().provider)findMentions()}
+ if(el.id==='draft'){cur().draft=el.value;clearTimeout(saveTimer);saveTimer=setTimeout(save,250);if(!cur().provider)findMentions(e)}
  if(el.id==='botDraft'){currentThread().draft=el.value;clearTimeout(saveTimer);saveTimer=setTimeout(save,250)}
  if(el.id==='query'){ui.filter=el.value;updateHits()}
  if(el.id==='cmd')filterCommands(el.value);
@@ -1128,7 +1166,7 @@ document.addEventListener('change',e=>{
  if(k==='appearance'){state.appearance=el.selectedIndex?'Tiled':'Seamless';paint();placeSettings();save()}
  if(k==='project'||k==='session'){
  if(k==='project'){ui.project=+el.value-1;ui.session=-1}else ui.session=+el.value;
- ui.checked=[];return search(false)
+ ui.checked=[];peerSearch.clear();return search(false)
  }
  if(k==='font'||k==='density'){state.theme[k]=el.selectedOptions[0].textContent;paint();save()}
  if(k.startsWith('perm:')){
@@ -1222,7 +1260,13 @@ function selectPeer(slot,id){
 // WebKit can omit isComposing on the key that confirms a candidate.
 const composingFields=new WeakSet();
 document.addEventListener('compositionstart',e=>composingFields.add(e.target),true);
-document.addEventListener('compositionend',e=>composingFields.delete(e.target),true);
+document.addEventListener('compositionend',e=>{
+ composingFields.delete(e.target);
+ if(e.target.id==='draft'&&!cur().provider)findMentions(e)
+},true);
+document.addEventListener('selectionchange',()=>{
+ if(ui.popup==='mention'&&!mentionCurrent(ui.mention,$('#draft'),cur().uid))closePop()
+});
 document.addEventListener('keydown',e=>{
  if(e.defaultPrevented)return;
  if(e.isComposing||e.keyCode===229||composingFields.has(e.target))return;
@@ -1263,7 +1307,7 @@ document.addEventListener('keydown',e=>{
  const ar=$$('#pop .choices button');
  if(['ArrowUp','ArrowDown','Enter','Escape'].includes(key)){
  e.preventDefault();if(key==='Escape')return closePop();
- if(key==='Enter')return ar[ui.hover]?.click();
+ if(key==='Enter'){if(!e.repeat)ar[ui.hover]?.click();return}
  ui.hover=clamp(ui.hover+(key==='ArrowUp'?-1:1),0,ar.length-1);
  ar.forEach((b,i)=>b.classList.toggle('selected',i===ui.hover));ar[ui.hover]?.scrollIntoView({block:'nearest'});return
  }
@@ -1293,6 +1337,8 @@ document.addEventListener('keydown',e=>{
  }
  const act=Object.keys(state.keys).find(k=>state.keys[k]===combo);
  if(act){e.preventDefault();perform(act);return}
+ // A tool with the focus has its own search, and a shortcut of the user wins.
+ if(combo==='Ctrl+F'&&(mac?e.metaKey:e.ctrlKey)&&!e.target.closest?.('.work')&&chatFind.open()){e.preventDefault();return}
  if(!ui.botPage&&!e.ctrlKey&&!e.shiftKey&&e.altKey&&['ArrowLeft','ArrowRight'].includes(key)){
   e.preventDefault();return perform(key==='ArrowLeft'?'backChat':'nextChat')
  }
@@ -1356,6 +1402,9 @@ document.addEventListener('drop',e=>{
 });
 document.addEventListener('dragend',()=>{drag=null;cleanDrag()});
 document.addEventListener('toggle',({target:el})=>{
+ const found=el.dataset.found;
+ // One that a new rendering has replaced was not closed by the user.
+ if(found)return void(el.isConnected&&foundSources.toggle(found,el.open));
  const key=el.dataset.fold;
  // WebView fires "toggle" for *every* initially open details on insertion.
  // Only user changes should become preferences and trigger host writes.
@@ -1377,6 +1426,7 @@ const workspaceReady=(async()=>{
  desktop.start();
  if(main){
   const roots=refreshRoots().then(()=>{recoverMulti();if(localRoots.length)render()});
+  asks.load();
   hostQueue.start(roots.catch(()=>{}));
   roots.then(()=>remoteUI.restore()).catch(e=>toast(String(e)));
   appUpdate.start().catch(e=>console.warn(String(e)));

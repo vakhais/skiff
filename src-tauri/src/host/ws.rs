@@ -74,7 +74,7 @@ fn connection(host: Arc<Host>, stream: TcpStream) -> Result<(), String> {
                     // events, issue host commands, or become a desktop client.
                     if let Some(request)=message.get("toolLookup") {
                         let reply=super::tools::call(&host,request)
-                            .unwrap_or_else(|_|json!({"error":"연결 범위가 변경됐거나 권한이 없습니다."}));
+                            .unwrap_or_else(|e|json!({"error":super::tools::told(&e)}));
                         ws.send(Message::text(reply.to_string())).map_err(|e|e.to_string())?;
                         break;
                     }

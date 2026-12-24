@@ -7,6 +7,24 @@ fn id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+#[test]
+fn a_paired_viewer_sees_what_is_asked_and_that_an_outcome_is_open() {
+    let mut ask = json!({"approval":{"id":"a","kind":"tool","summary":"Lab","cause":"connection","computer":"Mac"}});
+    let shown = ask.clone();
+    ask["approval"]["connection"] = json!("private-id");
+    assert_eq!(display_event(ask, false).unwrap(), shown);
+    let effect = json!({"effect":{"id":"e","kind":"command","label":"Lab shell","state":"unknown","why":"interrupted","remote":true}});
+    assert_eq!(
+        display_event(effect, false).unwrap(),
+        json!({"effect":{"id":"e","kind":"command","state":"unknown"}})
+    );
+    // What was decided stays on this computer.
+    assert_eq!(
+        display_event(json!({"resolved":{"id":"a","decision":"accept","delivery":"unknown"}}), false).unwrap(),
+        json!({"resolved":{"id":"a"}})
+    );
+}
+
 fn host(tmp: &Path) -> Arc<Host> {
     Arc::new(
         Host::new(
@@ -332,7 +350,7 @@ fn changed_file_names_follow_the_git_grant_live_and_in_history() {
     assert_eq!(seen["events"][1]["body"]["steer"]["text"], "more");
     assert_eq!(seen["events"][3]["body"]["files"]["rows"][0]["path"], "live.js");
     assert!(!seen.to_string().contains("local.txt") && !seen.to_string().contains("do not send"));
-    let page = earlier(&store, &sid, i64::MAX, true).unwrap();
+    let page = earlier(&store, &sid, i64::MAX, true, 0).unwrap();
     assert_eq!(page["history"][0]["files"]["rows"][0]["path"], "stored.js");
     drop(store);
     r.devices.get_mut("peer").unwrap()["gitRead"] = json!(false);
@@ -343,7 +361,7 @@ fn changed_file_names_follow_the_git_grant_live_and_in_history() {
     assert!(!seen.to_string().contains(".js"), "{seen}");
     assert_eq!(seen["history"][0]["text"], "t");
     assert_eq!(seen["events"][1]["body"]["steer"]["text"], "more");
-    assert!(!earlier(&store, &sid, i64::MAX, git).unwrap().to_string().contains(".js"));
+    assert!(!earlier(&store, &sid, i64::MAX, git, 0).unwrap().to_string().contains(".js"));
 }
 
 #[test]

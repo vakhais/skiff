@@ -452,6 +452,27 @@ fn live_worker_consent_decline_cancel_and_revoke() {
     }
 }
 
+#[test]
+fn a_page_counts_its_documents_and_addresses_but_not_frames_inside() {
+    let count = Arc::new(AtomicU64::new(0));
+    let mut page = cdp::Shown::new(count.clone());
+    let mut after = |method: &str, p: Value| {
+        page.event(method, &p);
+        count.load(Ordering::Acquire)
+    };
+    let top = |url: &str| json!({"frame":{"id":"top","url":url}});
+    assert_eq!(after("Page.frameNavigated", top("http://a/")), 1);
+    let inner = json!({"frame":{"id":"in","parentId":"top","url":"http://a/ad"}});
+    assert_eq!(after("Page.frameNavigated", inner), 1);
+    assert_eq!(after("Fetch.requestPaused", json!({"resourceType":"Document","frameId":"in"})), 1);
+    assert_eq!(after("Fetch.requestPaused", json!({"resourceType":"XHR","frameId":"top"})), 1);
+    assert_eq!(after("Page.navigatedWithinDocument", json!({"frameId":"top","url":"http://a/"})), 1);
+    assert_eq!(after("Page.navigatedWithinDocument", json!({"frameId":"top","url":"http://a/#b"})), 2);
+    // On its way already, and the same address loaded again.
+    assert_eq!(after("Fetch.requestPaused", json!({"resourceType":"Document","frameId":"top"})), 3);
+    assert_eq!(after("Page.frameNavigated", top("http://a/")), 4);
+}
+
 // Count requests at a loopback-only boundary. These cases intentionally
 // never send a write to an application database or an external address.
 #[test]

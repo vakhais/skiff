@@ -10,6 +10,16 @@ async function check(){
  const asked=()=>calls().filter(c=>c.prompt).map(c=>c.prompt);
  const until=async(f,label)=>{for(let i=0;i<300;i++){if(f())return;await sleep(50)}throw Error(label+' '+JSON.stringify(asked()))};
  const gate=name=>fs.writeFileSync(path.join(fake,name),'');
+ // Shown as running is not yet handed over: a crash before that is an attempt
+ // that never got out, and the host rightly repeats it. This is the record it
+ // goes by after a restart, of the very run the provider was called for.
+ const handed=prompt=>{
+  const runs=calls().filter(c=>c.prompt===prompt);
+  assert.ok(runs.length<2,'called once: '+prompt);
+  if(!runs.length)return false;
+  const db=new (require('node:sqlite').DatabaseSync)(path.join(run.base,'host-test.db'),{readOnly:true,timeout:5000});
+  try{return db.prepare('SELECT sent FROM attempts WHERE run=? AND ended IS NULL').get(runs[0].run)?.sent===1}finally{db.close()}
+ };
  try{
   fs.mkdirSync(fake);
   const dirs=['app','docs'].map(name=>{
@@ -30,6 +40,7 @@ async function check(){
   gate('e');await until(()=>asked().includes('창 없이 둘'),'the daemon goes on alone');
   assert.deepEqual(asked().slice(-3),['창 닫기 전 [until:e]','창 없이 하나','창 없이 둘']);
   await phase('two');
+  await until(()=>handed('데몬 종료 [until:never]'),'handed over before the crash');
   await run.stopDaemon();
   await phase('three');
   for(const cut of ['cut1','cut2']){
@@ -42,11 +53,14 @@ async function check(){
    const bin=path.join(run.base,'bin','skiffd.exe'),now=path.join(run.base,'now.exe');
    // Windows frees the file a moment after the process has gone.
    const put=async from=>{for(let i=0;;i++)try{return fs.copyFileSync(from,bin)}catch(e){if(i>40)throw e;await sleep(200)}};
+   await until(()=>handed('되돌리기 전 [until:never]'),'handed over before going back');
    await run.stopDaemon();fs.copyFileSync(bin,now);
    await put(older);await phase('older');await run.stopDaemon();
    await put(now);await phase('newer')
   }
-  const all=asked(),once=new Set(all);
+  await phase('recover');
+  // A start that fails is noted here too. It never reaches the provider.
+  const all=asked().filter(p=>!p.includes('[down:')),once=new Set(all);
   assert.equal(all.length,once.size,'no message reached the provider twice: '+JSON.stringify(all));
   assert.deepEqual(calls().filter(c=>c.steer).map(c=>c.steer),['이것도 해줘']);
   for(const gone of ['셋','실패 뒤'])assert.ok(!once.has(gone),gone);

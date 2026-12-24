@@ -24,7 +24,89 @@ const newChat=(()=>{
  const active=()=>!!st;
  function setText(value){
   text=value;clearTimeout(saveText);
-  saveText=setTimeout(()=>{try{value?localStorage.setItem(textKey,value):localStorage.removeItem(textKey)}catch{}},250)
+  const keep=()=>{
+   // Before the draft goes the id it will be sent under, wherever that is.
+   if(value)place();
+   try{value?localStorage.setItem(textKey,value):localStorage.removeItem(textKey)}catch{}
+  };
+  // Sent: it must not come back as a draft after a restart.
+  if(value)saveText=setTimeout(keep,250);else keep()
+ }
+ // The id a conversation will be made under, for each place it can start at.
+ const ids=createStartIds(localStorage,'skiff.view.newChat.ids.'+storageKey,()=>crypto.randomUUID());
+ const spot=(member,root)=>(member.peer||'local')+'/'+root.id;
+ // A conversation has it already, or it was made private and this one is not.
+ const started=id=>state.sessions.some(s=>s.uid===id);
+ const taken=id=>started(id)||!st?.hidden&&remoteUI.isPrivate({uid:id});
+ // The app ended after a conversation took the draft over and before the draft
+ // was cleared here. It is there, so it is not offered a second time.
+ function settle(){
+  pickedRefs.settle(started);
+  for(const {at,id} of ids.list()){
+   const s=state.sessions.find(s=>s.uid===id);
+   if(!s)continue;
+   const body=text.trim();
+   if(body&&[s.draft,s.first?.text,...[...(s.messages||[]),...queueOf(s)].map(x=>x.text)].includes(body))setText('');
+   ids.drop(at)
+  }
+  if(!text.trim()||started(pending()?.id))handed()
+ }
+ // A first message on its way: where to, as what and under which rights. It is
+ // written before anything is sent and goes with the draft. What is left of it
+ // on a start means that nobody knows how the sending ended.
+ const sentKey='skiff.view.newChat.sent.'+storageKey;
+ function pending(){
+  try{
+   const x=JSON.parse(localStorage.getItem(sentKey));
+   return typeof x?.id==='string'&&typeof x.text==='string'?x:null
+  }catch{return null}
+ }
+ const handed=()=>{try{localStorage.removeItem(sentKey)}catch{}};
+ function checkpoint(v,id,body,cites){
+  const s=v.chat,x={id,text:body,cites,project:st.project,peer:v.member.peer,member:v.member.id,repo:v.root.id,provider:v.provider,hidden:st.hidden,
+   ...(s?{mode:modeOf(s),plan:planSessions.has(s.uid),model:s.agentModel??null}:{})};
+  clearTimeout(saveText);
+  try{
+   localStorage.setItem(sentKey,JSON.stringify(x));localStorage.setItem(textKey,text);
+   if(ids.saved(spot(v.member,v.root),id)&&pending()?.id===id&&localStorage.getItem(textKey)===text)return
+  }catch{}
+  throw Error('초안을 저장하지 못해 보내지 않았어요. 저장 공간을 확인하세요.')
+ }
+ // The draft, its id and its references leave the disk after the conversation
+ // that took them is there. If the app ends before that, they come back as the
+ // same request.
+ async function release(s,at){
+  await save();
+  try{if(!localStorage.getItem(storageKey)?.includes(s.uid))return}catch{return}
+  if(!text)setText('');
+  if(pending()?.id===s.uid)handed();
+  pickedRefs.settle(started);
+  if(ids.saved(at,s.uid))ids.drop(at)
+ }
+ // The rights it was sent with, never wider ones. Full access ends with the
+ // app, and what the folder no longer allows is for the user to choose.
+ function resume(s){
+  const x=pending(),cap=localRoot(s)?.level||0;
+  if(!x||x.id!==s.uid||x.text!==text.trim())return;
+  if(x.plan)planSessions.add(s.uid);
+  if(x.model)s.agentModel=x.model;
+  st.choose=!Number.isInteger(x.mode)||x.mode===5||x.mode>cap;
+  setMode(s,st.choose?Math.min(2,cap):x.mode)
+ }
+ // Who gets what is picked here: the conversation this screen would start.
+ function place(v=st&&view()){
+  if(!v||v.note||!v.group||!v.member||!v.root||!v.provider)return null;
+  const at=[v.root.name,hostName(v.member)].filter(Boolean).join(' · ');
+  if(!v.member.peer)return v.chat&&{fresh:true,key:v.chat.uid,s:v.chat,at};
+  const id=ids.of(spot(v.member,v.root),v.provider);
+  return {fresh:true,key:'@new:'+id,peer:v.member.peer,create:{id,target:v.root.id,provider:v.provider,composer:true},scope:v.root.scope,at}
+ }
+ function insert(to,more){
+  const el=$('#newChatText');
+  if(!el||sending||place()?.key!==to.key)return false;
+  setText([text.trimEnd(),more].filter(Boolean).join('\n\n')+'\n\n');
+  el.value=text;focus();
+  return true
  }
  function candidates(g,filter){
   const owner=knownOwners[g.id];
@@ -51,7 +133,12 @@ const newChat=(()=>{
   if(!st||st.project!==project.id||filter&&st.filter!==filter){
    forget(st?.chat);
    st={project:project.id,key:project.key,filter,member:null,repo:null,hidden:false,
-    provider:st?.provider||cur().provider||agentProviders.find(p=>p.ready)?.id||'codex',chat:null,request:null}
+    provider:st?.provider||cur().provider||agentProviders.find(p=>p.ready)?.id||'codex',chat:null};
+   settle();
+   // Not today's defaults: another computer or agent would run it again.
+   const x=pending();
+   if(x?.text===text.trim()&&x.project===project.id&&(!filter||(x.peer||'local')===filter))
+    Object.assign(st,{member:x.member,repo:x.repo,provider:x.provider,hidden:!!x.hidden})
   }
   finishMark();
   ui.botPage=false;ui.expanded=false;ui.drawer=false;ui.mobileTool=false;ui.detail=null;git=null;
@@ -87,7 +174,7 @@ const newChat=(()=>{
  // A real session object that is not in the workspace yet. Mode, plan, model
  // and file selection use the same rules as an open conversation.
  function chatFor(root,provider){
-  if(st.chat?.localId!==root.id){forget(st.chat);st.chat=agentSession(provider,root)}
+  if(st.chat?.localId!==root.id){forget(st.chat);st.choose=false;st.chat=agentSession(provider,root,ids.of('local/'+root.id,'',taken));resume(st.chat)}
   else if(st.chat.provider!==provider)st.chat={...agentSession(provider,root,st.chat.uid),...(st.chat.restrictedMode!=null?{restrictedMode:st.chat.restrictedMode}:{})};
   return st.chat
  }
@@ -154,7 +241,7 @@ const newChat=(()=>{
    '','<div id="newChatGit" class="rvSide newGit">'+panel+'</div>',!panel,
    '<section class="newChat composer liveComposer" aria-label="새 대화">'+
    '<div id="newChatNote" role="status">'+esc(v.group?v.note:'프로젝트를 다시 선택하세요.')+'</div>'+
-   '<div id="newChatBar" class="row">'+bar(v)+'</div><div class="entry compDock">'+
+   '<div id="newChatBar" class="row">'+bar(v)+'</div><div class="entry compDock"><div id="newChatRefs">'+pickedRefs.startChips()+'</div>'+
    '<textarea id="newChatText" rows="3" aria-label="새 대화 메시지" placeholder="메시지를 입력하세요…"'+(sending?' readonly':'')+'>'+esc(text)+'</textarea>'+
    '<div id="newChatFoot" class="row inputBar compFoot">'+foot(v)+'</div></div></section>')
  }
@@ -162,7 +249,7 @@ const newChat=(()=>{
  function refresh(){
   if(!st||!$('#newChatText'))return;
   const v=view(),panel=gitPanel(v);
-  for(const [id,html] of [['newChatBar',bar(v)],['newChatFoot',foot(v)],['newChatNote',esc(v.group?v.note:'프로젝트를 다시 선택하세요.')],['newChatGit',panel]]){
+  for(const [id,html] of [['newChatBar',bar(v)],['newChatFoot',foot(v)],['newChatNote',esc(v.group?v.note:'프로젝트를 다시 선택하세요.')],['newChatRefs',pickedRefs.startChips()],['newChatGit',panel]]){
    const el=$('#'+id),kept=document.createElement('div');kept.innerHTML=html;
    if(!el||el.innerHTML===kept.innerHTML)continue;
    const inside=el.contains(document.activeElement)?document.activeElement:null,key=inside&&(inside.id?'#'+inside.id:'[data-go="'+inside.dataset.go+'"]');
@@ -174,12 +261,25 @@ const newChat=(()=>{
  }
  function choose(id,value){
   if(sending)return;
-  st.request=null;
   if(id==='startProject'){const g=groups().find(g=>g.id===value);if(g)Object.assign(st,{project:g.id,key:g.key,filter:null,member:null,repo:null,hidden:false})}
   if(id==='startComputer')Object.assign(st,{member:value,repo:null,hidden:false});
   if(id==='startRepo')st.repo=value;
   if(id==='agent')st.provider=value;
   refresh()
+ }
+ // Another agent cannot take over an id that may be in use. What was chosen for
+ // the conversation goes along to the new one.
+ function renew(at){
+  const old=st.chat,choose=st.choose;
+  ids.drop(at);
+  if(!old||view().chat!==old)return;
+  const mode=modeOf(old),plan=planSessions.has(old.uid),files=pickedFiles.get(old.uid);
+  forget(old);st.chat=null;
+  const s=view().chat;
+  if(!s)return;
+  setMode(s,mode);st.choose=choose;
+  if(plan)planSessions.add(s.uid);
+  if(files)pickedFiles.set(s.uid,files)
  }
  // Opens the conversation. With submit, also sends the first message; the text
  // stays here until the new conversation owns it.
@@ -190,12 +290,33 @@ const newChat=(()=>{
   if(submit&&!body)return focus();
   if(new TextEncoder().encode(body).length>64000)return toast('메시지는 64KB까지 보낼 수 있어요.');
   if(submit&&v.chat&&!agentOn(v.chat)&&!pickedFiles.get(v.chat.uid))return toast('이 요청에 포함할 파일을 선택하세요.');
-  const mine=st,here=()=>st===mine&&projectHome();
+  let refs;
+  try{refs=pickedRefs.starting()}catch(e){return toast(e.message)}
+  const mine=st,here=()=>st===mine&&projectHome(),at=spot(v.member,v.root);
+  const to=place(v),id=to.create?.id||to.key,cites=refs.map(r=>r.cite),left=submit&&pending();
+  // The same words may be at work already. Somewhere else, with another agent
+  // or without what was picked they are one more request, so the user says so.
+  const other=left&&left.id===id&&left.provider!==v.provider;
+  if(left?.text===body&&other&&refs.length)return toast('앞선 전송에 쓴 참조예요. 에이전트를 되돌리거나 참조를 지우세요.');
+  if(left?.text===body&&(left.id!==id||other||String(left.cites)!==String(cites)))
+   return confirmChoice('이미 보냈을 수 있는 메시지예요','앞선 전송의 결과를 확인하지 못했어요. 새로 보내면 같은 작업이 두 번 실행될 수 있어요.','새로 보내기',()=>{
+    closeModal();
+    if(st!==mine||text.trim()!==body)return;
+    handed();if(other)renew(at);
+    create(true)
+   });
+  if(submit&&st.choose)return toast('이전 실행 모드를 이어 쓸 수 없어요. 실행 모드를 선택한 뒤 보내세요.');
+  let owned=false;
   sending=true;refresh();
   try{
+   if(v.member.peer)ids.tried(at,v.provider);
+   if(submit)checkpoint(v,id,body,cites);
    if(v.member.peer){
-    mine.request??=rpcKey();
-    return await remoteUI.start(v.member.peer,v.root.id,v.provider,{id:mine.request,text:submit?body:'',here,opened:()=>{if(submit)setText('');close()}})
+    const made=await remoteUI.start(v.member.peer,v.root.id,v.provider,{id,text:submit?body:'',cites,here,
+     opened:(key,sent)=>{if(submit){setText('');handed()}sent?pickedRefs.clear('@new'):pickedRefs.move('@new',key);ids.drop(at);close()}});
+    // It was made while another view was open. What was picked needs its id.
+    if(!made&&!refs.length)ids.drop(at);
+    return made
    }
    const s=v.chat;
    if(mine.hidden){
@@ -203,15 +324,20 @@ const newChat=(()=>{
     const next=here()&&view();
     if(!next||next.chat!==s||next.root?.id!==v.root.id)return toast('대화를 시작하지 않았어요. 새 대화에서 내용을 확인하고 다시 보내세요.')
    }
-   if(submit){s.draft=body;setText('')}
-   state.sessions.push(s);sending=false;
+   const first=submit&&{id:await firstRequestId(s.uid,[v.provider,body,cites]),text:body};
+   if(!here()||view().chat!==s)return toast('대화를 시작하지 않았어요. 새 대화에서 내용을 확인하고 다시 보내세요.');
+   if(submit){s.draft=body;s.first=first;clearTimeout(saveText);text=''}
+   s.refs.push(...refs.map(({at,...r})=>r));
+   state.sessions.push(s);sending=false;owned=true;
+   const kept=release(s,at);
    openSession(state.sessions.length-1);focusDraft();
    if(submit)await send();
+   await kept;
    return s
   }catch(e){toast(String(e?.message??e).replace('remote_offline: ',''))}
-  finally{sending=false;refresh()}
+  // Back here nothing was sent, or the conversation has it.
+  finally{if(submit&&!owned)handed();sending=false;refresh()}
  }
- const rpcKey=()=>crypto.randomUUID();
  async function action(go){
   if(!st)return;
   if(go==='leave')return leave();
@@ -221,7 +347,7 @@ const newChat=(()=>{
   if(go==='private'){st.hidden=!st.hidden;return refresh()}
   if(go==='agents')return skiffMenus.list(anchor,v.providers.map(p=>({label:p.name,description:p.ready?'':p.note||'',disabled:!p.ready,icon:'Bot',run:()=>choose('agent',p.id)})),{name:'에이전트',width:260,selected:v.providers.findIndex(p=>p.id===v.provider)});
   if(!s)return;
-  if(go==='modes')return liveModeMenu(anchor,modeOf(s),v.root.level,{select:n=>{setMode(s,n);refresh()},plan:planSessions.has(s.uid),
+  if(go==='modes')return liveModeMenu(anchor,modeOf(s),v.root.level,{select:n=>{setMode(s,n);if(st)st.choose=false;refresh()},plan:planSessions.has(s.uid),
    togglePlan:agentOn(s)&&(()=>{planSessions.has(s.uid)?planSessions.delete(s.uid):planSessions.add(s.uid);refresh()})});
   if(go==='models')return modelMenu(s,anchor,id=>{s.agentModel=id;(state.agentModels||={})[s.provider]=id;save();refresh()});
   if(go==='pick'){
@@ -239,5 +365,5 @@ const newChat=(()=>{
  }
  document.addEventListener('input',e=>{if(e.target.id==='newChatText')setText(e.target.value)});
  document.addEventListener('change',e=>{if(st&&e.target.closest?.('#newChatBar'))choose(e.target.id,e.target.value)});
- return {active,any,suggested,open,close,leave,focus,page,refresh,create,action,choose,state:()=>st&&{...st,sending,text},view}
+ return {place,insert,active,any,suggested,open,close,leave,focus,page,refresh,create,action,choose,state:()=>st&&{...st,sending,text},view}
 })();

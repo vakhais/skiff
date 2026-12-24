@@ -21,6 +21,44 @@ struct Page {
     navigate: bool,
     blocked: Option<&'static str>,
     errors: u32,
+    shown: Shown,
+}
+/// Which document and address the page is at. The address stays in here, only
+/// the count is told: a reference to the page holds for one count.
+#[derive(Default)]
+pub(super) struct Shown {
+    count: Arc<AtomicU64>,
+    frame: String,
+    at: String,
+}
+impl Shown {
+    pub(super) fn new(count: Arc<AtomicU64>) -> Self {
+        Self { count, ..Self::default() }
+    }
+    fn moved(&self) {
+        self.count.fetch_add(1, Ordering::AcqRel);
+    }
+    pub(super) fn event(&mut self, method: &str, p: &Value) {
+        match method {
+            "Page.frameNavigated" if p["frame"]["parentId"].is_null() => {
+                let part = |k: &str| p["frame"][k].as_str().unwrap_or("");
+                self.frame = part("id").to_owned();
+                self.at = format!("{}{}", part("url"), part("urlFragment"));
+                self.moved();
+            }
+            // pushState, a fragment, or the same address once more.
+            "Page.navigatedWithinDocument" if p["frameId"] == self.frame => {
+                let url = p["url"].as_str().unwrap_or("");
+                if url != self.at {
+                    self.at = url.to_owned();
+                    self.moved();
+                }
+            }
+            // On its way, also for each redirect. Frames inside do not count.
+            "Fetch.requestPaused" if p["resourceType"] == "Document" && (self.frame.is_empty() || p["frameId"] == self.frame) => self.moved(),
+            _ => (),
+        }
+    }
 }
 
 pub(super) fn serve(
@@ -28,9 +66,10 @@ pub(super) fn serve(
     origin: Url,
     stop: Arc<AtomicBool>,
     rx: mpsc::Receiver<Job>,
+    document: Arc<AtomicU64>,
 ) {
     let Ok(first) = rx.recv() else { return };
-    let mut page = match Page::start(&engine, origin, stop) {
+    let mut page = match Page::start(&engine, origin, stop, document) {
         Ok(p) => p,
         Err(error) => {
             let _ = first.reply.send(Err(error));
@@ -79,6 +118,7 @@ impl Page {
         cache: &Mutex<Weak<engine::Browser>>,
         origin: Url,
         stop: Arc<AtomicBool>,
+        document: Arc<AtomicU64>,
     ) -> Result<Self> {
         let engine = engine::Browser::acquire(cache, &stop)?;
         let socket = engine.connect()?;
@@ -97,6 +137,7 @@ impl Page {
             navigate: false,
             blocked: None,
             errors: 0,
+            shown: Shown::new(document),
         };
         let ctx = p.rpc(
             "Target.createBrowserContext",
@@ -190,6 +231,7 @@ impl Page {
             return Ok(None);
         }
         let p = &msg["params"];
+        self.shown.event(msg["method"].as_str().unwrap_or(""), p);
         match msg["method"].as_str().unwrap_or("") {
             "Fetch.requestPaused" => self.request(p)?,
             "Fetch.authRequired" => {

@@ -66,8 +66,40 @@ fn read(h: &Host, id: &str, session: &str, repo: &str) -> Result<String> {
     Ok(STANDARD.encode(data))
 }
 
+/// Preview tabs of this computer's window, as it told last: tab, connection,
+/// revision, repository and the count of documents. In memory only. A window
+/// that is gone or silent has no tabs.
+#[derive(Default)]
+pub(super) struct Tabs(Mutex<Option<(std::time::Instant, Vec<Value>)>>);
+const TOLD: Duration = Duration::from_secs(90);
+const TAB: [&str; 5] = ["tab", "id", "revision", "project", "document"];
+impl Tabs {
+    /// All of them at once, so that a closed tab is simply not there.
+    pub(super) fn tell(&self, list: &Value) -> Result<()> {
+        let list = list.as_array().filter(|l| l.len() <= 32).ok_or(INVALID)?;
+        let mut tabs = vec![];
+        for t in list {
+            let named = t["tab"].as_str().is_some_and(|v| uuid::Uuid::parse_str(v).is_ok());
+            if !named || !t["document"].is_u64() || !t["revision"].is_i64() || !t["id"].is_string() || !t["project"].is_string() {
+                return Err(INVALID.into());
+            }
+            tabs.push(json!(TAB.map(|k| &t[k])));
+        }
+        *self.0.lock().unwrap() = Some((std::time::Instant::now(), tabs));
+        Ok(())
+    }
+    pub(super) fn at(&self, repo: &str, src: &Value) -> bool {
+        let want = json!([src["tab"], src["id"], src["revision"], repo, src["document"]]);
+        self.0.lock().unwrap().as_ref().is_some_and(|(at, tabs)| at.elapsed() < TOLD && tabs.contains(&want))
+    }
+}
+
 pub(super) fn dispatch(h: &Host, a: &Value) -> Result<Value> {
     let action = field(a, "action")?;
+    if action == "tabs" {
+        h.tools.tabs.tell(&a["tabs"])?;
+        return Ok(json!({}));
+    }
     if action == "access" {
         return access(h, a);
     }

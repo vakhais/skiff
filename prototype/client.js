@@ -36,6 +36,7 @@ function hostConnection(transport){
    if(e.body.doc&&typeof hostStore!=='undefined')hostStore.changed(e.body.doc);
    if(e.body.conversation&&typeof conversations!=='undefined')conversations.event(e.body.conversation);
    if(e.body.queue&&typeof hostQueue!=='undefined')hostQueue.event(e.body.queue);
+   if(e.body.effect&&typeof asks!=='undefined')asks.effect(e.body.effect);
    const r=runs.get(e.body.delegatedFor?.owner||e.run);
    if(!r)return;
    if(r.buffer){r.buffer.push(e);return}
@@ -81,7 +82,8 @@ function hostConnection(transport){
  function turn(args,onEvent){
   return new Promise((resolve,reject)=>{
    runs.set(args.run,{onEvent,resolve,reject});
-   command('turn',{...args,internal:true}).then(r=>{if(r.done)finish(args.run,r.done)},e=>{runs.delete(args.run);reject(e)})
+   // An older daemon would drop the references and run. It refuses this name.
+   command(args.cites?.length?'turnCited':'turn',{...args,internal:true}).then(r=>{if(r.done)finish(args.run,r.done)},e=>{runs.delete(args.run);reject(e)})
   })
  }
  function resume(session,run,onEvent){
@@ -90,11 +92,12 @@ function hostConnection(transport){
    runs.set(run,r);
    command('resume',{session,run}).then(({events,running,waiting})=>{
     let seq=0;
+    const past=new Set(events);
     for(const e of [...events,...r.buffer]){
      if(e.seq<=seq)continue;
      seq=e.seq;
      if(e.body.done)return finish(run,e.body.done);
-     onEvent(e.body)
+     onEvent(e.body,past.has(e))
     }
     delete r.buffer;
     if(!running&&!waiting)finish(run,{error:'stopped'})

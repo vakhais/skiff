@@ -114,6 +114,26 @@
      if(key.defaultPrevented)throw Error('IME key was consumed')
     }
    };
+   {
+    const editor=$('#draft'),count=cur().refs.length;
+    editor.focus();
+    for(const value of ['me@example.com','\x60\x60\x60\n@db','\x60 x @one']){
+     fill(editor,value);if(ui.popup)throw Error('unexpected @ picker')
+    }
+    editor.value='@path';
+    editor.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste'}));
+    if(ui.popup)throw Error('pasted text became a reference');
+    fill(editor,'원문 @');composingEnter(editor);
+    if(ui.popup!=='mention'||cur().refs.length!==count)throw Error('composing chose an item');
+    editor.setSelectionRange(0,0);perform('choose:0');
+    if(cur().draft!=='원문 @'||cur().refs.length!==count)throw Error('stale mention changed draft');
+    fill(editor,'원문 @ 끝');editor.setSelectionRange(4,4);
+    editor.dispatchEvent(new Event('input',{bubbles:true}));
+    if(!$('#pop [data-go="choose:0"]'))throw Error('no mention at caret');
+    click('choose:0');
+    if(cur().draft!=='원문  끝'||cur().refs.length!==count+1||$('#draft').selectionStart!==3)throw Error('mention damaged surrounding input');
+    perform('unref:'+count);fill($('#draft'),'native draft')
+   }
    composingEnter($('#draft'));
    if(cur().draft!=='native draft')throw Error('IME composition sent a draft');
    {
@@ -268,7 +288,7 @@
     w.messages.push({text:'Request',activity:[{id:checkId,kind:'command'}]});
     approvalIds.add(checkId);refreshInspector();
     const request=$('.liveInspector .taskRequest');
-    if(request?.dataset.go!=='jump:'+(state.current+1)+':0'||!request.textContent.includes('승인 대기')||
+    if(request?.dataset.go!=='ask:'+checkId||!request.textContent.includes('승인 대기')||
        !request.textContent.includes(root.name)||document.activeElement!==row)throw Error('worker request scope or focus');
     // A worker's request counts once, for its main conversation.
     if(waitingChats().length!==1||waitingChats()[0].key!==t.uid||$('.navRow.waiting.attn b')?.textContent!=='1')throw Error('waiting conversation count');
@@ -419,6 +439,7 @@
     const t={...newSession('Archive check',0,null,cur().p,0,''),uid,provider:'codex',draft:'preserve'};
     const w={...newSession('Completed',1,sid,t.p,0,''),uid:crypto.randomUUID(),parentUid:uid,provider:'claude',status:'완료'};
     t.messages=Array.from({length:124},(_,i)=>({me:!(i%2),time:'12:00',text:i===3?'stored 찾기':'history '+i,runId:'pair-'+Math.floor(i/2)}));
+    t.messages[5].steers=[{id:'now',status:'delivered',text:'지시 검색 예시'}];
     w.messages=[{text:'worker history'}];
     state.sessions.push(t,w);openSession(sid);
     await chatMemory.settle();await chatMemory.settle();
@@ -458,10 +479,24 @@
     if(!await archiveChat(t,false)||!projectHome()||t.messages.length||!isArchived(t))throw Error('archive eviction');
     search();fill($('#query'),'stored 찾기');
     const hit='storedHit:'+sid+':3';
+    await updateHits();
+    if($('#hits [data-go="'+hit+'"]'))throw Error('default exposed archive');
+    const archiveFilter=$('[data-select="project"]');
+    const archived=Array.from(archiveFilter.options).find(o=>o.textContent==='대화 보관함');
+    if(!archived)throw Error('no archive filter');
+    archiveFilter.value=archived.value;
+    archiveFilter.dispatchEvent(new Event('change',{bubbles:true}));
+    if(!ui.searchIndex.groups[ui.project]?.archive)throw Error('cannot enable archive');
     await until('search stored messages',()=>$('#hits [data-go="'+hit+'"]'));
     click(hit);
     await until('open result',()=>cur()===t&&$('#history [data-row="3"]')?.textContent.includes('stored 찾기'));
     if(t.draft!=='preserve'||!isArchived(t))throw Error('viewing an archive must not mutate it');
+    if(!$('#history .findSlice')||t.messages.length>chatMemory.PAGE)throw Error('search loaded the intervening transcript');
+    fill($('#findText'),'지시 검색 예시');
+    await until('single matching instruction on the saved page',()=>$('#history [data-steer="now"]')&&
+     $('#findBar small')?.textContent==='1/1'&&(!globalThis.CSS?.highlights||!globalThis.Highlight||
+      Array.from(CSS.highlights.get('find-now')||[])[0]?.startContainer.parentElement.closest('[data-steer="now"]')));
+    if(t.draft!=='preserve'||!isArchived(t)||t.messages.length>chatMemory.PAGE)throw Error('find changed the archived draft');
     perform('latest');closeSession();openSession(sid);
     await until('recent page',()=>$$('#history article').length===50);
     click('earlier');

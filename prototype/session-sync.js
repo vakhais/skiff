@@ -14,7 +14,7 @@ function sessionHistory(messages,from=0,offset=0){
   if(m.workerReport||m.workerUid||m.streaming||typeof m.text!=='string')continue;
   const run=m.runId||'message-'+(offset+i);
   if(m.me){
-   const t={run,prompt:m.text,time:m.time};
+   const t={run,prompt:m.text,time:m.time,...(m.attempt?{attempt:m.attempt}:{}),...(m.revises?{revises:m.revises}:{}),...(m.shots||m.refs?.length?{shots:m.shots||m.refs.length}:{})};
    if(m.runId)pending.set(run,t);
    rows.push(t)
   }else{
@@ -25,6 +25,7 @@ function sessionHistory(messages,from=0,offset=0){
    }else rows.push({run,text:m.text,replyTime:m.time,outcome:m.outcome,error:m.error?m.text:undefined})
    const files=sharedFiles(m.workspaceChanges);
    if(files)(existing||rows.at(-1)).files=files;
+   if(m.found)(existing||rows.at(-1)).found=true;
    // One that was not taken is a draft again, so its text stays here.
    if(m.steers?.length)(existing||rows.at(-1)).steers=m.steers.map(({id,text,status,time})=>status==='returned'?{id,status}:{id,text,status,time});
    if(Number.isSafeInteger(m.elapsedMs)&&m.elapsedMs>=0)(existing||rows.at(-1)).elapsedMs=m.elapsedMs
@@ -63,6 +64,8 @@ function projectSessionRows(room,history,events){
   if(Number.isSafeInteger(item.elapsedMs)&&item.elapsedMs>=0)t.elapsedMs=item.elapsedMs;
   if(item.text!==undefined)t.text=item.text;
   if(item.files)t.workspaceChanges=item.files;
+  if(item.found)t.found=true;
+  for(const k of ['attempt','revises','shots'])if(item[k])t[k]=item[k];
   if(item.steers)t.steers=item.steers.map(x=>({text:'',time:'',...x}));
   t.error=item.error||(item.outcome==='stopped'?'작업 중단':item.outcome==='failed'?t.error||'실행 실패':null);
   t.userOnly=item.prompt!==undefined&&item.text===undefined&&!t.error;
@@ -71,12 +74,14 @@ function projectSessionRows(room,history,events){
  for(const {body:b,run,at} of events){
   if(typeof b.prompt==='string'&&!turns.has(run)){
    const t=newRow(run,b.prompt,b.provider||null,b.worker||null);
+   for(const k of ['attempt','revises','shots'])if(b[k])t[k]=b[k];
    if(at){t.startedAt=at*1000;t.time=new Date(t.startedAt).toTimeString().slice(0,5)}
   }
   const t=turns.get(run);if(!t||t.archived)continue;
   t.revision=(t.revision||0)+1;
   if(b.delta){t.text+=b.delta;t.streamed=true}
   if(b.files)t.workspaceChanges=b.files;
+  if(b.found)t.found=true;
   if(b.steer){
    const x=(t.steers||=[]).find(x=>x.id===b.steer.id);
    if(!x){if(b.steer.text)t.steers.push({...b.steer,time:at?new Date(at*1000).toTimeString().slice(0,5):''})}
@@ -85,6 +90,12 @@ function projectSessionRows(room,history,events){
   const q=b.approval||b.question;
   if(q&&!q.status)t.open.set(q.id,q);
   if(b.resolved)t.open.delete(b.resolved.id);
+  if(b.effect){
+   // Whether it ran is settled on the computer that started it.
+   const left=t.unsure||=new Set();
+   if(b.effect.state==='unknown')left.add(b.effect.id);
+   else left.delete(b.effect.id)
+  }
   if(b.done){
    t.streaming=false;t.open.clear();
    t.text=b.done.result?.text||t.text;

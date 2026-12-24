@@ -1,6 +1,6 @@
 # 43. F10 · 대화 검색과 외부 편집기
 
-설계 확정 · 2026-12-23 · 구현 전. [REQ-057~060·064](02-requirements.md), [F4 자료 탐색](40-references-context.md), [F3 작업 공간](34-session-workspaces.md), [F5·F6 변경 검토와 복구](41-review-recovery.md)를 함께 적용한다.
+설계 확정 · 2026-12-23 · 수동 검색과 네이티브 검증 완료 범위는 [46번](46-implementation-verification.md) 참조 · 외부 편집기는 구현 전. [REQ-057~060·064](02-requirements.md), [F4 자료 탐색](40-references-context.md), [F3 작업 공간](34-session-workspaces.md), [F5·F6 변경 검토와 복구](41-review-recovery.md)를 함께 적용한다.
 
 ## 사용 흐름
 
@@ -39,6 +39,16 @@ Mac에서 Windows 대화를 읽다 ‘재시도’를 찾는다. 현재 대화�
 [통합 검색](../prototype/dialogs.js)은 현재 [SQLite 저장분](../src-tauri/src/host/transcript.rs)과 화면에 로드한 뒷부분을 결합한다. 이 경로를 먼저 확장한다. 저장분 조회는 메시지 단위로 제한되므로 첫 페이지 길이를 전체 일치 수로 쓰지 않는다. 별도 벡터 DB나 전체 기록 복제는 도입하지 않는다.
 
 원본 기기 ID·대화 ID·메시지 ID·본문 버전·일치 오프셋으로 위치를 고정한다. 기존 기록에 ID가 없으면 저장 순번과 기록 버전을 함께 대조한다. 저장 경계가 이동하면 중복을 제거하고 본문 수정 시 일치를 재계산한다. 대소문자 변환과 이모지로 원문 위치가 틀어지지 않도록 표시 문자열 기준으로 검증한다. 검색어·범위·권한이 바뀌면 이전 요청을 취소하거나 응답을 버린다.
+
+### 구현 · 4단계 A
+
+- [find.js](../prototype/find.js)가 현재 대화 찾기와 원격 원본 검색, 인용을 맡는다. [search.rs](../src-tauri/src/host/search.rs)는 일치 위치와 제한된 원문 읽기, [find.rs](../src-tauri/src/host/remote/find.rs)는 페어링 기기의 공유 범위를 맡는다.
+- 위치는 `{session, pos 또는 run, part, version, at}`이다. `part`는 `prompt`·`text`·`error`·`steer:<id>`, `at`은 원문의 UTF-16 위치, `version`은 본문 해시다. 위치 정보는 접근권이 아니다. 읽을 때마다 권한과 버전을 다시 확인한다.
+- 로컬 `transcript`와 원격 요청에 `find`·`passage`가 있다. 원격 전체 검색은 `search`이며 목록 응답의 `search:1`로 지원 여부를 알린다. `passage`는 한 번에 24 KiB까지다. 자동 자료 탐색의 요청별 예산과 수동 인용 한도는 별개다.
+- 인용은 원문 텍스트를 초안에 넣는다. ‘대화에 첨부’와 @ 참조는 [refs.js](../prototype/refs.js)가 [cites.rs](../src-tauri/src/host/remote/cites.rs)에서 받은 ID만 초안과 대기열에 보관한다. 호스트가 실행 직전에 원문을 다시 읽는다. 원본과 수신 대화는 같은 실행 기기에 있어야 한다.
+- 메인의 자동 자료 탐색은 [material.rs](../src-tauri/src/host/remote/material.rs)가 맡는다. 일치 위치 계산과 원문 읽기만 수동 찾기와 함께 쓴다. 검색어, 결과, 선택한 기기와 보관함 범위는 넘겨받지 않는다. 범위와 예산은 [40번](40-references-context.md#구현--4단계-c)에 있다.
+- 오래된 일치는 [별도 읽기 구간](../prototype/find-page.js)에서 주변만 확인한다. 최근 내역은 유지한다. 저장된 재시도와 늦게 도착한 같은 지시는 한 번만 센다. 원격 보관함은 기본 검색에서 빼고 보관함을 선택하고 상대 기기 조회를 확정했을 때만 찾는다.
+- 로컬 SQLite가 WAL을 사용하면 읽기 연결에서 저장분을 찾고 결과를 반환하기 전 보관·삭제 버전을 다시 대조한다. 원격 기기는 매 조회마다 공유 시작점과 현재 대상 기기의 접근권을 확인한다.
 
 ## 파일과 외부 편집기
 

@@ -55,9 +55,10 @@ function device(h,{disk=new Map(),key='p/a/1',provider='codex',wait,closed=false
   store:{load:async()=>{d.loads=(d.loads||0)+1;const rows=d.closed?null:[...disk].map(([k,v])=>[k,structuredClone(v)]);await d.reading?.(d.loads);return rows},put:async rows=>{rows=structuredClone(rows);d.writes=(d.writes||0)+1;await d.slow?.(rows);if(d.full)return null;for(const [k,v] of rows)v?disk.set(k,v):disk.delete(k)}},
   pairing:peer=>peer==='p'?pairs.get(disk):'',
   id:()=>'id'+Math.random().toString(36).slice(2)+ ++n,time:()=>time,clock:()=>'10:00',
+  cites:()=>h.cites,
   rpc:(room,q)=>h.rpc(room,q),offline:e=>String(e).startsWith('remote_offline:'),editing:()=>editing,
   notify:e=>notes.push(String(e)),later:f=>later.push(f),soon:f=>shows.push(f),wait,made:(old,room)=>({...base,...room,key:'p/'+room.id+'/1',hosted:true,rows:[]}),switched(old,next){d.moved=[old.key,next.key];d.room=next},current:k=>d.shown&&k===key?d.room:null,sync:async room=>read(room),
-  payload:(room,item)=>({op:'turn',prompt:item.text,composerRevision:room.composer?.rev}),
+  payload:(room,item)=>({op:'turn',prompt:item.text,composerRevision:room.composer?.rev,...(item.cites?.length?{cites:item.cites}:{})}),
   changed(){},failed(room,e){if(String(e).startsWith('remote_offline:'))room.offline=true},started(room,run){if(run)room.run=run}
  });
  // The daemon has ended the pairing before the window hears of it.
@@ -78,6 +79,31 @@ test('queued messages follow one completed turn at a time and survive a restart'
  await b.poll();assert.deepEqual(h.ran,['첫 요청','둘']);
  h.end();await b.poll();h.end();await b.poll();
  assert.deepEqual(h.ran,['첫 요청','둘','셋']);assert.equal(b.disk.size,0)
+});
+
+test('a paired correction is kept with the draft it covers and never goes out by itself',async()=>{
+ const h=host(),a=device(h),key='p/a/1';await a.poll();
+ const e={of:'r1',replaces:true,text:'배포',draft:'검사만',prior:{draft:'쓰던 글'}};
+ await a.queue.setEdit(key,e);
+ await a.add('대기');await settle();
+ const b=device(h,{disk:a.disk});await b.queue.ready;await b.poll();
+ assert.deepEqual(b.queue.edit(key),e);
+ assert.ok(!h.ran.includes('검사만')&&!b.list().includes('검사만'));
+ // Changed notes and rows do not take it along, and it leaves nothing behind.
+ b.queue.setNotes(key,[]);await settle();assert.equal(b.queue.edit(key).draft,'검사만');
+ h.end();await b.poll();await b.queue.setEdit(key,null);await settle();
+ assert.equal(b.queue.edit(key),null);assert.ok(![...b.disk.values()].some(v=>v?.edit));
+ // The pairing ended: this device may not keep it.
+ await b.queue.setEdit(key,e);await b.queue.prune('p',new Set(),true);
+ assert.equal(b.queue.edit(key),null);assert.equal(b.disk.size,0)
+});
+
+test('only a host that names what did not complete is asked to correct it',async()=>{
+ const a=device(host()),key='p/a/1',list={version:1,items:[],recovery:[{id:'x'}]};
+ a.queue.take(key,list);
+ assert.deepEqual([a.queue.recovers(key),a.queue.recovery(key)],[false,[]]);
+ a.queue.take(key,{...list,version:2,recover:1});
+ assert.deepEqual([a.queue.recovers(key),a.queue.recovery(key)],[true,[{id:'x'}]])
 });
 
 test('a first message refused by a turn this device never saw still runs once',async()=>{
@@ -266,6 +292,11 @@ function keeper(){
  h.rpc=async(room,a)=>{
   await null;h.asked.push(structuredClone(a));
   if(h.lose==='request')throw OFF;
+  // A host from before references knows neither the name nor the field.
+  if(/Cited$/.test(a.action||'')){
+   if(h.older)throw '페어링과 공유 권한을 확인하세요.';
+   assert.ok(a.cites?.length);a={...a,action:a.action.slice(0,-5)}
+  }else assert.ok(!a.cites,'it would run without them');
   if(a.op==='create'){h.made??=new Map();if(!h.made.has(a.id))h.made.set(a.id,'s'+h.made.size);if(h.lose==='reply')throw OFF;return {id:h.made.get(a.id)}}
   assert.equal(a.op,'queue','a kept request never goes as a turn');
   const x=rows.get(a.request);let r;
@@ -322,6 +353,69 @@ test('written offline, restarted, first answer lost: three messages, each once',
  h.lose=null;await next.poll();await next.poll();
  assert.deepEqual(h.ran,['하나']);assert.deepEqual(next.list(),['둘','셋']);
  h.finish();h.finish();assert.deepEqual(h.ran,['하나','둘','셋']);assert.equal(next.disk.size,0)
+});
+
+test('what was picked is stored with the message offline and never joins a running turn',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();await d.say('실행');
+ d.room.offline=true;d.room.run='r1';
+ const item=await d.queue.send(d.room,{text:'이것만 정리',cites:['c1','c2']},'steer');
+ assert.equal(item.way,'queue');assert.equal(item.target,undefined);
+ assert.ok(JSON.stringify([...d.disk.values()]).includes('"cites":["c1","c2"]'),'a restart keeps them');
+ const plain=await d.queue.send(d.room,{text:'그냥',cites:[]},'queue');
+ assert.ok(!('cites' in plain),'an older host sees the request it always saw')
+});
+
+test('a host that would drop references gets nothing, and the message stays',async()=>{
+ const h=keeper(),d=owner(h);d.room=away;
+ await d.queue.begin(away,{text:'이 줄 설명',cites:['c1']});
+ const next=later(h,d.disk);await next.queue.ready;
+ // Not known yet: it neither goes nor fails.
+ h.cites=undefined;await next.queue.advance(next.room);await settle();
+ assert.deepEqual(h.asked,[]);assert.ok(!next.queue.items('p/new/0')[0].failed);
+ h.cites=false;await next.queue.advance(next.room);await settle();
+ assert.deepEqual(h.asked,[]);assert.deepEqual(h.ran,[]);
+ const [item]=next.queue.items('p/new/0');
+ assert.match(item.failed,/업데이트/);assert.deepEqual(item.cites,['c1'],'it can be taken back with them')
+});
+
+test('a first message with references is made once when its answer is lost',async()=>{
+ const h=keeper(),d=owner(h);h.cites=true;d.room=away;
+ await d.queue.begin(away,{text:'이 줄 설명',cites:['c1']});
+ let next=later(h,d.disk);await next.queue.ready;
+ h.lose='request';await next.queue.advance(next.room);await settle();
+ h.lose=null;next=later(h,next.disk);await next.queue.ready;
+ await next.queue.advance(next.room);await settle();
+ assert.equal(h.made.size,1);assert.deepEqual(h.ran,['이 줄 설명']);assert.equal(next.disk.size,0)
+});
+
+test('a host that went back to an older version runs nothing without its references',async()=>{
+ // The list still says that it knows them.
+ for(const asked of [false,true]){
+  const h=keeper(),d=owner(h);h.cites=true;d.room=away;
+  await d.queue.begin(away,{text:'이 줄 설명',cites:['c1']});await d.say('다음');
+  let next=later(h,d.disk);await next.queue.ready;
+  // The first answer was lost: it may have run before the host was replaced.
+  if(asked){h.lose='request';await next.queue.advance(next.room);await settle();h.lose=null;next=later(h,next.disk);await next.queue.ready}
+  h.older=true;
+  for(let i=0;i<2;i++){await next.queue.advance(next.room);await settle()}
+  assert.deepEqual(h.ran,[]);
+  const [item]=next.queue.items('p/new/0');
+  assert.deepEqual([item.text,item.cites],['이 줄 설명',['c1']]);
+  if(asked)assert.ok(item.unsure&&!item.failed,'only the user can tell');
+  else assert.match(item.failed,/버전/);
+  assert.ok(h.asked.every(a=>a.action!=='submit'),'never as an ordinary message')
+ }
+ // What names none goes to that host as it always did.
+ const h=keeper(),d=owner(h);h.older=true;await d.poll();await d.say('그냥');assert.deepEqual(h.ran,['그냥'])
+});
+
+test('a first message that is stored already is not stored again',async()=>{
+ const h=keeper(),d=owner(h);d.room=away;let cleared=0;
+ const first={id:'11111111-1111-8111-8111-111111111111',text:'첫 지시'};
+ await d.queue.begin(away,first,()=>cleared++);
+ const next=later(h,d.disk);await next.queue.ready;
+ await next.queue.begin(away,first,()=>cleared++);
+ assert.equal(cleared,2);assert.equal(next.queue.items('p/new/0').length,1)
 });
 
 test('one that has not reached the host is not hidden behind those that have',async()=>{

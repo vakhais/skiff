@@ -41,6 +41,9 @@ struct Tab {
     origin: Url,
     loading: Rc<std::cell::Cell<bool>>,
     visible: std::cell::Cell<bool>,
+    /// Counts documents and addresses, for references to this tab.
+    document: Rc<std::cell::Cell<u64>>,
+    last: RefCell<Option<String>>,
 }
 
 // AppKit and WebView2 controllers stay on the UI thread. Never hold a
@@ -81,6 +84,8 @@ fn open(window: &WebviewWindow, req: &Request, permit: &Value) -> Result<Rc<Tab>
     }
     let loading = Rc::new(std::cell::Cell::new(true));
     let progress = loading.clone();
+    let document = Rc::new(std::cell::Cell::new(0));
+    let count = document.clone();
     let target = origin.clone();
     let label = req.tab.clone();
     let on_block = window.clone();
@@ -135,7 +140,10 @@ fn open(window: &WebviewWindow, req: &Request, permit: &Value) -> Result<Rc<Tab>
         .with_on_page_load_handler(move |event, _| {
             let busy = matches!(event, wry::PageLoadEvent::Started);
             progress.set(busy);
-            let _ = on_load.emit("preview-state", json!({"tab":id,"loading":busy}));
+            if busy {
+                count.set(count.get() + 1);
+            }
+            let _ = on_load.emit("preview-state", json!({"tab":id,"loading":busy,"document":count.get()}));
         })
         .build_as_child(window)
         .map_err(|e| format!("미리보기를 열지 못했습니다. {e}"))?;
@@ -147,6 +155,8 @@ fn open(window: &WebviewWindow, req: &Request, permit: &Value) -> Result<Rc<Tab>
         loading,
         source: req.source.clone(),
         visible: false.into(),
+        document,
+        last: RefCell::new(None),
     }))
 }
 
@@ -259,9 +269,15 @@ fn control(
         _ => return Err(CLOSED.into()),
     }
     let url = v.url().ok().filter(|s| allowed(&tab.origin, s));
+    // A page can change its address without a load. Asking to go somewhere
+    // counts too, before the page has started to.
+    let moves = matches!(req.action.as_str(), "back" | "forward" | "reload" | "navigate");
+    if tab.last.replace(url.clone()) != url || moves {
+        tab.document.set(tab.document.get() + 1);
+    }
     Ok(
         json!({"url":url,"back":v.can_go_back().unwrap_or(false),"forward":v.can_go_forward().unwrap_or(false),
-        "loading":tab.loading.get()}),
+        "loading":tab.loading.get(),"document":tab.document.get()}),
     )
 }
 

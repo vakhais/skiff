@@ -88,7 +88,8 @@ const centre=(()=>{
  function fileBar(box,r){
   const html='<span class="cut" title="'+esc(r.path)+'">'+esc(r.path)+'</span>'+(r.lines==null?'':'<small>'+r.lines+'줄</small>')+'<span class="grow"></span>'+
    (reviewView.counts(r.repo)?.has(r.path)?btn('centre:changes','변경 보기','flatBtn'):'')+
-   ib('centre:copyPath','Copy','경로 복사','flatIc',14)+ib('localMention:'+encodeURIComponent(r.path),'AtSign','대화에 경로 추가','flatIc',14);
+   ib('centre:copyPath','Copy','경로 복사','flatIc',14)+ib('localMention:'+encodeURIComponent(r.path),'AtSign','대화에 경로 추가','flatIc',14)+
+   ib('cite:shown:'+encodeURIComponent(r.path),'Plus','대화에 추가','flatIc',14);
   const bar=box.firstChild;
   if(bar.shown!==html)bar.innerHTML=bar.shown=html
  }

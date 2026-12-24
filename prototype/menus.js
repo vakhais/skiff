@@ -269,7 +269,7 @@ const skiffMenus=(()=>{
    add('선택 영역 복사',()=>copy(part),{disabled:!part,hint:shortcut('C')});
    add('붙여넣기',()=>liveTerm.paste(id),{disabled:!liveTerm.canPaste(id),hint:shortcut('V')});
    add('전체 선택',()=>liveTerm.selectAll(id));
-   if(part&&currentTab().focus===id)from(terminal.querySelector('[data-go="termDraft"]'),'선택 영역을 초안에 추가');
+   if(part&&currentTab().focus===id)from(terminal.querySelector('[data-go="termDraft"]'),'선택한 출력을 대화에 추가');
    const control=terminal.querySelector('[data-go^="termControl:"]:not([hidden])');
    from(control,control?.textContent);
    return items
@@ -333,7 +333,7 @@ const skiffMenus=(()=>{
     const row=cell.parentElement,copyRow=row.querySelector('[data-go^="pg:copy:"]');
     if(copyRow)from(copyRow,'행 복사');
     else add('행 복사',()=>copy([...row.cells].filter(c=>!c.querySelector('button')).map(c=>c.innerText).join('\t')));
-    from(row.querySelector('[data-go^="pg:draft:"]'),'행을 대화 초안에 추가')
+    from(row.querySelector('[data-go^="pg:draft:"]'),'행을 대화에 추가')
    }
   }else if(on?.closest('.pgTab')){
    const tab=on.closest('.pgTab'),index=$$('.pgTab').indexOf(tab);

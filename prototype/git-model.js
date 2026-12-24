@@ -56,6 +56,17 @@ function gitEndpoints(branches,from,to){
  return [a,b]
 }
 // An editable locator, never an implicit file grant or a copy of patch text.
+// The same choice as a pointer (refs.js). A host has a file as a commit has it
+// or as it is in the folder, so what is staged, deleted or only in the
+// checkout of a worker is not offered: another version would take its place.
+function gitCite(kind,{id,worker,remote},commit,file,range){
+ const of=remote?{}:{project:id},whole=x=>/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(x||'');
+ if(kind==='commit')return whole(commit?.id)?{kind:'commit',source:{...of,commit:commit.id}}:null;
+ if(kind!=='file'||!file?.path||file.locked||file.change==='D')return null;
+ const rev=file.kind==='commit'?commit?.id:file.kind==='compare'?range?.to:null;
+ if(file.kind==='commit'||file.kind==='compare')return whole(rev)?{kind:'file',source:{...of,path:file.path,rev}}:null;
+ return worker||file.kind==='index'?null:{kind:'file',source:{...of,path:file.path}}
+}
 function gitReference(kind,repo,commit,file,range,worker){
  if(!repo||!['commit','file','diff'].includes(kind))return '';
  const ref={git:kind,repo};

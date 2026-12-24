@@ -1,10 +1,11 @@
 //! Turn-scoped browser automation. The visible Wry preview and the user's
 //! browser never participate. Only the daemon creates targets and routes input.
 use super::*;
+use crate::host::effects::Effect;
 use policy::Op;
 use serde::{Deserialize, Serialize};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc, Weak,
 };
 use std::time::Instant;
@@ -185,6 +186,11 @@ impl Action {
         }
         policy
     }
+    /// Why `decision` asks, by the first operation that does.
+    pub(super) fn cause(&self, c: &Connection, scope: &Scope) -> &'static str {
+        let op = self.ops().iter().find(|op| c.profile.decision(scope, **op) == Policy::Ask);
+        op.map_or("mode", |op| c.profile.cause(*op))
+    }
     pub(super) fn label(&self) -> &'static str {
         match self {
             Self::Open { .. } | Self::History { .. } => "페이지 열기",
@@ -204,6 +210,19 @@ impl Action {
     pub(super) fn capture(&self) -> bool {
         matches!(self, Self::Capture {})
     }
+    /// The only action that can change something on the server.
+    pub(super) fn submits(&self) -> bool {
+        matches!(self, Self::Submit { .. })
+    }
+}
+/// Closes the record of an action with what the page answered.
+pub(super) fn settle(effect: Option<Effect>, result: &Result<Value>) {
+    let Some(effect) = effect else { return };
+    match result {
+        Ok(_) => effect.done(None),
+        Err(e) if e == SENT || e == effects::UNSURE => effect.unknown("unconfirmed"),
+        Err(_) => effect.refused("blocked"),
+    }
 }
 
 // A lease has an opaque, never-reused key bound to one host, actor,
@@ -216,6 +235,8 @@ struct Slot {
     worker: Option<std::thread::JoinHandle<()>>,
     controls: Value,
     access: Access,
+    /// Counts the documents and addresses this page has shown.
+    document: Arc<AtomicU64>,
 }
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -329,6 +350,7 @@ impl Pool {
             return Ok(json!({"closed":true}));
         }
         let started = Instant::now();
+        let submitted;
         let (reply, rx) = mpsc::channel();
         let stop = loop {
             if !valid() {
@@ -360,9 +382,11 @@ impl Pool {
                 let stop = Arc::new(AtomicBool::new(false));
                 let cancel = stop.clone();
                 let engine = self.engine.clone();
+                let document = Arc::new(AtomicU64::new(0));
+                let shown = document.clone();
                 let worker = std::thread::Builder::new()
                     .name("skiff-web".into())
-                    .spawn(move || cdp::serve(engine, url, cancel, receive))
+                    .spawn(move || cdp::serve(engine, url, cancel, receive, shown))
                     .map_err(|_| GONE)?;
                 pages.insert(
                     key.into(),
@@ -374,6 +398,7 @@ impl Pool {
                         worker: Some(worker),
                         controls: Value::Null,
                         access: Access::new(&permit),
+                        document,
                     },
                 );
             }
@@ -408,6 +433,7 @@ impl Pool {
                 }
             }
             let stop = slot.stop.clone();
+            submitted = matches!(a, Action::Submit { .. });
             // Once a submission is dispatched the client cannot replay it
             // using the old ref, even if the response never reaches the page.
             if matches!(a, Action::Submit { .. }) {
@@ -421,24 +447,29 @@ impl Pool {
             break stop;
         };
         let deadline = Instant::now() + Duration::from_secs(24);
+        // The page says whether it sent the form. Without its answer nobody
+        // knows, and no other reason may hide that.
+        let silent = |why: &str| Err(if submitted { effects::UNSURE } else { why }.to_owned());
         let result = loop {
             if !valid() || stop.load(Ordering::Acquire) {
-                break Err(STALE.into());
+                break silent(STALE);
             }
             if Instant::now() > deadline {
-                break Err(TIMEOUT.into());
+                break silent(TIMEOUT);
             }
             match rx.recv_timeout(Duration::from_millis(150)) {
                 Ok(value) => break value,
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
-                Err(_) => break Err(GONE.into()),
+                Err(_) => break silent(GONE),
             }
         };
         let mut pages = self.pages.lock().unwrap();
-        let slot = pages
+        let Some(slot) = pages
             .get_mut(key)
             .filter(|p| Arc::ptr_eq(&stop, &p.stop))
-            .ok_or(STALE)?;
+        else {
+            return silent(STALE);
+        };
         slot.access.busy = false;
         let mut discard = None;
         match &result {

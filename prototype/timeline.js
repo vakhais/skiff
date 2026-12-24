@@ -54,15 +54,15 @@ function jumpControl(el,p){
 }
 function rememberHistory(){
  const el=$('#history');
- if(el?.firstElementChild?.renderedRows?.has('loading')||!el?.clientHeight||!el.isConnected)return;
+ if(chatFind.reading(el)||el?.firstElementChild?.renderedRows?.has('loading')||!el?.clientHeight||!el.isConnected)return;
  const key=viewportKey(el),p=readingPositions.get(key)||{};
- p.top=el.scrollTop;p.end=following(el);
+ p.top=el.scrollTop;p.end=following(el)&&!chatFind.holds();
  if(p.end){p.unread=false;p.anchor=null}
  else p.anchor=readingAnchor(el);
  readingPositions.set(key,p);jumpControl(el,p)
 }
 function alignHistory(el,p){
- if(!el.clientHeight)return;
+ if(!el.clientHeight||chatFind.reading(el))return;
  if(p.end)el.scrollTop=el.scrollHeight;
  else{
   const a=p.anchor,inner=el.firstElementChild;
@@ -96,6 +96,7 @@ function followResize(){
  else alignHistory(el,p)
 }
 function restoreHistory(end=false){
+ if(end)chatFind.leavePage();
  const el=$('#history'),key=viewportKey(el);
  let p=readingPositions.get(key);
  if(end||!p){p={end:true,unread:false};readingPositions.set(key,p)}
@@ -123,15 +124,16 @@ function restoreHistory(end=false){
    if(el===$('#history')&&readingPositions.get(viewportKey(el))===p&&p.end&&el.scrollTop>=top-1)alignHistory(el,p)
   })
  }
+ chatFind.mount();
  followHistory.disconnect();followHistory.observe(el);
  if(el.firstElementChild)followHistory.observe(el.firstElementChild);
  el.onscroll=()=>{
-  if(el!==$('#history')||!el.clientHeight)return;
+  if(el!==$('#history')||!el.clientHeight||chatFind.reading(el))return;
   if(el.scrollTop===el.alignedTop)return;
   const up=el.scrollTop<(el.alignedTop??0);
   el.alignedTop=el.scrollTop;
   rememberHistory();
-  if(up&&el.scrollTop<42&&!ui.botPage){
+  if(up&&el.scrollTop<42&&!ui.botPage&&!chatFind.holds()){
    if(remoteUI.current()?.historyBefore)remoteUI.earlier();
    else if(cur().provider&&el.querySelector('[data-go="earlier"]'))chatMemory.older(cur())
   }
@@ -139,6 +141,7 @@ function restoreHistory(end=false){
 }
 // Streaming updates and remote sync do not rebuild the workspace shell.
 function refreshTail(el,changed=true,editing=false){
+ if(changed)chatFind.refresh();
  if(!el.clientHeight)return;
  const p=readingPositions.get(viewportKey(el));
  if(!p)return;
@@ -167,7 +170,7 @@ const historyLimits=new Map();
 function replyStamp(s,m){
  if(!s.provider||s.parent!==null||m.streaming||m.error||m.link!=null||m.group||
     m.patch!=null||m.log||m.limit||m.changes?.length||m.activity?.length||
-    m.refs?.length||m.steers?.length||s.run?.interrupted&&s.run.id===m.runId)return;
+    m.found||m.refs?.length||m.steers?.length||s.run?.interrupted&&s.run.id===m.runId)return;
  return [m,m.me,m.text,m.sources,m.time,m.model,m.startedAt,m.outcome,m.elapsedMs,m.runId,
   m.startupRetry?.waiting,m.startupRetry?.attempt,m.workspaceChanges,s.provider,agentLabel(s,m),
   state.folds['files-chat-'+m.runId]]
@@ -192,6 +195,7 @@ function updateHistory(s,inner){
  else if(offset&&!s.messages.length)add('loading','<p class="small" role="status">대화 불러오는 중…</p>');
  else if(start+offset)add('earlier',btn('earlier','이전 메시지 '+Math.min(start+offset,size)+'개 보기','softBtn earlier'));
  if(!chatMemory.count(s))add('empty',emptyConversation(s,projectLabel(s)));
+ recovery.look(s);
  for(let j=start;j<s.messages.length;j++){
   const m=s.messages[j];
   if(m.testResult){
@@ -201,19 +205,21 @@ function updateHistory(s,inner){
   }
   if(m.mergeResult){add(j,'<div class="traceRow">'+esc(m.text)+'</div>');continue}
   if(!m.workerReport){
-   const cached=old.get(j),stamp=replyStamp(s,m);
+   if(recovery.hidden(m))continue;
+   const cached=old.get(j),stamp=replyStamp(s,m),extra=m.me?recovery.stamp(s,m):recovery.count(m)+recovery.row(s,m,j);
+   stamp?.push(extra);
    if(stamp&&cached?.stamp&&stamp.every((x,k)=>x===cached.stamp[k])&&cached.node.parentNode===inner)rows.set(j,cached);
-   else if(stamp&&m.me&&!m.sources&&cached?.plain&&cached.node.parentNode===inner){
+   else if(stamp&&m.me&&!m.sources&&cached?.plain&&cached.stamp?.at(-1)===extra&&cached.node.parentNode===inner){
     // Plain user messages have only text and a timestamp. Edits should
     // not disturb the layout of the preceding transcript or steal focus.
-    const text=cached.node.querySelector('.utter'),time=cached.node.querySelector('.stamp');
+    const text=cached.node.querySelector('.utter'),time=cached.node.querySelector('.stamp time');
     if(text.textContent!==m.text)text.textContent=m.text??'';
     if(time.textContent!==m.time)time.textContent=m.time??'';
     cached.stamp=stamp;cached.html=null;rows.set(j,cached)
    }else{
     // Instructions added mid-run read as sent before the finished answer,
     // but stay in view below the work while it is still going on.
-    const added=m.steers?.length?steerRows(m):[],place=()=>{for(const [id,html] of added)add(j+'/'+id,html)};
+    const added=m.steers?.length?steerRows(m,offset+j):[],place=()=>{for(const [id,html] of added)add(j+'/'+id,html)};
     if(!m.streaming)place();
     add(j,message(m,j));
     const row=rows.get(j);row.stamp=stamp;row.plain=!!(stamp&&m.me&&!m.sources);

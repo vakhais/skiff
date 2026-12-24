@@ -5,8 +5,10 @@ function queueWait(list){
  const head=list.items.find(x=>x.state==='waiting');
  if(!head)return null;
  if(head.hold)return {reason:head.hold,go:true};
+ // It goes on once the request before it is through, or was called off.
+ if(list.pause==='retry')return {reason:'앞선 요청 재시도 대기',go:false};
  if(list.pause)return {reason:{stopped:'응답 중단으로 멈춤',failed:'앞선 실행 실패로 멈춤',interrupted:'실행이 끊겨 멈춤',archived:'보관으로 멈춤'}[list.pause]||'확인 필요',go:true};
- return {reason:{slots:'실행 순서 대기',folder:'작업 폴더 사용 중',window:'시작 중'}[head.reason]||'',go:false}
+ return {reason:{slots:'실행 순서 대기',folder:'작업 폴더 사용 중',window:'시작 중',needs:'앞선 작업 결과 대기 중',space:'디스크 여유 공간 대기'}[head.reason]||'',go:false}
 }
 // Requests the host has accepted (docs/38). A message is stored here first,
 // then handed over under its own id. From then on only the host decides when
@@ -14,7 +16,7 @@ function queueWait(list){
 // command, and the queue in live-queue.js keeps working as before.
 const hostQueue=(()=>{
  const lists=new Map(),pumping=new Map(),reading=new Map(),claims=new Set(),asking=new Set(),fresh=new Set();
- let on=false,waiting=null;
+ let on=false,waiting=null,recovers=false,limits=null;
  const outcomes=new Map(),versions=new Map(),tries=new Map(),refused=new Map();
  const call=args=>localHost().command('queue',args);
  const sessionOf=uid=>state.sessions.find(s=>s.uid===uid&&!s.deleted);
@@ -27,10 +29,18 @@ const hostQueue=(()=>{
   const seen=versions.get(list.session);
   if(seen>list.version)return;
   versions.set(list.session,list.version);
-  if(list.items.length||list.held)lists.set(list.session,list);else lists.delete(list.session);
-  const s=sessionOf(list.session);
+  const s=sessionOf(list.session),before=JSON.stringify(s&&recovery(s));
+  if(list.items.length||list.held||list.recovery?.length)lists.set(list.session,list);else lists.delete(list.session);
   if(!s||seen===list.version)return;
-  paint(s);step(s)
+  paint(s);
+  if(JSON.stringify(recovery(s))!==before)rows(s);
+  step(s)
+ }
+ // What is offered for a request that did not complete is in the transcript.
+ function rows(s){
+  const el=$('#history'),inner=el?.firstElementChild;
+  if(ui.botPage||desktop.child||remoteUI.current()||s!==cur()||inner?.dataset.session!==s.uid)return;
+  rememberHistory();updateHistory(s,inner);refreshTail(el,false)
  }
  function paint(s){
   if(ui.botPage||desktop.child)return;
@@ -60,7 +70,7 @@ const hostQueue=(()=>{
  // What the host has, then what it has not confirmed yet.
  function items(s){
   const list=queue(s);
-  return list?list.items.map((x,i)=>({...x,host:true,requestId:x.id,refs:x.refs||[],
+  return list?list.items.map((x,i)=>({...x,host:true,requestId:x.id,refs:(x.refs||[]).map(r=>r?.cite?cleanCite(r):r),
    sending:x.state!=='waiting',quiet:!i&&x.state==='waiting'&&!x.reason&&!x.hold&&!list.pause&&!list.held})).filter(x=>!x.quiet&&x.state!=='returned'):[]
  }
  const outbox=s=>s.queue.filter(x=>!fresh.has(x.requestId));
@@ -77,39 +87,55 @@ const hostQueue=(()=>{
   return {reason:'이 기기에 저장됨 · 접수 확인 중',go:false}
  }
 
+ // A daemon that is still an older one would run a message without what it
+ // refers to. It refuses a name it does not know, and the message stays here.
+ const named=(action,refs)=>(refs||[]).some(r=>r?.cite)?action+'Cited':action;
  // One message as the host needs it to run later. Kept as it was sent, so
  // that sending it again is the same request.
  function request(s,item,way='Queue',target=null,ask=false){
   const {token,...workspace}=turnWorkspace(s)||{};
   return {text:item.text,refs:item.refs||[],live:item.live,sources:turnSources(s),
    turn:{provider:s.provider,model:modelOf(s),prior:s.run?.providerSessionId||null,workspace:s.localId?workspace:null,...imagePayload(item.refs||[])},
-   ...(ask?{ask:true}:s.parent===null&&!planSessions.has(s.uid)&&(delegationIntent(item.text)||routingRoots(s).length>1)?{window:true}:{}),
-   ...(way==='Queue'?{}:{way:way.toLowerCase(),target})}
+   // One that waits for others is a message of its own, for one main.
+   ...(item.needs?{needs:needLinks.sent(item.needs)}:ask?{ask:true}:!(item.refs||[]).some(r=>r.cite)&&s.parent===null&&!planSessions.has(s.uid)&&(delegationIntent(item.text)||routingRoots(s).length>1)?{window:true}:{}),
+   ...(way==='Queue'||item.needs?{}:{way:way.toLowerCase(),target})}
  }
- function submit(s){
+ const bytes=text=>new TextEncoder().encode(text).length;
+ // Why this cannot be handed over as things are here.
+ function problem(s,text,refs){
+  if(!desktop.enabled||desktop.child)return '데스크톱 메인 창에서 실행해 주세요.';
+  if(!validTurnRefs(s,refs))return '첨부한 화면과 실행 레포, 수신자를 확인하세요.';
+  if(bytes(text)>64000)return '메시지는 64KB까지 보낼 수 있어요.';
+  if(s.localId&&(!localRoot(s)||!agentOn(s)&&!pickedFiles.get(s.uid)))return '실행할 레포와 파일을 먼저 선택하세요.';
+  if(s.worktree&&modeOf(s)<4)return '워크트리 대화는 기존 프로젝트의 자동 승인 또는 전체 액세스 모드를 선택하세요.';
+  return ''
+ }
+ function submit(s,linked){
   if(!desktop.enabled||desktop.child)return toast('데스크톱 메인 창에서 실행해 주세요.');
   const ways=choosesWay(s),way=ways?sendWay(s):'Queue',target=s.run?.id;
   const text=turnText(s),refs=way==='Steer'?[]:turnRefs(s),draft=s.draft;
   if(!text)return focusDraft();
-  if(!validTurnRefs(s,refs))return toast('첨부한 화면과 실행 레포, 수신자를 확인하세요.');
-  const size=new TextEncoder().encode(text).length;
-  if(size>64000)return toast('메시지는 64KB까지 보낼 수 있어요.');
-  const pick=pickedFiles.get(s.uid);
-  if(s.localId&&(!localRoot(s)||!agentOn(s)&&!pick))return toast('실행할 레포와 파일을 먼저 선택하세요.');
-  if(s.worktree&&modeOf(s)<4)return toast('워크트리 대화는 기존 프로젝트의 자동 승인 또는 전체 액세스 모드를 선택하세요.');
+  const wrong=problem(s,text,refs);
+  if(wrong)return toast(wrong);
+  const size=bytes(text),pick=pickedFiles.get(s.uid);
   // Continuing an interrupted team is the user's decision of this moment.
   if(!held(s)&&!running(s)&&!queueOf(s).length&&canResumeTeam(s)&&resumeIntent(text))return sendCodex(s);
-  const live=queueScope(s),ask=canAskMain(s)&&!refs.length&&size<=16000,requestId=crypto.randomUUID();
-  const item={text,refs,requestId,live};
-  item.out={request:request(s,item,way,target,ask)};
+  // It names a task to wait for: which one is settled before it is stored.
+  if(linked!==true&&s.localId&&needLinks.steps(draft).length)return needLinks.settle(s.uid,draft,()=>choices(s),undefined,()=>paint(s))
+   .then(ok=>ok&&state.sessions.includes(s)&&s.draft===draft?submit(s,true):undefined);
+  const live=queueScope(s),ask=canAskMain(s)&&!refs.length&&size<=16000,
+   // Of the start screen (newchat.js), while the words are still the same.
+   requestId=s.first?.text===text?s.first.id:crypto.randomUUID();
+  const needs=needLinks.take(s.uid),item={text,refs,requestId,live};
+  item.out={request:request(s,needs?{...item,needs}:item,way,target,ask)};
   // The draft goes only once the message is stored. A second click finds
   // nothing left to send, and later typing is not touched.
   return Promise.resolve(exclusive(()=>{
-   if(!state.sessions.includes(s)||s.draft!==draft||way!=='Steer'&&!sameRefs(refs,s.refs))return;
+   if(!state.sessions.includes(s)||s.draft!==draft||way!=='Steer'&&!sameRefs(refs,s.refs))return void needLinks.back(s.uid,needs);
    fresh.add(requestId);
-   if(!changeQueue(s,'append',item)){fresh.delete(requestId);return}
+   if(!changeQueue(s,'append',item)){fresh.delete(requestId);needLinks.back(s.uid,needs);return}
    if(live.files.length)queuedPicks.set(requestId,pick.token);
-   s.draft='';if(way!=='Steer')s.refs=[];
+   s.draft='';delete s.first;if(way!=='Steer')s.refs=[];
    if(way==='Interrupt')interruptRun=null;
    nameOnFirstSend(s,text,refs);s.sent=true;save();
    setTimeout(()=>{if(fresh.delete(requestId)&&s.queue.some(x=>x.requestId===requestId))paint(s)},700);
@@ -144,13 +170,19 @@ const hostQueue=(()=>{
    if(!item.out.at&&!keep(s,item,x=>{x.out.at=Date.now()}))return;
    let reply;
    try{
-    reply=await call({action:'submit',id:item.requestId,session:s.uid,request:{...request,turn},context:workerContext(s),
+    // The host takes no reference to a tab that has moved on.
+    if((request.refs||[]).some(r=>r.type==='page'))await liveBrowser.settle();
+    reply=await call({action:named('submit',request.refs),id:item.requestId,session:s.uid,request:{...request,turn},context:workerContext(s),
      held:held(s),age:Math.max(0,Math.floor((Date.now()-(item.out.at||Date.now()))/1000)),...(item.out.pause?{pause:item.out.pause}:{})})
    }catch(e){
     // Refused, or only the answer is missing. The host knows which.
     const there=await arrived(s,item);
     if(there===false)return fail(s,item,String(e));
-    if(there)continue;
+    if(there){
+     // Sent again with other settings: the one that is there stays as it was.
+     if(/같은 요청 ID로 다른 내용/.test(String(e)))toast('이미 접수한 요청이에요. 바꾼 설정은 적용하지 않았어요.');
+     continue
+    }
     return
    }
    tries.delete(s.uid);
@@ -198,6 +230,7 @@ const hostQueue=(()=>{
   if(reply.conflict)toast('다른 창에서 대기열이 변경됐어요. 다시 확인하세요.');
   return !reply.conflict
  }
+ const choices=s=>call({action:'choices',session:s.uid,project:s.localId});
  async function act(s,action,i,text,seen){
   const all=queueOf(s),item=all[i];
   try{
@@ -211,6 +244,8 @@ const hostQueue=(()=>{
     return
    }
    if(!item?.host)return local(s,action,item,text);
+   if(action==='links')return needLinks.pick({load:()=>choices(s),now:item.needs,
+    apply:needs=>change(s,{action:'link',request:item.id,version:item.version,needs:needLinks.sent(needs)})});
    if(action==='edit'){
     if(await change(s,{action:'edit',request:item.id,version:seen??item.version,text}))return;
     // The version that runs is the confirmed one. The other is not lost.
@@ -389,6 +424,35 @@ const hostQueue=(()=>{
   if(on&&queue(s)?.items.length)call({action:'context',session:s.uid,text:workerContext(s)}).catch(e=>console.warn('queue',String(e)))
  }
 
+ // Requests that did not complete (recovery.js). An older host has no such
+ // list and rejects these actions, so nothing of it is offered then.
+ const recovery=s=>recovers&&queue(s)?.recovery||[];
+ async function recover(s,action,r,more){
+  const reply=await call({action,session:s.uid,request:r.id,version:r.version,...more});
+  put(reply.queue);
+  return reply
+ }
+ async function known(s,id){
+  return (await call({action:'status',session:s.uid,requests:[id]})).requests[0].state
+ }
+ async function withdraw(s,id){
+  const reply=await call({action:'cancel',session:s.uid,request:id});
+  put(reply.queue);
+  return reply
+ }
+ // Not through the outbox: the host has to compare it with the original as
+ // it is now. Until it has it, the text stays in the draft field.
+ async function revise(s,id,of,version,{text,refs}){
+  const live=queueScope(s),args=request(s,{text,refs,live});
+  if(live.files.length)args.turn.workspace={...args.turn.workspace,token:pickedFiles.get(s.uid)?.token};
+  const reply=await call({action:named('revise',refs),id,session:s.uid,of,...(version==null?{}:{version}),request:args,context:workerContext(s),held:held(s)});
+  put(reply.queue);
+  return reply
+ }
+ async function setLimits(next){
+  if(recovers)limits=(await call({action:'limits',...next})).limits
+ }
+
  // An instruction from before the host kept them. It is only asked about.
  async function returned(s,item){
   const r=await call({action:'status',session:s.uid,requests:[item.id]});
@@ -403,7 +467,7 @@ const hostQueue=(()=>{
   let first;
   try{first=await call({action:'list'})}
   catch(e){return console.info('queue',String(e))}
-  on=true;
+  on=true;recovers=first.recover===1;limits=first.limits||null;
   for(const list of first.queues)put(list);
   for(const s of state.sessions){
    if(!s.provider||s.deleted)continue;
@@ -416,6 +480,8 @@ const hostQueue=(()=>{
    }
    adopt(s)
   }
+  // Chosen here before the daemon repeated a start itself.
+  if(recovers&&limits&&Number.isInteger(state.workerRetries)&&workerRetries()!==limits.worker)await setLimits({worker:workerRetries()});
   settle();render()
  }
  // Messages an older version left waiting certainly never ran. They keep
@@ -437,8 +503,9 @@ const hostQueue=(()=>{
   for(const s of state.sessions)if(s.provider&&!s.deleted)adopt(s);
   settle()
  }
- return {start,spare,submit,request,adopt,reload,pending:()=>waiting,items,outbox,status,act,event,settle,context,used,scopeKept,returned,step,pump,on:()=>on,
-  paused:s=>!!queue(s)?.pause,open:s=>!!queue(s)?.items.length}
+ return {start,spare,submit,request,choices,adopt,reload,pending:()=>waiting,items,outbox,status,act,event,settle,context,used,scopeKept,returned,step,pump,on:()=>on,
+  recovers:()=>recovers,recovery,recover,known,withdraw,revise,problem,limits:()=>limits,setLimits,
+  paused:s=>!!queue(s)?.items.length&&!!queue(s).pause,open:s=>!!queue(s)?.items.length}
 })();
 // Everything that waits for this conversation, wherever it is kept.
 const queueOf=s=>s.provider&&hostQueue.on()?[...hostQueue.items(s),...hostQueue.outbox(s)]:s.queue;

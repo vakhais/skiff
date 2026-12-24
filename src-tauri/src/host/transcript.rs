@@ -41,6 +41,21 @@ pub(super) fn public_turn(run: &str, turn: &Value) -> Value {
     if let Some(ms) = turn["elapsedMs"].as_u64() {
         row["elapsedMs"] = json!(ms);
     }
+    // Which attempt of which question it was, and what the question corrects.
+    if let (Some(n), Some(first)) = (turn["attempt"]["n"].as_u64(), turn["attempt"]["first"].as_str()) {
+        row["attempt"] = json!({"n":n,"first":first,"kind":turn["attempt"]["kind"].as_str()});
+        let unsent: Vec<&str> = turn["attempt"]["unsent"].as_array().into_iter().flatten().take(50).filter_map(Value::as_str).collect();
+        if !unsent.is_empty() {
+            row["attempt"]["unsent"] = json!(unsent);
+        }
+    }
+    if let Some(prior) = turn["revises"].as_str() {
+        row["revises"] = json!(prior);
+    }
+    // Only the number of pictures, never what they show.
+    if let Some(n) = turn["shots"].as_u64().filter(|n| *n > 0) {
+        row["shots"] = json!(n);
+    }
     // Instructions added while the turn ran are messages like the prompt.
     let steers: Vec<_> = turn["steers"]
         .as_array()
@@ -51,6 +66,9 @@ pub(super) fn public_turn(run: &str, turn: &Value) -> Value {
         .collect();
     if !steers.is_empty() {
         row["steers"] = json!(steers);
+    }
+    if turn["found"] == true {
+        row["found"] = json!(true);
     }
     if let Some(files) = crate::project::changes::shared(&turn["files"]) {
         row["files"] = files;
@@ -119,11 +137,89 @@ fn id(a: &Value) -> R<&str> {
         .ok_or(INVALID.into())
 }
 
+/// Keep one reader per local store. When WAL or a second connection is not
+/// available (including memory stores), keep the serialized read path.
+pub(super) fn reader(db: &Connection) -> Option<Arc<Mutex<Connection>>> {
+    use rusqlite::OpenFlags;
+    let path = db.path().filter(|p| !p.is_empty())?;
+    let mode: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0)).ok()?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return None;
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let read = Connection::open_with_flags(path, flags).ok()?;
+    read.execute_batch("PRAGMA query_only=ON; PRAGMA cache_size=-512; PRAGMA busy_timeout=5000;").ok()?;
+    Some(Arc::new(Mutex::new(read)))
+}
+
+fn lifecycle(db: &Connection, sid: &str) -> R<Option<i64>> {
+    db.query_row("SELECT version FROM session_lifecycle WHERE session=?1", [sid], |r| r.get(0))
+        .optional().map_err(err)
+}
+
+// Transcript messages are immutable. Deletion or an archive transition during
+// a scan can invalidate a result. Recheck those sessions, not unrelated writes.
+struct SearchSnapshot {
+    value: Value,
+    versions: Vec<(String, Option<i64>)>,
+}
+
+impl SearchSnapshot {
+    fn read(db: &Connection, a: &Value) -> R<Self> {
+        let tx = db.unchecked_transaction().map_err(err)?;
+        let mut ids = BTreeSet::new();
+        let value = match a["op"].as_str() {
+            Some("find") => {
+                let sid = id(a)?;
+                ids.insert(sid.to_owned());
+                super::search::find(&tx, sid, a)?
+            }
+            Some("search") => {
+                let value = search(&tx, a)?;
+                for hit in value["hits"].as_array().ok_or(INVALID)? {
+                    ids.insert(id(hit)?.to_owned());
+                }
+                value
+            }
+            _ => return Err(INVALID.into()),
+        };
+        let mut versions = Vec::with_capacity(ids.len());
+        for sid in ids {
+            versions.push((sid.clone(), lifecycle(&tx, &sid)?));
+        }
+        tx.commit().map_err(err)?;
+        Ok(Self { value, versions })
+    }
+
+    fn finish(self, db: &Connection) -> R<Value> {
+        for (sid, old) in self.versions {
+            if old == Some(0) || lifecycle(db, &sid)? != old {
+                return Err(CHANGED.into());
+            }
+        }
+        Ok(self.value)
+    }
+}
+
+pub(super) fn local(store: &Mutex<Store>, a: &Value) -> R<Value> {
+    if matches!(a["op"].as_str(), Some("find" | "search")) {
+        let reader = store.lock().unwrap().search_reader.clone();
+        if let Some(reader) = reader {
+            // Never hold the writer while waiting on another window's search.
+            let snapshot = SearchSnapshot::read(&reader.lock().unwrap(), a)?;
+            return snapshot.finish(&store.lock().unwrap().db);
+        }
+    }
+    command(&mut store.lock().unwrap(), a)
+}
+
 pub(super) fn command(store: &mut Store, a: &Value) -> R<Value> {
     match a["op"].as_str() {
         Some("store") => store_pages(store, a),
         Some("page") => read(&store.db, a),
         Some("search") => search(&store.db, a),
+        Some("find") => super::search::find(&store.db, id(a)?, a),
+        Some("passage") => super::search::read(&store.db, id(a)?, a),
         _ => Err(INVALID.into()),
     }
 }
@@ -244,6 +340,71 @@ fn read(db: &Connection, a: &Value) -> R<Value> {
     Ok(out)
 }
 
+// Attempts that never got out and were followed by another one.
+fn unsent(db: &Connection, session: &str) -> R<BTreeSet<String>> {
+    let mut q = db
+        .prepare_cached(
+            "SELECT CAST(u.value AS TEXT) FROM session_messages m,json_each(m.body,'$.attempt.unsent') u
+             WHERE m.session=?1 AND instr(m.body,'\"unsent\"')>0 AND json_extract(m.body,'$.me') IS NOT 1
+             AND u.value IS NOT NULL",
+        )
+        .map_err(err)?;
+    let runs = q.query_map([session], |r| r.get(0)).map_err(err)?;
+    runs.collect::<Result<_, _>>().map_err(err)
+}
+
+// Only the text shown in the timeline. Both kinds of search must collapse
+// retries identically, even when an undelivered attempt falls on another page.
+pub(super) struct SearchRow {
+    pub pos: i64,
+    pub me: bool,
+    pub run: Option<String>,
+    pub time: Option<String>,
+    pub body: Value,
+}
+
+pub(super) fn scan(
+    db: &Connection,
+    sid: &str,
+    before: i64,
+    mut visit: impl FnMut(SearchRow) -> bool,
+) -> R<BTreeSet<String>> {
+    let mut q = db.prepare_cached("SELECT pos,json_extract(body,'$.text'),json_extract(body,'$.me'),json_extract(body,'$.time'),
+        json_extract(body,'$.steers'),CAST(coalesce(json_extract(body,'$.runId'),json_extract(body,'$.run')) AS TEXT),
+        CAST(json_extract(body,'$.attempt.first') AS TEXT)
+        FROM session_messages WHERE session=?1 AND pos<?2 ORDER BY pos").map_err(err)?;
+    let mut rows = q.query(params![sid, before]).map_err(err)?;
+    let mut asked = BTreeSet::new();
+    let folded = unsent(db, sid)?;
+    while let Some(row) = rows.next().map_err(err)? {
+        let me = row.get::<_, Option<bool>>(2).map_err(err)?.unwrap_or_default();
+        let run: Option<String> = row.get(5).map_err(err)?;
+        if me {
+            let first: Option<String> = row.get(6).map_err(err)?;
+            if first.is_some_and(|f| run.as_ref() != Some(&f) && asked.contains(&f)) {
+                continue;
+            }
+            asked.extend(run.clone());
+        } else if run.as_ref().is_some_and(|r| folded.contains(r)) {
+            continue;
+        }
+        let mut body = json!({"text":row.get::<_, Option<String>>(1).map_err(err)?});
+        if let Some(steers) = row.get::<_, Option<String>>(4).map_err(err)? {
+            body["steers"] = serde_json::from_str(&steers).unwrap_or_default();
+        }
+        if !visit(SearchRow {
+            pos: row.get(0).map_err(err)?,
+            me,
+            run,
+            time: row.get(3).map_err(err)?,
+            body,
+        }) {
+            break;
+        }
+    }
+    Ok(asked)
+}
+
 // Search only the persisted prefix of each requested session. The UI also
 // searches the unsaved tail. Results are bounded and never include tool data.
 fn search(db: &Connection, a: &Value) -> R<Value> {
@@ -252,47 +413,37 @@ fn search(db: &Connection, a: &Value) -> R<Value> {
         .filter(|q| q.len() <= 4096)
         .ok_or(INVALID)?
         .to_lowercase();
+    let literal = super::search::literal(&term);
     let sessions = a["sessions"].as_array().ok_or(INVALID)?;
     let limit = a["limit"].as_u64().unwrap_or(101).clamp(1, 4096) as usize;
     let mut hits = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut q=db.prepare("SELECT pos,json_extract(body,'$.text'),json_extract(body,'$.me'),json_extract(body,'$.time')
-        FROM session_messages WHERE session=?1 AND pos<?2 ORDER BY pos").map_err(err)?;
     for s in sessions {
         let sid = id(s)?;
         if !seen.insert(sid) {
             continue;
         }
-        let mut rows = q
-            .query(params![sid, s["before"].as_i64().ok_or(INVALID)?])
-            .map_err(err)?;
-        while let Some(row) = rows.next().map_err(err)? {
-            let Some(text) = row.get::<_, Option<String>>(1).map_err(err)? else {
-                continue;
+        let before = s["before"].as_i64().ok_or(INVALID)?;
+        scan(db, sid, before, |SearchRow { pos, me, run, time, body }| {
+            let Some((part, text, index)) = super::search::parts(&body).into_iter().find_map(|(part, text)| {
+                let lower;
+                let haystack = if literal { text } else { lower = text.to_lowercase(); &lower };
+                haystack.split_once(&term).map(|(p, _)| (part, text, p.chars().count()))
+            }) else {
+                return true;
             };
-            if !text.to_lowercase().contains(&term) {
-                continue;
-            }
-            let pos: i64 = row.get(0).map_err(err)?;
-            let me = row
-                .get::<_, Option<bool>>(2)
-                .map_err(err)?
-                .unwrap_or_default();
-            let time = row.get::<_, Option<String>>(3).map_err(err)?;
             // Attach/copy always resolves the full, original message by ID.
-            let index = text
-                .to_lowercase()
-                .split_once(&term)
-                .map_or(0, |(p, _)| p.chars().count());
             let excerpt: String = text
                 .chars()
                 .skip(index.saturating_sub(45))
                 .take(220)
                 .collect();
-            hits.push(json!({"session":sid,"pos":pos,"me":me,"time":time,"text":excerpt}));
-            if hits.len() >= limit {
-                return Ok(json!({"hits":hits}));
-            }
+            hits.push(json!({"session":sid,"pos":pos,"me":me,"time":time,"text":excerpt,
+                "part":part,"run":run,"version":super::search::version(text)}));
+            hits.len() < limit
+        })?;
+        if hits.len() >= limit {
+            break;
         }
     }
     Ok(json!({"hits":hits}))

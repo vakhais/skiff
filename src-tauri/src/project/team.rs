@@ -1,5 +1,6 @@
 //! Git paths and starting revisions are owned by the native host.
 mod suite;
+pub(super) use suite::{known, npm_files, run_line};
 mod dependencies;
 use super::*;
 use std::process::Command;
@@ -74,7 +75,7 @@ fn head(p: &Path) -> Result<String> {
 fn branch(p: &Path) -> Result<String> {
     git(p, &["symbolic-ref", "--short", "HEAD"])
 }
-fn clean(p: &Path) -> Result<()> {
+pub(super) fn clean(p: &Path) -> Result<()> {
     if !git(p, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
         return Err("작업 폴더 변경을 보존했습니다.".into());
     }
@@ -114,7 +115,7 @@ pub(super) fn tree(store: &Path, root: &Path, id: &str) -> Result<PathBuf> {
 }
 /// A killed Git process can leave its index lock behind. Never remove it here:
 /// another Git process may still be finishing.
-fn unlocked(p: &Path) -> Result<()> {
+pub(super) fn unlocked(p: &Path) -> Result<()> {
     if p.join(git(p, &["rev-parse", "--git-path", "index.lock"])?).exists() {
         return Err("이전 Git 작업의 잠금 파일(index.lock)이 남아 재개를 보류했습니다.".into());
     }
@@ -185,6 +186,17 @@ fn reopen(store: &Path, root: &Path, id: &str) -> Result<PathBuf> {
     tree(store, root, id)
 }
 impl Batch {
+    /// Evidence of one step that brings worker results together.
+    fn note(&self, db: &Path, request: &Value, kind: &'static str, at: &Path) -> Option<super::checkpoint::Capture> {
+        super::checkpoint::start(db, at, super::checkpoint::Source {
+            session: self.owner.clone(),
+            run: uid(),
+            kind,
+            project: request["project"].clone(),
+            work: json!({"id":self.integration,"workers":self.workers,"next":self.next,"base":self.base,"target":self.branch}),
+            own: kind == "integration",
+        })
+    }
     // Between two repository fast-forwards the main checkout may already
     // point at this exact validated tip. Never infer success from ancestry.
     fn current_base(&self) -> Result<String> {
@@ -536,7 +548,11 @@ pub fn step(db: &Path, request: &Value) -> Result<Value> {
         match action {
             "integrate" => {
                 b.tested = false;
-                return b.integrate(&store);
+                let into = tree(&store, &b.root, &b.integration)?;
+                let note = b.note(&db, &request, "integration", &into);
+                let result = b.integrate(&store);
+                if let Some(n) = note { n.finish(if result.is_ok() { "done" } else { "failed" }); }
+                return result;
             }
             "discardUnstarted" if b.tip.is_none() && !b.merging && b.next == 0 => {
                 // Only the pre-dispatch path can discard an unchanged batch.
@@ -554,13 +570,30 @@ pub fn step(db: &Path, request: &Value) -> Result<Value> {
                 batches.remove(id);
                 return Ok(result);
             }
-            "advance" if b.requires_test => return b.finish(&store).map(Value::String),
+            // What would be applied, for the host that decides about it.
+            "scope" => {
+                if b.next != b.workers.len() || b.conflict.is_some() {
+                    return Err("통합이 끝나지 않았습니다.".into());
+                }
+                return Ok(json!({"project":request["project"],"target":b.branch,"base":b.base,"commit":b.tip.as_ref().unwrap_or(&b.base),
+                    "advanced":b.merging && b.tip.as_ref() == Some(&head(&b.root)?)}));
+            }
+            "advance" if b.requires_test => {
+                let note = b.note(&db, &request, "apply", &b.root);
+                let result = b.finish(&store).map(Value::String);
+                if let Some(n) = note { n.finish(if result.is_ok() { "done" } else { "failed" }); }
+                return result;
+            }
             "finish" | "release" => {}
             _ => return Err("Git 작업 오류".into()),
         }
         let mut b = batches.remove(id).unwrap();
         if action == "finish" {
-            b.finish(&store)?;
+            let note = b.note(&db, &request, "apply", &b.root);
+            let result = b.finish(&store);
+            if let Some(n) = note { n.finish(if result.is_ok() { "done" } else { "failed" }); }
+            result?;
+            super::checkpoint::done(&db, &b.owner, &b.integration);
             b.close(&store)
         } else {
             Ok(Value::Null)

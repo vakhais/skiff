@@ -593,6 +593,48 @@ fn public_commit(dir: &Path, id: &str) -> Result<()> {
     Err("이 커밋은 공유 브랜치에서 확인할 수 없습니다.".into())
 }
 
+/// The newest commits of the current branch, for picking one.
+pub(crate) fn recent(dir: &Path) -> Result<Vec<(String, String)>> {
+    let out = git(dir, &["log", "-200", "--no-show-signature", "--format=%H%x1f%s"], 256 * 1024)?;
+    Ok(String::from_utf8_lossy(&out.data)
+        .lines()
+        .filter_map(|l| l.split_once('\u{1f}'))
+        .filter(|(id, _)| valid_id(id))
+        .map(|(id, s)| (id.to_owned(), s.to_owned()))
+        .collect())
+}
+/// A commit that is still here, by its whole ID. For another device only one
+/// of a branch, as in the shared log.
+pub(crate) fn subject(dir: &Path, id: &str, shared: bool) -> Result<(String, String)> {
+    if !valid_id(id) {
+        return Err("커밋을 확인하세요.".into());
+    }
+    if shared {
+        public_commit(dir, id)?;
+    }
+    let out = git(dir, &["log", "-1", "--no-show-signature", "--format=%H%x1f%s", &format!("{id}^{{commit}}"), "--"], 16 * 1024)?;
+    let line = String::from_utf8_lossy(&out.data).trim_end().to_owned();
+    let (found, subject) = line.split_once('\u{1f}').filter(|(x, _)| *x == id).ok_or("커밋을 확인하세요.")?;
+    Ok((found.to_owned(), subject.to_owned()))
+}
+/// One file as a commit has it.
+pub(crate) fn blob(dir: &Path, commit: &str, path: &str) -> Result<Vec<u8>> {
+    if !valid_id(commit) || !readable(path) {
+        return Err("커밋과 파일을 확인하세요.".into());
+    }
+    let out = git(dir, &["cat-file", "blob", &format!("{commit}:{path}")], 192 * 1024)?;
+    if out.clipped {
+        return Err("192KB 이하의 프로젝트 파일만 참조할 수 있어요.".into());
+    }
+    Ok(out.data)
+}
+/// The current commit, if it has exactly this content under the path.
+pub(crate) fn head_with(dir: &Path, path: &str, same: impl Fn(Vec<u8>) -> bool) -> Option<String> {
+    let out = git(dir, &["rev-parse", "--verify", "HEAD^{commit}"], 256).ok()?;
+    let id = String::from_utf8_lossy(&out.data).trim().to_owned();
+    same(blob(dir, &id, path).ok()?).then_some(id)
+}
+
 /// `session` and its own `worker` checkout come from the host's room, never
 /// from the reader. Only a review looks at that checkout.
 pub(crate) fn shared_read(
@@ -607,6 +649,11 @@ pub(crate) fn shared_read(
         return Err("공유 호스트에서 선택한 레포만 조회할 수 있습니다.".into());
     }
     r["project"] = json!(project);
+    // The conversation's own worktree, once it works there.
+    let folder = root(db, project)?;
+    if !worker && workspace::of(db, &folder, session)?.is_some() {
+        r["worker"] = json!(session);
+    }
     let review = matches!(
         r["action"].as_str(),
         Some("review" | "reviewPatch" | "reviewStamp")
@@ -644,7 +691,10 @@ fn read_scoped(db: &Path, r: &Value, shared: bool) -> Result<Value> {
             .with_file_name("worktrees")
             .canonicalize()
             .map_err(|_| "워크트리가 정리됐습니다.")?;
-        dir = team::tree(&store, &dir, worker)?;
+        dir = match workspace::of(db, &dir, worker)? {
+            Some(own) => own,
+            None => team::tree(&store, &dir, worker)?,
+        };
     }
     if !dir.join(".git").exists() {
         return Err("선택한 폴더는 Git 저장소 루트가 아닙니다.".into());

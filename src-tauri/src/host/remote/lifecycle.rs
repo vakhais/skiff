@@ -26,7 +26,7 @@ fn notify(h: &Host, r: &Remote, sid: &str, version: i64, deleted: &BTreeSet<Stri
         "",
         "",
         json!({"conversation":{"session":sid,"version":version,"deleted":deleted}}),
-    )
+    );
 }
 
 fn write(db: &Connection, sid: &str, version: i64) -> R<()> {
@@ -291,11 +291,14 @@ fn purge(db: &Connection, r: &Remote, f: &Family) -> R<()> {
             "session_history",
             "events",
             "approvals",
+            "approval_flow",
             "follows",
         ] {
             db.execute(&format!("DELETE FROM {table} WHERE session=?1"), [uid])
                 .map_err(err)?;
         }
+        effects::purge(db, uid)?;
+        db.execute("DELETE FROM meta WHERE key=?1", [clean_key(uid)]).map_err(err)?;
     }
     if r.key.is_some() {
         let mut snapshot = r.snapshot()?;
@@ -373,6 +376,9 @@ pub(super) fn manage(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<Val
     r.lifecycle.insert(sid.to_owned(), version);
     for uid in &deleted {
         r.lifecycle.insert(uid.clone(), 0);
+        // Its worktree and branch stay. A crash before this is made up for at
+        // the next start, which knows the deleted conversations.
+        crate::project::checkpoint::forget(&h.registry, uid);
         if let Some(key) = r.rooms.remove(uid).and_then(|v| v["createKey"].as_str().map(str::to_owned)) {
             r.lifecycle.insert(key, 0);
         }

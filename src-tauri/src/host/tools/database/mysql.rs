@@ -114,13 +114,20 @@ async fn fetch(
     if stmt.num_columns() == 0 || stmt.num_params() != 0 {
         return Err(SYNTAX.into());
     }
-    let mut grid = Grid::new(
-        stmt.columns()
-            .iter()
-            .map(|c| c.name_str().into_owned())
-            .collect(),
-        limit,
-    )?;
+    let names: Vec<_> = stmt.columns().iter().map(|c| c.name_str().into_owned()).collect();
+    // A derived table that was stored first reports the alias as its own name.
+    let direct = words(sql).filter(|w| w.eq_ignore_ascii_case("select")).count() == 1
+        && !words(sql).any(|w| ["with", "union", "intersect", "except", "table", "values"].iter().any(|k| w.eq_ignore_ascii_case(k)));
+    let from: Vec<_> = stmt
+        .columns()
+        .iter()
+        .map(|c| match (direct && !c.org_table_str().is_empty(), c.org_name_str()) {
+            (true, name) if !name.is_empty() => Origin::Column(name.into_owned()),
+            _ => Origin::Unknown,
+        })
+        .collect();
+    let guarded = guarded(&names, &from, sql);
+    let mut grid = Grid::new(names, limit)?;
     let mut result = db.exec_iter(&stmt, ()).await.map_err(error)?;
     while let Some(row) = result.next().await.map_err(error)? {
         let values = (0..row.len())
@@ -134,7 +141,9 @@ async fn fetch(
     if !grid.more {
         db.query_drop("ROLLBACK").await.map_err(error)?;
     }
-    Ok(grid.finish())
+    let mut out = grid.finish();
+    out["guarded"] = json!(guarded);
+    Ok(out)
 }
 
 pub(super) async fn execute(

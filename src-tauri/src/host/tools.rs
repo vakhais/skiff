@@ -1,7 +1,7 @@
 //! Host-owned connection metadata and authorization. The local settings UI
 //! edits profiles. A tool driver receives a turn-bound scope, never a global
 //! "selected tab". Preflight is a description, not an execution capability.
-use super::{now, Host};
+use super::{effects, now, Host};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::{
@@ -13,6 +13,7 @@ use std::{
 mod automation;
 mod bridge;
 mod browser;
+mod credentials;
 pub(super) use automation::handoff::{browser_peer,check_capture};
 pub(super) use browser::{turn_images,inline_images};
 mod database;
@@ -20,22 +21,43 @@ mod peer;
 pub(super) mod delegation;
 pub(super) use peer::direct;
 mod policy;
+mod quote;
+mod shown;
+pub(super) use automation::handoff::{citable_page, citable_pages, page_there};
+pub(super) use credentials::{near as credential_near, shows as credential};
+pub(super) use shown::{held, quotable, secret, SECRET};
+#[cfg(test)]
+pub(super) use shown::show;
 mod terminal;
 mod vault;
 #[allow(dead_code)]
 pub(crate) fn stdio() -> Result<()> {
     bridge::stdio()
 }
-pub(super) use bridge::{answer, bind, bind_shared, browser_waiting, call, label_check};
+pub(super) use bridge::{bind, bind_shared, browser_waiting, call, consents, decided, label_check};
 use policy::{Actor, Driver, Policy, Profile};
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod effect_tests;
+#[cfg(test)]
+pub(super) use bridge::Binding;
 type Result<T> = std::result::Result<T, String>;
 const INVALID: &str = "연결 설정을 확인하세요.";
 const STALE: &str = "연결이 변경되거나 삭제됐습니다. 목록을 다시 여세요.";
 const WRONG_HOST: &str = "연결을 소유한 컴퓨터에서 다시 선택하세요.";
 const DB_ERROR: &str = "이 컴퓨터의 연결 설정을 읽거나 저장하지 못했습니다.";
 const LIMIT: usize = 256;
+const UNANSWERED: &str = "승인 요청이 만료되었거나 실행 범위가 바뀌었습니다.";
+/// What a tool may tell the agent about a refusal. Every other reason stays
+/// here: it can name a path, an address or a setting.
+pub(super) fn told(error: &str) -> &str {
+    match error {
+        super::remote::material::GONE | super::remote::material::WRONG => error,
+        effects::HELD | effects::DECLINED | effects::NOT_SAVED | effects::UNSURE | effects::NO_REPLY | UNANSWERED => error,
+        _ => "연결 범위가 변경됐거나 권한이 없습니다.",
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Runtime {
@@ -43,11 +65,20 @@ pub(super) struct Runtime {
     visits: delegation::Visits,
     browsers: automation::Pool,
     queries: database::Queries,
+    results: shown::Results,
+    tabs: browser::Tabs,
     checks: Mutex<HashMap<String, Check>>,
     leases: Mutex<HashMap<String, bridge::Lease>>,
     pub(super) port: std::sync::atomic::AtomicU16,
 }
 impl Runtime {
+    /// Drops what panels showed paired devices under a grant that has ended.
+    pub(super) fn shown_to(&self, still: &dyn Fn(&str, &str, &Value) -> bool) {
+        self.results.keep(still);
+    }
+    pub(super) fn terminal_in(&self, path: &std::path::Path) -> bool {
+        self.sessions.within(path)
+    }
     pub(super) fn update_blocker(&self) -> Option<&'static str> {
         if self.browsers.active() {
             Some("blocked_browser")
@@ -270,6 +301,12 @@ fn change(
     if changed != 1 {
         return Err(STALE.into());
     }
+    // What was picked from it no longer holds, so no copy stays behind.
+    tx.execute(
+        "UPDATE cites SET body=json_remove(body,'$.source.held') WHERE json_valid(body) AND json_extract(body,'$.source.id')=?1",
+        [&id],
+    )
+    .map_err(|_| DB_ERROR)?;
     let result = json!({"id":id,"revision":revision,"removed":remove});
     tx.execute(
         "INSERT INTO commands(id,kind,device,at,result) VALUES(?1,'tools','local',?2,?3)",
@@ -288,6 +325,7 @@ fn change(
         }
     }
     h.tools.browsers.revoke(&id, expected);
+    h.tools.results.forget(&id);
     h.tools.checks.lock().unwrap().remove(&id);
     Ok(result)
 }
@@ -408,7 +446,11 @@ impl Scope {
 // No result of this function authorizes a future transport operation. Drivers
 // must re-resolve the owner, profile revision and scope at point of execution.
 fn describe(h: &Host, scope: &Scope, c: &Connection) -> Result<Value> {
-    check_repo(h, &scope.repo, scope.tier.max(2))?;
+    // A computer-wide grant belongs to no repository. Whoever made this scope
+    // checked the grant, and `visible` still asks for a computer-wide profile.
+    if scope.repo != "@computer" {
+        check_repo(h, &scope.repo, scope.tier.max(2))?;
+    }
     let ops = c
         .profile
         .driver
@@ -421,6 +463,44 @@ fn describe(h: &Host, scope: &Scope, c: &Connection) -> Result<Value> {
             "driver":c.profile.driver,"environment":c.profile.environment,"health":health(h,c),
         "operations":ops,"dataOperationsAvailable":c.profile.decision(scope,policy::Op::Command)!=Policy::Deny || database::available(c,scope) || automation::available(c,scope),"check_connection":c.profile.decision(scope,policy::Op::Check)}),
     )
+}
+
+/// Registered connections an agent of this repository may already see, and the
+/// terminals open for it here. Naming one opens, asks and runs nothing, and
+/// neither credentials, addresses nor what was typed is part of it.
+/// Tables are the ones of a schema this viewer has already loaded.
+pub(super) fn citable(h: &Host, repo: &str, worker: bool, peer: bool, viewer: &str) -> Result<Vec<Value>> {
+    let scope = Scope { repo: repo.into(), actor: if worker { Actor::Worker } else { Actor::Main }, tier: 2, plan: false };
+    // Read before the store is asked for anything: a terminal holds its own
+    // list while it does that.
+    let panes = if peer { vec![] } else { h.tools.sessions.open_in(repo) };
+    let mut out = vec![];
+    for c in list(h)?.iter().filter(|c| c.profile.visible(&scope) && (!peer || c.profile.peer_user)) {
+        let detail = json!([c.profile.driver, c.profile.environment]);
+        let detail = detail.as_array().unwrap().iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" · ");
+        let kind = match c.profile.driver {
+            Driver::Ssh => Some("server"),
+            d if d.sql() => Some("db"),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            out.push(json!({"kind":kind,"label":c.profile.name,"detail":detail,"source":{"id":c.id,"revision":c.revision}}));
+        }
+        if c.profile.driver.sql() && c.profile.decision(&scope, policy::Op::Schema) != Policy::Deny {
+            for t in h.tools.results.tables(viewer, repo, &c.id, c.revision) {
+                let name = format!("{}.{}", t["schema"].as_str().unwrap_or(""), t["table"].as_str().unwrap_or(""));
+                out.push(json!({"kind":"db","label":name,"detail":c.profile.name,
+                    "source":{"id":c.id,"revision":c.revision,"schema":t["schema"],"table":t["table"]}}));
+            }
+        }
+        if c.profile.decision(&scope, policy::Op::Command) != Policy::Deny {
+            for (pane, epoch, upto) in panes.iter().filter(|p| p.0 == c.id && p.1 == c.revision).map(|p| (&p.2, &p.3, p.4)) {
+                out.push(json!({"kind":"terminal","label":c.profile.name,"detail":detail,"upto":upto,
+                    "source":{"id":c.id,"revision":c.revision,"pane":pane,"epoch":epoch}}));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn preview(h: &Host, a: &Value) -> Result<Value> {

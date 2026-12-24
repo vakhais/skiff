@@ -109,6 +109,6 @@ function interruptLive(s){
   if(cur()===s&&!ui.botPage&&!remoteUI.current()&&!dialog.open)focusDraft()
  })
 }
-const steerRows=m=>(m.steers||[]).filter(x=>x.status!=='returned').map(x=>[x.id,
- '<div class="mine row steered"><div class="userBlock"><div class="utter">'+esc(x.text)+'</div><div class="stamp row">'+
+const steerRows=(m,row)=>(m.steers||[]).filter(x=>x.status!=='returned').map(x=>[x.id,
+ '<div class="mine row steered" data-steer-row="'+esc(String(row))+'" data-steer="'+esc(x.id)+'"><div class="userBlock"><div class="utter">'+esc(x.text)+'</div><div class="stamp row">'+
  (x.status==='sent'?'전달 중':ic('CornerUpLeft',12)+'실행 중 반영됨')+(x.time?' · '+esc(x.time):'')+'</div></div></div>']);

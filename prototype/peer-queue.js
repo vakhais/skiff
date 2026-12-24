@@ -33,7 +33,7 @@ function createPeerQueue(io){
    for(const p of old.steers)p.unsure=true;
    // An id is one request. What is here already is newer than what was read.
    const more=k=>{const ids=new Set(now?.[k].map(x=>x.id));return old[k].filter(x=>!ids.has(x.id)&&ids.add(x.id)).concat(now?.[k]||[])};
-   const list={...old,...(now?.room?{room:now.room}:{}),items:more('items'),steers:more('steers'),notes:more('notes')};
+   const list={...old,...(now?.room?{room:now.room}:{}),...(now?.edit?{edit:now.edit}:{}),items:more('items'),steers:more('steers'),notes:more('notes')};
    all.set(key,now?Object.assign(now,list):list)
   }
   sift()
@@ -73,14 +73,14 @@ function createPeerQueue(io){
   kept.delete(key);all.delete(key);shadows.delete(key);faults.delete(key);gone.add(key);stale.add(key)
  }
  const written=key=>{gone.delete(key);stale.delete(key)};
- const empty=q=>!q.items.length&&!q.steers.length&&!q.notes.length;
+ const empty=q=>!q.items.length&&!q.steers.length&&!q.notes.length&&!q.edit;
  // All of these lists or none of them.
  async function write(changes){
   if(unreadable)return false;
   const rows=changes.flatMap(([key,q])=>{
    if(!q||empty(q))return rowsOf(key,null);
-   const {items,steers,notes,after,stopped,room,pair}=q;
-   return rowsOf(key,{...(room?{room}:{}),items,steers,notes,after,stopped,pair})
+   const {items,steers,notes,after,stopped,room,pair,edit}=q;
+   return rowsOf(key,{...(room?{room}:{}),...(edit?{edit}:{}),items,steers,notes,after,stopped,pair})
   });
   try{return await io.store.put(rows)!==null}catch{return false}
  }
@@ -217,8 +217,14 @@ function createPeerQueue(io){
  }
  // One message for a host that keeps them. It is stored before the draft
  // goes, and handed over in the order it was written.
- async function send(room,{text,refs=[],shots=null,id=io.id()},way='queue',saved=()=>{}){
-  const item={id,text,refs,shots,scope:scope(room),way,...(way==='queue'?{}:{target:room.run}),
+ async function send(room,{text,refs=[],shots=null,needs=null,cites=null,id=io.id()},way='queue',saved=()=>{}){
+  // What was picked cannot join a turn that runs, like a picture.
+  if(needs||cites?.length&&way==='steer')way='queue';
+  // A first message knows its id. Stored before the app ended, it is here.
+  await ready;
+  const kept=all.get(room.key)?.items.find(x=>x.id===id&&!x.drop);
+  if(kept){saved();hand(room);return kept}
+  const item={id,text,refs,shots,...(needs?{needs}:{}),...(cites?.length?{cites}:{}),scope:scope(room),way,...(way==='queue'?{}:{target:room.run}),
    ...(room.composer?.rev?{rev:room.composer.rev}:{}),...(room.chatRevision==null?{}:{chat:room.chatRevision})};
   young.add(id);
   try{await saveNew(room.key,q=>{q.items.push(item)},room.unmade?record(room):null)}
@@ -231,9 +237,13 @@ function createPeerQueue(io){
  }
  // A conversation that is written while its computer is away. It has a fixed
  // id until that computer makes it, together with its first message.
- const begin=(room,message,saved)=>send({...room,offline:true},message,'queue',saved);
+ // The same way while it is there: stored first, so neither the message nor
+ // what it refers to can get lost between the two.
+ const begin=(room,message,saved)=>send(room,message,'queue',saved);
  const record=r=>Object.fromEntries(['key','peer','id','start','session','unmade','untitled','target','provider','scope','group','repoKey','repoCount','repo','name','status']
   .filter(k=>r[k]!==undefined).map(k=>[k,r[k]]));
+ // What it became since the app started.
+ const made=key=>moved.get(key);
  const unmade=peer=>[...all.values()].map(q=>q.room).filter(r=>r&&r.peer===peer);
  // The rest follows into the conversation that was made. It is stored there
  // and removed here in one step. Until that is done this one stays as it is,
@@ -291,7 +301,14 @@ function createPeerQueue(io){
      if(await change(item,x=>{Object.assign(x,x.cancel?{way:'interrupt',target:x.cancel.run}:{way:'queue'});delete x.cancel})===false)return;
      continue
     }
-    const {text}=item;
+    // An older host would run it as if nothing had been picked. Not known yet
+    // is not a no: the list of that computer tells.
+    if(item.cites?.length&&!item.sending&&!item.unsure){
+     const able=io.cites?io.cites(room):true;
+     if(able===undefined)return;
+     if(!able){await refuse(room,item,'실행 컴퓨터의 Skiff를 업데이트해야 참조를 보낼 수 있어요.');return}
+    }
+    const {text}=item,cited=!!item.cites?.length,again=item.sending||item.unsure;
     let request;
     try{request=io.payload(room,item)}catch(e){await refuse(room,item,e);return}
     if(!request)return;
@@ -304,12 +321,16 @@ function createPeerQueue(io){
     const {op,composerRevision,...rest}=request;
     let reply;
     try{
-     reply=await io.rpc(room,{...rest,op:'queue',action:'submit',...(q.room?{create:{id:q.room.id,target:q.room.target,provider:q.room.provider,composer:true}}:{}),id:item.id,way:item.way,...(item.target?{target:item.target}:{}),
+     // A name of its own: an older host refuses it instead of running the rest.
+     reply=await io.rpc(room,{...rest,op:'queue',action:cited?'submitCited':'submit',...(q.room?{create:{id:q.room.id,target:q.room.target,provider:q.room.provider,composer:true}}:{}),id:item.id,way:item.way,...(item.target?{target:item.target}:{}),...(item.needs?{needs:item.needs}:{}),
       ...(item.rev?{composerRevision:item.rev}:{}),...(item.chat==null?{}:{chat:item.chat}),age:Math.max(0,Math.floor((io.time()-item.sentAt)/1000))});
      if(reply?.error)throw reply.error
     }catch(e){
      if(io.offline(e))throw e;
-     await refuse(room,item,e);return
+     // Asked before without an answer, and this host may be an older one now:
+     // it can have run. Only the user can tell.
+     if(cited&&again){await change(item,x=>{Object.assign(x,{sending:false,unsure:true,asked:true})},final);io.failed(room,e);return}
+     await refuse(room,item,cited&&/페어링과 공유 권한/.test(String(e?.message??e))?'실행 컴퓨터가 참조가 있는 요청을 받지 않았어요. 공유 설정과 Skiff 버전을 확인하세요.':e);return
     }
     if(reply.state==='unknown'){await change(item,x=>{Object.assign(x,{sending:false,unsure:true,asked:true})},final);return}
     if(item.way==='steer'&&reply.state==='steer')echo(room,{...item,run:item.target,time:io.clock()});
@@ -346,10 +367,18 @@ function createPeerQueue(io){
   io.changed(key)
  }
  const version=key=>kept.get(key)?.version??-1;
- async function ask(room,args){
+ async function tell(room,args){
   const r=await io.rpc(room,{op:'queue',id:io.id(),...args});
   if(r?.error)throw r.error;
   take(room.key,r.queue);
+  return r
+ }
+ // Requests that did not complete (recovery.js). An older host does not name
+ // them and rejects a correction, so none is offered.
+ const recovers=key=>kept.get(key)?.recover===1;
+ const recovery=key=>recovers(key)&&kept.get(key).recovery||[];
+ async function ask(room,args){
+  const r=await tell(room,args);
   if(r.conflict)io.notify('다른 기기에서 대기열이 변경됐어요. 다시 확인하세요.');
   return !r.conflict
  }
@@ -377,6 +406,7 @@ function createPeerQueue(io){
    const at=done===null&&(op==='delete'||op==='restore')?items(to.key).findIndex(x=>x.host&&x.id===item.id):-1;
    return at<0?!!done:act(to,op,at)
   }
+  if(op==='link')return ask(room,{action:'link',request:item.id,version:seen??item.version,needs:text});
   if(op==='edit')return ask(room,{action:'edit',request:item.id,version:seen??item.version,text});
   if(op==='delete'||op==='restore')return ask(room,{action:'cancel',request:item.id,version:item.version});
   const list=kept.get(key),rows=list.items.filter(x=>x.state==='waiting'),at=rows.findIndex(x=>x.id===item.id);
@@ -551,6 +581,15 @@ function createPeerQueue(io){
  function setNotes(key,list){
   get(key).notes=list;settled(key,()=>{})
  }
+ // The correction being written, with the draft it covers. It is no message
+ // yet: nothing of it goes out by itself.
+ const edit=key=>all.get(key)?.edit||null;
+ function setEdit(key,e){
+  if(e)get(key).edit=e;
+  else if(all.has(key))delete all.get(key).edit;
+  else return Promise.resolve(null);
+  return settled(key,()=>{})
+ }
  // The device may not keep these any longer, so they go in any case.
  const clear=key=>lane(key,async()=>{
   forget(key);
@@ -602,6 +641,6 @@ function createPeerQueue(io){
    finally{room.reading=false}
   }
  }
- return {ready,sift,pair:key=>all.get(key)?.pair,items,status,send,begin,unmade,act,take,version,notes,setNotes,add,interrupt,steer,advance,change,clear,prune,dropShots,tick,reason,busy}
+ return {ready,sift,tell,recovers,recovery,edit,setEdit,pair:key=>all.get(key)?.pair,items,status,send,begin,made,unmade,act,take,version,notes,setNotes,add,interrupt,steer,advance,change,clear,prune,dropShots,tick,reason,busy}
 }
 if(typeof module!=='undefined'&&module.exports)module.exports={createPeerQueue};

@@ -39,6 +39,19 @@ pub(super) fn floor(room: &Value) -> i64 {
     };
     room[key].as_i64().unwrap_or(0)
 }
+/// Where a paired device starts to see this conversation. A worker does not
+/// show more than the conversation it works for.
+pub(super) fn since(r: &Remote, room: &Value) -> i64 {
+    let main = room["parent"].as_str().and_then(|p| r.rooms.get(p));
+    floor(room).max(main.map_or(0, floor))
+}
+/// Of a conversation shared from `?4` on, a paired device gets only the saved
+/// turns shown to be from after it. The transcript has no order in common with
+/// the events, so the question must still be among them, be the same one, and
+/// nothing of the turn may be older. What cannot be shown stays here.
+pub(super) const SHARED_TURN: &str = "EXISTS(SELECT 1 FROM events q WHERE q.run=t.run AND q.session=t.session AND q.seq>?4
+        AND json_type(q.body,'$.prompt')='text' AND json_extract(q.body,'$.prompt')=json_extract(t.body,'$.prompt'))
+    AND NOT EXISTS(SELECT 1 FROM events q WHERE q.run=t.run AND q.seq<=?4)";
 
 fn next_generation(r: &mut Remote) -> i64 {
     r.generation = (r.generation + 1).max(now() * 1000);
@@ -49,6 +62,10 @@ pub(super) fn expire_access(r: &mut Remote) {
     let generation = next_generation(r);
     for room in r.rooms.values_mut().filter(|v| v["session"] == true) {
         room["start"] = json!(generation);
+    }
+    // For what belongs to no conversation yet.
+    for d in r.devices.values_mut() {
+        d["sharedGeneration"] = json!(generation);
     }
 }
 
@@ -80,9 +97,19 @@ pub(super) fn change_scope(
         d["computer"] = json!(true);
         d["excluded"] = json!(items);
         if let Some(grant) = git {
+            if d["gitRead"].as_bool().unwrap_or(false) != grant {
+                d["gitGeneration"] = json!(generation);
+            }
             d["gitRead"] = json!(grant);
         }
     } else {
+        // The conversations get the same number below. This is for what was
+        // picked for one that does not exist yet.
+        for d in r.devices.values_mut() {
+            for key in &changed {
+                d["scopeEpochs"][key.as_str()] = json!(generation);
+            }
+        }
         for v in r.rooms.values_mut() {
             if v["session"] == true
                 && v["scope"]
@@ -240,6 +267,10 @@ pub(super) fn summary(r: &Remote, id: &str, v: &Value, device: &str) -> Value {
         let main = v["parent"].as_str().unwrap_or(id);
         item["chatRevision"] = json!(r.lifecycle.get(main).copied().unwrap_or_default());
         item["fileRead"] = json!(file_allowed(r, v, device));
+        if item["directTools"] == true {
+            // A panel shows nothing it got under an earlier grant.
+            item["directGeneration"] = r.devices[device]["directGeneration"].clone();
+        }
         item["browserAccess"] = json!(r.browser_allowed(id, device).is_some());
         if item["browserAccess"] == true {
             item["browserGeneration"] = r.devices[device]["browserGeneration"].clone();
@@ -296,6 +327,14 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
         })
         .collect::<Vec<_>>();
     let mut rows = room_list(r, device);
+    for row in rows.as_array_mut().unwrap().iter_mut().filter(|v| v["session"] == true && v["worktree"] != true) {
+        let id = row["id"].as_str().unwrap_or("").to_owned();
+        if let Some(project) = r.rooms.get(&id).and_then(|v| v["workspace"]["project"].as_str()) {
+            let names = row["gitRead"] == true;
+            let owner = row["parent"].as_str().unwrap_or(&id).to_owned();
+            row["place"] = crate::project::workspace::shared(&h.registry, project, &owner, names);
+        }
+    }
     rows.as_array_mut().unwrap().retain(|v| {
         v["session"] != true
             || (v["target"].as_str().is_some_and(|k| allowed.contains(k))
@@ -326,14 +365,16 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
                 "SELECT substr(json_extract(body,'$.prompt'),1,128) FROM events
              WHERE session=?1 AND seq>?2 AND json_extract(body,'$.remote')=1
              AND json_type(body,'$.prompt')='text' AND json_type(body,'$.worker') IS NULL
+             AND NOT EXISTS(SELECT 1 FROM events q WHERE q.run=events.run AND q.seq<=?2)
              ORDER BY seq LIMIT 1",
-                params![sid, floor(&r.rooms[sid])],
+                params![sid, since(r, &r.rooms[sid])],
                 |row| row.get(0),
             )
             .optional()
             .map_err(err)?;
         // It may still wait for its turn.
-        let preview = preview.or_else(|| queue::first_text(&h.store.lock().unwrap().db, sid));
+        let by = queue::Reader::paired(device, since(r, &r.rooms[sid]));
+        let preview = preview.or_else(|| queue::first_text(&h.store.lock().unwrap().db, sid, by));
         if let Some(line) = preview
             .as_deref()
             .map(str::trim)
@@ -350,8 +391,9 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
     }
     // "live": this host reviews changes and steers for a paired device.
     // "queue": it stores requests and runs them in order by itself.
-    Ok(json!({"rooms":rows,"targets":targets,"revision":revision,"sessionSync":2,"live":1,"queue":1,
-        "machine":r.display_name()}))
+    Ok(json!({"rooms":rows,"targets":targets,"revision":revision,"sessionSync":2,"live":1,"queue":1,"search":1,
+        // It checks what a request refers to. An older one would drop it.
+        "cites":1,"machine":r.display_name()}))
 }
 
 // One stable priority per registration. Older catalogs had no creation date.
@@ -399,6 +441,18 @@ pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
             let mut stored = t.clone();
             stored["cap"] = json!(cap);
             stored["registeredAt"] = json!(*date);
+            // The window publishes the same target frequently, including when
+            // only its display name or the checked-out branch changed. Mint
+            // this grant here, never from the catalog supplied by the window.
+            // Removing just one sibling must expire its grant too.
+            stored.as_object_mut().ok_or(DENY)?.remove("teamGrant");
+            if stored["team"].is_object() {
+                let old = r.targets.get(id).filter(|prior| {
+                    ["scope", "root", "repoOrder", "team", "cap"].iter().all(|&k| prior[k] == stored[k])
+                });
+                stored["teamGrant"] = old.and_then(|v| v["teamGrant"].as_str()).map_or_else(
+                    || json!(uuid::Uuid::new_v4().to_string()), |s| json!(s));
+            }
             targets.insert(id.to_string(), stored);
         }
     }
@@ -603,6 +657,35 @@ pub(super) fn changed(store: &Store, sid: &str, a: &Value) -> R<bool> {
         .map_err(err)
 }
 
+/// Open requests of the workers of a conversation, for a device that sees the
+/// main but has another worker or none on screen. Each is answered in the
+/// worker's own room, with what the device may do there.
+pub(super) fn asks(h: &Host, r: &Remote, store: &Store, sid: &str, device: &str) -> R<Vec<Value>> {
+    let mut out = vec![];
+    for (id, room) in &r.rooms {
+        if room["parent"] != sid || room["session"] != true || r.private.contains(id)
+            || !visible(r, room, device) || check_root(h, r, room).is_err() {
+            continue;
+        }
+        let open: Vec<(String, String)> = store
+            .db
+            .prepare_cached(
+                "SELECT a.run,a.body FROM approvals a JOIN active_turns t ON t.run=a.run AND t.session=a.session
+                 WHERE a.session=?1 AND a.decision IS NULL
+                   AND EXISTS(SELECT 1 FROM events e WHERE e.run=a.run AND e.session=a.session AND e.seq>?2)
+                   AND NOT EXISTS(SELECT 1 FROM events e WHERE e.run=a.run AND e.session=a.session AND e.seq<=?2) ORDER BY a.at,a.rowid LIMIT 16",
+            )
+            .and_then(|mut q| q.query_map(params![id, since(r, room)], |v| Ok((v.get(0)?, v.get(1)?)))?.collect())
+            .map_err(err)?;
+        for (run, body) in open {
+            if let Some(body) = serde_json::from_str(&body).ok().and_then(|v| display_event(v, false)) {
+                out.push(json!({"room":id,"start":access(r, room, device),"name":room["name"],"run":run,"body":body}));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// File names follow the Git grant, not access to the conversation.
 fn hide_files(turns: &mut [Value], git: bool) {
     if !git {
@@ -618,9 +701,13 @@ fn display_event(body: Value, git: bool) -> Option<Value> {
     // Remote clients do not need the thread handle, file contents, command
     // output, local review objects or the original answer to a question.
     if body["prompt"].is_string() {
-        return Some(
-            json!({"prompt":body["prompt"],"remote":body["remote"],"provider":body["provider"],"worker":body["worker"]}),
-        );
+        let mut asked = json!({"prompt":body["prompt"],"remote":body["remote"],"provider":body["provider"],"worker":body["worker"]});
+        for key in ["attempt", "revises", "shots"] {
+            if !body[key].is_null() {
+                asked[key] = body[key].clone();
+            }
+        }
+        return Some(asked);
     }
     if let Some(done) = body.get("done") {
         return Some(if done["error"].is_string() {
@@ -632,6 +719,17 @@ fn display_event(body: Value, git: bool) -> Option<Value> {
     if body["resolved"]["id"].is_string() {
         return Some(json!({"resolved":{"id":body["resolved"]["id"]}}));
     }
+    // The connection's id opens settings that only this computer has.
+    if let Some(ask) = body["approval"].as_object() {
+        let mut ask = ask.clone();
+        ask.remove("connection");
+        return Some(json!({"approval":ask}));
+    }
+    // Only that the outcome of a run is open. It is settled on this computer.
+    if body["effect"]["id"].is_string() {
+        let item = &body["effect"];
+        return Some(json!({"effect":{"id":item["id"],"kind":item["kind"],"state":item["state"]}}));
+    }
     if let Some(item) = transcript::public_steer(&body["steer"]) {
         return Some(json!({"steer":item}));
     }
@@ -642,11 +740,11 @@ fn display_event(body: Value, git: bool) -> Option<Value> {
     }
     for key in [
         "delta",
-        "approval",
         "question",
         "progress",
         "startupRetry",
         "toolLookup",
+        "found",
     ] {
         if let Some(item) = body.get(key) {
             return Some(json!({(key):item}));
@@ -657,10 +755,18 @@ fn display_event(body: Value, git: bool) -> Option<Value> {
 
 // The backwards cursor is independent of the forward live/event cursors.
 // Keep a question and its answer together on the same page.
-pub(super) fn earlier(store:&Store,sid:&str,before:i64,git:bool)->R<Value>{
-    let mut q=store.db.prepare("SELECT rev,body FROM session_history
-        WHERE session=?1 AND rev<?2 ORDER BY rev DESC LIMIT 51").map_err(err)?;
-    let mut iter=q.query(params![sid,before]).map_err(err)?;
+// `cut`: where a paired device starts to see the conversation, 0 for all of it.
+pub(super) fn earlier(store:&Store,sid:&str,before:i64,git:bool,cut:i64)->R<Value>{
+    history_window(store, sid, before, git, cut, false)
+}
+
+/// An explicit page beside a search hit. The same visibility and size bounds
+/// apply in either direction. Neither cursor changes the live delivery cursor.
+pub(super) fn history_window(store: &Store, sid: &str, cursor: i64, git: bool, cut: i64, forward: bool) -> R<Value> {
+    let (op, order) = if forward { (">", "ASC") } else { ("<", "DESC") };
+    let mut q=store.db.prepare(&format!("SELECT t.rev,t.body FROM session_history t
+        WHERE t.session=?1 AND t.rev{op}?2 AND (?4<=0 OR {SHARED_TURN}) ORDER BY t.rev {order} LIMIT 51")).map_err(err)?;
+    let mut iter=q.query(rusqlite::named_params!{"?1":sid,"?2":cursor,"?4":cut}).map_err(err)?;
     let (mut newest,mut oldest,mut bytes,mut count)=(0,0,0,0);
     let mut turns=vec![];
     let mut more=false;
@@ -675,9 +781,14 @@ pub(super) fn earlier(store:&Store,sid:&str,before:i64,git:bool)->R<Value>{
         bytes+=raw.len();
         turns.push(t)
     }
-    turns.reverse();
+    if forward {
+        std::mem::swap(&mut oldest, &mut newest);
+    } else {
+        turns.reverse();
+    }
     hide_files(&mut turns,git);
-    Ok(json!({"history":turns,"historyBefore":if more {oldest}else{0},"historyAfter":newest}))
+    Ok(json!({"history":turns,"historyBefore":if more || forward {oldest}else{0},"historyAfter":newest,
+        "newer":forward && more}))
 }
 
 pub(super) fn sync(
@@ -691,6 +802,7 @@ pub(super) fn sync(
     let start = floor(room);
     let mut seq = a["from"].as_i64().unwrap_or(0).max(start);
     let is_session = room["session"] == true;
+    let cut = if is_session && device != "local" { start } else { 0 };
     let compact = is_session && a["historyAfter"].is_i64();
     let mut rev = a["historyAfter"].as_i64().unwrap_or(0);
     let mut history = Vec::new();
@@ -701,7 +813,7 @@ pub(super) fn sync(
     let budget = 900_000;
     let mut before=0;
     if compact && rev==0 && a["recent"]==true {
-        let mut page=earlier(store,sid,i64::MAX,git)?;
+        let mut page=earlier(store,sid,i64::MAX,git,cut)?;
         rev=page["historyAfter"].as_i64().unwrap_or_default();
         before=page["historyBefore"].as_i64().unwrap_or_default();
         size=page["history"].to_string().len();
@@ -709,12 +821,12 @@ pub(super) fn sync(
     }else if compact {
         let mut stmt = store
             .db
-            .prepare(
-                "SELECT rev,body FROM session_history
-            WHERE session=?1 AND rev>?2 ORDER BY rev LIMIT 257",
-            )
+            .prepare(&format!(
+                "SELECT t.rev,t.body FROM session_history t
+            WHERE t.session=?1 AND t.rev>?2 AND (?4<=0 OR {SHARED_TURN}) ORDER BY t.rev LIMIT 257",
+            ))
             .map_err(err)?;
-        let mut rows = stmt.query(params![sid, rev]).map_err(err)?;
+        let mut rows = stmt.query(rusqlite::named_params! {"?1":sid,"?2":rev,"?4":cut}).map_err(err)?;
         while let Some(row) = rows.next().map_err(err)? {
             let body: String = row.get(1).map_err(err)?;
             if history.len() == 256 || size > 0 && size + body.len() > budget {
@@ -727,10 +839,30 @@ pub(super) fn sync(
         }
         hide_files(&mut history, git);
     }
+    if compact && cut > 0 && !more {
+        // Go past what is kept back as well, or it counts as new forever.
+        let last: i64 = store
+            .db
+            .query_row("SELECT COALESCE(MAX(rev),0) FROM session_history WHERE session=?1", [sid], |row| row.get(0))
+            .map_err(err)?;
+        rev = rev.max(last);
+    }
     if !more {
         // Avoid replaying every historical delta or an internal planning turn.
         // Child runs from server-side delegation have their own public prompt.
-        let sql = if is_session {
+        let shared;
+        let sql = if cut > 0 {
+            // A saved turn that is kept back does not stand for its events.
+            shared = format!(
+                "SELECT e.seq,e.run,e.body,e.at FROM events e WHERE e.session=?1 AND e.seq>?2
+              AND (?3=0 OR e.run NOT IN (SELECT t.run FROM session_history t WHERE t.session=?1 AND {SHARED_TURN}))
+              AND EXISTS(SELECT 1 FROM events p WHERE p.run=e.run AND p.session=e.session
+                  AND p.seq>?4 AND p.seq<=e.seq AND json_type(p.body,'$.prompt')='text')
+              AND NOT EXISTS(SELECT 1 FROM events p WHERE p.run=e.run AND p.seq<=?4)
+              ORDER BY e.seq LIMIT 257"
+            );
+            shared.as_str()
+        } else if is_session {
             "SELECT e.seq,e.run,e.body,e.at FROM events e WHERE e.session=?1 AND e.seq>?2
               AND (?3=0 OR NOT EXISTS(SELECT 1 FROM session_history t WHERE t.session=e.session AND t.run=e.run))
               AND EXISTS(SELECT 1 FROM events p WHERE p.run=e.run AND p.session=e.session

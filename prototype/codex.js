@@ -192,13 +192,14 @@ function liveComposer(s){
  const busy=running(s)&&!teamBusy(s),asking=canAskMain(s),worker=s.parent!==null;
  const provider=providerOf(s).name;
  const target=worker?tag(state.current)+' · '+s.name:provider;
- const way=choosesWay(s)&&sendWay(s);
+ // A correction takes the place of the original or is the next request.
+ const way=!s.edit&&choosesWay(s)&&sendWay(s);
  const waiting=!asking&&(liveBlocked(s)||queueOf(s).length);
  const delivery=isArchived(s)?'보관됨 · 전송 시 복원':asking?(running(s)?'대기열에 추가':'메인에게 질문 · 작업 변경 없음'):way?'':waiting?'대기열에 추가':s.workerInbox?.length?'워커 결과 포함':s.run?.providerSessionId?'이전 대화 이어서':'새 대화';
  const actions=(busy?ib('stop','Square','응답 중단','cIc',15):'')+
   (!hostQueue.on()&&(asking&&running(s)||s.team?.phase==='planning')?'':liveSend('send',target,worker,way?way==='Queue':waiting,way||'','sendWays',reviewView.sending(s)));
  return liveDock({id:'draft',target,placeholder:worker?tag(state.current):provider,draft:s.draft,
-  before:teamBar(s),queue:'<div id="pendingQueue">'+pendingQueue(queueOf(s))+'</div>',
+  before:teamBar(s)+asks.dock(s),queue:'<div id="pendingQueue">'+pendingQueue(queueOf(s))+'</div><div id="draftCopies">'+draftCopiesButton()+'</div>'+recovery.bar(s),
   attachments:reviewView.chips(s)+(s.localId?sourceBar(s):'')+(s.refs.length?'<div class="refList">'+each(s.refs,refHtml)+'</div>':''),
   bar:liveDockBar({tools:s.localId?localTools(s):'',model:modelName(s),modelGo:'codexModel',actions}),
   context:{delivery,worker:worker&&workerTo(s)}})
@@ -236,6 +237,8 @@ function turnWorkspace(s){
  const files=pickedFiles.get(s.uid);
  if(!agentOn(s))return {session:s.uid,project:s.localId,token:files?.token,edit:modeOf(s)===1};
  const workspace={session:s.uid,project:s.localId,agent:true,toolRole:s.parent===null?'main':'worker',worktree:!!s.worktree,tier:modeOf(s),plan:planSessions.has(s.uid),startupRetries:s.parent===null?0:workerRetries()};
+ const main=places.main(s);
+ if(main)workspace.shareWith=main.uid;
  if(workspace.toolRole==='main'&&!workspace.plan){
   const group=explorerModel().forLocal(projectFor(s)?.id);
   const seen=new Set();
@@ -275,7 +278,7 @@ async function sendCodex(s,assignment=null,planned=false,queued=null){
  const files=pickedFiles.get(s.uid),agent=agentOn(s);
  if(s.localId&&(!localRoot(s)||(!files&&!agent)))return toast("이 요청에 포함할 파일을 선택하세요.");
  if(!planned&&assignment===null&&s.parent===null&&!planSessions.has(s.uid)&&(delegationIntent(prompt)||routingRoots(s).length>1))return dispatchMain(s,prompt,queued);
- if(agentOn(s)&&projectBusy(s.worktree?s.uid:s.localId))return toast('같은 폴더에서 다른 에이전트가 실행 중입니다.');
+ if(agentOn(s)&&projectBusy(places.folder(s)))return toast('같은 폴더에서 다른 에이전트가 실행 중입니다.');
  const workspace=turnWorkspace(s);
  const inbox=workerContext(s);
  const request=inbox+prompt;
@@ -287,7 +290,7 @@ async function sendCodex(s,assignment=null,planned=false,queued=null){
  if(queued&&!claimQueued(s,queued))return;
  initRun(s);const before=s.run;
  const run=beginRun(s,s.provider,prior,!!prior,queued?.requestId||(follow&&s.followRun));
- liveRuns.set(s.uid,{id:run,root:agent?(s.worktree?s.uid:s.localId):null});
+ liveRuns.set(s.uid,{id:run,root:agent?places.folder(s):null});
  nameOnFirstSend(s,prompt,[]);
  s.messages.push({text:prompt,refs,sources:turnSources(s),me:true,runId:run,time:now()});
  // The file selection and the mode stay for the next message.
@@ -307,7 +310,7 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
  const run=s.run.id;
  let partial='',paintTimer,keepTimer,queuedAgain=false;
  try{
-  const onEvent=e=>{
+  const onEvent=(e,replay)=>{
    if(liveRuns.get(s.uid)?.id!==run||s.run.id!==run)return;
    if(e.startupRetry){
     pending.startupRetry=s.run.startupRetry=e.startupRetry;
@@ -316,6 +319,8 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
     else if(besideCurrent(s)){refreshWorkerStrip();refreshInspector()}
     return
    }
+   // It looked something up. The group appears with the finished answer.
+   if(e.found){pending.found=true;return save()}
    if(e.progress){
     const live=liveRuns.get(s.uid);
     if(!pending.streamed&&updateProgress(live,e.progress)&&cur()===s&&!ui.botPage){
@@ -342,7 +347,7 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
     if(e.browserStep)(pending.activity??=[]).push({browserStep:e.browserStep});
     return showActivity(s,pending)
    }
-   if(e.approval||e.question||e.resolved||e.command||e.fileChange||e.mcp||e.note||e.review)return agentEvent(s,pending,e);
+   if(e.approval||e.question||e.resolved||e.command||e.fileChange||e.mcp||e.note||e.review)return agentEvent(s,pending,e,replay);
    if(!e.delta)return;
    pending.text=partial+=e.delta;pending.streamed=true;
    // Keep the partial answer about once a second so a quit mid-turn still has it.
@@ -379,12 +384,13 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
   pending.outcome=s.run.phase;
   // A replay may finish long after the real turn. Don't count offline time as work.
   if(args)pending.elapsedMs=Math.max(0,Date.now()-pending.startedAt);
-  delete pending.streaming;delete pending.streamed;liveRuns.delete(s.uid);endApprovals(pending);
+  delete pending.streaming;delete pending.streamed;liveRuns.delete(s.uid);places.refresh();endApprovals(pending);
   settleSteers(s,pending);
   if(s.followRun===run){delete s.followRun;delete s.followAfter;delete s.followTask}
   if(s.parent!==null)reportWorker(s,pending,prompt);
   save();
   requestUsage(s.provider);
+  if(dialog.open)asks.missed();
   if(!remoteUI.current()&&!ui.botPage&&!dialog.open)render();
   else remoteUI.repaintTree();
   if(queueGoesOn(s)&&!s.batchRunning)afterLiveTurn(s);
@@ -412,7 +418,7 @@ async function attachRun(t,run,prompt,still=()=>run){
  t.messages.push({text:prompt,sources:t.branch,me:true,runId:run,time:now()});
  const pending={text:'',startedAt:Date.now(),model:providerIndex(t.provider),time:now(),runId:run,streaming:true};
  t.run.hostTurn=true;t.run.requestModel=modelOf(t);t.messages.push(pending);
- liveRuns.set(t.uid,{id:run,root:t.worktree?t.uid:t.localId});
+ liveRuns.set(t.uid,{id:run,root:places.folder(t)});
  t.batchRunning=true;save();render();
  try{await trackHostTurn(t,pending,null,prompt,null,true)}finally{delete t.batchRunning;save();teamPaint()}
  return true
@@ -435,7 +441,7 @@ function recoverCodex(){
   const m=s.messages.findLast(m=>m.streaming&&m.runId===s.run?.id);
   if(m&&s.run.hostTurn){
    const prompt=s.messages.findLast(x=>x.me&&x.runId===s.run.id)?.text||'';
-   liveRuns.set(s.uid,{id:s.run.id,root:s.worktree?s.uid:s.localId});
+   liveRuns.set(s.uid,{id:s.run.id,root:places.folder(s)});
    m.activity=[];m.text='';delete m.streamed;
    if(batch)s.batchRunning=true;
    trackHostTurn(s,m,null,prompt,null,!!s.localId).finally(()=>{if(batch){delete s.batchRunning;save()}});

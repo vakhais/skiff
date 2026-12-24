@@ -9,7 +9,7 @@ const scope={
  state:{sessions:[{},s]},desktop:{enabled:true},navigator:{},dialog:{open:false},ui:{},planSessions:new Set(),
  liveRuns:new Map(),pickedFiles:new Map(),mainReplies:new Map(),pendingItems:t=>t.queue,
  cur:()=>s,agentOn:t=>t.mode>=2,localRoot:()=>true,routingRoots:()=>[{id:'r',level:4}],modeOf:t=>t.mode,modelOf:t=>t.model,
- teamBusy:()=>false,canAskMain:()=>false,choosesWay:()=>false,queueGoesOn:t=>t.run?.phase==='completed',projectBusy:()=>busy,running:t=>t.run?.phase==='running',
+ places:{folder:t=>t.uid,main:()=>null},teamBusy:()=>false,canAskMain:()=>false,choosesWay:()=>false,queueGoesOn:t=>t.run?.phase==='completed',projectBusy:()=>busy,running:t=>t.run?.phase==='running',
  crypto:{randomUUID},TextEncoder,setTimeout:fn=>timers.push(fn),exclusive:fn=>fn(),save(){},render(){},toast:assert.fail,
  remoteUI:{current:()=>false},focusDraft(){},closeModal(){scope.dialog.open=false},update(){},
  changeQueue(t,op,item){

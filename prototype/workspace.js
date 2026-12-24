@@ -26,6 +26,7 @@ function viewMenu(){
   {label:'다음 대화',icon:'ChevronRight',hint:displayKey('Alt+→'),go:'nextChat',disabled:!forwardStack.length}
  ];
  const first=items.length;
+ if(chatFind.target())items.push({label:'대화에서 찾기',icon:'Search',hint:displayKey('Ctrl+F'),go:'find'});
  if($('.reviewTab')?.hidden)items.push({label:modes[3],icon:'FileDiff',go:'mode:3'});
  if(!peer&&!projectHome()){
   if(!s.provider&&!$('.workerTab'))items.push({label:'워커 추가',icon:layoutIcons[4],go:'worker'});
@@ -205,10 +206,19 @@ function refHtml(ref,i=-1){
  return `<span class="ref">${inDraft?btn('refPreview:'+i,ic(ref.icon,12)+`<span class="cut">${esc(ref.label)}</span>`,'',ref.label):ic(ref.icon,12)+esc(ref.label)}${rem}</span>`
 }
 
+const foundSources=createFound({esc:s=>esc(s),icon:(...a)=>ic(...a),
+ body:key=>$$('details[data-found]').find(d=>d.dataset.found===key)?.querySelector('.foundBody'),
+ valid([peer,id,start]){
+  if(start===null)return state.sessions.some(s=>s.uid===id);
+  const same=[...remoteUI.rooms(),remoteUI.current()].filter(r=>r&&(r.peer??null)===peer&&r.id===id&&r.start===start);
+  return same.length>0&&!same.some(r=>r.offline)
+ },
+ ask:([peer,id,start,run])=>start===null?localHost().command('cite',{action:'found',session:id,run}):
+  remoteUI.read({peer,id,start},{op:'cite',action:'found',run})});
 function message(m,j){
  const id=state.current,k=id+'-'+j,s=cur();
- const refs=each(m.refs||[],(r,i)=>btn('viewRef:'+j+':'+i,ic(r.icon,12)+`<span class="cut">${esc(r.label)}</span>`,'ref',r.label));
- if(m.me)return `<article class="mine row"><div class="userBlock"><div class="utter">${refs?`<div class="refList">${refs}</div>`:''}${m.sources?'<div class="sourceNames">'+esc(m.sources)+'</div>':''}${esc(m.text)}</div><div class="stamp row">${m.time}</div></div></article>`;
+ const refs=each((m.refs||[]).map(r=>r?.cite?cleanCite(r):r),(r,i)=>btn('viewRef:'+j+':'+i,ic(r.icon,12)+`<span class="cut">${esc(r.label)}</span>`,'ref',r.label));
+ if(m.me)return `<article class="mine row"><div class="userBlock"><div class="utter">${refs?`<div class="refList">${refs}</div>`:''}${m.sources?'<div class="sourceNames">'+esc(m.sources)+'</div>':''}${esc(m.text)}</div><div class="stamp row">${recovery.stamp(s,m)}<time>${m.time}</time></div></div></article>`;
  const stepList=[];
  if(m.group){
   stepList.push(`${group(k+'g','<span class="traceVerb">배포 경로 탐색</span><span>파일 읽기 24건 · 검색 6건</span><span class="end mono fg3" style="font-size:12px">8.0s</span>',`<div class="extra">${each(Array.from({length:30},(_,i)=>i),i=>`<div>${i<24?'읽기':'검색'} · ${['scripts/deploy.sh','src/api/deploy.rs','tests/rollback.rs','.github/workflows/deploy.yml'][i%4]} · ${i*10+1}–${i*10+10}행</div>`)}</div>`)}`);
@@ -224,15 +234,16 @@ function message(m,j){
  if(m.log){
   stepList.push(`${group(k+'l','<span class="traceVerb">참조 내역</span>',()=>`<div class="extra">${esc(m.log)}</div>`)}`);
  }
+ if(m.found&&!m.streaming&&m.runId)stepList.push(foundSources.html(null,s.uid,null,m.runId));
  if(m.link!=null){
   const target=state.sessions[m.link],st=flowState(m.link),warn=lastFailure(target);
   stepList.push(`<div class="traceRow moreMsg">${btn('session:'+m.link,`<span class="mono ${warn?'gold':'accent'}" style="font-weight:600">${tag(m.link)}</span><span>${esc(target.name)} ↗</span>`,'linked',sessionTitle(m.link))}${warn?`<span class="gold">${esc(st)}</span>`:''}${st==='재시도 중'?btn('stopRetry:'+m.link,ic('CircleStop',12)+'중단','flatBtn gold end',tag(m.link)+' 재시도 중단'):''}${btn('tool:3','로그 보기 ›','flatBtn'+(st==='재시도 중'?'':' end'))}</div>`);
  }
  const warnReply=!!m.error||(s.parent!==null&&lastFailure(s));
  return `<article class="reply${warnReply?' isWarn':m.streaming?' live':''}"><i class="turnNode"></i><div class="col">
-  ${replySender(agentMark(s,m),turnSender(s,m),'',m.time,'copyMsg:'+j)}
+  ${replySender(agentMark(s,m),turnSender(s,m)+recovery.count(m),'',m.time,'copyMsg:'+j)}
   ${renderReply(m,liveRuns.get(s.uid)?.progress)}
-  ${s.run?.interrupted&&m.runId===s.run.id&&m.outcome==='stopped'?'<div class="traceRow gold">데몬이 종료돼 작업이 중단됐어요. 이미 실행된 명령이 있을 수 있어요.'+btn('recoverTurn:'+s.run.id,'이어서 작업할 초안 작성','softBtn end')+'</div>':''}
+  ${recovery.row(s,m,j)||(s.run?.interrupted&&m.runId===s.run.id&&m.outcome==='stopped'?'<div class="traceRow gold">데몬이 종료돼 작업이 중단됐어요. 이미 실행된 명령이 있을 수 있어요.'+btn('recoverTurn:'+s.run.id,'이어서 작업할 초안 작성','softBtn end')+'</div>':'')}
   ${refs?`<div class="refList">${refs}</div>`:''}
   ${sourceButtons(m)}${agentActivity(m)}${changeSummary(m)}${m.limit?handoffButtons(s,j):''}
   ${stepList.length?`<div class="steps">${stepList.join('')}</div>`:''}
@@ -248,13 +259,14 @@ function localQueue(queue){
  return {live,reason:live&&queueReason(s,queue[0]),waiting:live&&liveBlocked(s),go:''}
 }
 // `go` leads the actions of a paired conversation's queue to its owner.
-function queueItems(queue,{live,reason,waiting,ready,drop,go}=localQueue(queue)){
+function queueItems(queue,{live,reason,waiting,ready,drop,go,title}=localQueue(queue)){
  return `<div class="queue" role="group" aria-label="대기열 ${queue.length}건${waiting?' · 완료 후 자동 실행':''}">
  ${waiting&&!reason?'':`<div class="row queueHead"><span class="gold small grow">${esc(reason||'')}</span>${waiting?'':btn(go+'next',ic('Play',12)+'다음 요청 실행','flatBtn','',reason&&!ready?'disabled':'')}</div>`}
  ${each(queue,(q,j)=>`<div class="row queueRow"><span class="qNum">대기 ${j+1}</span>
  <span class="cut grow" title="${esc(q.text||q.refs?.[0]?.label||'')}">${esc(q.text||q.refs?.[0]?.label||'')}</span>
- ${q.live||go?each(q.refs||[],(r,k)=>r.browserImage?ib(go+'queueImage:'+j+':'+k,'Image',r.label+' · 대기열 첨부 보기','flatIc',14):''):''}
+ ${q.live||go?each(q.refs||[],(r,k)=>r.browserImage?ib(go+'queueImage:'+j+':'+k,'Image',r.label+' · 대기열 첨부 보기','flatIc',14):''):''}${citedCount(q)?'<span class="small fg3">자료 '+citedCount(q)+'건</span>':''}
  ${q.live?.files?.length?'<span class="small muted" title="'+esc(q.live.files.join(', '))+'">파일 '+q.live.files.length+'</span>':''}
+ ${q.host?needLinks.row(q,j,go,title):''}
  ${q.sending?'<i class="spin" role="img" aria-label="전송 확인 중"></i>'+(drop&&!q.host&&!q.drop?ib(go+'delete:'+j,'Trash2','대기 메시지 삭제','flatIc',14):''):(j&&!queue[j-1].sending?ib(go+'up:'+j,'ArrowUp','위로 이동','flatIc',14):'')+
   (j<queue.length-1?ib(go+'down:'+j,'ArrowDown','아래로 이동','flatIc',14):'')+
   (live&&(q.live||go)?ib(go+'restoreQueued:'+j,'CornerUpLeft','초안으로 옮기기','flatIc',14):'')+
@@ -334,7 +346,7 @@ function emptyConversation(t,project){
   return '<div class="welcome"><h2>'+esc(t.name)+'</h2><p>'+esc(t.assignment||'')+'<br>'+(before?before+' 완료 후 시작합니다.':'앞선 작업이 끝나면 시작합니다.')+'</p></div>'
  }
  if(g?.roots.length>1&&t.parent===null)return '<div class="welcome"><h2>'+esc(g.name)+'</h2><p>'+esc(g.roots.map(r=>r.name).join(' · '))+'<br>'+(agentOn(t)?'작업에 따라 레포를 선택합니다. @레포명으로 대상을 지정할 수 있습니다.':'시작 레포에서 파일을 선택하거나 에이전트 모드로 전환하세요.')+'</p></div>';
- if(t.localId&&agentOn(t))return '<div class="welcome"><h2>'+esc(agentLabel(t))+' · '+esc(t.branch)+'</h2><p>'+esc(permissionLevels[modeOf(t)].name)+' 모드로 프로젝트 폴더에서 작업합니다.</p></div>';
+ if(t.localId&&agentOn(t))return '<div class="welcome"><h2>'+esc(agentLabel(t))+' · '+esc(t.branch)+'</h2><p>'+esc(permissionLevels[modeOf(t)].name)+' 모드 · '+esc(t.worktree?'독립 작업 폴더에서 작업합니다.':places.intro(places.of(t),planSessions.has(t.uid)))+'</p></div>';
  if(t.localId)return '<div class="welcome"><h2>'+esc(t.branch)+'</h2><p>선택 파일만 사용 · '+esc(permissionLevels[modeOf(t)].name)+'<br>변경 제안은 승인한 뒤에만 파일에 반영됩니다.</p></div>';
  if(t.provider)return '<div class="welcome"><h2>'+esc(agentLabel(t))+' · 텍스트 대화</h2><p>'+esc(remoteUI.machine())+'에서 로그인한 '+esc(agentLabel(t))+' 계정을 사용합니다.<br>메시지는 해당 서비스로 전송되며 대화 기록은 로컬에 저장됩니다.<br>예시 프로젝트와 파일은 자동으로 첨부되지 않습니다.</p></div>';
  return `<div class="welcome">
@@ -407,10 +419,13 @@ function footer(){
  const s=cur(),root=!comparing()&&localRoot(s);
  if(s.provider){
   const branch=root&&(s.worktree?s.branch:root.branch);
+  // A choice of where to work, for a conversation that may write there.
+  const place=root&&!s.worktree&&agentOn(s)&&desktop.enabled&&!desktop.child;
+  if(place)places.load(s);
   return `<footer class="row">
   ${btn('host',ic('Monitor',13)+'<span class="cut">'+esc(remoteUI.machine())+'</span>','cut','컴퓨터 관리')}
   ${root?btn('tool:5',ic('Folder',13)+'<span class="cut">'+esc(root.name)+'</span>','cut','파일 · '+root.name):''}
-  ${branch?btn('tool:1',ic('GitBranch',13)+'<span class="cut">'+esc(branch)+'</span>','cut','Git · '+branch):''}
+  ${place?places.button('place',places.of(s),root.branch,needLinks.of(s.uid).length):branch?btn('tool:1',ic('GitBranch',13)+'<span class="cut">'+esc(branch)+'</span>','cut','Git · '+branch):''}
   ${remoteUI.privacyButton(s)}
   <span class="grow"></span>${usageBar()}
   ${contextStatus(s)}

@@ -17,6 +17,7 @@ function closeModal(){
   caretBack=null
  }
  if(ui.modal==='peerAdd'||ui.modal==='peerInvite'||ui.modal==='confirmChoice')dialog.replaceChildren();
+ if(ui.modal==='search'){peerSearch.clear();dialog.replaceChildren()}
  ui.modal='';ui.record='';ui.checked=[];delete ui.searchIndex;
 }
 function modal(name,title,body,wide=false){
@@ -64,7 +65,10 @@ function references(){
  memories.forEach((m,i)=>put('메모리',m,'BookOpen',projects[cur().p],i));
  return arr.map(r=>({...r,host:cur().h,project:cur().p}))
 }
-function showMention(q='',type=0){
+function showMention(anchor,type=0){
+ if(!mentionCurrent(anchor,$('#draft'),cur().uid))return closePop();
+ ui.mention=anchor;
+ const q=anchor.query;
  ui.popup='mention';ui.hover=0;ui.query=q;ui.type=type;
  const list=references().filter(x=>(!type||x.type===refTypes[type])&&[x.label,x.sub,x.type].join(' ').toLowerCase().includes(q.toLowerCase()));
  ui.results=list;
@@ -74,32 +78,35 @@ function showMention(q='',type=0){
  const rect=$('.entry').getBoundingClientRect();
  pop.style.cssText=`display:block;left:${rect.x}px;bottom:${innerHeight-rect.top+5}px;width:${Math.min(Math.max(rect.width,400),innerWidth-rect.x-8)}px;max-height:${rect.top-14}px`;
 }
-function closePop(){ui.popup='';$('#pop').style.display='none'}
-function findMentions(){
- const box=$('#draft'),before=box.value.slice(0,box.selectionStart);
- const match=before.match(/(?:^|\s)@([^\s@]*)$/u);
- if(!match)return closePop();
- ui.at=before.lastIndexOf('@');ui.atEnd=box.selectionStart;
- showMention(match[1]);
+function closePop(){
+ if(ui.popup==='mention'){delete ui.mention;ui.results=[];ui.query='';$('#pop').replaceChildren()}
+ if(ui.popup==='cites')pickedRefs.close();
+ ui.popup='';$('#pop').style.display='none'
+}
+function findMentions(e){
+ const box=$('#draft');
+ if(!box||e?.target!==box||cur().provider)return;
+ if(e.isComposing||composingFields.has(box)||/^insertFrom(?:Paste|Drop)/.test(e.inputType))return closePop();
+ showMention(mentionAnchor(box,cur().uid))
 }
 // The search selector follows the same host/project groups as Explorer.
 // Demo indices (s.p, s.h) are not identifiers for a real agent workspace.
 function searchIndex(){
  const demo=projects.map((label,i)=>({label:(nativeProjects()?'예시 · ':'')+label,demo:i,rooms:[]}));
  const groups=nativeProjects()?explorerModel().groups.map(g=>({label:g.name,local:g.local,rooms:g.rooms})):[];
- const archive={label:'대화 보관함',rooms:[]};
+ const archive={label:'대화 보관함',rooms:remoteUI.rooms().filter(r=>r.peer&&r.session&&isArchived(r)),archive:true};
  const byRepo=new Map();
  for(const group of groups)for(const id of group.local?.ids||[])byRepo.set(id,group);
  const byId=new Map(state.sessions.map(s=>[s.uid,s]));
  const sessions=state.sessions.map((s,i)=>{
   const parent=s.parentUid?byId.get(s.parentUid):s;
-  const group=s.provider?byRepo.get(parent?.localId)||archive:demo[s.p];
+  const group=s.provider?!isArchived(s)&&byRepo.get(parent?.localId)||archive:demo[s.p];
   const label=s.provider?[group.label,remoteUI.machine(),localRoot(s)?.name,agentLabel(s)]:[group?.label,hosts[s.h]];
   const join=parts=>[...new Set(parts.filter(Boolean))].join(' · ');
   // The row names the place; machine and agent can still be searched for.
   return {s,i,group,sub:join(label),place:join(s.provider?[group.label,localRoot(s)?.name]:label)}
  });
- if(sessions.some(r=>r.group===archive))groups.push(archive);
+ if(archive.rooms.length||sessions.some(r=>!r.s.deleted&&r.group===archive))groups.push(archive);
  return {sessions:sessions.filter(r=>!r.s.deleted),groups:[...groups,...demo],samples:realWorkspace()}
 }
 // Search and commands share one panel. Results come first; the rest of the
@@ -119,10 +126,11 @@ function marked(text,q){
 const palItem=(go,lead,name,q,{sub='',tail='',title=''}={})=>
  btn(go,lead+'<span class="palName cut">'+marked(name,q)+'</span><span class="palSub cut">'+marked(sub,q)+'</span>'+(tail?'<span class="palTail">'+esc(tail)+'</span>':''),'palItem',title);
 function search(reset=true){
- if(reset){ui.filter='';ui.project=-1;ui.session=-1;ui.checked=[];ui.searchIndex=searchIndex()}
+ // A quote goes to the draft that was open here, whatever opens meanwhile.
+ if(reset){ui.filter='';ui.project=-1;ui.session=-1;ui.checked=[];peerSearch.clear();delete ui.hitFor;ui.quoteTo=peerSearch.recipient();ui.searchIndex=searchIndex()}
  const {groups,sessions,samples}=ui.searchIndex;
  const scope=groups[ui.project];
- const all=sessions.filter(r=>scope?r.group===scope:!samples||!!r.s.provider);
+ const all=sessions.filter(r=>scope?r.group===scope:!r.group?.archive&&(!samples||!!r.s.provider));
  palette('search','통합 검색',ic('Search',16)+
   `<input id="query" aria-label="대화 검색" placeholder="프로젝트, 대화, 이전 메시지 검색" value="${esc(ui.filter)}" autocomplete="off" spellcheck="false">
   <select aria-label="프로젝트 범위" data-select="project">${options(['모든 프로젝트',...groups.map(g=>g.label)],ui.project+1)}</select>
@@ -139,21 +147,26 @@ async function updateHits(next=false){
  const ticket=++searchRevision,index=ui.searchIndex;
  const {groups,sessions,samples}=ui.searchIndex,scope=groups[ui.project];
  const text=ui.filter.trim(),q=text.toLowerCase();
+ peerSearch.typed(text);
  const chats=[],messages=[],bots=[],refs=[],shown=ui.hitShown;
  const has=t=>String(t??'').toLowerCase().includes(q);
- const limit=ui.hitLimit=next?ui.hitLimit+80:80;
+ // A repaint of the same search keeps what "more" has shown, and with it the
+ // rows that are selected there.
+ const asks=JSON.stringify([q,ui.project,ui.session]),same=ui.hitFor===asks;
+ ui.hitFor=asks;
+ const limit=ui.hitLimit=next?ui.hitLimit+80:same&&ui.hitLimit||80;
  const excerpt=t=>{
   const text=String(t??'').replace(/\s+/g,' ');
   const at=text.toLowerCase().indexOf(q),cut=Math.max(0,at-20),space=cut?text.indexOf(' ',cut)+1:0;
   const start=space&&space<=at?space:cut;
   return (start?'…':'')+text.slice(start,start+160)+(text.length>start+160?'…':'')
  };
- const include=!cur().provider&&!remoteUI.current()&&!desktop.child;
- const action=include?'메시지 선택':'복사할 메시지 선택';
+ const include=!!ui.quoteTo?.demo;
+ const action=ui.quoteTo?'메시지 선택':'복사할 메시지 선택';
  const matches=new Map(),cold=[];
  if(nativeProjects()&&(q||ui.session>=0)){
   for(const {s,i,group} of sessions){
-   if(!s.provider||!chatMemory.offset(s)||(scope&&group!==scope)||(ui.session>=0&&i!==ui.session))continue;
+   if(!s.provider||!chatMemory.offset(s)||(scope?group!==scope:ui.session<0&&group.archive)||(ui.session>=0&&i!==ui.session))continue;
    cold.push({session:s.uid,before:chatMemory.offset(s)})
   }
  }
@@ -169,25 +182,33 @@ async function updateHits(next=false){
  }
  // Newest conversation first. Messages follow the order inside each one.
  for(const {s,i,group,sub,place} of sessions.toReversed()){
-  if(scope?group!==scope:samples&&!s.provider)continue;
+  if(scope?group!==scope:samples&&!s.provider||ui.session<0&&group?.archive)continue;
   if(ui.session>=0&&ui.session!==i)continue;
   if(chats.length<=limit&&has(sub+' · '+s.name))chats.push(palItem('session:'+i,agentMark(s),s.name,text,{sub:place,tail:sessionTime(s),title:s.name+' · '+sub}));
   if(!q&&ui.session<0)continue;
-  const hit=(m,pos,body=m.text)=>{
+  const hit=(m,pos,body=m.text,part='text',version)=>{
    const id=i+'-'+pos;
+   peerSearch.local(id,s,pos,body,part,version);
    const check=include&&s.provider?'':`<label><input type="checkbox" data-hit="${id}" aria-label="${action}" ${ui.checked.includes(id)?'checked':''}></label>`;
-   messages.push('<div class="palMsg row">'+check+btn((s.provider?'storedHit:':'jump:')+i+':'+pos,'<span class="cut">'+marked(excerpt(body),text)+'</span><small class="cut">'+esc([m.me?'내 메시지':'',s.name,m.time].filter(Boolean).join(' · '))+'</small>')+'</div>')
+   messages.push('<div class="palMsg row">'+check+btn((s.provider?'storedHit:':'jump:')+i+':'+pos,'<span class="cut">'+marked(excerpt(body),text)+'</span><small class="cut">'+esc([m.me||part.startsWith('steer:')?'내 메시지':'',s.name,m.time].filter(Boolean).join(' · '))+'</small>')+'</div>')
   };
   const offset=chatMemory.offset(s);
-  for(const m of matches.get(s.uid)||[])if(m.pos<offset&&messages.length<=limit)hit(m,m.pos);
+  recovery.look(s);
+  // An attempt and its repetition can be on both sides of the stored part.
+  const asked=new Set();
+  for(const m of matches.get(s.uid)||[])if(m.pos<offset&&messages.length<=limit&&(m.me||!recovery.hidden({runId:m.run}))){
+   if(m.me&&m.run)asked.add(m.run);
+   hit(m,m.pos,m.text,m.part,m.version)
+  }
   for(let j=0;j<s.messages.length&&messages.length<=limit;j++){
-   const m=s.messages[j],found=[m.text,...(m.steers||[]).filter(x=>x.status!=='returned').map(x=>x.text)].find(x=>x&&has(x));
-   if(found)hit(m,offset+j,found)
+   const m=s.messages[j],found=!recovery.hidden(m)&&!(m.me&&asked.has(m.attempt?.first))&&messageParts(m).find(([,x])=>has(x));
+   if(found)hit(m,offset+j,found[1],found[0])
   }
  }
  if(ui.session<0){
   for(const group of scope?[scope]:groups){
    for(const r of group.rooms){
+    if(!remoteUI.rooms().includes(r)||!!scope?.archive!==isArchived(r))continue;
     const place=[group.label,r.peer?r.host:remoteUI.machine(),'공유'].join(' · '),name=remoteUI.title(r);
     if(has(place+' '+name)&&chats.length<=limit)chats.push(palItem('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider)||ic('Server',14),name,text,{sub:place,tail:r.time||'',title:name+' · '+place}))
    }
@@ -204,23 +225,29 @@ async function updateHits(next=false){
  if(include&&q&&ui.session<0&&(!scope||cur().p===scope.demo)){
   references().filter(r=>!['세션','워커'].includes(r.type)&&has(r.label)).forEach(r=>refs.push(palItem('found:'+r.type+':'+r.id,ic(r.icon,14),r.label,text,{sub:r.type+' · '+r.sub})))
  }
- const lists=[['대화',chats],['메시지',messages],['봇',bots],['참조 추가',refs]];
+ const peers=nativeProjects()&&!desktop.child&&ui.session<0?peerSearch.rows(scope,text):{found:[],sources:[]};
+ messages.push(...peers.found);
+ const lists=[['대화',chats],['메시지',messages],['봇',bots],['참조 추가',refs],['다른 기기',peers.sources]];
  const more=lists.some(([,rows])=>rows.length>limit);
  $('#hits').innerHTML=each(lists.filter(([,rows])=>rows.length),([name,rows])=>'<h3>'+name+'</h3>'+rows.slice(0,limit).join(''))+(more?btn('moreHits','더 보기','palMore'):'')||'<div class="palNone">일치하는 결과가 없습니다.</div>';
  ui.hitShown=lists.map(([,rows])=>Math.min(rows.length,limit));
  // "More" continues at the first row that was not there before.
  const grown=next?ui.hitShown.findIndex((n,i)=>n>(shown?.[i]??0)):-1;
- ui.hit=grown<0?0:ui.hitShown.slice(0,grown).reduce((a,b)=>a+b,0)+(shown?.[grown]??0);
- highlightHits();searchActions();
+ ui.hit=grown<0?!next&&same?Math.min(ui.hit||0,Math.max(0,ui.hitShown.reduce((a,b)=>a+b,0)-1)):0:ui.hitShown.slice(0,grown).reduce((a,b)=>a+b,0)+(shown?.[grown]??0);
+ highlightHits(next||!same);searchActions();
 }
-function highlightHits(){
+function highlightHits(show=true){
  const ar=$$('#hits button');
- ar.forEach((b,i)=>b.classList.toggle('selected',i===ui.hit));ar[ui.hit]?.scrollIntoView({block:'nearest'})
+ ar.forEach((b,i)=>b.classList.toggle('selected',i===ui.hit));if(show)ar[ui.hit]?.scrollIntoView({block:'nearest'})
 }
 function searchActions(){
- const n=ui.checked.length,attach=!cur().provider&&!remoteUI.current()&&!desktop.child;
+ const n=ui.checked.length,to=ui.quoteTo,live=peerSearch.waits(to),bar=$('#searchActions');
+ // A sample takes sample messages only, by their place in this window.
+ const demo=live&&to.demo&&!ui.checked.some(id=>id.startsWith('@')),real=live&&!to.demo;
  $('#hits').classList.toggle('any',!!n);
- $('#searchActions').innerHTML=n?'<span class="grow">'+n+'건 선택</span>'+(attach?btn('quotes','대화에 첨부','setPick',sessionTitle(state.current)+' 대화에 첨부'):btn('copyHits','복사','setPick','선택한 메시지 복사')):''
+ const html=n?'<span class="grow">'+n+'건 선택</span>'+(demo?btn('quotes','대화에 첨부','setPick',to.s.name+' 대화에 첨부'):(real?btn('attachHits','대화에 첨부','setPick')+btn('quoteHits','초안에 인용','setPick'):'')+btn('copyHits','복사','setPick','선택한 메시지 복사')):'';
+ // Repeated while the catalog changes: a button keeps its focus.
+ if(bar.shown!==html)bar.innerHTML=bar.shown=html
 }
 function layoutModal(){
  const l=lay();
@@ -267,8 +294,8 @@ function approvalRow(r,i){
 function realWorkspace(){
  return nativeProjects()&&!!(remoteUI.current()||cur().provider||projectHome())
 }
-// Jump to the original request. All decisions still go through its own
-// command, session and approval id, even when a worker is running elsewhere.
+// Open requests of these conversations. All decisions still go through their
+// own command, session and approval id, even when a worker is running elsewhere.
 function localSessionRequests(ids){
  const requests=[];
  if(!approvalIds.size)return requests;
@@ -279,7 +306,7 @@ function localSessionRequests(ids){
    for(const item of s.messages[j].activity||[]){
     if(item.status||!approvalIds.has(item.id))continue;
     const kind=item.questions?'답변 대기':item.kind==='command'?'명령 실행':item.kind==='tool'?'도구 사용':item.kind==='mcp'?'MCP 도구':'승인 대기';
-    requests.push({i,item,kind,go:'jump:'+i+':'+j})
+    requests.push({i,j,item,kind,go:'ask:'+item.id})
    }
   }
  }

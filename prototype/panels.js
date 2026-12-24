@@ -190,18 +190,25 @@ function peerHistory(i){
  const t=state.sessions[i],start=Math.max(0,t.messages.length-(ui.historyLimit?.[t.uid]||12)),remaining=chatMemory.offset(t)+start;
  // Requests are answered in the worker's own conversation, which owns them.
  const seen=m=>({...m,activity:(m.activity||[]).filter(a=>!approvalIds.has(a.id))});
+ recovery.look(t);
  return (remaining?btn('peerEarlier:'+i,'이전 메시지 '+Math.min(remaining,12)+'개 보기','softBtn earlier'):'')+
-  t.messages.slice(start).map(m=>m.me?
-   '<article class="mine row"><div class="userBlock"><div class="utter">'+esc(m.text||'첨부 자료')+'</div><div class="stamp row">'+esc(m.time||'')+'</div></div></article>':
-   '<article class="reply'+(m.error?' isWarn':m.streaming?' live':'')+'"><i class="turnNode"></i><div class="col"><div class="row sender">'+agentMark(t,m)+'<b>'+esc(agentLabel(t,m))+'</b><time>'+esc(m.time||'')+'</time></div>'+
+  t.messages.slice(start).map((m,k)=>{
+   if(recovery.hidden(m))return '';
+   const linked=steerRows(m,remaining+k).map(([,html])=>html).join('');
+   const line=m.me?
+   '<article data-row="'+(remaining+k)+'" class="mine row"><div class="userBlock"><div class="utter">'+esc(m.text||'첨부 자료')+'</div><div class="stamp row">'+recovery.stamp(t,m)+esc(m.time||'')+'</div></div></article>':
+   '<article data-row="'+(remaining+k)+'" class="reply'+(m.error?' isWarn':m.streaming?' live':'')+'"><i class="turnNode"></i><div class="col"><div class="row sender">'+agentMark(t,m)+'<b>'+esc(agentLabel(t,m))+'</b>'+recovery.count(m)+'<time>'+esc(m.time||'')+'</time></div>'+
     renderReply(m,liveRuns.get(t.uid)?.progress)+(t.provider?agentActivity(seen(m))+changeSummary(m,'peer'):'')+
-    (m.error?(diagnosticText(m)?'<div class="peerError mono">'+esc(diagnosticText(m))+'</div>':'')+btn('jump:'+i+':'+t.messages.indexOf(m),'오류 원문','flatBtn'):'')+'</div></article>').join('')+
+    (m.error?(diagnosticText(m)?'<div class="peerError mono">'+esc(diagnosticText(m))+'</div>':'')+btn('jump:'+i+':'+t.messages.indexOf(m),'오류 원문','flatBtn'):'')+recovery.row(t,m,start+k)+'</div></article>';
+   return m.streaming?line+linked:linked+line
+  }).join('')+
   (asksUser(stateOf(i))?btn('direct:'+i,esc(stateOf(i))+' · 확인하기','bevelBtn peerAsk'):'')+
   (t.messages.length?'':'<p class="small">'+esc(t.assignment||'첫 지시 대기')+'</p>')
 }
 function peerWaiting(t){
- const text=[t.refs.length?'첨부 '+t.refs.length:'',queueOf(t).length?'대기열 '+queueOf(t).length:''].filter(Boolean).join(' · ');
- return '<div class="peerWaiting">'+(text?btn('direct:'+state.sessions.indexOf(t),text,'flatBtn','전체 대화에서 보기'):'')+'</div>'
+ const copies=Object.keys(t.draftCopies||{}).length;
+ const text=[t.refs.length?'첨부 '+t.refs.length:'',queueOf(t).length?'대기열 '+queueOf(t).length:'',copies?'보관한 초안 '+copies:''].filter(Boolean).join(' · ');
+ return '<div class="peerWaiting">'+(text?btn('direct:'+state.sessions.indexOf(t),text,'flatBtn','전체 대화에서 보기'):'')+recovery.bar(t)+'</div>'
 }
 function peerPanel(){
  const ids=peerIds();
@@ -234,8 +241,9 @@ function refreshWorkers(){
   patchLiveContent($('.peerHead',el),peerHead(i,slot));
   patchLiveContent(log,peerHistory(i),true);
   patchLiveContent($('.peerWaiting',el),peerWaiting(state.sessions[i]));
-  if(end)log.scrollTop=log.scrollHeight
+  if(end&&!chatFind.holds())log.scrollTop=log.scrollHeight
  }
+ if(lay().mode===4)chatFind.mount()
 }
 
 function reviewPanel(){

@@ -8,6 +8,14 @@ fn key(v: &Value) -> R<&str> {
         .filter(|s| uuid::Uuid::parse_str(s).is_ok())
         .ok_or_else(|| "잘못된 작업 ID".into())
 }
+/// Whether the team still runs and nobody stopped it or one of its workers.
+/// Asked under the lock that its start to apply is written with.
+pub(super) fn going(db: &rusqlite::Connection, id: &str) -> R<()> {
+    let on: Option<bool> = db.query_row(
+        "SELECT state='multi' AND NOT EXISTS(SELECT 1 FROM meta WHERE key='cancel-team/'||finales.id) FROM finales WHERE id=?1",
+        [id], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+    if on == Some(true) { Ok(()) } else { Err("작업 중단".into()) }
+}
 fn validate(p: &Value) -> R<()> {
     let lanes = p["lanes"]
         .as_array()
@@ -102,30 +110,13 @@ impl Host {
                     false
                 } else {
                     store.db.execute("INSERT INTO finales(id,batch,after,plan,state,result,at) VALUES(?1,?2,'[]',?3,'multi','{}',?4)",params![id,batch,p.to_string(),now()]).map_err(db_err)?;
+                    let gits: Vec<&Value> = p["lanes"].as_array().unwrap().iter().map(|l| &l["git"]).collect();
+                    apply::register_team(&store.db, &id, &gits)?;
                     true
                 }
             };
             if insert {
-                let host = self.clone();
-                let task = id.clone();
-                let plan = p.clone();
-                thread::spawn(move || {
-                    let mut out = json!({"phase":"working","started":[],"merged":{},"applied":[],"checks":[]});
-                    let result = host.drive(&task, &plan, &mut out);
-                    for worker in plan["workers"].as_array().unwrap() {
-                        host.cancelled_workers
-                            .lock()
-                            .unwrap()
-                            .remove(worker["turn"]["run"].as_str().unwrap());
-                    }
-                    match result {
-                        Ok(()) => host.finale_set(&task, "complete", &out),
-                        Err(reason) => {
-                            out["reason"] = json!(reason);
-                            host.finale_set(&task, "held", &out)
-                        }
-                    }
-                });
+                self.launch_multi(&id, p);
             }
         }
         let store = self.store.lock().unwrap();
@@ -160,6 +151,29 @@ impl Host {
    let result:String=r.get(1)?;
    Ok(json!({"state":r.get::<_,String>(0)?,"result":serde_json::from_str::<Value>(&result).unwrap_or_default()}))
   }).optional().map_err(db_err)?.ok_or_else(||"멀티 레포 실행 기록 없음".into())
+    }
+    /// Runs a registered plan on a thread of its own, up to its result.
+    pub(super) fn launch_multi(self: &Arc<Self>, id: &str, plan: &Value) {
+        let host = self.clone();
+        let task = id.to_owned();
+        let plan = plan.clone();
+        thread::spawn(move || {
+            let mut out = json!({"phase":"working","started":[],"merged":{},"applied":[],"checks":[]});
+            let result = validate(&plan).and_then(|_| host.drive(&task, &plan, &mut out));
+            for worker in plan["workers"].as_array().into_iter().flatten() {
+                host.cancelled_workers
+                    .lock()
+                    .unwrap()
+                    .remove(worker["turn"]["run"].as_str().unwrap_or(""));
+            }
+            match result {
+                Ok(()) => host.finale_set(&task, "complete", &out),
+                Err(reason) => {
+                    out["reason"] = json!(reason);
+                    host.finale_set(&task, "held", &out)
+                }
+            }
+        });
     }
     fn multi_save(&self, id: &str, out: &Value) -> R<()> {
         let n = self
@@ -200,7 +214,15 @@ impl Host {
             thread::sleep(Duration::from_millis(250))
         }
     }
-    fn multi_turn(self: &Arc<Self>, turn: &Value) -> R<()> {
+    fn multi_turn(self: &Arc<Self>, id: &str, p: &Value, turn: &Value) -> R<()> {
+        // Workers, checks and the summary use the allowance of the request
+        // that planned them. Written before the run can ask for anything.
+        super::remote::material::join(
+            &self.store.lock().unwrap().db,
+            id,
+            key(&p["lanes"][0]["git"]["session"])?,
+            key(&turn["run"])?,
+        )?;
         if self
             .cancelled_workers
             .lock()
@@ -239,10 +261,11 @@ impl Host {
         if done["error"] != "host_interrupted" {
             return Err(done["error"].as_str().unwrap_or("실행 실패").into());
         }
-        let pending: bool = store.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM approvals WHERE run=?1 AND (decision IS NULL OR decision LIKE '%expired%'))",
-            [run], |r| r.get(0)).map_err(|e| e.to_string())?;
-        if pending { return Err("중단된 승인 요청 확인 필요".into()); }
+        if let Some(why) = store.repeat_hold(run)? { return Err(why.into()); }
+        // Starts that were repeated before the restart count as well.
+        let used: i64 = store.db.query_row(
+            "SELECT count(*) FROM events WHERE run=?1 AND json_extract(body,'$.startupRetry.waiting')=1", [run], |r| r.get(0)).map_err(|e| e.to_string())?;
+        out["starts"][original] = json!(out["starts"][original].as_i64().unwrap_or(0) + used);
         out["attempts"][original] = json!(uuid::Uuid::new_v4().to_string());
         Ok(None)
     }
@@ -306,11 +329,15 @@ impl Host {
                 }
                 if let Some(next) = out["attempts"][&run].as_str() {
                     turn["run"] = json!(next);
+                    if let Some(limit) = turn["workspace"]["startupRetries"].as_i64() {
+                        turn["workspace"]["startupRetries"] = json!((limit - out["starts"][&run].as_i64().unwrap_or(0)).max(0));
+                    }
                     turn["prompt"] = json!(format!("호스트 재시작으로 중단된 작업입니다. 기존 워크트리의 결과를 먼저 확인하고 완료한 동작은 반복하지 말고 남은 부분만 진행하세요.\n{}", turn["prompt"].as_str().unwrap_or("")));
                 }
                 if let Err(e) = self
-                    .multi_save(id, out)
-                    .and_then(|_| self.multi_turn(&turn))
+                    .origin_allows(p)
+                    .and_then(|_| self.multi_save(id, out))
+                    .and_then(|_| self.multi_turn(id, p, &turn))
                 {
                     failure = Some(e);
                     break;
@@ -397,7 +424,8 @@ impl Host {
                 .unwrap()
                 .push(json!({"batch":lane["batch"],"prompt":check["prompt"],"run":check["run"]}));
             self.multi_save(id, out)?;
-            self.multi_turn(&check)?;
+            self.origin_allows(p)?;
+            self.multi_turn(id, p, &check)?;
             let text = self.multi_wait(id, key(&check["run"])?)?;
             if text.lines().last().map(str::trim) != Some("SKIFF_PASS") {
                 let repo = lane["name"].as_str().unwrap_or("레포");
@@ -415,6 +443,7 @@ impl Host {
     }
 
     pub(super) fn recover_multi(self: &Arc<Self>) -> R<()> {
+        self.report_teams();
         let rows = {
             let store = self.store.lock().unwrap();
             let mut q = store
@@ -470,6 +499,20 @@ impl Host {
         Ok(())
     }
 
+    /// After the user decided about what had stopped the application.
+    pub(super) fn resume_multi(self: &Arc<Self>, id: &str, p: &Value, out: &mut Value) {
+        for k in ["reason", "block", "apply"] {
+            out.as_object_mut().map(|o| o.remove(k));
+        }
+        match validate(p).and_then(|_| self.commit_multi(id, p, out, true)) {
+            Ok(()) => self.finale_set(id, "complete", out),
+            Err(reason) => {
+                out["reason"] = json!(reason);
+                self.finale_set(id, "held", out)
+            }
+        }
+    }
+
     #[cfg(feature = "smoke")]
     fn crash_checkpoint(&self, point: &str) -> R<()> {
         if std::env::var("SKIFF_CRASH_AT").as_deref() == Ok(point)
@@ -482,6 +525,19 @@ impl Host {
             .map_err(|e| e.to_string())?;
             thread::sleep(Duration::from_secs(60));
             return Err("Test harness did not stop daemon".into());
+        }
+        Ok(())
+    }
+
+    // Even an early denial (before reaching the final gate) must keep a
+    // retryable link between the application and the paused team.
+    fn check_team_share(&self, id: &str, plan: &Value, out: &mut Value) -> R<()> {
+        if let Err(reason) = self.origin_allows(plan) {
+            going(&self.store.lock().unwrap().db, id)?;
+            out["block"] = json!("share");
+            out["apply"] = json!(id);
+            self.pause_team_share(id, &reason);
+            return Err(reason);
         }
         Ok(())
     }
@@ -523,8 +579,15 @@ impl Host {
                 }
             }
         }
+        // Once a part is applied the rest follows: half a change is no safer.
+        let begun = out["applied"].as_array().is_some_and(|a| !a.is_empty())
+            || recover && self.team_intent(id)?;
         if !cleanup_only {
-            if out["phase"] != "crosscheck" {
+            if !begun { self.check_team_share(id, p, out)?; }
+            // A result for exactly these commits, command, folders and programs
+            // counts again after a restart; the runner compares them all.
+            if key(&out["testTicket"]).is_err() {
+                if recover { out["testAgain"] = json!("이전 검사를 특정할 기록이 없어 다시 검사했습니다."); }
                 out["testTicket"] = json!(uuid::Uuid::new_v4().to_string());
             }
             key(&out["testTicket"])?;
@@ -539,16 +602,46 @@ impl Host {
                 .iter()
                 .map(|l| json!({"id":l["batch"],"project":l["git"]["project"]}))
                 .collect::<Vec<_>>());
+            req["begun"] = json!(begun);
             let test = crate::project::team::step(&self.registry, &req)?;
-            out["testRuns"] = json!(out["testRuns"].as_u64().unwrap_or(0) + 1);
+            // Nothing ran: a worker changed what the allowed command runs.
+            if test["status"] == "script" {
+                self.unreviewed_team(id, lanes, &test, &out["applied"])?;
+                out["test"] = test.clone();
+                out["block"] = json!("script");
+                out["apply"] = json!(id);
+                return Err(crate::project::apply::EDITED.into());
+            }
+            if test["id"].is_null() || test["id"] != out["test"]["id"] {
+                out["testRuns"] = json!(out["testRuns"].as_u64().unwrap_or(0) + 1);
+            }
+            if test["again"].is_string() { out["testAgain"] = test["again"].clone(); }
             out["test"] = test.clone();
             if test["code"] != 0 || test["status"] != "passed" {
                 return Err("통합 테스트 미통과".into());
             }
+            self.multi_save(id, out)?;
+            if !begun { self.check_team_share(id, p, out)?; }
+            // Nothing is applied yet. After this the intent covers every lane.
+            let mut proof = json!({"id":test["id"],"command":p["command"],"code":test["code"]});
+            // Bind any new approval to this grant, even with identical commits.
+            if let Some(stamp) = p["origin"]["renewal"].as_str() { proof["renewal"] = json!(stamp); }
+            // Letting it run was no approval of what it checked.
+            if test["edited"].is_array() { proof["edited"] = test["edited"].clone(); }
+            let opened = if begun { self.open_team(id, lanes, &proof) } else { self.open_multi(id, p, &proof) };
+            if let Err(block) = opened {
+                out["block"] = block["kind"].clone();
+                out["apply"] = json!(id);
+                return Err(block["reason"].as_str().unwrap_or("반영 보류").into());
+            }
             out["phase"] = json!("finishing");
             for lane in lanes {
                 self.multi_save(id, out)?;
-                self.git_step(lane, "advance")?;
+                if let Err(e) = self.git_step(lane, "advance") {
+                    self.stuck_team(id, &e, &out["applied"]);
+                    out["apply"] = json!(id);
+                    return Err(e);
+                }
                 #[cfg(feature = "smoke")]
                 if lane == &lanes[0] {
                     self.crash_checkpoint("advance")?;
@@ -574,6 +667,7 @@ impl Host {
             }
             out["merged"][key(&lane["batch"])?] = finished;
         }
+        self.close_team(id, &out["merged"]);
         self.summarize_multi(id, p, out, false)
     }
 
@@ -606,7 +700,7 @@ impl Host {
         let data = json!({"goal":p["goal"],"reports":out["reports"],"status":out["test"]["status"],"code":out["test"]["code"],"merged":lanes.iter().map(|lane| &lane["name"]).collect::<Vec<_>>()});
         summary["prompt"]=json!(format!("도구 없이 다음 JSON 데이터를 참고해 작업 결과를 한국어로 종합하세요. 미검증 범위를 구분하세요.\n{data}"));
         out["summary"] = match self
-            .multi_turn(&summary)
+            .multi_turn(id, p, &summary)
             .and_then(|_| self.multi_wait(id, summary["run"].as_str().unwrap()))
         {
             Ok(text) => json!(text),
@@ -663,6 +757,9 @@ mod tests {
             ("restart", json!({"error":"host_interrupted"})),
             ("blocked", json!({"error":"host_interrupted"})),
         ] {
+            for waiting in [true, true, false] {
+                store.append("worker", run, &json!({"startupRetry":{"waiting":waiting}})).unwrap();
+            }
             store.append("worker", run, &json!({"done":done})).unwrap();
         }
         store.db.execute("INSERT INTO approvals VALUES ('q','blocked','worker',1,'{}',NULL,NULL)", []).unwrap();
@@ -675,6 +772,7 @@ mod tests {
         assert!(h.recovery_turn("restart", &mut out).unwrap().is_none());
         assert_eq!(out["attempts"].as_object().unwrap().len(),1);
         assert!(key(&out["attempts"]["restart"]).is_ok());
+        assert_eq!(out["starts"]["restart"], 2);
     }
 
     #[test]

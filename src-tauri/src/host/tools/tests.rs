@@ -36,6 +36,13 @@ fn request(h: &Host) -> Value {
 pub(super) fn send(h: &Arc<Host>, a: &Value) -> Result<Value> {
     command(h, &Uuid::new_v4().to_string(), a.clone())
 }
+/// The way every client answers.
+pub(super) fn answer(h: &Host, run: &str, id: &str, decision: &str) -> Result<()> {
+    match h.answer(json!({"run":run,"id":id,"decision":decision}), "local")["error"].as_str() {
+        Some(e) => Err(e.into()),
+        None => Ok(()),
+    }
+}
 #[test]
 fn preview_stills_are_local_and_bound_to_the_recipient() {
     let (dir, h) = setup();
@@ -173,7 +180,7 @@ fn terminal_opt_in_scope_and_live_handoff() {
                 .optional()
                 .unwrap();
             if let Some(id) = id {
-                answer(&h, &main.run, &id, &json!("accept")).unwrap();
+                answer(&h, &main.run, &id, "accept").unwrap();
                 break;
             }
             std::thread::sleep(Duration::from_millis(20))
@@ -185,6 +192,94 @@ fn terminal_opt_in_scope_and_live_handoff() {
         t["action"] = json!("close");
         send(&h, &t).unwrap();
     });
+}
+
+/// Types into the real shell of this system, as the panel does.
+struct Typist<'a> {
+    h: &'a Arc<Host>,
+    t: Value,
+    seq: u64,
+    from: u64,
+    screen: String,
+}
+impl Typist<'_> {
+    fn ask(&self, action: &str, more: Value) -> Value {
+        let mut t = self.t.clone();
+        t["action"] = json!(action);
+        for (k, v) in more.as_object().unwrap() {
+            t[k] = v.clone();
+        }
+        send(self.h, &t).unwrap()
+    }
+    fn write(&mut self, text: &str) {
+        self.seq += 1;
+        self.ask("write", json!({"text":text,"seq":self.seq}));
+    }
+    /// Waits until this was printed so many times.
+    fn wait(&mut self, text: &str, times: usize) {
+        use base64::Engine;
+        for _ in 0..600 {
+            let got = self.ask("read", json!({"from":self.from}));
+            self.from = got["next"].as_u64().unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD.decode(got["data"].as_str().unwrap()).unwrap();
+            let part = String::from_utf8_lossy(&bytes).into_owned();
+            if part.contains("\x1b[6n") {
+                self.write("\x1b[1;1R");
+            }
+            self.screen.push_str(&part);
+            if self.screen.matches(text).count() >= times {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("{text:?} x{times}: {:?}", self.screen);
+    }
+    fn quoted(&self, text: &str) -> bool {
+        self.h.tools.sessions.quote("app", &self.t, text).unwrap().is_some()
+    }
+}
+
+#[test]
+fn the_real_shell_tells_output_from_what_was_typed() {
+    let (_dir, h) = setup();
+    let mut a = request(&h);
+    a["profile"] = json!({"name":"Lab Terminal","driver":"local","environment":"development","repos":["app"],"enabled":true});
+    send(&h, &a).unwrap();
+    let mut t = json!({"op":"terminal","pane":Uuid::new_v4().to_string(),"action":"open","id":a["id"],"owner":h.id,"revision":1,
+        "repo":"app","session":"s","cols":100,"rows":30});
+    t["epoch"] = send(&h, &t).unwrap()["epoch"].clone();
+    let mut p = Typist { h: &h, t, seq: 0, from: 0, screen: String::new() };
+    let (ready, sum, fail, status, was) = if cfg!(windows) {
+        ("\x1b]133;B", "'made-' + (40 + 2)", "Get-Item nope-x", "'was-' + $?", "was-False")
+    } else {
+        ("\x1b[?2004h", "echo made-$((40+2))", "false", "echo was-$?", "was-1")
+    };
+    p.wait(ready, 1);
+    // The answer to the terminal's own question was typed too. After a pause
+    // nothing of it can still be echoed.
+    std::thread::sleep(Duration::from_millis(1300));
+    p.write(&format!("{sum}\r"));
+    p.wait("made-42", 1);
+    p.wait(ready, 2);
+    assert!(p.quoted("made-42"), "{:?}", p.screen);
+    assert!(!p.quoted(sum) && !p.quoted("PS work>"));
+    // The marks do not change what the next line sees of the last one.
+    p.write(&format!("{fail}\r"));
+    p.wait(ready, 3);
+    p.write(&format!("{status}\r"));
+    p.wait(was, 1);
+    p.wait(ready, 4);
+    assert!(p.quoted(was));
+    if cfg!(windows) {
+        // Another prompt has no start mark: nothing before it is certain.
+        p.write("function global:prompt { 'mine> ' }\r");
+        p.wait(ready, 5);
+        p.write("'late-' + (1 + 1)\r");
+        p.wait("late-2", 1);
+        p.wait(ready, 6);
+        assert!(!p.quoted("late-2") && !p.quoted("mine>"));
+    }
+    p.ask("close", json!({}));
 }
 
 #[test]
@@ -200,7 +295,7 @@ fn terminal_cancel_truncation_and_status() {
     } else {
         "printf '%30000s' x; exit 7"
     };
-    let r = terminal::execute(&c, &root, line, || true).unwrap();
+    let r = terminal::execute(&c, &root, line, || true, || Ok(()), &mut false).unwrap();
     assert_eq!(r["exitCode"], 7);
     assert_eq!(r["truncated"], true);
     let start = std::time::Instant::now();
@@ -209,7 +304,9 @@ fn terminal_cancel_truncation_and_status() {
     } else {
         "sleep 20"
     };
-    assert!(terminal::execute(&c, &root, sleep, || start.elapsed().as_millis() < 500).is_err());
+    let mut spawned = false;
+    assert!(terminal::execute(&c, &root, sleep, || start.elapsed().as_millis() < 500, || Ok(()), &mut spawned).is_err());
+    assert!(spawned);
     assert!(start.elapsed().as_secs() < 8)
 }
 #[test]
@@ -399,13 +496,14 @@ fn one_approval_per_destination_and_turn_no_probe_after_a_revision_change() {
         assert_eq!(handle(&check["arguments"]), Some("c1"));
         let approve = || {
             let ask = ToolApproval::open(&main.run).unwrap();
-            let mut view = json!({"id":ask.id,"kind":"mcp","server":"skiff_connections","tool":"check_connection","skiffTarget":"c1"});
-            label_check(&h, "s", &main.run, &mut view);
+            assert!(h.publish("s", &main.run, json!({"approval":{"id":ask.id,"kind":"mcp","server":"skiff_connections","tool":"check_connection","skiffTarget":"c1"}})));
+            let shown = h.store.lock().unwrap().since(0).unwrap().pop().unwrap();
+            let view = serde_json::from_str::<Value>(&shown).unwrap()["event"]["body"]["approval"].take();
             assert_eq!(view["skiffCheck"], true);
             assert!(view["description"].as_str().unwrap().contains("Lab API"));
             assert!(!view.to_string().contains("127.0.0.1"));
-            answer(&h, &main.run, &ask.id, &json!("accept")).unwrap();
-            assert!(answer(&h, &main.run, &ask.id, &json!("accept")).is_err());
+            answer(&h, &main.run, &ask.id, "accept").unwrap();
+            assert!(answer(&h, &main.run, &ask.id, "accept").is_err());
         };
         approve();
         assert!(listener.accept().is_err());
@@ -436,7 +534,7 @@ fn one_approval_per_destination_and_turn_no_probe_after_a_revision_change() {
         a["profile"]["name"] = json!("Renamed");
         send(&h, &a).unwrap();
         assert!(pending.join().unwrap().is_err());
-        assert!(answer(&h, &main.run, &id, &json!("accept")).is_err());
+        assert!(answer(&h, &main.run, &id, "accept").is_err());
         assert!(call(&h, &check).is_err());
         assert!(listener.accept().is_err());
     });

@@ -259,13 +259,16 @@ const hostTools=(()=>{
  }
  async function action(op,id){
   if(!native())return;
-  if(op==='list'||op==='create'){
+  if(op==='list'||op==='create'||op==='settings'){
    if(pending)return;
    catalog=null;editing=null;
    modal('hostTools',esc(remoteUI.machine())+' 연결','<p id="hostFeedback" role="status">연결을 읽는 중…</p>',true);
    return request(async valid=>{
     const data=await command('catalog');
-    if(valid()){catalog=data;list(id);if(op==='create')form(null)}
+    if(!valid())return;
+    catalog=data;list(op==='settings'?'all':id);
+    if(op==='create')form(null);
+    else if(op==='settings'&&find(id))form(find(id))
    })
   }
   if(!catalog||pending||ui.modal!=='hostTools')return;

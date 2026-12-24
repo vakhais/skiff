@@ -4,6 +4,14 @@ const assert=require('node:assert/strict');
 const {sessionHistory,sessionCursor,projectSessionRows,syncSession,olderSession}=require('./session-sync.js');
 const session=()=>({session:true,id:'first',start:66,provider:'codex'});
 const event=(seq,body,run='a')=>({seq,run,body});
+test('attempts and corrections reach a paired device, live and as history',async()=>{
+ const attempt={n:2,first:'a',kind:'auto',unsent:['a']};
+ const kept=sessionHistory([{me:true,runId:'b',text:'q',attempt},{runId:'b',text:'x',attempt},{me:true,runId:'c',text:'r',revises:'b'},{runId:'c',text:'y'}]);
+ assert.deepEqual(kept.map(r=>[r.attempt,r.revises]),[[attempt,undefined],[undefined,'b']]);
+ const r=session();
+ await syncSession(r,async()=>({start:r.start,history:kept,historyAfter:2,historyBefore:0,events:[event(70,{prompt:'s',revises:'c'},'d')]}));
+ assert.deepEqual(r.rows.map(t=>[t.run,t.attempt,t.revises]),[['b',attempt,undefined],['c',undefined,'b'],['d',undefined,'c']])
+});
 test('an older page does not rewind a live response or duplicate its history',async()=>{
  const r=session(),prev={run:'last',prompt:'p',text:'answer'};
  await syncSession(r,async a=>{
@@ -39,6 +47,14 @@ test('handoff request is an authorized live hint, never transcript data',async()
  const other=session();
  await syncSession(other,read);
  assert.equal(other.browserWaiting,undefined)
+});
+test('a paired viewer learns that an outcome is open, and when it no longer is',()=>{
+ const r=session(),seen=()=>[...(r.rows[0].unsure||[])];
+ projectSessionRows(r,[],[event(1,{prompt:'p'}),event(2,{effect:{id:'e',kind:'command',state:'unknown'}}),event(3,{done:{result:{text:'x'}}})]);
+ assert.deepEqual(seen(),['e']);
+ const before=r.rows[0].revision;
+ projectSessionRows(r,[],[event(4,{effect:{id:'e',kind:'command',state:'ran'}})]);
+ assert.deepEqual(seen(),[]);assert(r.rows[0].revision>before)
 });
 const pair=(id,prompt='질문',text='대답')=>[
  {runId:id,me:true,text:prompt,time:'15:00',sources:'private'},

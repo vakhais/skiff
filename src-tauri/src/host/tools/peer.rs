@@ -57,6 +57,12 @@ pub(in crate::host) fn direct(h: &Host, a: &Value, grant: ToolRoom) -> Result<Va
     if !permitted(&c) || a["confirmed"] != true || !valid() {
         return Err(INVALID.into());
     }
+    // Read before the tool runs. If the grant ends meanwhile `valid` refuses
+    // the answer, and a result kept just then does not pass for a new one.
+    let under = (grant.device != "local").then(|| {
+        let r = h.remote.lock().unwrap();
+        (grant.session.clone(), crate::host::remote::cites::tool_grant(&r, &grant.session, &grant.device))
+    });
     let reply = match a["action"].as_str() {
         Some("query") if c.profile.driver.sql() => database::execute(
             h,
@@ -78,12 +84,17 @@ pub(in crate::host) fn direct(h: &Host, a: &Value, grant: ToolRoom) -> Result<Va
                             .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
                 })
                 .ok_or(INVALID)?;
-            terminal::execute(&c, &root, cmd, valid)
+            // The user typed it and sees what comes back. Nothing repeats it.
+            terminal::execute(&c, &root, cmd, valid, || Ok(()), &mut false)
         }
         _ => return Err(INVALID.into()),
     };
     if !valid() {
         return Err(STALE.into());
     }
-    reply
+    reply.map(|mut v| {
+        let kind = if c.profile.driver.sql() { shown::Kind::Rows } else { shown::Kind::Output };
+        shown::remember(h, &grant.device, under, &grant.project, &c, kind, &mut v);
+        v
+    })
 }

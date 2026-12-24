@@ -131,7 +131,9 @@
     check($('.resultGrid tbody tr').cells[0].textContent==='12','descending numeric');
     fill($('#pgFind'),'검증 11');
     check($$('.resultGrid tbody tr').length===1&&$('[data-go="pg:draft:10"]'),'filtered original row index');
-    click('pg:draft:10');check(ui.modal==='toolDraft'&&dialog.textContent.includes('검증 11'),'draft row');click('close');
+    click('pg:draft:10');await wait(()=>cur().refs.some(r=>r.type==='rows'),'row reference');
+    check(!dialog.open&&!JSON.stringify(cur().refs).includes('검증 11')&&!cur().draft.includes('검증 11'),'row text in draft');
+    cur().refs=cur().refs.filter(r=>r.type!=='rows');
     fill($('#pgFind'),'');
     click('pg:history');click('pg:recall:0');
     check($('#sqlText').value===sql&&!$('.resultGrid')&&!dialog.open,'safe recall');
@@ -242,7 +244,7 @@
    click('pg:undo');check($('#sqlText').dataset.pg===sample,'closed tab recovery');
    click('pg:tab:'+first);
    check($$('.resultGrid tbody tr').length===5,'lost result');
-   click('pg:draft:0');check(ui.modal==='toolDraft','missing draft confirmation');click('close');
+   check($('[data-go="pg:draft:0"]'),'missing add row');
    click('pg:tab:'+last);
    $('#sqlText').setSelectionRange(0,6);
    for(const i of [0,4,4,3,4,2,4,5,4,0,4]){
@@ -252,8 +254,8 @@
    check($('#sqlText').value==='SELECT 22'&&cur().draft===initialDraft,'lost SQL or chat draft');
    click('pg:run');await wait(()=>ui.modal==='pgAsk','second approval');click('close');
    check(!$('.resultGrid')&&!dialog.open,'dismissed approval executed');
-   click('pg:tab:'+first);click('pg:draft:0');$('#insertToolDraft').click();
-   check(cur().draft.startsWith(initialDraft)&&cur().draft.includes('pending = '+pairs[0][1]),'append row to draft');
+   click('pg:tab:'+first);click('pg:draft:0');await wait(()=>cur().refs.some(r=>r.type==='rows'),'row reference');
+   check(cur().draft===initialDraft,'row text in draft');
    await emit('smoke-progress',{ux:'select, schema, tab recovery, draft, repeated tool switching passed'});
    await emit('smoke-progress',{pairs});return emit('smoke-result','passed')
   }

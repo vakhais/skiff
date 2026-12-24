@@ -115,6 +115,12 @@ function waitingChats(){
   const kind=testDecisions.has(s.team)?'승인 대기':s.team.phase==='decision'?'판단 대기':'';
   if(kind)add(s.uid,{go:'session:'+i,title:s.name,kind,where:place(s,i)})
  }
+ const open=asks.waiting();
+ for(const {i,main} of open.rows){
+  const s=state.sessions[main];
+  add(s.uid,{go:'session:'+main,title:s.name,kind:'결과 확인',where:place(state.sessions[i],i)})
+ }
+ if(open.rest)add('effects',{go:'effect:list',title:'실행 결과 확인',kind:'결과 확인',where:[remoteUI.machine()],count:open.rest});
  const active=remoteUI.current(),rooms=remoteUI.rooms();
  // The open conversation knows its own requests before the next catalog does.
  const live=active&&!active.offline&&active.pending;

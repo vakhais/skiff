@@ -53,8 +53,11 @@ pub fn run(registry: PathBuf) -> Result<(), String> {
     let host = Arc::new(Host::new(Store::open(&db)?, registry)?);
     // Follow-ups whose predecessors finished while the daemon was down.
     host.recover_multi()?;
+    host.recover_applies();
     host.advance();
     host.watch_requests();
+    host.watch_folders();
+    host.watch_effects();
     // Production uses this standalone daemon, not the embedded smoke host.
     // Resume only an explicitly enabled computer share with its original key.
     super::remote::resume(&host);

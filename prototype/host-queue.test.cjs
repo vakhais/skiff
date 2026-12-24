@@ -15,7 +15,9 @@ function fakeHost(){
  const q=s=>queues.get(s)||queues.set(s,{version:0,pause:null,held:false,context:''}).get(s);
  const waiting=s=>[...rows.values()].filter(x=>x.session===s&&x.state==='waiting').sort((a,b)=>a.rank-b.rank);
  const list=s=>({session:s,version:q(s).version,pause:q(s).pause,held:q(s).held,items:[...rows.values()].filter(x=>x.session===s&&x.state==='window').concat(waiting(s))
-  .map((x,i)=>({id:x.id,state:x.state,version:x.version,text:x.body.text,refs:x.body.refs,live:x.body.live,window:x.body.window,ask:x.body.ask,...(i||!q(s).note?{}:{reason:q(s).note})}))});
+  .map((x,i)=>({id:x.id,state:x.state,version:x.version,text:x.body.text,refs:x.body.refs,live:x.body.live,window:x.body.window,ask:x.body.ask,...(i||!q(s).note?{}:{reason:q(s).note})})),
+  ...(h.recover?{recover:1,recovery:[...rows.values()].filter(x=>x.session===s&&['failed','retry'].includes(x.state)).map(x=>
+   ({id:x.id,run:x.id,runs:[x.id],state:x.state,version:x.version,class:'partial',act:'continue',redo:'continue',done:1,open:0,auto:{used:0,limit:3},text:x.body.text,refs:x.body.refs}))}:{})});
  const bump=s=>{q(s).version++;h.changed?.({session:s,version:q(s).version})};
  h.queue=q;h.list=list;h.bump=bump;
  h.command=async(kind,a)=>{
@@ -24,15 +26,36 @@ function fakeHost(){
   if(h.old)throw '알 수 없는 명령입니다.';
   if(h.down)throw 'connection refused';
   a=plain(a);
+  // As the daemon does: the name says that there are references.
+  const cited=!!a.request?.refs?.some?.(r=>r.cite);
+  if(/Cited$/.test(a.action)){if(h.older||!cited)throw '요청을 확인해 주세요.';a.action=a.action.slice(0,-5)}
+  else if(cited)throw Error('it would run without them');
   const reply=answer(a);
   if(h.gate&&a.action===h.gate.action)await h.gate.wait;
-  if(a.action==='submit'&&h.loseReply){h.loseReply--;throw 'connection reset'}
+  if(['submit','revise'].includes(a.action)&&h.loseReply){h.loseReply--;throw 'connection reset'}
   return plain(reply)
  };
+ // As settle and attempts.rs do when a run ends without a result.
+ h.fail=id=>{const x=rows.get(id);x.state='failed';x.version++;h.busy=false;if(waiting(x.session).length)q(x.session).pause='failed';bump(x.session)};
  function answer(a){
   const s=a.session,x=rows.get(a.request);
   switch(a.action){
-   case 'list':return s?list(s):{queues:[...queues.keys()].map(list)};
+   case 'list':return s?list(s):{queues:[...queues.keys()].map(list),...(h.recover?{recover:1,limits:{main:3,worker:3}}:{})};
+   case 'limits':return {limits:{main:a.main??3,worker:a.worker??3}};
+   case 'again':
+    if(x.state!=='failed'||x.version!==a.version)return {conflict:true,request:{state:x.state},queue:list(s)};
+    if(h.draft)return {draft:h.draft,queue:list(s)};
+    x.state='running';x.version++;q(s).pause=null;h.busy=true;started.push(x.id);bump(s);return {ok:true,queue:list(s)};
+   case 'revise':{
+    const old=rows.get(a.id),of=rows.get(a.of),print=JSON.stringify([a.of,a.version??null,a.request]);
+    if(old){if(old.print!==print)throw '다른 내용입니다.';return {id:a.id,state:old.state,queue:list(s)}}
+    if(!of||of.session!==s)throw '이 대화에서 원래 요청을 확인하지 못했어요. 새 메시지로 보내세요.';
+    const replaces=['failed','retry'].includes(of.state)&&a.version===of.version;
+    if(!replaces&&(a.version!=null||!['running','done'].includes(of.state)))return {conflict:true,request:{state:of.state},queue:list(s)};
+    if(replaces){of.state='replaced';q(s).pause=null}
+    rows.set(a.id,{id:a.id,session:s,state:'waiting',version:1,rank:replaces?-1:Date.now()+rows.size,body:a.request,print});
+    bump(s);h.run(s);return {id:a.id,state:rows.get(a.id).state,queue:list(s)}
+   }
    case 'status':return {requests:a.requests.map(id=>({id,state:rows.get(id)?.state||'unseen'}))};
    case 'submit':{
     const old=rows.get(a.id);
@@ -104,8 +127,8 @@ function setup({host=fakeHost(),map=new Map(),files=null,main=false}={}){
   setTimeout,clearTimeout,document:{addEventListener:noop}});
  const data=read('data'),from=data.indexOf('const queuePrefix='),to=data.indexOf('function sharedSnapshot');
  vm.runInContext(data.slice(from,to)+'\nfunction exclusive(action){return action()}',env);
- for(const f of ['runs','codex','scheduler','team','live-queue','steer','host-queue'])vm.runInContext(read(f),env);
- vm.runInContext('requestUsage=()=>{};teamPaint=()=>{};globalThis.hq=hostQueue',env);
+ for(const f of ['runs','codex','places','links','scheduler','team','live-queue','steer','host-queue','recovery'])vm.runInContext(read(f),env);
+ vm.runInContext('requestUsage=()=>{};teamPaint=()=>{};globalThis.hq=hostQueue;globalThis.fix=recovery',env);
  if(main)env.routingRoots=()=>[{id:'front',level:4},{id:'back',level:4}];
  s.queue=plain(env.pendingItems(s));
  host.changed=e=>env.hq.event(e);
@@ -114,6 +137,100 @@ function setup({host=fakeHost(),map=new Map(),files=null,main=false}={}){
   start:()=>env.hq.start(),act:(...a)=>env.hq.act(s,...a),status:()=>env.hq.status(s)}
 }
 const submits=h=>h.calls.filter(([k,a])=>k==='queue'&&a.action==='submit').map(x=>x[1]);
+
+test('a daemon that is still the older one runs nothing without its references',async()=>{
+ const t=setup();await t.start();
+ t.host.older=true;t.s.refs=[{cite:'c1',type:'file',session:'s1',label:'@파일 · a.txt'}];
+ await t.say('이 파일 설명');
+ assert.deepEqual(t.host.texts(),[]);assert.equal(submits(t.host).length,0,'never under the old name');
+ const [item]=t.out();
+ assert.equal(item.failed,'요청을 확인해 주세요.');assert.deepEqual(item.refs.map(r=>r.cite),['c1']);
+ // Any other message goes to it as before.
+ const plainOne=setup({host:Object.assign(fakeHost(),{older:true})});await plainOne.start();
+ await plainOne.say('그냥');assert.deepEqual(plainOne.host.texts(),['그냥'])
+});
+
+test('a first message of the start screen keeps its id over a crash',async()=>{
+ const host=fakeHost(),first={id:'11111111-1111-8111-8111-111111111111',text:'첫 지시'};
+ const one=setup({host});await one.start();
+ one.s.first={...first};await one.say('첫 지시');
+ // Nothing this window wrote was kept, and the draft was sent once more.
+ const two=setup({host});await two.start();
+ two.s.first={...first};await two.say('첫 지시');
+ assert.deepEqual(host.texts(),['첫 지시']);assert.deepEqual(two.out(),[]);
+ assert.ok(!('first' in two.s));
+ // Other words, or the same ones later, are requests of their own.
+ host.end('s1');await two.say('첫 지시');
+ assert.deepEqual(host.texts(),['첫 지시','첫 지시']);
+ two.s.first={...first};host.end('s1');await two.say('고친 지시');
+ assert.deepEqual(host.texts().slice(-1),['고친 지시'])
+});
+
+// A correction in the draft field of a local conversation (recovery.js).
+const revisions=h=>h.calls.filter(([k,a])=>k==='queue'&&a.action==='revise').map(x=>x[1]);
+async function broken(text='배포'){
+ const t=setup();t.host.recover=true;await t.start();
+ await t.say(text);const id=t.host.started[0];
+ t.s.messages.push({me:true,runId:id,text},{runId:id,text:'끊김',error:true});
+ t.host.fail(id);await wait();
+ return {...t,id}
+}
+test('a correction covers the draft, replaces what failed and gives the draft back',async()=>{
+ const t=await broken();
+ t.s.draft='쓰던 글';t.env.fix.edit(t.s,t.id);
+ assert.deepEqual([t.s.draft,t.s.edit.prior.draft,revisions(t.host).length],['배포','쓰던 글',0],'opening it changes nothing');
+ t.env.fix.leave(t.s);assert.deepEqual([t.s.draft,t.s.edit],['쓰던 글',undefined]);
+ t.env.fix.edit(t.s,t.id);
+ // Stored and read again, as after a restart: still a correction.
+ t.s.edit=plain(t.s.edit);await t.say('검사만');
+ assert.deepEqual(t.host.texts(),['배포','검사만']);
+ assert.equal(t.host.rows.get(t.id).state,'replaced');assert.equal(submits(t.host).length,1);
+ assert.deepEqual([t.s.draft,t.s.edit],['쓰던 글',undefined])
+});
+
+test('a correction with a lost answer runs once and what was typed since stays',async()=>{
+ const t=await broken();t.env.fix.edit(t.s,t.id);
+ t.host.loseReply=1;await t.say('검사만');
+ assert.equal(t.s.draft,'검사만');assert.ok(t.s.edit.id,'kept until the host is asked');
+ await t.say('검사하고 보고');
+ assert.deepEqual(t.host.texts(),['배포','검사만']);assert.equal(revisions(t.host).length,1);
+ assert.deepEqual([t.s.draft,t.s.edit],['검사하고 보고',undefined]);assert.match(t.notes.at(-1),/이미 접수/)
+});
+
+test('a stale correction stays a draft and what it covered is kept',async()=>{
+ const t=await broken();t.s.draft='쓰던 글';t.env.fix.edit(t.s,t.id);
+ const x=t.host.rows.get(t.id);x.state='replaced';x.version++;
+ await t.say('검사만');
+ assert.deepEqual([t.s.draft,plain(t.s.draftCopies)],['검사만',{[t.id]:'쓰던 글'}]);assert.equal(t.s.edit,undefined);
+ assert.deepEqual(t.host.texts(),['배포'])
+});
+
+test('a finished request is corrected as the next one, an unknown one is not',async()=>{
+ const t=await broken();t.host.rows.get(t.id).state='done';t.host.bump('s1');await wait();
+ t.env.fix.edit(t.s,t.id);await t.say('이렇게 다시');
+ assert.deepEqual([revisions(t.host)[0].of,'version' in revisions(t.host)[0]],[t.id,false]);
+ assert.deepEqual(t.host.texts(),['배포','이렇게 다시']);
+ t.s.messages.push({me:true,runId:'gone',text:'옛 지시'});
+ t.env.fix.edit(t.s,'gone');await t.say('고친 옛 지시');
+ assert.deepEqual([t.s.draft,t.s.edit],['고친 옛 지시',undefined]);assert.equal(t.host.texts().length,2)
+});
+
+test('going on uses the version that was shown, and an older host offers nothing',async()=>{
+ const t=await broken(),shown=plain(t.env.hq.recovery(t.s))[0];
+ assert.equal(shown.version,t.host.rows.get(t.id).version);
+ await t.env.fix.action('again',t.id);
+ assert.equal(t.host.rows.get(t.id).state,'running');assert.equal(t.env.hq.recovery(t.s).length,0);
+ t.host.fail(t.id);await wait();t.host.draft='남은 작업';t.s.draft='쓰던 글';
+ await t.env.fix.action('again',t.id);
+ assert.deepEqual([t.s.draft,plain(t.s.draftCopies)],['쓰던 글',{[t.id]:'남은 작업'}]);
+ const old=setup();await old.start();await old.say('하나');
+ const id=old.host.started[0];
+ old.s.messages.push({me:true,runId:id,text:'하나'});old.env.fix.edit(old.s,id);
+ assert.equal(old.s.edit,undefined);
+ // Opened with a newer host and sent with this one: never a plain message.
+ old.s.edit={of:id,replaces:false,text:'하나',prior:{draft:'',refs:[]}};await old.say('둘');
+ assert.equal(submits(old.host).length,1);assert.equal(old.s.draft,'둘')
+});
 
 test('a first message is stored, accepted once and runs',async()=>{
  const t=setup();await t.start();

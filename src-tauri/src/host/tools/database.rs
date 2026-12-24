@@ -229,6 +229,36 @@ impl Grid {
     }
 }
 
+/// Where the driver says a result column is read from.
+enum Origin {
+    /// Exactly this column of a table.
+    Column(String),
+    /// An expression, a view or something the driver does not name.
+    Unknown,
+    /// A whole row of a table in one value.
+    Row,
+}
+fn words(sql: &str) -> impl Iterator<Item = &str> {
+    sql.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '$'))).filter(|w| !w.is_empty())
+}
+/// Columns of a result that may hold credentials under another name. A column
+/// with an unknown source is one of them as soon as the statement names
+/// something that sounds like a credential, even in a string or a comment.
+/// What a view or a function hides from the statement is not found.
+fn guarded(names: &[String], from: &[Origin], sql: &str) -> Vec<usize> {
+    let named = words(sql).any(shown::private);
+    (0..names.len())
+        .filter(|i| {
+            shown::private(&names[*i])
+                || match from.get(*i) {
+                    Some(Origin::Column(name)) => shown::private(name),
+                    Some(Origin::Row) => true,
+                    _ => named,
+                }
+        })
+        .collect()
+}
+
 async fn revoked(current: &dyn Fn() -> bool) {
     while current() {
         sleep(Duration::from_millis(150)).await
@@ -301,6 +331,10 @@ pub(super) fn execute(
     output["elapsedMs"] = json!(start.elapsed().as_millis());
     output["driver"] = json!(p.driver);
     output["tls"] = json!(use_tls(p));
+    // Only for shown::remember, which takes it out again.
+    if s.actor != Actor::User {
+        output.as_object_mut().unwrap().remove("guarded");
+    }
     Ok(output)
 }
 pub(super) fn dispatch(h: &Host, a: &Value) -> Result<Value> {
@@ -345,10 +379,14 @@ pub(super) fn dispatch(h: &Host, a: &Value) -> Result<Value> {
         }
         all.insert(key.clone(), flag.clone());
     }
-    let result = execute(h, &c, &s, op, sql, Some(&flag), || {
+    let mut result = execute(h, &c, &s, op, sql, Some(&flag), || {
         check_repo(h, repo, 2).is_ok()
     });
     h.tools.queries.lock().unwrap().remove(&key);
+    if let Ok(v) = result.as_mut().map_err(|_| ()).and_then(|v| if op == Op::Check { Err(()) } else { Ok(v) }) {
+        let kind = if op == Op::Schema { shown::Kind::Schema } else { shown::Kind::Rows };
+        shown::remember(h, "local", None, repo, &c, kind, v);
+    }
     if op == Op::Check && get(h, &id, rev).is_ok() {
         h.tools.checks.lock().unwrap().insert(
             id,
@@ -364,4 +402,21 @@ pub(super) fn dispatch(h: &Host, a: &Value) -> Result<Value> {
         );
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credentials_are_guarded_under_another_name() {
+        let names = |n: &[&str]| n.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        let of = |n: &str| Origin::Column(n.into());
+        let sql = "SELECT id, password AS note, upper(api_token) AS t FROM users";
+        assert_eq!(guarded(&names(&["id", "note", "t"]), &[of("id"), of("password"), Origin::Unknown], sql), [1, 2]);
+        // An unknown source is one only when the statement gives a reason.
+        assert!(guarded(&names(&["n"]), &[Origin::Unknown], "SELECT count(*) AS n FROM users").is_empty());
+        assert_eq!(guarded(&names(&["n"]), &[], "SELECT n FROM (SELECT \"Pass\", passwd n FROM u) x"), [0]);
+        assert_eq!(guarded(&names(&["password", "u"]), &[of("password"), Origin::Row], "SELECT * FROM users"), [0, 1]);
+    }
 }

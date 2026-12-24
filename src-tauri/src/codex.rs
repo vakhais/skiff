@@ -475,6 +475,11 @@ pub(crate) fn exchange_with(
                 Some(_) if ours_mcp && method == "mcpServer/elicitation/request" => {
                     let id = uuid::Uuid::new_v4().to_string();
                     let report = match mcp_approval(p,&mcp_items) {
+                        Some(view) if mode.looks_up() && p["serverName"] == "skiff_connections"
+                            && view["tool"].as_str().is_some_and(Mode::is_lookup) => {
+                            send(&mut input, json!({"id":rpc,"result":answer(&Ask::Mcp, &json!("accept")).0}))?;
+                            continue;
+                        }
                         Some(mut view) => {
                             view["id"] = json!(id);
                             pending.insert(id, (rpc.clone(), Ask::Mcp));
@@ -541,6 +546,15 @@ pub(crate) fn exchange_with(
             continue;
         }
         if v.get("error").is_some() {
+            // App Server turns a request down unread when it is overloaded,
+            // so this prompt has certainly not reached a model.
+            if v["error"]["code"] == -32001 {
+                event(json!({"sending":false}));
+                if let Some(ms) = v["error"]["data"]["retryAfterMs"].as_i64() {
+                    event(json!({"retryAfter":ms}));
+                }
+                return Err(crate::agent::REFUSED.into());
+            }
             return Err(format!("Codex 요청 실패 · 단계 {}", v["id"]));
         }
         let r = &v["result"];
@@ -626,6 +640,9 @@ pub(crate) fn exchange_with(
                         params["collaborationMode"] = json!({"mode":if *plan {"plan"} else {"default"},"settings":{"model":model}});
                     }
                     Mode::Chat => {}
+                }
+                if !event(json!({"sending":true})) {
+                    return Err("stopped".into());
                 }
                 send(
                     &mut input,

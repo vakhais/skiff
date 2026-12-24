@@ -28,7 +28,7 @@ const gitView=(()=>{
   const pref=choices.get(uid)||{},id=repos.some(r=>r.id===pref.id)?pref.id:room?.id||s.localId;
   const error=!desktop.enabled?'데스크톱 앱에서 사용할 수 있습니다.':room?'':!s.localId||!localRoot(s)?'등록된 프로젝트 대화를 선택하세요.':
    modeOf(s)<2?'선택 파일 모드에서는 전체 Git 내역을 열 수 없어요.':'';
-  return {key:scope(s),uid,repos,id,error,remote:!!room,host:room?.host||remoteUI.machine(),autoWorker:!room&&(pref.focus||(!pref.id&&s.worktree?s.uid:null)),worker:pref.worker||'',choice:pref.choice||'log',
+  return {key:scope(s),uid,repos,id,error,remote:!!room,host:room?.host||remoteUI.machine(),autoWorker:!room&&(pref.focus||(!pref.id&&places.tree(s)||null)),worker:pref.worker||'',choice:pref.choice||'log',
    sought:pref.sought||'',from:pref.from,to:pref.to,starts:[],previous:[],
    query:pref.query||'',ref:pref.ref||'',refName:pref.refName||'',commits:[],offset:0,base:null,detail:null,selected:-1,file:-1,
    patch:null,loading:'',problem:'',page:'list',revision:++serial}
@@ -88,7 +88,8 @@ const gitView=(()=>{
      v.ref=branch?.id||'';if(!branch)v.refName=''
     }
     for(const t of v.remote?[]:base.trees){
-     const worker=state.sessions.find(w=>w.worktree&&w.localId===v.id&&w.uid===t.label&&t.branch==='skiff/'+w.uid);
+     const worker=state.sessions.find(w=>w.worktree&&w.localId===v.id&&w.uid===t.label&&t.branch==='skiff/'+w.uid)||
+      state.sessions.find(w=>w.localId===v.id&&places.tree(w)===w.uid&&places.of(w)?.branch===t.branch);
      if(worker){t.uid=worker.uid;t.worker=tag(state.sessions.indexOf(worker))+' · '+worker.name}
     }
    }
@@ -340,7 +341,7 @@ const gitView=(()=>{
  }
  function summary(v){
   const c=v.commits[v.selected];if(!c)return '';
-  return '<div class="gitMeta"><div class="row"><b class="cut">'+esc(c.author)+'</b><span class="mono end">'+esc(c.id.slice(0,9))+'</span>'+icon('copy','Copy','커밋 해시 복사')+icon('mention:commit','AtSign','커밋을 대화에 참조')+'</div>'+
+  return '<div class="gitMeta"><div class="row"><b class="cut">'+esc(c.author)+'</b><span class="mono end">'+esc(c.id.slice(0,9))+'</span>'+icon('copy','Copy','커밋 해시 복사')+icon('mention:commit','AtSign','커밋을 대화에 참조')+citeBtn('cite:commit','commit',v,c)+'</div>'+
    '<div class="muted">'+esc(c.date.slice(0,16).replace('T',' '))+(c.parents.length>1?' · 첫 부모와 비교':'')+'</div>'+
    '<div class="gitSubject">'+esc(v.detail?.body||c.subject)+(v.detail?.bodyClipped?'…':'')+'</div>'+
    (c.refs?'<div class="cut accent" title="'+esc(c.refs)+'">'+esc(c.refs)+'</div>':'')+'</div>'
@@ -353,7 +354,7 @@ const gitView=(()=>{
   const result=large?null:patchRows(raw,f.kind==='new');
   const totals=result?'<span class="good">+'+result.added+'</span><span class="red">−'+result.removed+'</span>':'';
   const head='<div class="gitPath row"><span class="cut grow" title="'+esc(f.path)+'">'+esc(f.path)+'</span>'+totals+
-   icon('mention:file','AtSign','파일을 대화에 참조')+icon('mention:diff','FileDiff','변경 내용을 대화에 참조')+'</div>';
+   icon('mention:file','AtSign','파일을 대화에 참조')+icon('mention:diff','FileDiff','변경 내용을 대화에 참조')+citeBtn('cite:file','file',v,v.commits[v.selected],f,v.detail)+'</div>';
   if(p.binary||!raw)return head+empty(p.binary?'바이너리 파일입니다.':'내용 차이가 없습니다.');
   // Keep rename, mode and no-newline markers alongside the actual hunks.
   const rows=result?.rows.filter(row=>row.cls!=='meta'||!/^(diff --git |index [0-9a-f]+\.\.|--- |\+\+\+ )/.test(row.line));
@@ -424,6 +425,16 @@ const gitView=(()=>{
    }
   }
  }
+ // Beside the text reference: the same choice, held by the host.
+ const citeOf=(kind,v,commit,file,range)=>{
+  const room=shared();
+  if(desktop.child||room&&(room.id!==v.id||!remoteUI.cites(room.peer)))return null;
+  // The host reads the folder this conversation works in, not another one.
+  const s=cur(),own=!room&&(s.worktree||placeOf(v.id))?s.uid:'';
+  return gitCite(kind,{id:v.id,worker:!room&&(v.worker||'')!==own,remote:!!room},commit,file,range)
+ };
+ const citeBtn=(go,...at)=>citeOf(...at)?icon(go,'Plus','대화에 추가'):'';
+ const cite=(...at)=>{const item=citeOf(...at);if(item)return pickedRefs.add(item)};
  const mention=(v,kind)=>refer(kind,v,v.commits[v.selected],files(v)[v.file],v.detail);
  function refer(kind,{id,worker},commit,file,range){
   const room=shared(),repo=(room?sharedRepos(room):roots(cur())).find(r=>r.id===id);
@@ -508,7 +519,7 @@ const gitView=(()=>{
    (r.files?.length?'<small>파일 '+r.files.length+(r.detail?.clipped?'+':'')+'개</small>'+amounts(r.files):'')+'<span class="grow"></span>'+
    (r.loading?'<i class="spin" role="status" aria-label="변경 내용을 읽는 중"></i>':'')+
    btn('vcs:readSplit',ic('Columns2',15),'flatIc'+selected(split),'이전과 변경 후를 나란히 표시','aria-pressed="'+split+'"')+
-   (c?step(-1,'ChevronUp','더 최근 커밋')+step(1,'ChevronDown','이전 커밋')+icon('readCopy','Copy','해시 복사 · '+c.id.slice(0,7))+icon('readRef:commit','AtSign','커밋을 대화에 참조'):'');
+   (c?step(-1,'ChevronUp','더 최근 커밋')+step(1,'ChevronDown','이전 커밋')+icon('readCopy','Copy','해시 복사 · '+c.id.slice(0,7))+icon('readRef:commit','AtSign','커밋을 대화에 참조')+citeBtn('readCite:commit','commit',r,c):'');
   paint(bar,barHtml);
   const [subject,...rest]=(r.detail?.body||c?.subject||'').split('\n'),body=rest.join('\n').trim();
   paint(list.firstChild,r.problem?'<div class="gitNote gold" role="alert">'+esc(r.problem)+'</div>':
@@ -524,7 +535,7 @@ const gitView=(()=>{
    paint(el.firstChild,f.locked?'<span class="rvName row">'+ic('Lock',14)+reviewView.pathHtml(f.path)+'</span><small>표시 제한</small>':
     btn('vcs:readToggle:'+i,ic(open?'ChevronDown':'ChevronRight',14)+reviewView.pathHtml(f.path),'rvName',f.path,'aria-expanded="'+!!open+'"')+
     (flag[f.change]&&f.change!=='M'?'<small>'+flag[f.change]+'</small>':'')+amounts([f])+
-    '<span class="row rvActs end">'+icon('readRef:file:'+i,'AtSign','파일을 대화에 참조')+icon('readRef:diff:'+i,'FileDiff','변경 내용을 대화에 참조')+'</span>');
+    '<span class="row rvActs end">'+icon('readRef:file:'+i,'AtSign','파일을 대화에 참조')+icon('readRef:diff:'+i,'FileDiff','변경 내용을 대화에 참조')+citeBtn('readCite:file:'+i,'file',r,r.commit,f,r.detail)+'</span>');
    paint(el.lastChild,!open||f.locked?'':!p?'<div class="gitNote">변경 내용을 읽는 중…</div>':p.problem?'<div class="gitNote gold">'+esc(p.problem)+'</div>':
     p.binary?'<div class="gitNote">바이너리 파일입니다.</div>':!p.rows.length?'<div class="gitNote">내용 차이가 없습니다.</div>':
     '<div class="rvCode" tabindex="0" role="group" aria-label="'+esc(f.path)+' 변경 내용">'+reviewCode(p.rows,split)+'</div>'+(p.more?'<div class="gitNote">일부만 표시했습니다. 나머지는 파일에서 확인하세요.</div>':''))
@@ -543,6 +554,7 @@ const gitView=(()=>{
   if(op==='readSplit'){lay().diffStyle=lay().diffStyle===2?1:2;save();return repaint(r)}
   if(op==='readCopy')return skiffMenus.copy(r.commit.id,'커밋 해시를 복사했어요.');
   if(op==='readRef')return refer(a,r,r.commit,r.files?.[+b],r.detail);
+  if(op==='readCite')return cite(a,r,r.commit,r.files?.[+b],r.detail);
   if(op==='readToggle'){r.open.set(i,!r.open.get(i));repaint(r);return fillRead(r)}
   if(op==='readStep'){
    const at=r.list.findIndex(c=>c.id===r.commit.id),next=r.list[at+i];
@@ -584,6 +596,7 @@ const gitView=(()=>{
   if(action==='refresh')return load(v);
   if(!v.base)return;
   if(action==='mention')return mention(v,index);
+  if(action==='cite')return cite(index,v,v.commits[v.selected],files(v)[v.file],v.detail);
   if(['log','changes','trees','compare'].includes(action)){
    if(action==='trees'&&v.remote)return;
    v.choice=action;v.page='list';positions.clear();

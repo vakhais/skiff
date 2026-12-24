@@ -6,6 +6,11 @@ pub(crate) mod review;
 #[cfg(test)]
 pub(crate) mod steps;
 pub(crate) mod team;
+pub(crate) mod workspace;
+pub(crate) mod checkpoint;
+pub(crate) mod candidate;
+pub(crate) mod apply;
+pub(crate) mod environment;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -97,13 +102,29 @@ fn roots(db: &Path) -> Result<Roots> {
         })
         .collect()
 }
+/// A project registered from now on carries `apply`, the default its work is
+/// applied by (docs/37). One that was here before has none and is asked about.
 fn save(db: &Path, list: &Roots) -> Result<()> {
+    let old: Value = fs::read(db).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let projects: serde_json::Map<String, Value> = list
         .iter()
-        .map(|(k, e)| (k.clone(), json!({"path":e.path,"level":e.level})))
+        .map(|(k, e)| {
+            let mut row = json!({"path":e.path,"level":e.level});
+            // The first version kept the paths at the top.
+            match old["projects"].get(k).or(old.get(k)) {
+                Some(before) if before["apply"].is_string() => row["apply"] = before["apply"].clone(),
+                Some(_) => {}
+                None => row["apply"] = json!("auto"),
+            }
+            (k.clone(), row)
+        })
         .collect();
     let data = json!({"version":VERSION,"projects":projects});
     replace(db, &serde_json::to_vec(&data).map_err(|e| e.to_string())?)
+}
+/// Whether the project was registered with automatic application as its default.
+pub(crate) fn enrolled(db: &Path, project: &str) -> bool {
+    fs::read(db).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).is_some_and(|v| v["projects"][project]["apply"] == "auto")
 }
 fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().ok_or("상위 경로 없음")?;
@@ -423,21 +444,27 @@ fn entry(db: &Path, project: &str) -> Result<Entry> {
     }
     Ok(e)
 }
-fn root(db: &Path, project: &str) -> Result<PathBuf> {
+pub(crate) fn root(db: &Path, project: &str) -> Result<PathBuf> {
     Ok(entry(db, project)?.path)
 }
 pub(crate) fn agent_ceiling(db: &Path, project: &str) -> Result<u8> {
     Ok(entry(db, project)?.level)
 }
-/// The project folder and step for an agent run, if the stored step allows
-/// the one requested (`tier`, 2 when absent).
+/// The folder and step for an agent run, if the stored step allows the one
+/// requested (`tier`, 2 when absent). The folder is the conversation's own
+/// worktree once it has one, so tools and views see what the provider sees.
 pub fn agent_root(db: &Path, request: &Value) -> Result<(PathBuf, u8)> {
     let (root, tier) = agent_root_from(db, request)?;
     if request["worktree"] == true {
         if tier < 4 { return Err("워크트리 실행 권한을 확인하세요.".into()); }
         return Ok((team::worker(db, &root, request["session"].as_str().unwrap())?, tier));
     }
-    Ok((root, tier))
+    // Made and named by the host, for one conversation.
+    if request["candidate"].is_string() {
+        return Ok((candidate::opened(db, request)?, tier));
+    }
+    let own = workspace::current(db, &root, request)?;
+    Ok((own.unwrap_or(root), tier))
 }
 fn agent_root_from(db: &Path, request: &Value) -> Result<(PathBuf, u8)> {
     let project = request["project"].as_str().ok_or("프로젝트 ID 누락")?;
@@ -561,7 +588,7 @@ pub(crate) fn list_dir(root: &Path, dir: &str) -> Result<Value> {
     Ok(json!({"dir":prefix,"entries":entries,"truncated":truncated}))
 }
 #[tauri::command]
-pub async fn list_tree(window: WebviewWindow, project: String, dir: String) -> Result<Value> {
+pub async fn list_tree(window: WebviewWindow, project: String, dir: String, session: Option<String>) -> Result<Value> {
     let db = registry(&window)?;
     // Keep the synthetic docking project readable across focus and polling refreshes.
     #[cfg(feature = "smoke")]
@@ -571,17 +598,25 @@ pub async fn list_tree(window: WebviewWindow, project: String, dir: String) -> R
         let root = sample.path().canonicalize().map_err(|e| e.to_string())?;
         return list_dir(&root, &dir);
     }
-    list_dir(&root(&db, &project)?, &dir)
+    list_dir(&seen_from(&db, root(&db, &project)?, session)?, &dir)
+}
+/// The folder as the conversation `session` sees it: its own worktree if it
+/// works in one, the registered folder otherwise.
+fn seen_from(db: &Path, root: PathBuf, session: Option<String>) -> Result<PathBuf> {
+    match session {
+        Some(s) => Ok(workspace::of(db, &root, &s)?.unwrap_or(root)),
+        None => Ok(root),
+    }
 }
 /// A local preview never creates a model attachment or changes the selection.
 #[tauri::command]
-pub async fn preview_text(window: WebviewWindow, project: String, file: String) -> Result<String> {
+pub async fn preview_text(window: WebviewWindow, project: String, file: String, session: Option<String>) -> Result<String> {
     let db = registry(&window)?;
     let target = entry(&db, &project)?;
     if target.level < 2 {
         return Err("프로젝트의 파일 읽기 권한을 확인하세요.".into());
     }
-    read_source(&target.path, &file)
+    read_source(&seen_from(&db, target.path, session)?, &file)
 }
 fn read_source(root: &Path, name: &str) -> Result<String> {
     let path = resolve(root, name)?;

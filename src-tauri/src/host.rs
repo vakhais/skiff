@@ -21,7 +21,13 @@ pub mod daemon;
 pub(crate) mod update_log;
 mod remote;
 mod transcript;
+mod search;
 mod queue;
+mod environment;
+mod project_notes;
+mod apply;
+mod approvals;
+mod effects;
 #[cfg(test)]
 mod rollback;
 mod multi;
@@ -38,6 +44,9 @@ fn now() -> i64 {
 
 pub struct Store {
     db: Connection,
+    // One read-only WAL connection for the local UI's long literal searches.
+    // Remote readers continue to use the room lock and sharing checks.
+    search_reader: Option<Arc<Mutex<Connection>>>,
 }
 
 /// What a command id has already done.
@@ -84,10 +93,23 @@ impl Store {
         )
         .map_err(|e| e.to_string())?;
         queue::tables(&db).map_err(|e| e.to_string())?;
-        let store = Store { db };
+        environment::tables(&db).map_err(|e| e.to_string())?;
+        project_notes::tables(&db).map_err(|e| e.to_string())?;
+        remote::cites::tables(&db).map_err(|e| e.to_string())?;
+        remote::material::tables(&db).map_err(|e| e.to_string())?;
+        apply::tables(&db).map_err(|e| e.to_string())?;
+        approvals::tables(&db).map_err(|e| e.to_string())?;
+        effects::tables(&db).map_err(|e| e.to_string())?;
+        let search_reader = transcript::reader(&db);
+        let store = Store { db, search_reader };
+        // Before the open turns of the earlier version are closed.
+        store.note_earlier_work()?;
         {
             let tx = store.db.unchecked_transaction().map_err(|e| e.to_string())?;
             queue::recover(&tx)?;
+            // Before the turns are closed, so a client hears of these first.
+            effects::recover(&store)?;
+            approvals::recover(&store)?;
             tx.commit().map_err(|e| e.to_string())?;
         }
         store.recover_turns()?;
@@ -158,6 +180,37 @@ impl Store {
             [json!({"error":"host_interrupted"}).to_string()]).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
     }
+    /// Once, when a host with separate work first opens this store: which
+    /// conversations had already written in the registered folder, and what.
+    fn note_earlier_work(&self) -> Result<(), String> {
+        let e = |e: rusqlite::Error| e.to_string();
+        let known: bool = self.db
+            .query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key='earlier-work')", [], |r| r.get(0)).map_err(e)?;
+        if known { return Ok(()); }
+        let mut found = serde_json::Map::new();
+        // A plan turn does not write, whatever else changed while it ran.
+        let mut q = self.db.prepare("SELECT e.session,json_extract(e.body,'$.workspaceChanges.rows') FROM events e
+            WHERE json_type(e.body,'$.workspaceChanges')='object'
+            AND NOT EXISTS(SELECT 1 FROM attempts a JOIN requests r ON r.id=a.request
+                WHERE a.run=e.run AND json_extract(r.body,'$.turn.workspace.plan')=1)").map_err(e)?;
+        for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).map_err(e)? {
+            let (session, rows) = row.map_err(e)?;
+            let rows: Value = serde_json::from_str(&rows.unwrap_or_default()).unwrap_or_default();
+            let list = found.entry(session).or_insert_with(|| json!([])).as_array_mut().unwrap();
+            for path in rows.as_array().into_iter().flatten().map(|r| &r["path"]) {
+                if !list.contains(path) { list.push(path.clone()); }
+            }
+        }
+        let open = self.db.prepare("SELECT session FROM active_turns")
+            .and_then(|mut q| q.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()).map_err(e)?;
+        for session in open { found.insert(session, json!(true)); }
+        self.db.execute("INSERT INTO meta(key,value) VALUES('earlier-work',?1)", [Value::Object(found).to_string()]).map_err(e)?;
+        Ok(())
+    }
+    fn earlier_work(&self, session: &str) -> Option<crate::project::workspace::Kept> {
+        let all: String = self.db.query_row("SELECT value FROM meta WHERE key='earlier-work'", [], |r| r.get(0)).ok()?;
+        serde_json::from_value(serde_json::from_str::<Value>(&all).ok()?.get(session)?.clone()).ok()
+    }
     fn prune(&self) -> Result<(), String> {
         let head = self.head();
         // A desktop may have been closed throughout a long remote job.
@@ -176,12 +229,7 @@ impl Store {
                 WHERE m.key='remote-v1' AND json_extract(j.value,'$.scope') LIKE 'p:%'))
         )", params![head - KEEP_EVENTS]).map_err(|e| e.to_string())?;
         self.db.execute("DELETE FROM commands WHERE at < ?1", params![now() - KEEP_COMMANDS]).map_err(|e| e.to_string())?;
-        queue::prune(&self.db)?;
-        // A turn that was running when the host stopped can no longer be answered.
-        self.db
-            .execute("UPDATE approvals SET decision='\"expired\"' WHERE decision IS NULL", [])
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        queue::prune(&self.db)
     }
     /// This host's id, made once and kept.
     pub fn host_id(&self) -> Result<String, String> {
@@ -206,6 +254,32 @@ impl Store {
             .execute("INSERT INTO events(session,run,at,body) VALUES(?1,?2,?3,?4)", params![session, run, now(), body.to_string()])
             .map_err(|e| e.to_string())?;
         Ok(self.db.last_insert_rowid())
+    }
+    /// An event together with what it means for the requests of its run.
+    fn record(&self, session: &str, run: &str, body: &Value) -> Result<i64, String> {
+        let asked = body["approval"]["id"].as_str().or(body["question"]["id"].as_str())
+            .filter(|_| body["approval"]["status"].is_null());
+        let settled = body["resolved"]["id"].as_str();
+        let done = body["done"].is_object();
+        if asked.is_none() && settled.is_none() && !done {
+            return self.append(session, run, body);
+        }
+        let tx = self.db.unchecked_transaction().map_err(|e| e.to_string())?;
+        if let Some(id) = asked { approvals::open(&tx, id, run, session, body)?; }
+        if let Some(id) = settled { approvals::resolved(&tx, id, run, &body["resolved"]["decision"])?; }
+        if done { approvals::ended(&tx, run)?; }
+        let seq = self.append(session, run, body)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(seq)
+    }
+    /// Why a run that was cut off must not be started again on its own: it
+    /// may have done something whose result nobody saw. `None`: nothing known
+    /// speaks against it.
+    fn repeat_hold(&self, run: &str) -> Result<Option<&'static str>, String> {
+        if effects::unsettled(&self.db, run)? {
+            return Ok(Some("실행 결과 확인 필요"));
+        }
+        approvals::unsettled(&self.db, run)
     }
     /// Events after `seq`, oldest first, as the frames clients receive.
     pub fn since(&self, seq: i64) -> Result<Vec<String>, String> {
@@ -249,11 +323,13 @@ impl Store {
     /// Ends a turn: its reply, its place and what its conversation runs next
     /// are recorded together, so a crash cannot leave half of it.
     /// `true`: the queue of the conversation changed with it.
-    fn finish_turn(&self, command: &str, session: &str, run: &str, done: &Value) -> bool {
+    /// `root` is the folder it worked in.
+    fn finish_turn(&self, command: &str, session: &str, run: &str, done: &Value, root: Option<&Path>) -> bool {
+        let place = root.and_then(queue::attempts::place);
         let Ok(tx) = self.db.unchecked_transaction() else { return false };
         if self.finish(command, &json!({"accepted":true,"run":run,"done":done})).is_ok()
             && tx.execute("DELETE FROM active_turns WHERE command=?1", [command]).is_ok() {
-            if let Ok(changed) = queue::settle(&tx, session, run, done) {
+            if let Ok(changed) = queue::settle(&tx, session, run, done, place.as_deref()) {
                 return tx.commit().is_ok() && changed;
             }
         }
@@ -282,34 +358,6 @@ impl Store {
             .map_err(|e| e.to_string())?;
         rows.map(|r| r.map_err(|e| e.to_string())).collect()
     }
-    pub fn open_approval(&self, id: &str, run: &str, session: &str, body: &Value) -> Result<(), String> {
-        self.db
-            .execute(
-                "INSERT OR IGNORE INTO approvals(id,run,session,at,body) VALUES(?1,?2,?3,?4,?5)",
-                params![id, run, session, now(), body.to_string()],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-    /// Keeps the first decision. Returns the one already kept, if any.
-    pub fn decide(&self, id: &str, decision: &Value, device: &str) -> Result<Option<Value>, String> {
-        let changed = self
-            .db
-            .execute(
-                "UPDATE approvals SET decision=?2, device=?3 WHERE id=?1 AND decision IS NULL",
-                params![id, decision.to_string(), device],
-            )
-            .map_err(|e| e.to_string())?;
-        if changed == 1 {
-            return Ok(None);
-        }
-        let kept: Option<Option<String>> = self
-            .db
-            .query_row("SELECT decision FROM approvals WHERE id=?1", params![id], |r| r.get(0))
-            .optional()
-            .map_err(|e| e.to_string())?;
-        Ok(Some(kept.flatten().and_then(|d| serde_json::from_str(&d).ok()).unwrap_or(json!("unknown"))))
-    }
 }
 
 fn frame(seq: i64, session: &str, run: &str, body: Value) -> String {
@@ -324,8 +372,19 @@ pub struct Host {
     tools: tools::Runtime,
     running: Mutex<std::collections::HashSet<String>>,
     checkout_locks: Mutex<std::collections::HashMap<String, String>>,
+    /// Calls of Skiff's own tools that this process is running right now.
+    effects_live: Mutex<std::collections::HashSet<String>>,
+    #[cfg(test)]
+    wire: Mutex<Option<remote::Wire>>,
     /// Held from choosing a request to having started it. Taken before any other lock.
     starting: Mutex<()>,
+    /// One pass at a time over linked results, and over idle folders.
+    linking: Mutex<()>,
+    tidying: Mutex<()>,
+    /// A folder may have become idle, or space is needed.
+    idle_folders: std::sync::atomic::AtomicBool,
+    /// Runs whose folder is being prepared, and whether they were stopped.
+    preparing: Mutex<std::collections::HashMap<String, bool>>,
     /// The real folder of every registered agent turn, by run.
     roots: Mutex<std::collections::HashMap<String, PathBuf>>,
     /// This start of the host. What was granted until a restart names it.
@@ -356,6 +415,19 @@ fn checkout_lock(turn: &Value) -> Option<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
 }
+/// The same, once the conversation's own worktree is taken into account: a
+/// turn that works there does not hold up the registered folder.
+fn folder_lock(registry: &Path, turn: &Value) -> Option<String> {
+    use crate::project::workspace::{place, Place};
+    let project = checkout_lock(turn)?;
+    let own = match place(registry, &turn["workspace"]) {
+        Ok(Place::New) => true,
+        Ok(Place::At(at)) => crate::project::agent_root(registry, &json!({"session":"lock","project":project}))
+            .is_ok_and(|(root, _)| root != at),
+        Err(_) => false,
+    };
+    (!own).then_some(project)
+}
 
 static HOST: OnceLock<Arc<Host>> = OnceLock::new();
 
@@ -374,6 +446,8 @@ pub fn start(app: &tauri::AppHandle) -> Result<(), String> {
     let host = Arc::new(Host::new(Store::open(&db)?, registry)?);
     host.advance();
     host.watch_requests();
+    host.watch_folders();
+    host.watch_effects();
     remote::resume(&host);
     HOST.set(host).map_err(|_| "host started twice".to_string())
 }
@@ -426,6 +500,11 @@ pub async fn host_command(window: tauri::WebviewWindow, id: String, kind: String
 impl Host {
     pub fn new(store: Store, registry: PathBuf) -> Result<Self, String> {
         let id = store.host_id()?;
+        crate::project::checkpoint::recover(&registry);
+        crate::project::workspace::recover(&registry);
+        for gone in transcript::deleted(&store.db)? {
+            crate::project::checkpoint::forget(&registry, &gone);
+        }
         Ok(Host {
             maintenance: Default::default(),
             remote: Mutex::new(remote::Remote::load(&store)?),
@@ -434,7 +513,14 @@ impl Host {
             tools: tools::Runtime::default(),
             running: Default::default(),
             checkout_locks: Default::default(),
+            effects_live: Default::default(),
+            #[cfg(test)]
+            wire: Default::default(),
             starting: Default::default(),
+            linking: Default::default(),
+            tidying: Default::default(),
+            idle_folders: Default::default(),
+            preparing: Default::default(),
             roots: Default::default(),
             boot: uuid::Uuid::new_v4().to_string(),
             cancelled_workers: Default::default(),
@@ -451,32 +537,48 @@ impl Host {
         // Same length and every byte compared, so timing says nothing.
         token.len() == self.token.len() && token.bytes().zip(self.token.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0
     }
-    /// Stores the event and hands it to every connected client.
-    fn publish(&self, session: &str, run: &str, mut body: Value) {
+    /// Stores the event and hands it to every connected client. `false`: it
+    /// was not stored, nobody saw it and a request in it has no one to answer.
+    fn publish(&self, session: &str, run: &str, mut body: Value) -> bool {
         if body["approval"]["skiffTarget"].is_string(){
             tools::label_check(self,session,run,&mut body["approval"]);
         }
         // Tells a question of this version from one an older version asked.
         if body["prompt"].is_string() { body["q"] = json!(1); }
         let store = self.store.lock().unwrap();
-        if let Some(key) = body["approval"]["id"].as_str().or(body["question"]["id"].as_str()) {
-            if body["approval"]["status"].is_null() {
-                let _ = store.open_approval(key, run, session, &body);
-            }
+        // Bookkeeping of the attempt, not something to show.
+        if let Some(on) = body["sending"].as_bool() {
+            return queue::attempts::sending(&store.db, run, on);
         }
-        let Ok(seq) = store.append(session, run, &body) else { return };
+        if let Some(ms) = body["retryAfter"].as_i64() {
+            queue::attempts::not_before(&store.db, run, ms);
+            return true;
+        }
+        if body["prompt"].is_string() && body["worker"].is_null() {
+            queue::attempts::label(&store.db, run, &mut body);
+        }
+        let Ok(seq) = store.record(session, run, &body) else { return false };
         let queued = body["steer"].is_object() && queue::steered(&store.db, session, &body["steer"]).unwrap_or(false);
         // An idle peer can wait for the start of the next turn. Active streams
         // batch deltas on the client, so do not wake every peer on each token.
         if body.get("prompt").is_some() || body.get("done").is_some()
             || body.get("approval").is_some() || body.get("question").is_some()
-            || body.get("resolved").is_some() || body.get("steer").is_some(){
+            || body.get("resolved").is_some() || body.get("steer").is_some()
+            || body.get("effect").is_some(){
             self.transcript_changed.notify_all();
         }
         let text = frame(seq, session, run, body);
         self.subscribers.lock().unwrap().retain(|tx| tx.send(text.clone()).is_ok());
         drop(store);
         if queued { self.queue_changed(session); }
+        true
+    }
+    /// How a delegated worker run was announced, `null` for any other run.
+    fn worker_of(&self, session: &str, run: &str) -> Value {
+        self.store.lock().unwrap().db.query_row(
+            "SELECT body FROM events WHERE run=?1 AND session=?2 AND json_type(body,'$.worker')='object' ORDER BY seq LIMIT 1",
+            params![run, session], |r| r.get::<_, String>(0)).ok()
+            .and_then(|v| serde_json::from_str(&v).ok()).unwrap_or(Value::Null)
     }
     /// Adds a client. With `from`, it first gets the events after that seq;
     /// without, only new ones. The store stays locked meanwhile, so nothing
@@ -500,11 +602,16 @@ impl Host {
         if uuid::Uuid::parse_str(id).is_err() {
             return json!({"error":"명령 ID가 올바르지 않습니다."});
         }
+        // Named so that a daemon from before references refuses it.
+        let kind = match kind {
+            "turnCited" if args["cites"].as_array().is_some_and(|v| !v.is_empty()) => "turn",
+            kind => kind,
+        };
         if kind=="remote" && device=="local" {
             return remote::local(self,args).unwrap_or_else(|e|json!({"error":e}));
         }
         if kind=="transcript" && device=="local" {
-            return transcript::command(&mut self.store.lock().unwrap(), &args)
+            return transcript::local(&self.store, &args)
                 .unwrap_or_else(|e|json!({"error":e}));
         }
         // Profiles and connection details stay out of documents, event
@@ -532,6 +639,29 @@ impl Host {
         }
         if kind=="queue" {
             return if device=="local" {self.requests(id,args)} else {json!({"error":"허용되지 않은 명령입니다."})};
+        }
+        // Only at this computer can the user look at what ran and say so.
+        if kind=="effects" {
+            return if device=="local" {self.effects(&args).unwrap_or_else(|e|json!({"error":e}))} else {json!({"error":"허용되지 않은 명령입니다."})};
+        }
+        if kind=="workspace" {
+            return if device=="local" {self.location(&args).unwrap_or_else(|e|json!({"error":e}))} else {json!({"error":"허용되지 않은 명령입니다."})};
+        }
+        // A paired computer decides through its shared conversation instead.
+        if kind=="apply" {
+            return if device=="local" {self.apply_call(&args,queue::Reader::LOCAL,"local",true,true,&|_|true).unwrap_or_else(|e|json!({"error":e}))} else {json!({"error":"허용되지 않은 명령입니다."})};
+        }
+        // Commands of the project and its folders: only at this computer.
+        // Contents never enter a workspace document, command log or event.
+        if kind=="projectMemory" {
+            return if device=="local" {project_notes::command(self,id,&args).unwrap_or_else(|e|json!({"error":e}))} else {json!({"error":"이 컴퓨터에서만 메모리를 관리할 수 있어요."})};
+        }
+        // Only reads and stores where something is, so nothing to journal.
+        if kind=="cite" {
+            return if device=="local" {remote::cites::command(self,&args,"local").unwrap_or_else(|e|json!({"error":e}))} else {json!({"error":"허용되지 않은 명령입니다."})};
+        }
+        if kind=="environment" {
+            return if device=="local" {self.environment(&args).unwrap_or_else(|e|json!({"error":e}))} else {json!({"error":"허용되지 않은 명령입니다."})};
         }
         if kind=="finale" {
             return if device=="local" {self.finale(args)} else {json!({"error":"허용되지 않은 명령입니다."})};
@@ -583,7 +713,7 @@ impl Host {
             // Another device only gets here through its shared conversation.
             "steer" if device=="local" || args["remote"]==true => self.steer(&args),
             "put" => self.put(&args, device),
-            "git" if device=="local" => match crate::project::team::step(&self.registry, &args["request"]) {
+            "git" if device=="local" => match self.window_git(&args["request"]) {
                 Ok(v) => json!({"value":v}),
                 Err(e) => json!({"error":e}),
             },
@@ -620,6 +750,9 @@ impl Host {
                         if let Some(sub) = child {
                             let _ = agent::cancel(&sub);
                         }
+                        json!({"ok":true})
+                    } else if let Some(stop) = self.preparing.lock().unwrap().get_mut(run) {
+                        *stop = true;
                         json!({"ok":true})
                     } else {
                         agent::cancel(run).map(|_| json!({"ok":true})).unwrap_or_else(|e| json!({"error":e}))
@@ -697,18 +830,6 @@ impl Host {
         }
         json!({"ok":true})
     }
-    fn answer(&self, args: Value, device: &str) -> Value {
-        let (Some(run), Some(key)) = (args["run"].as_str(), args["id"].as_str()) else {
-            return json!({"error":"잘못된 응답입니다."});
-        };
-        let decision = args["decision"].clone();
-        // The running turn keeps the first answer; the store remembers who gave it.
-        if let Err(e) = tools::answer(self,run,key,&decision) {
-            return json!({"error":e});
-        }
-        let _ = self.store.lock().unwrap().decide(key, &decision, device);
-        json!({"ok":true})
-    }
     /// Registers a worker turn that starts once every run in `after` has
     /// finished with a result (or once a shared-checkout write lock is free),
     /// even when no window is open: {"after":[run…],"turn":{turn args}}.
@@ -722,6 +843,8 @@ impl Host {
         let has_lock = checkout_lock(turn).is_some();
         if (after.is_empty() && !has_lock) || after.len() > 8 || after.len() != args["after"].as_array().map_or(0, Vec::len)
             || run.is_empty() || session.is_empty() || after.contains(&run)
+            // An assignment names none, and a stored one would lose them.
+            || turn["cites"].as_array().is_some_and(|v| !v.is_empty())
             || serde_json::from_value::<ChatRequest>(turn.clone()).is_err() {
             return json!({"error":"후속 작업 요청을 확인하세요."});
         }
@@ -777,10 +900,23 @@ impl Host {
             Ok(json!({"state":r.get::<_,String>(0)?,"result":result.and_then(|v| serde_json::from_str::<Value>(&v).ok())}))
         }).unwrap_or_else(|_| json!({"error":"통합 기록이 없습니다."}))
     }
-    fn finale_set(&self, id: &str, state: &str, result: &Value) {
+    fn finale_set(self: &Arc<Self>, id: &str, state: &str, result: &Value) {
         let store = self.store.lock().unwrap();
+        // Stopped while the gate refused it: no later answer and no turn that
+        // ends brings it back. One that began to be applied keeps its rest.
+        let stopped = state == "held" && result["block"].is_string() && store.db.query_row(
+            "SELECT state='stopping' FROM finales WHERE id=?1", [id], |r| r.get::<_, bool>(0)).unwrap_or(false);
+        let mut result = result.clone();
+        if stopped {
+            result["reason"] = json!("작업 중단");
+            if let Some(o) = result.as_object_mut() { o.remove("block"); o.remove("apply"); }
+        }
         let _ = store.db.execute("UPDATE finales SET state=?2, result=?3 WHERE id=?1", params![id, state, result.to_string()]);
         let _ = store.db.execute("DELETE FROM meta WHERE key='cancel-team/'||?1", [id]);
+        drop(store);
+        self.report_team(id);
+        // The turn it was held for may have ended before this was written.
+        if state == "held" { self.resume_waiting(); }
     }
     /// The last `done` of each run, or None while one is missing or running.
     fn results(&self, store: &Store, runs: &[String]) -> Option<Vec<Value>> {
@@ -875,11 +1011,57 @@ impl Host {
             self.finale_set(id, "held", &json!({"reason":e}));
         }
     }
-    fn merge(&self, id: &str, plan: &Value) {
-        match self.git_step(plan, "finish") {
-            Ok(v) => self.finale_set(id, "merged", &v),
-            Err(e) => self.finale_set(id, "held", &json!({"reason":e})),
+    /// The batch is what is applied, so a window that finishes it itself meets
+    /// the same decisions.
+    fn merge(self: &Arc<Self>, id: &str, plan: &Value) {
+        let batch = plan["batch"].as_str().unwrap_or("");
+        if let Err(block) = self.open_team(batch, std::slice::from_ref(plan), &json!({"review":plan["check"]["run"]})) {
+            return self.finale_set(id, "held", &json!({"reason":block["reason"],"block":block["kind"],"apply":batch}));
         }
+        match self.git_step(plan, "finish") {
+            Ok(v) => {
+                self.close_team(batch, &v);
+                self.finale_set(id, "merged", &v)
+            }
+            Err(e) => {
+                self.stuck_team(batch, &e, &json!([]));
+                self.finale_set(id, "held", &json!({"reason":e,"apply":batch}))
+            }
+        }
+    }
+    /// Goes on after a decision: only what the gate had stopped, with the
+    /// result and the check it already has.
+    fn resume_team(self: &Arc<Self>, apply: &str) -> Result<(), String> {
+        let row: Option<(String, String, String)> = {
+            let store = self.store.lock().unwrap();
+            let row: Option<(String, String, String)> = store.db.query_row("SELECT id,plan,result FROM finales WHERE state='held' AND json_extract(result,'$.apply')=?1 ORDER BY at DESC LIMIT 1",
+                [apply], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().map_err(|e| e.to_string())?;
+            row.filter(|(id, plan, _)| {
+                let state = if plan.contains("\"lanes\"") { "multi" } else { "merging" };
+                store.db.execute("UPDATE finales SET state=?2 WHERE id=?1 AND state='held'", [id.as_str(), state]).unwrap_or(0) == 1
+            })
+        };
+        // No row: the window holds the batch and asks again itself.
+        let Some((id, plan, result)) = row else { return Ok(()) };
+        self.reopen_team(apply);
+        let plan: Value = serde_json::from_str(&plan).map_err(|e| e.to_string())?;
+        let mut out: Value = serde_json::from_str(&result).unwrap_or_default();
+        let host = self.clone();
+        std::thread::spawn(move || {
+            if plan["lanes"].is_array() {
+                return host.resume_multi(&id, &plan, &mut out);
+            }
+            match host.git_step(&plan, "resume") {
+                Ok(v) if v["done"].is_object() => {
+                    host.close_team(plan["batch"].as_str().unwrap_or(""), &v["done"]);
+                    host.finale_set(&id, "merged", &v["done"])
+                }
+                Ok(v) if v["conflict"].is_null() => host.merge(&id, &plan),
+                Ok(_) => host.finale_set(&id, "held", &json!({"reason":"병합 충돌"})),
+                Err(e) => host.finale_set(&id, "held", &json!({"reason":e,"apply":plan["batch"]})),
+            }
+        });
+        Ok(())
     }
     /// Starts every waiting follow-up whose predecessors have all finished and
     /// whose shared-checkout write lock (if any) is free. A predecessor that
@@ -887,7 +1069,11 @@ impl Host {
     pub fn advance(self: &Arc<Self>) {
         // On its own thread: a caller may hold the shared-computer state.
         let host = self.clone();
-        std::thread::spawn(move || host.advance_requests());
+        std::thread::spawn(move || {
+            host.advance_requests();
+            // After them: the next request of the conversation runs first.
+            host.resume_waiting();
+        });
         self.advance_finales();
         let ready: Vec<(String, String, Value, Option<String>, Result<Vec<Value>, String>)> = {
             let store = self.store.lock().unwrap();
@@ -913,7 +1099,7 @@ impl Host {
                     Ok(results)
                 };
                 let parsed: Value = serde_json::from_str(&args).unwrap_or(Value::Null);
-                let lock = if outcome.is_ok() { checkout_lock(&parsed) } else { None };
+                let lock = if outcome.is_ok() { folder_lock(&self.registry, &parsed) } else { None };
                 if let Some(ref project) = lock {
                     if locks.get(project).is_some_and(|owner| owner != &run) {
                         continue 'rows;
@@ -962,13 +1148,124 @@ impl Host {
             self.advance();
         }
     }
+    /// Finds or makes the folder this turn works in.
+    fn settle_place(self: &Arc<Self>, args: &Value) -> Result<(), String> {
+        let w = &args["workspace"];
+        if w["agent"] != true { return Ok(()); }
+        let session = w["shareWith"].as_str().or(w["session"].as_str()).unwrap_or("");
+        let kept = self.store.lock().unwrap().earlier_work(session);
+        if crate::project::workspace::begin(&self.registry, w, kept)? { self.place_changed(); }
+        Ok(())
+    }
+    /// Who a change of this turn will belong to. None for turns that only read.
+    fn evidence(&self, args: &Value) -> Option<(PathBuf, crate::project::checkpoint::Source)> {
+        use crate::project::{agent_root, checkpoint::Source, workspace};
+        let w = &args["workspace"];
+        let (run, session) = (args["run"].as_str()?, w["session"].as_str()?);
+        if !workspace::writes(w) { return None; }
+        let (at, _) = agent_root(&self.registry, w).ok()?;
+        let attempt: Option<(String, i64)> = self.store.lock().unwrap().db
+            .query_row("SELECT request,n FROM attempts WHERE run=?1", [run], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional().ok().flatten();
+        // Kept with the conversation whose work it is, also for its workers.
+        let owner = w["shareWith"].as_str().unwrap_or(session);
+        let mut work = json!({"request":attempt.as_ref().map(|a| &a.0),"attempt":attempt.as_ref().map(|a| a.1),
+            "worker":(owner != session || w["worktree"] == true).then_some(session)});
+        let own = if w["worktree"] == true {
+            work["id"] = json!(session);
+            true
+        } else {
+            let found = workspace::record(&self.registry, w["project"].as_str()?, owner)
+                .ok().flatten().and_then(|r| r.work)
+                .filter(|x| x.open(&self.registry).is_ok_and(|p| p == at));
+            if let Some(x) = &found {
+                for (key, value) in [("id", json!(x.id)), ("generation", json!(x.generation)), ("base", json!(x.base)), ("target", json!(x.target))] {
+                    work[key] = value;
+                }
+            }
+            found.is_some()
+        };
+        Some((at, Source { session: owner.to_owned(), run: run.to_owned(), kind: "turn", project: w["project"].clone(), work, own }))
+    }
+    /// Paired computers show where a conversation works in their lists.
+    fn place_changed(self: &Arc<Self>) {
+        // On its own thread: a caller may hold the shared-computer state.
+        let host = self.clone();
+        std::thread::spawn(move || {
+            host.remote.lock().unwrap().touch();
+            host.catalog_changed.notify_all();
+            host.publish("", "", json!({"catalogChanged":true}));
+        });
+    }
+    /// Runs a provider in the folder settled for it, and keeps what it changed
+    /// there. When `call` returns the provider process is gone, however it ended.
+    fn noted(&self, workspace: &Value, run: &str, call: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+        use crate::project::{checkpoint, workspace::joined};
+        #[cfg(test)]
+        agent::slow_start(&self.registry);
+        let check = workspace["candidate"].as_str();
+        if check.is_some() { crate::project::candidate::enter(&self.registry, workspace)?; }
+        // Not part of what the turn changes, and nothing was sent yet if it fails.
+        if let Err(e) = self.prepared(workspace, run) {
+            if let Some(id) = check { crate::project::candidate::closed(&self.registry, id); }
+            return Err(e);
+        }
+        let evidence = self.evidence(&json!({"workspace":workspace,"run":run}));
+        joined(&self.registry, workspace, run)?;
+        let mut note = evidence.and_then(|(at, source)| checkpoint::start(&self.registry, &at, source));
+        // Compared here, with no lock held and nothing left to do before the
+        // provider: a retry must find the folder as the last attempt left it.
+        let seen = note.as_ref().and_then(|n| n.mark.clone());
+        let ready = queue::attempts::begin(&self.store.lock().unwrap().db, run, seen.as_deref());
+        let result = ready.and_then(|_| call());
+        if let Some(note) = &mut note {
+            note.close(if result.is_ok() { "done" } else { "failed" });
+            queue::attempts::left(&self.store.lock().unwrap().db, run, note.mark.as_deref());
+        }
+        // While the run still holds its folder.
+        if result.is_ok() { self.fix_result(workspace, run); }
+        match check {
+            Some(id) => crate::project::candidate::closed(&self.registry, id),
+            None if crate::project::workspace::writes(workspace) && workspace["worktree"] != true => crate::project::workspace::left(&self.registry, workspace),
+            None => {}
+        }
+        result
+    }
+    /// Where a conversation works, and the user's choice of it.
+    fn location(self: &Arc<Self>, a: &Value) -> Result<Value, String> {
+        let text = |k: &str| a[k].as_str().filter(|s| !s.is_empty()).ok_or("작업 위치를 확인하세요.");
+        let (project, session) = (text("project")?, text("session")?);
+        if a["action"] == "set" {
+            self.set_place(project, session, text("location")?)?;
+            self.place_changed();
+        }
+        Ok(crate::project::workspace::status(&self.registry, project, session))
+    }
+    /// Not while a turn runs: its folder is settled until it ends.
+    fn set_place(&self, project: &str, session: &str, choice: &str) -> Result<(), String> {
+        let _start = self.starting.try_lock().map_err(|_| "요청을 시작하는 중입니다. 잠시 뒤 다시 바꾸세요.")?;
+        let active: bool = self.store.lock().unwrap().db
+            .query_row("SELECT EXISTS(SELECT 1 FROM active_turns WHERE session=?1)", [session], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if active { return Err("응답이 끝난 뒤 작업 위치를 바꾸세요.".into()); }
+        crate::project::workspace::prefer(&self.registry, project, session, choice)
+    }
     /// Starts the turn on its own thread. Its events, and a final `done`
     /// event with the result or error, reach clients through the stream.
     fn turn(self: &Arc<Self>, id: &str, args: Value, room: Option<remote::ToolRoom>, queued: bool) -> Value {
         let remote = args["remote"]==true;
         let display=args["display"].as_str().map(str::to_owned);
         let side=args["side"]==true;
-        let lock = checkout_lock(&args);
+        // Decided before anything is registered, so no provider can start in
+        // the original while its own folder is missing.
+        if let Err(e) = self.settle_place(&args) {
+            let run = args["run"].as_str().unwrap_or("");
+            self.checkout_locks.lock().unwrap().retain(|_, owner| owner != run);
+            let reply = json!({"error":e});
+            let _ = self.store.lock().unwrap().finish(id, &reply);
+            return reply;
+        }
+        let lock = folder_lock(&self.registry, &args);
         let origin = args["request"].is_object().then(|| args["request"].clone());
         let root = (args["workspace"]["agent"]==true).then(|| crate::project::agent_root(&self.registry,&args["workspace"]).ok()).flatten().map(|v|v.0);
         let resolved=if let Some(data)=args.get("peerScreens"){
@@ -984,7 +1281,17 @@ impl Host {
                 return reply;
             }
         };
-        let request: ChatRequest = match serde_json::from_value(args) {
+        let cites = match remote::cites::ids(&args["cites"]) {
+            Ok(list) => list,
+            Err(e) => {
+                let reply = json!({"error":e});
+                let _ = self.store.lock().unwrap().finish(id, &reply);
+                return reply;
+            }
+        };
+        // Whoever wrote the request. The queue knows, nobody else may say so.
+        let by = args["citedBy"].as_str().filter(|_| queued).unwrap_or("local").to_owned();
+        let mut request: ChatRequest = match serde_json::from_value(args) {
             Ok(r) => r,
             Err(_) => {
                 let reply = json!({"error":"요청을 확인해 주세요."});
@@ -998,7 +1305,7 @@ impl Host {
             .clone()
             .or_else(|| request.workspace.as_ref().and_then(|w| w["session"].as_str().map(str::to_owned)))
             .unwrap_or_else(|| run.clone());
-        {
+        let opening = {
             let store = self.store.lock().unwrap();
             if transcript::gone(&store.db,&session).unwrap_or(true){
                 let reply=json!({"error":"삭제된 대화입니다."});
@@ -1025,7 +1332,7 @@ impl Host {
             // A queued request goes back to waiting instead of failing later
             // in the provider layer, which knows the same two limits.
             let full = match &root {
-                Some(root) if roots.values().any(|r| r==root) || agent::root_busy(root) => Some(queue::SAME_FOLDER),
+                Some(root) if roots.values().any(|r| agent::overlaps(r, root)) || agent::root_busy(root) => Some(queue::SAME_FOLDER),
                 _ if self.used_slots(&running) >= queue::SLOTS => Some(queue::NO_SLOT),
                 _ => None,
             };
@@ -1034,6 +1341,8 @@ impl Host {
                 let _ = store.finish(id, &reply);
                 return reply;
             }
+            // A check folder is not where a later attempt is compared.
+            if let Some(root) = root.as_ref().filter(|_| queued && !request.workspace.as_ref().is_some_and(|w| w["candidate"].is_string())) { queue::placed(&store.db, &run, root); }
             if let Err(e) = store.db.execute("INSERT INTO active_turns(run,session,command) VALUES(?1,?2,?3)", params![run,session,id]) {
                 if let Some(ref project) = lock {
                     if locks.get(project).is_some_and(|owner| owner == &run) {
@@ -1051,29 +1360,52 @@ impl Host {
             if let Some(ref project) = lock {
                 locks.insert(project.clone(), run.clone());
             }
-            if let Some(root) = root { roots.insert(run.clone(), root); }
-        }
+            if let Some(ref root) = root { roots.insert(run.clone(), root.clone()); }
+            // Before anyone can read that it runs: a stop or an instruction
+            // must find this run while its folder is still being prepared.
+            agent::opening(&request)
+        };
         // Visibility does not turn a local execution into a remote execution.
         // Only display text is public. Planning, worker context and file payloads
         // must never be inferred from the provider's raw request.
         let shared=remote || self.remote.lock().unwrap().shared(&session);
         if display.is_some() || shared {
             let mut asked = json!({"prompt":display.as_deref().unwrap_or(&request.prompt),"provider":request.provider,"remote":remote,"side":side});
+            // Only how many. A correction says what it cannot bring along.
+            if !images.is_empty() { asked["shots"] = json!(images.len()); }
             // Started from the queue: a window that did not start it adds it.
             if let Some(origin) = origin { asked["request"] = origin; }
             self.publish(&session,&run,asked);
         }
         let (host, command, reply) = (self.clone(), id.to_owned(), json!({"accepted":true,"run":run}));
+        let place = request.workspace.clone().unwrap_or_default();
         std::thread::spawn(move || {
             let result = {
                 let tools=if shared {
                     tools::bind_shared(&host,&request,room.as_ref(),None)
                 } else {tools::bind(&host,&request)};
-                agent::chat_with_images(&host.registry, request, tools.as_ref().map(|v|v.config()), &images, &|v| {
-                    host.publish(&session, &run, v);
-                    true
-                })
+                if let Some(tools) = tools.as_ref().filter(|_| !cites.is_empty()) { tools.refer(&cites, &by); }
+                let workspace = request.workspace.clone().unwrap_or_default();
+                if opening.stopped() { Err("stopped".into()) } else {
+                    host.noted(&workspace, &run, || {
+                        // Preparing the folder can take minutes. What was picked
+                        // is read only now, if it still may be and is the same.
+                        if !cites.is_empty() {
+                            let given = remote::cites::deliver(&host, &cites, &session, &by, &workspace)?;
+                            if given.len() + request.prompt.len() > 64000 { return Err(remote::cites::TOO_MUCH.into()); }
+                            request.prompt.insert_str(0, &given);
+                        }
+                        agent::chat_with_images(&host.registry, request, tools.as_ref().map(|v|v.config()), &images, &|v| {
+                            // A lost piece of text is a gap. A lost request would
+                            // leave the run waiting for nobody.
+                            let asks = approvals::asks(&v);
+                            host.publish(&session, &run, v) || !asks
+                        })
+                    })
+                }
             };
+            // While the run is still registered, so they return to its queue.
+            for event in opening.close() { host.publish(&session, &run, event); }
             let done = match result {
                 Ok(v) => json!({"done":{"result":v}}),
                 Err(e) => json!({"done":{"error":e}}),
@@ -1082,17 +1414,15 @@ impl Host {
             let changed = {
                 let store = host.store.lock().unwrap();
                 host.running.lock().unwrap().remove(&run);
+                host.idle_folders.store(true, std::sync::atomic::Ordering::SeqCst);
                 host.roots.lock().unwrap().remove(&run);
-                if let Some(ref project) = lock {
-                    let mut locks = host.checkout_locks.lock().unwrap();
-                    if locks.get(project).is_some_and(|owner| owner == &run) {
-                        locks.remove(project);
-                    }
-                }
-                store.finish_turn(&command, &session, &run, &done["done"])
+                // Also one taken for it before its folder was settled.
+                host.checkout_locks.lock().unwrap().retain(|_, owner| owner != &run);
+                store.finish_turn(&command, &session, &run, &done["done"], root.as_deref())
             };
             if changed { host.queue_changed(&session); }
             host.advance();
+            if done["done"]["error"].is_null() { host.work_ended(&place); }
         });
         reply
     }
@@ -1200,27 +1530,6 @@ mod tests {
         host.publish("s", "r", json!({"delta":"d"}));
         let again: Vec<Value> = rx.try_iter().map(|t| serde_json::from_str(&t).unwrap()).collect();
         assert_eq!(again.iter().map(|v| v["event"]["body"]["delta"].as_str().unwrap()).collect::<Vec<_>>(), ["c", "d"]);
-    }
-
-    #[test]
-    fn first_decision_is_kept() {
-        let (_dir, host) = host();
-        host.publish("s", "r", json!({"approval":{"id":"a1","kind":"command"}}));
-        let store = host.store.lock().unwrap();
-        assert_eq!(store.decide("a1", &json!("accept"), "phone").unwrap(), None);
-        assert_eq!(store.decide("a1", &json!("decline"), "laptop").unwrap(), Some(json!("accept")));
-    }
-
-    #[test]
-    fn open_approvals_expire_when_the_host_restarts() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("host.db");
-        {
-            let store = Store::open(&path).unwrap();
-            store.open_approval("a1", "r", "s", &json!({})).unwrap();
-        }
-        let store = Store::open(&path).unwrap();
-        assert_eq!(store.decide("a1", &json!("accept"), "local").unwrap(), Some(json!("expired")));
     }
 
     #[test]

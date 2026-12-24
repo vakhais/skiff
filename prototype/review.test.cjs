@@ -39,3 +39,59 @@ test('code cannot address a repository in team routing',()=>{
 test('side by side pairs a replaced block and pads the shorter side',()=>{
  assert.deepEqual(plain(reviewPairs(rows(patch))),[[0,0],[1,1],[2,3],[-1,4],[5,5]])
 });
+
+// The whole view with its surroundings stubbed; what it asks of Git is recorded.
+function reviewing(tree=''){
+ const main={uid:'main',localId:'app',provider:'codex',parentUid:null},on={},asked=[];
+ let mode=0;
+ const view=vm.runInNewContext(read('./git-model.js')+'\n'+source+'\nreviewView',{
+  storageKey:'t',localStorage:{getItem:()=>null,setItem(){}},setTimeout:()=>0,clearTimeout(){},
+  document:{addEventListener:(name,fn)=>{on[name]=fn}},window:{addEventListener(){}},$:()=>null,$$:()=>[],
+  ui:{},desktop:{enabled:true},state:{sessions:[main]},localRoots:[],cur:()=>main,modeOf:()=>2,
+  remoteUI:{current:()=>null,reviewable:()=>false},projectHome:()=>false,nativeProjects:()=>false,
+  projectFor:()=>({roots:[{id:'app',level:2},{id:'docs',level:2}]}),localRoot:()=>({}),lay:()=>({mode}),
+  places:{tree:s=>s.worktree?s.uid:tree},gitView:{redraw(){}},centre:{mount(){}},
+  perform:()=>{mode=3;view.mount()},
+  sourceApi:async(_,{request})=>{asked.push(request);return request.action==='review'?{files:[],added:0,removed:0}:{stamp:'1'}}
+ });
+ return {view,main,
+  worker:(uid,localId='app')=>view.openWorker({uid,localId,worktree:true,parentUid:'main'}),
+  repo:value=>on.change({target:{value,hasAttribute:()=>true}}),
+  move(next){tree=next;view.mount()},
+  reopen(){mode=0;view.mount();mode=3;view.mount()},
+  shown(){
+   const v=view.state(),q=asked.findLast(r=>r.action==='review');
+   assert.deepEqual([q.project,q.worker||''],[v.id,v.worker]);
+   return [v.id,v.worker]
+  }}
+}
+for(const tree of ['','main'])test('a chosen worker is shown '+(tree?'with':'without')+' a worktree of the main conversation',()=>{
+ const w=reviewing(tree);
+ w.worker('w1');assert.deepEqual(w.shown(),['app','w1']);assert.equal(w.view.state().scope,'branch');
+ w.reopen();assert.deepEqual(w.shown(),['app','w1']);
+ w.move(tree?'':'main');assert.deepEqual(w.shown(),['app','w1']);
+ w.worker('w2','docs');assert.deepEqual(w.shown(),['docs','w2']);
+ w.reopen();assert.deepEqual(w.shown(),['docs','w2']);
+ w.view.act('root');assert.deepEqual(w.shown(),['docs',''])
+});
+test('without a choice the review follows the folder of the conversation',()=>{
+ const w=reviewing();
+ w.view.act('open');assert.deepEqual(w.shown(),['app','']);
+ w.move('main');assert.deepEqual(w.shown(),['app','main']);
+ w.move('');assert.deepEqual(w.shown(),['app','']);
+ w.move('main');w.worker('w1');
+ w.view.act('root');assert.deepEqual(w.shown(),['app','main'])
+});
+test('the conversation worktree is not read for another repository or once it is gone',()=>{
+ const w=reviewing('main');w.view.act('open');
+ w.repo('docs');assert.deepEqual(w.shown(),['docs','']);
+ w.reopen();assert.deepEqual(w.shown(),['docs','']);
+ w.repo('app');assert.deepEqual(w.shown(),['app','main']);
+ w.move('');w.view.openFile({id:'app',worker:'main',path:'a'});assert.deepEqual(w.shown(),['app',''])
+});
+test('a folder picked by hand stays, and a worker stays with its conversation',()=>{
+ const w=reviewing('main');
+ w.view.openFile({id:'app',worker:'',path:'a'});assert.deepEqual(w.shown(),['app','']);
+ w.reopen();assert.deepEqual(w.shown(),['app','']);
+ w.worker('w1');w.main.uid='other';w.move('');assert.deepEqual(w.shown(),['app',''])
+});

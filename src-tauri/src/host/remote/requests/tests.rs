@@ -1,6 +1,13 @@
 use super::*;
 use std::time::Instant;
 
+mod applies;
+mod cutoff;
+mod links;
+mod picked;
+mod recovery;
+mod workspaces;
+
 fn id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
@@ -47,7 +54,7 @@ impl Lab {
             self.h.after_accept(&sid, &id, &prompt, true, &mut reply);
         }
         self.h.advance_requests();
-        Ok(if a["action"] == "submit" { self.h.refreshed(reply, device) } else { reply })
+        Ok(if matches!(a["action"].as_str(), Some("submit" | "revise" | "submitCited" | "reviseCited")) { self.h.refreshed(reply, device) } else { reply })
     }
     fn first(&self, key: &str, request: &str, text: &str) -> Value {
         json!({"action":"submit","id":request,"prompt":text,"create":{"id":key,"target":self.target,"provider":"codex","composer":true}})
@@ -161,7 +168,7 @@ fn the_choices_of_the_moment_stay_and_a_withdrawn_permission_stops_it() {
     lab.go("one");
     lab.done(&kept);
     lab.quiet();
-    let list = queue::list(&lab.h.store.lock().unwrap().db, &sid, "local").unwrap();
+    let list = queue::list(&lab.h.store.lock().unwrap().db, &sid, queue::Reader::LOCAL).unwrap();
     assert_eq!((&list["items"][0]["id"], &list["items"][0]["hold"]), (&json!(gone), &json!(queue::REVOKED)));
     assert_eq!(lab.calls().len(), 2);
     let model: String = lab.h.store.lock().unwrap().db.query_row(
@@ -232,7 +239,7 @@ fn archive_keeps_requests_and_delete_never_brings_them_back() {
     assert!(lab.h.remote.lock().unwrap().lifecycle[&sid] < 0);
     lab.quiet();
     assert_eq!(lab.calls().len(), 1);
-    let left = queue::list(&lab.h.store.lock().unwrap().db, &sid, "local").unwrap();
+    let left = queue::list(&lab.h.store.lock().unwrap().db, &sid, queue::Reader::LOCAL).unwrap();
     for item in left["items"].as_array().unwrap() {
         let v = lab.h.clone().requests(&id(), json!({"action":"cancel","session":sid,"request":item["id"]}));
         assert_eq!(v["ok"], true, "{v}");

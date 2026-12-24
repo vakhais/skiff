@@ -41,7 +41,8 @@ function teamBar(s){
   return '<span class="row teamChip">'+btn('direct:'+i,agentMark(t)+tag(i)+' '+esc(workerState(t)),'flatBtn',agentLabel(t)+' · '+modelOf(t)+' · '+t.name)+
    (running(t)||t.workerWaiting?ib('team:stop:'+i,'Square','워커 중단','flatIc',11):'')+'</span>'
  });
- const attention=ids.filter(i=>['승인 대기','질문 대기','실패','중단'].includes(workerState(state.sessions[i])));
+ // A request that can be answered right below needs no link to its worker.
+ const attention=ids.filter(i=>['승인 대기','질문 대기','실패','중단'].includes(workerState(state.sessions[i]))&&!localSessionRequests([i]).length);
  const workers=ids.filter(i=>!team?.batches?.some(b=>b.id===state.sessions[i].uid));
  const done=workers.filter(i=>state.sessions[i].status==='완료'&&!running(state.sessions[i])).length;
  const label=busy||team?.error||canResumeTeam(s)?teamPhases[team.phase]:'워커 실행 중';
@@ -74,7 +75,7 @@ function workerSettings(){
  const selected=state.workerDefaults;
  modal('workerSettings','기본 워커 모델','<div class="teamForm"><p>메인에서 작업을 나눌 때 이 모델로 자동 실행합니다. 메시지에서 지정한 모델이 우선합니다.</p><label>공급자 <select id="workerProvider"><option value="">메인과 동일</option>'+
  each(agentProviders,p=>'<option value="'+esc(p.id)+'"'+(p.id===selected?.provider?' selected':'')+'>'+esc(p.name)+'</option>')+
- '</select></label><label>모델 <select id="workerModel"></select></label><label>연결 시작 재시도 <select id="workerRetryLimit">'+each([0,1,2,3,4,5],n=>'<option value="'+n+'"'+(n===workerRetries()?' selected':'')+'>'+(n?n+'회':'사용 안 함')+'</option>')+'</select></label><p class="small">지시를 전달하기 전에 연결이 시작되지 않은 경우에만 다시 시도합니다.</p><p class="small">한 번에 워커 5명까지 배정할 수 있고 메인을 포함해 최대 6개 대화가 동시에 실행됩니다. 워커에게 작업 지시와 메인의 파일 접근 범위가 전달됩니다. 각 공급자의 구독을 사용합니다.</p>'+btn('team:save','저장','primary act')+'</div>');
+ '</select></label><label>모델 <select id="workerModel"></select></label><label>연결 시작 재시도 <select id="workerRetryLimit">'+each([0,1,2,3,4,5],n=>'<option value="'+n+'"'+(n===workerRetries()?' selected':'')+'>'+(n?n+'회':'사용 안 함')+'</option>')+'</select></label>'+(hostQueue.limits()?'<label>메인 연결 재시도 <select id="mainRetryLimit">'+each([0,1,2,3,4,5],n=>'<option value="'+n+'"'+(n===hostQueue.limits().main?' selected':'')+'>'+(n?n+'회':'사용 안 함')+'</option>')+'</select></label>':'')+'<p class="small">지시를 전달하기 전에 연결이 시작되지 않은 경우에만 다시 시도합니다.</p><p class="small">한 번에 워커 5명까지 배정할 수 있고 메인을 포함해 최대 6개 대화가 동시에 실행됩니다. 워커에게 작업 지시와 메인의 파일 접근 범위가 전달됩니다. 각 공급자의 구독을 사용합니다.</p>'+btn('team:save','저장','primary act')+'</div>');
  const provider=$('#workerProvider'),model=$('#workerModel');
  provider.onchange=async()=>{
   const id=provider.value;
@@ -341,8 +342,11 @@ function multiPlan(s,team,workers,groups){
  workers.forEach((_,i)=>visit(i));
  return {goal:team.goal,command:config.testCommand,lanes,workers:jobs,summary:turn(s,crypto.randomUUID(),null,0,'')}
 }
+const watchedTeams=new WeakSet();
 async function watchMulti(s,plan){
  const team=s.team,m=team.multi;
+ if(watchedTeams.has(m))return;
+ watchedTeams.add(m);
  const api=request=>localHost().command('multi',{id:m.id,...request});
  const observing=new Map();
  function observe(t,run,prompt){
@@ -367,7 +371,9 @@ async function watchMulti(s,plan){
   const {state:phase,result:r}=snap;
   const terminal=['held','complete'].includes(phase);
   const previous=team.phase;
-  team.phase=r.phase||'working';
+  team.phase=phase==='asking'?'starting':r.phase||'working';
+  // Another window, or the computer that asked, may have answered.
+  if(m.remote&&phase!=='asking')testDecisions.get(team)?.resolve(null);
   for(const job of m.jobs)if(r.started?.includes(job.run)){
    const w=state.sessions.find(t=>t.uid===job.uid);
    observe(w,r.attempts?.[job.run]||job.run,w?.assignment)
@@ -401,12 +407,13 @@ async function watchMulti(s,plan){
    m.applied=r.applied;
    if(phase==='complete'){
     team.phase='done';
-    s.messages.push({text:r.summary,time:now(),teamSummary:true});
+    // The host writes the result of a remote request into the conversation.
+    if(!m.remote)s.messages.push({text:r.summary,time:now(),teamSummary:true});
     if(!r.summaryError)deliverSummary(s,team,r.summary);
     if(r.summaryError)team.error=r.summaryError
    }else{
     team.phase='interrupted';team.error=r.reason||'통합 보류';
-    s.messages.push({text:team.error,time:now()})
+    if(!m.remote)s.messages.push({text:team.error,time:now()})
    }
    m.finished=true;
    await save();await hostStore.flush();
@@ -420,6 +427,54 @@ async function watchMulti(s,plan){
   }
   if(previous!==team.phase)teamPaint();
   await new Promise(r=>setTimeout(r,800))
+ }
+}
+// A paired computer asked for this team and the host planned it. The window
+// shows its workers and their questions, and answers for the test command.
+function remoteTeam(s,row){
+ const {plan}=row,runs=plan.workers.map(w=>w.turn.run);
+ const workers=plan.workers.map((w,i)=>{
+  const t=w.turn,known=state.sessions.find(x=>x.uid===t.session);
+  if(known)return known;
+  sessionModes.set(t.session,4);
+  return {...newSession('워커 '+(i+1),providerIndex(t.provider),state.sessions.indexOf(s),s.p,s.h,'skiff/'+t.session),provider:t.provider,agentModel:t.model||modelOf({provider:t.provider}),
+   uid:t.session,parentUid:s.uid,localId:t.workspace.project,worktree:true,assignment:t.prompt,workerWaiting:true,needs:w.after.map(run=>runs.indexOf(run))}
+ });
+ state.sessions.push(...workers.filter(w=>!state.sessions.includes(w)));
+ s.team={goal:plan.goal,phase:'starting',isolated:true,git:true,members:workers.map(w=>w.uid),tasks:workers.map(w=>w.assignment),
+  slots:workers.map(w=>w.provider),models:workers.map(w=>w.agentModel),edges:workers.map(w=>w.needs),repoIds:workers.map(w=>w.localId),
+  batches:plan.lanes.map(l=>({id:l.batch,repo:l.name,branch:''})),
+  multi:{id:row.id,remote:true,testId:plan.lanes[0].batch,testRoot:plan.lanes[0].git.project,command:plan.command,
+   jobs:plan.workers.map(w=>({uid:w.turn.session,run:w.turn.run})),projects:Object.fromEntries(plan.lanes.map(l=>[l.batch,l.git.project]))}};
+ return s.team
+}
+async function decideRemoteTeam(team,ask){
+ let allow=true;
+ if(ask?.approval){
+  allow=await new Promise(resolve=>{testDecisions.set(team,{resolve,approval:ask.approval});teamPaint()});
+  testDecisions.delete(team);teamPaint()
+ }
+ if(allow===null)return;
+ const reply=await localHost().command('remote',{op:'teamDecide',id:team.multi.id,allow,scope:ask||null});
+ // The command or its folders changed after they were shown.
+ if(reply.state==='asking'&&reply.ask)return decideRemoteTeam(team,reply.ask)
+}
+const decidingTeams=new WeakSet();
+async function adoptTeams(){
+ const {teams=[]}=await localHost().command('remote',{op:'teams'});
+ for(const row of teams){
+  const s=state.sessions.find(t=>t.uid===row.session);
+  if(!s||s.parent!==null)continue;
+  if(s.team?.multi?.id!==row.id){
+   if(teamBusy(s))continue;
+   remoteTeam(s,row);teamPaint()
+  }
+  const team=s.team;
+  if(row.state==='asking'&&!decidingTeams.has(team)){
+   decidingTeams.add(team);
+   decideRemoteTeam(team,row.ask).catch(e=>toast(String(e))).finally(()=>decidingTeams.delete(team))
+  }
+  watchMulti(s).catch(e=>toast(String(e)))
  }
 }
 function recoverMulti(){
@@ -461,7 +516,10 @@ async function runTeam(s,team,scope,resuming=null,queued=null,refs=[]){
   // The native record stays until the result above is stored.
   await save();await git(lane,'forget').catch(()=>{})
  }
- const git=(lane,action)=>localHost().command('git',{request:{session:s.uid,project:lane.repo.id,tier:lane.level,requiresTest:groups.length>1,action,id:lane.batch?.id,workers:lane.workers.map(t=>t.uid)}}).then(r=>r.value);
+ const gitOf=lane=>({session:s.uid,project:lane.repo.id,tier:lane.level,requiresTest:groups.length>1,workers:lane.workers.map(t=>t.uid)});
+ // The host decides about all repositories before the first one is changed.
+ const git=(lane,action)=>localHost().command('git',{request:{...gitOf(lane),action,id:lane.batch?.id,
+  ...(groups.length>1&&['advance','finish'].includes(action)&&{group:groups.map(l=>({batch:l.batch.id,name:l.repo.name,git:gitOf(l)}))})}}).then(r=>r.value);
  // One repository: the host integrates, checks and merges once every worker
  // has a result, with or without a window. The window follows along.
  async function finaleOf(lane){
@@ -727,6 +785,8 @@ async function runTeam(s,team,scope,resuming=null,queued=null,refs=[]){
    const targets=[lane,...groups.filter(x=>x!==lane).sort((a,b)=>config.ids.indexOf(a.repo.id)-config.ids.indexOf(b.repo.id))].map(x=>({id:x.batch.id,project:x.repo.id}));
    const result=(await localHost().command('git',{request:{action:'test',project:lane.repo.id,session:s.uid,tier:lane.level,command:config.testCommand,targets}})).value;
    delete team.testId;
+   // Nothing ran: a worker changed what the allowed command runs.
+   if(result.status==='script')throw Error(result.reason);
    team.integration={...result,passed:result.status==='passed'&&result.code===0};
    const summary='통합 테스트 '+(team.integration.passed?'통과':'보류')+' · '+(result.code==null?result.status:'exit '+result.code)+' · '+result.ms+'ms';
    s.messages.push({text:summary,testResult:{...result,command:config.testCommand},time:now()});
@@ -794,7 +854,11 @@ async function teamAction(action,arg){
   if(action==='save'&&ui.modal==='workerSettings'){
    const provider=$('#workerProvider').value,model=$('#workerModel');
    if(provider&&(model.disabled||!model.value))return toast('모델을 선택하세요.');
-   state.workerRetries=Number($('#workerRetryLimit').value);
+   const worker=Number($('#workerRetryLimit').value),main=$('#mainRetryLimit');
+   // The daemon repeats a start by itself, so its number is the one that counts.
+   if(main)try{await hostQueue.setLimits({main:Number(main.value),worker})}catch(e){return toast(String(e?.message??e))}
+   if(ui.modal!=='workerSettings')return;
+   state.workerRetries=worker;
    state.workerDefaults=provider?{provider,model:model.value}:null;save();closeModal();settings(4);return
   }
   if(action==='stop'){

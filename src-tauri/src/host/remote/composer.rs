@@ -174,6 +174,16 @@ pub(super) fn change(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<Val
     let old = &r.rooms[sid];
     let mut room = old.clone();
     let value = &a["value"];
+    if a["field"] == "location" {
+        // Decided and kept by this computer. The other one never names a path.
+        let project = text(&old["workspace"], "project")?;
+        h.set_place(project, sid, value.as_str().ok_or(DENY)?)?;
+        let result = old["composer"].clone();
+        r.touch();
+        h.catalog_changed.notify_all();
+        h.publish("", "", json!({"catalogChanged":true}));
+        return Ok(result);
+    }
     match text(a, "field")? {
         "mode" if matches!(value.as_u64(), Some(2 | 4 | 5)) => {
             room["composer"]["mode"] = value.clone();
@@ -217,8 +227,20 @@ pub(super) fn change(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<Val
     Ok(result)
 }
 
-pub(super) fn turn_workspace(h: &Host, room: &Value, a: &Value) -> R<Value> {
+/// A worker without a worktree of its own works in the folder of its main.
+/// Only this computer says so.
+fn with_main(room: &Value) -> Value {
     let mut ws = room["workspace"].clone();
+    if let Some(ws) = ws.as_object_mut() {
+        ws.remove("shareWith");
+        if let Some(main) = room["parent"].as_str().filter(|_| room["worktree"] != true) {
+            ws.insert("shareWith".into(), json!(main));
+        }
+    }
+    ws
+}
+pub(super) fn turn_workspace(h: &Host, room: &Value, a: &Value) -> R<Value> {
+    let mut ws = with_main(room);
     if a.get("composerRevision").is_none() {
         // Legacy viewers show approval-required mode. Never upgrade them.
         return Ok(ws);

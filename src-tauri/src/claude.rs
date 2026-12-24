@@ -284,6 +284,15 @@ fn permission_mode(plan: bool, tier: u8) -> &'static str {
     }
 }
 
+/// Tools that can have an effect outside of the files Skiff compares.
+fn progress_kind(name: &str) -> Option<&'static str> {
+    match name {
+        "Bash" | "PowerShell" => Some("execute"),
+        "Task" | "Agent" => Some("agent"),
+        _ if name.starts_with("mcp__") => Some("mcpToolCall"),
+        _ => None,
+    }
+}
 pub(crate) fn exchange(
     model: &str,
     prompt: String,
@@ -315,6 +324,9 @@ pub(crate) fn exchange(
     start["model"] = json!(model);
     start["resume"] = json!(prior);
     let (_child, mut input, rx) = crate::agent::start_provider(startup_retries, &cancelled, &mut event, || spawn(&dir))?;
+    if !event(json!({"sending":true})) {
+        return Err("stopped".into());
+    }
     send(&mut input, json!({"start":start}))?;
     let begun = Instant::now();
     let mut last = Instant::now();
@@ -408,6 +420,11 @@ pub(crate) fn exchange(
                     send(&mut input, json!({"answer":{"id":bridge_id,"result":{"behavior":"deny","message":PLAN_STOP}}}))?;
                     continue;
                 }
+                (Some(_), tool) if mode.looks_up() && tool.strip_prefix("mcp__skiff_connections__").is_some_and(Mode::is_lookup) => {
+                    let (result, _) = answer(&Ask::Tool(ask["input"].clone()), &json!("accept"));
+                    send(&mut input, json!({"answer":{"id":bridge_id,"result":result}}))?;
+                    continue;
+                }
                 (Some(_), "AskUserQuestion") => {
                     let (view, ids) = question_view(&ask["input"]);
                     pending.insert(id.clone(), (bridge_id, Ask::Question(ask["input"].clone(), ids)));
@@ -450,14 +467,20 @@ pub(crate) fn exchange(
                 event(json!({"delta":m["text"]}))
             }
             Some("assistant") if m["parent_tool_use_id"].is_null() => {
+                let mut ok = true;
                 for b in m["message"]["content"].as_array().into_iter().flatten() {
                     if b["type"] == "tool_use" {
                         if let (Some(id), Some(name)) = (b["id"].as_str(), b["name"].as_str()) {
                             tools.insert(id.to_owned(), (name.to_owned(), b["input"].clone()));
+                            // Known before its result: a run that is cut off
+                            // here may have done it.
+                            if let Some(e) = progress_kind(name).and_then(|kind| crate::agent::tool_progress(id, kind, false)) {
+                                ok &= event(e);
+                            }
                         }
                     }
                 }
-                true
+                ok
             }
             Some("user") if m["parent_tool_use_id"].is_null() => {
                 let mut ok = true;
@@ -467,6 +490,9 @@ pub(crate) fn exchange(
                     }
                     let id = b["tool_use_id"].as_str().unwrap_or_default();
                     if let Some((name, input)) = tools.get(id) {
+                        if let Some(e) = progress_kind(name).and_then(|kind| crate::agent::tool_progress(id, kind, true)) {
+                            ok &= event(e);
+                        }
                         if let Some(e) = result_event(name, input, id, b, root.as_deref()) {
                             ok &= event(e);
                         }

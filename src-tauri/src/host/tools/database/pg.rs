@@ -47,7 +47,37 @@ async fn fetch(tx: &postgres::Transaction<'_>, sql: &str, limit: usize) -> Resul
             break;
         }
     }
-    Ok(grid.finish())
+    let mut out = grid.finish();
+    let names: Vec<_> = columns.iter().map(|v| v.to_string()).collect();
+    out["guarded"] = json!(guarded(&names, &origins(tx, &stmt).await, sql));
+    Ok(out)
+}
+/// Asked last: a catalog that may not be read only leaves them unknown.
+async fn origins(tx: &postgres::Transaction<'_>, stmt: &postgres::Statement) -> Vec<Origin> {
+    let tables: Vec<u32> = stmt.columns().iter().filter_map(|c| c.table_oid()).collect();
+    let found = if tables.is_empty() {
+        vec![]
+    } else {
+        tx.query(
+            "SELECT a.attrelid, a.attnum, a.attname::text FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
+               WHERE a.attrelid=ANY($1) AND c.relkind::text IN ('r','p','f')",
+            &[&tables],
+        )
+        .await
+        .unwrap_or_default()
+    };
+    let name = |c: &postgres::Column| {
+        let (table, id) = (c.table_oid()?, c.column_id()?);
+        let row = found.iter().find(|r| r.try_get::<_, u32>(0).ok() == Some(table) && r.try_get::<_, i16>(1).ok() == Some(id))?;
+        row.try_get::<_, String>(2).ok()
+    };
+    stmt.columns()
+        .iter()
+        .map(|c| match c.type_().kind() {
+            postgres::types::Kind::Composite(_) => Origin::Row,
+            _ => name(c).map_or(Origin::Unknown, Origin::Column),
+        })
+        .collect()
 }
 pub(super) async fn execute(
     p: &Profile,
