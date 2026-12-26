@@ -179,7 +179,15 @@ fn a_branch_that_went_on_is_neither_written_to_nor_combined_with() {
         l.wrote(&s, "r1", 0, 1);
         l.land(&s, 0);
         let root = l.projects[0].1.clone();
-        let user = move || { std::fs::write(root.join("2.txt"), "user\n").unwrap(); git(&root, &["commit", "-qam", "user"]); };
+        let user = move || {
+            // The fixture needs a real branch move. A same-size rewrite of
+            // "base\n" can look unchanged to Git with coarse stat timestamps.
+            let file = root.join("2.txt");
+            assert_eq!(std::fs::read(&file).unwrap(), b"base\n");
+            std::fs::write(file, "user").unwrap();
+            git(&root, &["commit", "-qm", "user", "--", "2.txt"]);
+            assert_eq!(git(&root, &["show", "HEAD:2.txt"]), "user");
+        };
         // Moved before anything is accepted, it is only looked at again.
         let p = l.preview(&s, all("r1"));
         git(&l.projects[0].1, &["commit", "-q", "--allow-empty", "-m", "earlier"]);
