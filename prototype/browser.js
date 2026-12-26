@@ -643,11 +643,42 @@ const liveBrowser=(()=>{
 
 // Session-local pin. Never copy the viewer's grant or the host's cookies to another session.
 const browserComputer=(()=>{
+ // null: this conversation was put back on its own computer.
  const pins=new Map();
  const source=()=>remoteUI.current()?.key||cur()?.uid;
  const pinKey=kind=>JSON.stringify([source(),kind]);
- const selected=(kind='browser')=>pins.get(pinKey(kind));
  const titles={browser:'브라우저',shell:'터미널',sql:'DB'};
+ // Which computer a project keeps using for a tool, only when asked to. Nothing
+ // but the computer is remembered: each conversation gets an access id, tabs and
+ // approvals of its own.
+ const keptStorage='skiff.view.toolComputer.'+storageKey,kept=new Map();
+ try{
+  for(const [key,v] of Object.entries(JSON.parse(localStorage.getItem(keptStorage))||{}))
+   if(typeof v?.peer==='string')kept.set(key,{peer:v.peer,name:String(v.name||'')})
+ }catch{}
+ function saveKept(){
+  try{localStorage.setItem(keptStorage,JSON.stringify(Object.fromEntries(kept)))}catch{}
+ }
+ function keepKey(kind){
+  const r=remoteUI.current(),g=r?null:projectFor(cur());
+  const scope=r?r.scope:g&&'p:'+g.id;
+  return scope?.startsWith('p:')?JSON.stringify([r?.peer||'',scope,kind]):null
+ }
+ function devicePin(kind,peer,host){
+  const id='@computer:'+crypto.randomUUID();
+  return {id,key:peer+'/'+id,peer,host,name:'기기 연결',independent:true,borrowed:true,start:0,tool:kind,directTools:true,browserAccess:true}
+ }
+ // A computer that is gone stays selected. Another one never takes its place.
+ function selected(kind='browser'){
+  const at=pinKey(kind),own=pins.get(at);
+  if(own===null)return;
+  if(own&&!own.project)return own;
+  const key=kept.size&&!desktop.child&&titles[kind]?keepKey(kind):null,want=key&&kept.get(key);
+  if(!want){pins.delete(at);return}
+  if(own?.peer===want.peer)return own;
+  const pin={...devicePin(kind,want.peer,want.name),project:true};
+  pins.set(at,pin);return pin
+ }
  function devices(){
   return [['',remoteUI.machine()],...Object.entries(remoteUI.peers()).map(([id,p])=>[id,p.name])]
  }
@@ -677,6 +708,8 @@ const browserComputer=(()=>{
  function action(op){
   const [cmd,kind='browser',peer='']=op.split(':');
   const pin=selected(kind),active=remoteUI.current(),rows=choices(kind);
+  // The computer the conversation runs on. It needs no keeping.
+  const home=active?.peer||'',project=keepKey(kind);
   if(cmd==='choose'){
    const name=active?.host||remoteUI.machine();
    // Browser tabs belong to a conversation. For one-shot SQL and shell
@@ -687,26 +720,49 @@ const browserComputer=(()=>{
     if(!byTarget.has(key)||remoteUI.keyOf(r)===pin?.key)byTarget.set(key,r)
    }
    const linked=web?rows:[...byTarget.values()];
-   return modal('webComputer',titles[kind]+' 실행 컴퓨터',
-    btn('webComputer:default:'+kind,ic('Monitor')+computerLabel(active?.peer,name)+' · 대화 기본'+(!pin?ic('Check',13,'end'):''),'treeItem')+
-    each(devices(),([id,host])=>btn('webComputer:device:'+kind+':'+id,ic(id?'Server':'Monitor')+computerLabel(id,host)+'<span class="cut small">기기 연결</span>'+(pin?.independent&&pin.peer===id?ic('Check',13,'end'):''),'treeItem'))+
-    (linked.length?'<details'+(pin&&!pin.independent?' open':'')+'><summary>'+(web?'다른 대화의 브라우저':'프로젝트 연결')+' · '+linked.length+'</summary>'+
-     each(linked,r=>btn('webComputer:'+(web?'':'checkout:'+kind+':')+encodeURIComponent(remoteUI.keyOf(r)),ic('Server')+computerLabel(r.peer,r.host)+'<span class="cut small">'+esc(r.repo||r.name)+(web?' · '+esc(r.name):'')+'</span>'+(pin?.key===remoteUI.keyOf(r)?ic('Check',13,'end'):''),'treeItem'))+'</details>':'')+
+   const row=(go,id,host,notes,on)=>btn('webComputer:'+go,ic(id?'Server':'Monitor')+computerLabel(id,host)+
+    '<span class="cut small">'+esc([id?'':'현재 기기',...notes,remoteUI.offline(id)?'연결 끊김':''].filter(Boolean).join(' · '))+'</span>'+
+    (on?ic('Check',13,'end'):''),'treeItem','',on?'aria-current="true"':'');
+   const device=([id,host])=>row('device:'+kind+':'+id,id,host,['기기 단위 연결'],!!pin?.independent&&pin.peer===id);
+   const all=devices(),more=linked.length;
+   const stay=project&&kept.get(project),known=stay&&all.find(([id])=>id===stay.peer);
+   const anchor=$('[data-go="webComputer:choose'+(web?'':':'+kind)+'"]')||$('.work [data-go="toolMore"]')||$('#peerTools .toolMachine')||$('.work .toolMachine');
+   return skiffMenus.devicePicker(anchor,titles[kind]+' 실행 컴퓨터',
+    row('default:'+kind,home,name,['대화 기본','프로젝트 연결'],!pin)+
+    each(all,device)+
+    // Device connections are peers of the project default, even on the same machine.
+    (more?'<details'+(pin&&!pin.independent?' open':'')+'><summary>'+ic('ChevronRight',13,'caret')+(web?'다른 대화':'다른 체크아웃')+' · '+more+'</summary>'+
+     each(linked,r=>row((web?'':'checkout:'+kind+':')+encodeURIComponent(remoteUI.keyOf(r)),r.peer,r.host,web?['대화',r.repo,r.name]:['체크아웃',r.repo||r.name],pin?.key===remoteUI.keyOf(r)))+'</details>':'')+
+    (stay?'<div class="row setting"><span class="grow'+(known?'':' gold')+'">프로젝트 고정 · '+computerLabel(stay.peer,known?known[1]:stay.name||'알 수 없는 컴퓨터')+(known?'':' · 연결 해제됨')+'</span>'+
+     btn('webComputer:release:'+kind,'고정 해제','softBtn')+'</div>':'')+
+    (project&&pin&&pin.peer!==home&&stay?.peer!==pin.peer&&resolve(pin)?'<div class="row setting"><span class="grow">'+computerLabel(pin.peer,pin.host)+'</span>'+
+     btn('webComputer:keep:'+kind,'이 프로젝트에서 계속 사용','softBtn')+'</div>':'')+
     btn('hostTools:list:all',ic('Cable',13)+esc(remoteUI.machine())+' 연결 관리','flatBtn'))
+  }
+  if(cmd==='keep'||cmd==='release'){
+   if(!project)return;
+   if(cmd==='keep'){
+    if(!pin||pin.peer===home||!resolve(pin))return toast('이 컴퓨터의 공유 상태가 바뀌었습니다.');
+    kept.set(project,{peer:pin.peer,name:pin.host})
+   }else{
+    kept.delete(project);
+    // What is on the screen does not move to another computer by this.
+    if(pin)delete pin.project
+   }
+   saveKept();action('choose:'+kind);
+   $('[data-go="webComputer:'+(cmd==='keep'?'release':'keep')+':'+kind+'"]',$('.devicePicker')||document)?.focus();return
   }
   if(op==='chat'){
    const r=pin&&resolve(pin);
    if(!r)return toast('대화 공유 상태를 확인하세요.');
    pins.delete(pinKey(kind));return remoteUI.view({...r,tool:'browser'})
   }
-  if(cmd==='default')pins.delete(pinKey(kind));
+  if(cmd==='default')pins.set(pinKey(kind),null);
   else if(cmd==='device'){
    const entry=devices().find(([id])=>id===peer);
    if(!entry||!titles[kind])return;
-   if(!pin?.independent||pin.peer!==peer){
-    const id='@computer:'+crypto.randomUUID();
-    pins.set(pinKey(kind),{id,key:peer+'/'+id,peer,host:entry[1],name:'기기 연결',independent:true,borrowed:true,start:0,tool:kind,directTools:true,browserAccess:true})
-   }
+   if(!pin?.independent||pin.peer!==peer)pins.set(pinKey(kind),devicePin(kind,peer,entry[1]));
+   else delete pin.project
   }
   else{
    const r=rows.find(x=>remoteUI.keyOf(x)===decodeURIComponent(cmd==='checkout'?peer:op));
@@ -718,7 +774,7 @@ const browserComputer=(()=>{
  }
  function panel(kind='browser'){
   const pin=selected(kind),from=source(),r=resolve(pin);
-  if(!r)return '<div class="pad gold">기기 연결이 해제되었습니다. 실행 컴퓨터를 선택하세요.</div>';
+  if(!r)return '<div class="pad gold" data-computer-gone="'+kind+'">기기 연결이 해제되었습니다. 실행 컴퓨터를 선택하세요.</div>';
   if(kind!=='browser'){
    queueMicrotask(()=>{
     const box=$('[data-computer-tool="'+kind+'"]');
@@ -740,18 +796,23 @@ const browserComputer=(()=>{
   return (r.independent?'':'<div class="row pageBar"><span class="grow cut">'+esc(r.repo||r.name)+'</span>'+btn('webComputer:chat',computerLabel(r.peer,r.host)+' 대화 열기 '+ic('ArrowUpRight',12),'flatBtn')+'</div>')+'<div id="peerBrowser" data-linked-web class="col" role="region" aria-label="다른 컴퓨터의 브라우저"></div>'
  }
  function renamed(peer,name){
-  for(const item of pins.values())if(item.peer===peer)item.host=name;
+  for(const item of pins.values())if(item?.peer===peer)item.host=name;
+  let changed=false;
+  for(const item of kept.values())if(item.peer===peer&&item.name!==name){item.name=name;changed=true}
+  if(changed)saveKept();
   peerBrowser.renamed(peer,name);
   for(const el of $$('.toolMachine'))if(el.dataset.peer===peer)patchLiveContent(el,toolMachine(name,'offline' in el.dataset,peer))
  }
  function reconcile(){
   const pin=selected();
-  for(const item of pins.values())if(item.peer&&(!remoteUI.peers()[item.peer]||
+  for(const item of pins.values())if(item?.peer&&(!remoteUI.peers()[item.peer]||
    (!item.independent&&!remoteUI.rooms().some(r=>remoteUI.keyOf(r)===item.key&&(item.tool==='browser'?r.browserAccess:r.directTools))))){
    item.form=null;item.toolDrafts?.clear()
   }
   const box=$('[data-computer-tool]'),direct=box&&selected(box.dataset.computerTool);
-  if((pin&&$('[data-linked-web]')&&!resolve(pin))||(direct&&!resolve(direct))){peerBrowser.unmount();render()}
+  // After a restart the kept computer is known only once the pairings are read.
+  const gone=$('[data-computer-gone]'),back=gone&&selected(gone.dataset.computerGone);
+  if((pin&&$('[data-linked-web]')&&!resolve(pin))||(direct&&!resolve(direct))||(back&&resolve(back))){peerBrowser.unmount();render()}
  }
  return {selected,button,action,panel,reconcile,renamed}
 })();

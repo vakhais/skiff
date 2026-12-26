@@ -7,6 +7,7 @@ const {fixture,sleep}=require('./fixture.cjs'),{connect}=require('./host-client.
 const engines={postgres:'PostgreSQL',mysql:'MySQL',mariadb:'MariaDB'};
 const sql='SELECT marker FROM qa_records WHERE id = 1';
 const providers=['codex','claude','antigravity'];
+if(providers.some(v=>process.argv.includes(v)))process.env.SKIFF_REAL_PROVIDERS='1';
 async function exerciseAgent(client,repo,rows,provider,role){
  const {cmd,events}=client,session=randomUUID(),run=randomUUID(),seen=new Set(),approved=new Set();
  const model=provider==='claude'?'haiku':provider==='antigravity'?'gemini-4-neon-high':null;

@@ -11,14 +11,34 @@ use std::{
 };
 static RUNS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = LazyLock::new(Default::default);
 
-fn read_log(mut pipe: impl Read) -> std::io::Result<String> {
+// Recognize an explicitly skipped suite, not individual optional tests
+// (e.g. TAP '# skipped 0'). Inspect before trimming the 16 KiB display log.
+fn skipped_suite(line: &[u8]) -> bool {
+    let s = String::from_utf8_lossy(line).trim().to_ascii_lowercase();
+    s == "skiff_check_skipped" || s.starts_with("skiff_check_skipped:") ||
+        s.strip_prefix("skipping ").is_some_and(|rest| {
+            let name = rest.split(':').next().unwrap_or("").trim();
+            name == "checks" || name.ends_with(" checks") || name.ends_with(" test suite")
+        })
+}
+fn read_log(mut pipe: impl Read) -> std::io::Result<(String,bool)> {
     let mut buf = [0; 8192];
     let mut log = Vec::new();
     let mut truncated = false;
+    let mut skipped = false;
+    let mut line = Vec::new();
     loop {
         let n = pipe.read(&mut buf)?;
         if n == 0 {
             break;
+        }
+        if !skipped {
+            for &byte in &buf[..n] {
+                if byte == b'\n' {
+                    skipped |= skipped_suite(&line);
+                    line.clear();
+                } else if line.len() < 512 {line.push(byte)}
+            }
         }
         log.extend_from_slice(&buf[..n]);
         if log.len() > 16384 {
@@ -26,11 +46,11 @@ fn read_log(mut pipe: impl Read) -> std::io::Result<String> {
             log.drain(..log.len() - 16384);
         }
     }
-    Ok(format!(
+    Ok((format!(
         "{}{}",
         if truncated { "…\n" } else { "" },
         String::from_utf8_lossy(&log)
-    ))
+    ),skipped || skipped_suite(&line)))
 }
 /// Whether the line names a program this computer has.
 pub(in crate::project) fn known(line: &str) -> Result<()> {
@@ -153,14 +173,19 @@ fn execute(
         thread::sleep(Duration::from_millis(60))
     };
     drop(process);
-    let read = |h: thread::JoinHandle<std::io::Result<String>>| {
+    let read = |h: thread::JoinHandle<std::io::Result<(String,bool)>>| {
         h.join()
             .map_err(|_| "테스트 출력 오류".to_string())?
             .map_err(|e| e.to_string())
     };
-    Ok(
-        json!({"status":status,"code":code,"stdout":read(out)?,"stderr":read(err)?,"ms":start.elapsed().as_millis()}),
-    )
+    let ((stdout,skip_out),(stderr,skip_err)) = (read(out)?, read(err)?);
+    let mut result = json!({"status":status,"code":code,"stdout":stdout,"stderr":stderr,"ms":start.elapsed().as_millis()});
+    // run_line uses an array; only integration checks use the repository map.
+    if paths.is_object() && (skip_out || skip_err) && status == "passed" {
+        result["status"] = json!("skipped");
+        result["reason"] = json!("일부 검사가 생략돼 병합을 보류했어요. 검사 로그를 확인해 주세요.");
+    }
+    Ok(result)
 }
 fn validate(b: &Batch, store: &Path, db: &Path, project: &str) -> Result<PathBuf> {
     let e = entry(db, project)?;
@@ -193,6 +218,25 @@ pub(super) fn run(db: &Path, owner: &str, req: &Value, store: &Path) -> Result<V
         .as_array()
         .filter(|t| (1..=5).contains(&t.len()))
         .ok_or("테스트 대상 누락")?;
+    // Known to a stop from here on: the folders can take long to look at.
+    let key = targets[0]["id"].as_str().ok_or("통합 ID 누락")?.to_owned();
+    let flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut runs = RUNS.lock().unwrap();
+        if runs.contains_key(&key) {
+            return Err("이미 실행 중입니다.".into());
+        }
+        runs.insert(key.clone(), flag.clone());
+    }
+    struct Guard(String);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            if let Ok(mut runs) = RUNS.lock() {
+                runs.remove(&self.0);
+            }
+        }
+    }
+    let _guard = Guard(key.clone());
     let mut ids = Vec::new();
     let mut paths = json!({});
     let mut labels = Vec::new();
@@ -212,7 +256,7 @@ pub(super) fn run(db: &Path, owner: &str, req: &Value, store: &Path) -> Result<V
                 }
                 b.root.clone()
             } else {
-                b.tested = false;
+                (b.tested, b.review) = (false, None);
                 validate(b, store, db, project)?
             };
             let name = b
@@ -253,24 +297,6 @@ pub(super) fn run(db: &Path, owner: &str, req: &Value, store: &Path) -> Result<V
                     .canonicalize()
                     .is_ok_and(|tmp| p.starts_with(tmp))
             }));
-    let key = ids[0].0.to_string();
-    let flag = Arc::new(AtomicBool::new(false));
-    {
-        let mut runs = RUNS.lock().unwrap();
-        if runs.contains_key(&key) {
-            return Err("이미 실행 중입니다.".into());
-        }
-        runs.insert(key.clone(), flag.clone());
-    }
-    struct Guard(String);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            if let Ok(mut runs) = RUNS.lock() {
-                runs.remove(&self.0);
-            }
-        }
-    }
-    let _guard = Guard(key.clone());
     // Old saved grants still require the exact command, executable and roots.
     // New grants live on the first batch and bind every participating batch.
     let scope = json!({"approval":approval,"targets":targets,"owner":owner});
@@ -343,7 +369,13 @@ pub(super) fn run(db: &Path, owner: &str, req: &Value, store: &Path) -> Result<V
         "integration", &scope.to_string(), &json!(first).to_string(), &crate::project::apply::tool(line), &edited.join("\n"),
     ]));
     if let Some(review) = &review {
-        saved = saved.filter(|r: &Value| r["accepted"] == json!(review) || automatic && req["begun"] == true);
+        // The window asks for it once more with every attempt, and an approval
+        // is one between two of them. What passed for this very input stands.
+        if !automatic {
+            saved = BATCHES.lock().map_err(|_| "Git 잠금 오류")?.get(&key).and_then(|b| b.test_attempt.as_ref())
+                .map(|a| a["result"].clone()).filter(|r| r["code"] == 0 && r["status"] == "passed");
+        }
+        saved = saved.filter(|r: &Value| r["accepted"] == json!(review) || req["begun"] == true);
         if saved.is_none() && !crate::project::environment::consume(review) {
             return Ok(json!({"status":"script","code":null,"ms":0,"command":line,"edited":edited,"scope":review,"reason":crate::project::apply::EDITED}));
         }
@@ -360,6 +392,11 @@ pub(super) fn run(db: &Path, owner: &str, req: &Value, store: &Path) -> Result<V
             let batches = BATCHES.lock().map_err(|_| "Git 잠금 오류")?;
             validate(batches.get(ids[0].0).ok_or("통합 작업 만료")?, store, db, ids[0].1)?;
         }
+        #[cfg(test)]
+        crate::project::steps::point(db, "test");
+        if flag.load(Ordering::SeqCst) {
+            return Err("통합 테스트 중단".into());
+        }
         let mut result = execute(cmd, &ids[0].2, &paths, &flag, Duration::from_secs(300))?;
         if let Some(review) = &review {
             result["edited"] = json!(edited);
@@ -369,9 +406,10 @@ pub(super) fn run(db: &Path, owner: &str, req: &Value, store: &Path) -> Result<V
         result["at"] = json!(crate::project::environment::now());
         result["id"] = json!(uid());
         if let Some(why) = fresh { result["again"] = json!(why); }
-        if automatic {
+        if automatic || review.is_some() {
             let mut batches = BATCHES.lock().map_err(|_| "테스트 잠금 오류")?;
             let batch = batches.get_mut(&key).ok_or("테스트 대상 누락")?;
+            if !automatic { batch.test_attempt = Some(json!({"binding":null})); }
             let attempt = batch.test_attempt.as_mut().ok_or("통합 검사 기록 누락")?;
             attempt["result"] = result.clone();
             batch.checkpoint(store)?;
@@ -392,8 +430,10 @@ pub(super) fn run(db: &Path, owner: &str, req: &Value, store: &Path) -> Result<V
                 return Ok(result);
             }
         }
+        let seen = result["edited"].is_array().then(|| json!({"edited":result["edited"]}));
         for (id, _, _) in ids {
-            batches.get_mut(id).unwrap().tested = true
+            let b = batches.get_mut(id).unwrap();
+            (b.tested, b.review) = (true, seen.clone());
         }
     }
     Ok(result)
@@ -401,6 +441,13 @@ pub(super) fn run(db: &Path, owner: &str, req: &Value, store: &Path) -> Result<V
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn skipped_suite_survives_a_truncated_log() {
+        let log = format!("Skipping API checks: dependencies missing\r\n{}\nIntegration checks passed","x".repeat(20000));
+        assert!(super::read_log(log.as_bytes()).unwrap().1);
+        assert!(super::read_log("SKIFF_CHECK_SKIPPED: API".as_bytes()).unwrap().1);
+        assert!(!super::read_log("# skipped 0\nSkipping cache\nall checks passed".as_bytes()).unwrap().1);
+    }
     use super::*;
     #[test]
     fn npm_is_only_the_one_installed_with_node() {
@@ -468,6 +515,16 @@ mod tests {
         assert!(out["stdout"].as_str().unwrap().contains(r#"ARGS["two  words","a&b"]"#), "{out}");
     }
     #[test]
+    fn explicit_skip_overrides_success_but_not_failure() {
+        let repo=tempfile::tempdir().unwrap();
+        for (code,status) in [(0,"skipped"),(7,"failed")] {
+            let mut cmd=command("node").unwrap();
+            cmd.arg("-e").arg(format!("console.log('Skipping API checks: missing dependency');console.log('Integration checks passed');process.exitCode={code}"));
+            let v=execute(cmd,repo.path(),&json!({}),&AtomicBool::new(false),Duration::from_secs(10)).unwrap();
+            assert_eq!((&v["code"],&v["status"]),(&json!(code),&json!(status)));
+        }
+    }
+    #[test]
     fn real_command_status_and_logs() {
         let repo = tempfile::tempdir().unwrap();
         for code in [0, 7] {
@@ -491,6 +548,62 @@ mod tests {
             assert!(output["stdout"].as_str().unwrap().contains("SKIFF_PASS"));
             assert!(output["stderr"].as_str().unwrap().contains("stderr"));
         }
+    }
+    #[test]
+    fn a_stop_during_the_preparation_starts_no_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let mut cmd = Command::new("git");
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
+            let base = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
+            assert!(cmd.arg("-C").arg(&repo).args(base).args(args).output().unwrap().status.success(), "{args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+        let (project, owner, worker, ran) = (uid(), uid(), uid(), dir.path().join("ran"));
+        let db = dir.path().join("registry.json");
+        fs::write(&db, json!({"version":2,"projects":{&project:{"path":repo.canonicalize().unwrap(),"level":4}}}).to_string()).unwrap();
+        let ask = |action: &str, more: Value| {
+            let mut a = json!({"action":action,"session":owner,"project":project,"tier":4,"requiresTest":true,"workers":[worker]});
+            a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            a
+        };
+        let step = |a: Value| super::super::step(&db, &a);
+        let id = step(ask("start", json!({}))).unwrap()["id"].as_str().unwrap().to_owned();
+        fs::write(dir.path().join("worktrees").join(&worker).join("a.txt"), "a\n").unwrap();
+        step(ask("integrate", json!({"id":id}))).unwrap();
+        let line = json!(["node", "-e", format!("require('fs').writeFileSync({},'')", json!(ran))]).to_string();
+        let test = json!({"command":line,"targets":[{"id":id,"project":project}]});
+        let mut allow = ask("authorizeTest", test.clone());
+        allow["allowOnce"] = step(allow.clone()).unwrap()["scope"].clone();
+        assert!(step(allow).unwrap().is_null());
+        // While another integration has the lock that it needs first.
+        let known = {
+            let busy = BATCHES.lock().unwrap();
+            let (db, test) = (db.clone(), ask("test", test.clone()));
+            let run = std::thread::spawn(move || super::super::step(&db, &test));
+            let start = Instant::now();
+            let mut known = false;
+            while !known && !run.is_finished() && start.elapsed() < Duration::from_secs(20) {
+                known = RUNS.lock().unwrap().contains_key(&id);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            step(ask("stopTest", json!({"id":id}))).unwrap();
+            drop(busy);
+            (known, run.join().unwrap())
+        };
+        assert_eq!((known, ran.exists()), ((true, Err("통합 테스트 중단".into())), false));
+        // And at the very last moment before it.
+        let stop = id.clone();
+        crate::project::steps::act(dir.path(), move |at| { if at == "test" { cancel(&stop).unwrap(); } true });
+        assert_eq!((step(ask("test", test.clone())), ran.exists()), (Err("통합 테스트 중단".into()), false));
+        // The next one runs.
+        crate::project::steps::act(dir.path(), |_| true);
+        assert_eq!(step(ask("test", test)).unwrap()["status"], "passed");
+        assert!(ran.exists());
     }
     #[test]
     fn stopped_commands_do_not_pass() {

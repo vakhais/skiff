@@ -7,6 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use transcript::DOCUMENT;
 
 const BUSY: &str = "실행, 승인 요청과 대기열이 모두 끝난 뒤 다시 시도해 주세요.";
+const LEFT: &str = "복구 결과를 확인한 뒤 삭제할 수 있어요.";
 const STALE: &str = "대화가 변경됐어요. 새 상태를 확인한 뒤 다시 시도해 주세요.";
 
 pub(super) fn load(db: &Connection) -> R<BTreeMap<String, i64>> {
@@ -165,6 +166,7 @@ fn family(db: &Connection, r: &Remote, sid: &str, keep: bool) -> R<Family> {
         if matches!(
             stage.as_str(),
             "waiting"
+                | "asking"
                 | "checking"
                 | "integrating"
                 | "merging"
@@ -219,8 +221,11 @@ fn family(db: &Connection, r: &Remote, sid: &str, keep: bool) -> R<Family> {
             )
             .map_err(err)?;
         // An archived conversation keeps what has not started, on hold.
-        if pending || (if keep { queue::busy(db, uid) } else { queue::open(db, uid) })? {
+        if pending || changes::holds(db, uid, true)? || (if keep { queue::busy(db, uid) } else { queue::open(db, uid) })? {
             return Err(BUSY.into());
+        }
+        if !keep && changes::holds(db, uid, false)? {
+            return Err(if changes::left(db, uid)? { LEFT } else { BUSY }.into());
         }
         head.hash(&mut hash);
         draft.hash(&mut hash);
@@ -298,6 +303,7 @@ fn purge(db: &Connection, r: &Remote, f: &Family) -> R<()> {
                 .map_err(err)?;
         }
         effects::purge(db, uid)?;
+        changes::purge(db, uid)?;
         db.execute("DELETE FROM meta WHERE key=?1", [clean_key(uid)]).map_err(err)?;
     }
     if r.key.is_some() {

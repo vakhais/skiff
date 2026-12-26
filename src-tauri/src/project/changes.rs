@@ -159,8 +159,11 @@ pub(crate) fn shared(diff: &Value) -> Option<Value> {
             rows.push(json!({"path":path,"kind":kind,"tracked":true}));
         }
     }
-    (!rows.is_empty())
-        .then(|| json!({"counts":counts,"rows":rows,"partial":diff["partial"] == true}))
+    (!rows.is_empty()).then(|| {
+        let mut out = json!({"counts":counts,"rows":rows,"partial":diff["partial"] == true});
+        if diff["record"] == true { out["record"] = json!(true); }
+        out
+    })
 }
 
 #[cfg(test)]
@@ -184,6 +187,10 @@ mod tests {
             row("src/a.js", true), row("draft.txt", false), row(".env", true),
             {"path":"b","kind":"other","tracked":true}]});
         let seen = shared(&diff).unwrap();
+        assert!(seen["record"].is_null());
+        let mut kept = diff.clone();
+        kept["record"] = json!(true);
+        assert_eq!(shared(&kept).unwrap()["record"], true);
         assert_eq!(seen["counts"], json!([0, 1, 0]));
         assert_eq!(seen["rows"].as_array().unwrap().len(), 1);
         assert_eq!(seen["rows"][0]["path"], "src/a.js");

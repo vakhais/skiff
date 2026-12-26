@@ -14,6 +14,8 @@ const provider=win?process.argv[2]||'codex':process.argv[3];
 // resume walks twelve ways to continue on the other computer, in three starts.
 const mode=win?process.argv[3]||'':process.argv[4]||'';
 check(['codex','claude','antigravity'].includes(provider),'unknown provider');
+// catalog probes the executing computer's model menu without submitting a turn.
+if(!['groups','git'].includes(mode))process.env.SKIFF_REAL_PROVIDERS='1';
 // lid and wifi wait for a real interruption. pause suspends two disposable
 // processes. Other outage cases only affect the temporary test listener.
 const physical=mode==='lid'||mode==='wifi';
@@ -67,6 +69,7 @@ async function run(){
  const registry={sample:path.toNamespacedPath(fs.realpathSync.native(dir))};
  if(mode==='catalog'){
   fs.mkdirSync(path.join(dir,'docs'));
+  for(const repo of ['api','web','db','ops'])fs.mkdirSync(path.join(base,'four',repo),{recursive:true});
   fs.writeFileSync(path.join(dir,'docs','참조 파일.txt'),'not sent');
   const lab=path.join(base,'lab'),repos=['api','web'].map(folder=>({path:folder}));
   for(const repo of repos){
@@ -191,8 +194,9 @@ async function run(){
    // Fault only the disposable test listener. Existing production sockets
    // and both operating systems' network settings stay untouched.
    const flag=path.join(base,'registry.offline');
-   if(step==='owner')fs.writeFileSync(flag,'drop',{flag:'wx'});
    signal(step);await wait(()=>other(step),'both observed '+step);
+   // Both viewers must have seen the owner's edit before either listener stops.
+   if(step==='owner')fs.writeFileSync(flag,'drop',{flag:'wx'});
    if(step==='offline')fs.unlinkSync(flag);
    deliver(step)
   }
@@ -421,6 +425,22 @@ async function run(){
    else check(approved>=2,'delegated approvals '+approved);
    log(mode+' host verified 2 delegated workers (order=12, approvals='+approved+')')
   }finally{db.close()}
+ }
+ if(mode==='groups'){
+  const key=st.rooms.find(r=>r.scope?.startsWith('p:')).scope;
+  const save=async args=>check(!(await local({op:'scope',...args})).error,'save exclusions');
+  const excluded=async()=> (await local({op:'status'})).devices[device].excluded;
+  await save({excluded:[key],edited:[key]});
+  await save({device,excluded:[key],edited:[]});
+  await save({excluded:[],edited:[key]});
+  check(!(await excluded()).includes(key),'inherited exclusion copied');
+  await save({device,excluded:[key],edited:[key]});
+  await save({excluded:[key],edited:[key]});
+  await save({device,excluded:[],edited:[key]});
+  await save({excluded:[],edited:[key]});
+  check((await excluded()).includes(key),'explicit exclusion lost');
+  await save({device,excluded:[],edited:[key]});
+  log('inherited and explicit exclusions verified')
  }
  const blocked=st.rooms.filter(r=>r.scope?.startsWith('b:')).map(r=>r.scope);
  await local({op:'scope',device,excluded:blocked,...(ops?{directTools:false}:{})});

@@ -161,7 +161,7 @@
   const data=await catalog(),p=data.profiles[0],source={id:p.id,revision:p.revision,owner:data.owner,repo:front.id};
   check(p.profile.automation&&p.profile.main&&p.profile.workers,'automation did not persist');
   check(!!p.profile.peerBrowser===!live&&!!p.profile.shared===!live&&!p.profile.peerUser,'persist browser-only scope');
-  closeModal();
+  leaveSettings();
   const open='page:open:'+p.id;
   await wait(()=>button(open),'registered page');
   await note('registered',{width:innerWidth,height:innerHeight,dpr:devicePixelRatio});

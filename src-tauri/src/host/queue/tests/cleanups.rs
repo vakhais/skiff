@@ -108,6 +108,38 @@ fn only_what_is_over_the_number_kept_is_ready_and_nothing_stale_stays() {
     }
 }
 
+#[test]
+fn a_restart_and_a_dead_launcher_leave_the_use() {
+    let lab = Lab::new();
+    let app = dirty(&lab);
+    let path = lab.applied(&app, "s");
+    let work = lab.record("s")["work"].clone();
+    let (folder, host) = (work["id"].as_str().unwrap().to_owned(), lab.h.id.clone());
+    let editor = |lab: &Lab, a: Value| lab.h.command(&id(), "editor", a, "local");
+    let taken = editor(&lab, json!({"action":"take","use":id(),"editor":"cursor","seen":null,
+        "target":{"host":host,"project":"app","session":"s","place":{"id":work["id"],"generation":work["generation"]},"path":"s.txt"}}));
+    assert_eq!((&taken["state"], &taken["folder"]), (&json!("open"), &json!(folder)));
+    // Nobody decided about it yet and it is shown, with what gives it back.
+    let shown = |lab: &Lab| lab.environment(json!({"project":"app"}))["folders"].clone();
+    let row = shown(&lab)[0].clone();
+    assert_eq!((&row["id"], &row["folder"], &row["editor"], &row["state"]), (&work["id"], &json!(folder), &json!("cursor"), &json!("kept")));
+    // Whatever started the editor has long ended, and so does the host.
+    let lab = lab.restart();
+    assert_eq!(lab.h.id, host);
+    for _ in 0..2 {
+        lab.environment(json!({"action":"tidy","project":"app"}));
+        assert_eq!(lab.decisions(), [("s".to_owned(), "kept".to_owned(), "편집기에서 사용 중".to_owned())]);
+    }
+    assert_eq!((shown(&lab)[0]["folder"].as_str(), shown(&lab).as_array().unwrap().len()), (Some(folder.as_str()), 1));
+    assert!(path.join("s.txt").exists());
+    lab.h.idle_folders.store(false, Ordering::SeqCst);
+    assert!(editor(&lab, json!({"action":"release","project":"web","folder":folder}))["error"].is_string());
+    assert_eq!(editor(&lab, json!({"action":"release","project":"app","folder":folder})), json!({"ok":true}));
+    assert!(lab.decisions().is_empty() && lab.h.idle_folders.load(Ordering::SeqCst));
+    lab.environment(json!({"action":"tidy","project":"app"}));
+    assert_eq!((lab.in_state("removed"), path.exists()), (vec!["s".to_owned()], false));
+}
+
 #[cfg(windows)]
 #[test]
 fn a_locked_file_makes_the_users_cleanup_wait_and_the_next_one_works() {

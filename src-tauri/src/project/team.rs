@@ -2,7 +2,13 @@
 mod suite;
 pub(super) use suite::{known, npm_files, run_line};
 mod dependencies;
+#[cfg(test)]
+mod crew_tests;
+#[cfg(test)]
+mod hooked;
 use super::*;
+use super::workspace::line as quiet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -11,7 +17,11 @@ struct Batch {
     owner: String,
     branch: String,
     base: String,
+    /// The worktrees. Each goes by the first worker in it.
     workers: Vec<String>,
+    /// Every worker with its worktree. Empty while each has one of its own.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    crew: BTreeMap<String, String>,
     integration: String,
     tip: Option<String>,
     requires_test: bool,
@@ -23,6 +33,9 @@ struct Batch {
     deps_hash: Option<String>,
     #[serde(skip)]
     tested: bool,
+    /// What the user let run for it, when a worker had changed the test.
+    #[serde(skip)]
+    review: Option<Value>,
     #[serde(default)]
     merging: bool,
     /// The source branch holds the result; only worktree cleanup remains.
@@ -30,7 +43,48 @@ struct Batch {
     finished: bool,
     next: usize,
     conflict: Option<Conflict>,
+    /// The commit that is being made, written down before Git starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    making: Option<Making>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    kept: Vec<Kept>,
+    /// The registry and the project, for the record of hooks that work changed.
+    #[serde(skip)]
+    record: Option<(PathBuf, String)>,
 }
+/// `worker`: the worktree, or the one of the integration for a merge. `tree`:
+/// what the commit has to hold. Empty for a merge: Git takes nothing into it
+/// that a hook stages, so only what is left beside it counts.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct Making {
+    worker: String,
+    before: String,
+    tree: String,
+}
+/// A commit that a hook changed, or that it left something beside: the user
+/// looks at that, and the work goes on with this very commit.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kept {
+    worker: String,
+    commit: String,
+    /// What was ordered and what the commit holds.
+    from: String,
+    to: String,
+    /// The folder with what is not in the commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rest: Option<String>,
+    #[serde(default)]
+    accepted: bool,
+}
+impl Kept {
+    fn scope(&self) -> String {
+        candidate::print(&[self.commit.clone(), self.from.clone(), self.rest.clone().unwrap_or_default()])
+    }
+    fn held(&self, branch: &str) -> Value {
+        json!({"altered":{"target":branch,"worker":self.worker,"commit":self.commit,"from":(self.from != self.to).then_some(&self.from),"rest":self.rest,"scope":self.scope()}})
+    }
+}
+pub(crate) const UNTESTED: &str = "통합 테스트가 통과하지 않았습니다.";
 static BATCHES: LazyLock<Mutex<HashMap<String, Batch>>> = LazyLock::new(Default::default);
 
 pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
@@ -69,6 +123,65 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     }
     Ok(String::from_utf8_lossy(&o.stdout).trim().into())
 }
+/// How a program ended that may run hooks of the user or ask a network.
+pub(super) struct Long {
+    /// None: it was stopped, or did not say.
+    pub code: Option<i32>,
+    pub out: Vec<u8>,
+    pub err: Vec<u8>,
+    pub stop: Option<&'static str>,
+}
+/// Git with the user's own hooks, identity, signing and sign-in, which is what
+/// a commit or a push of theirs needs. What it says can name an address with a
+/// token in it: nobody may pass it on as it is.
+pub(super) fn git_long(dir: &Path, args: &[&str], input: Option<Vec<u8>>, limit: std::time::Duration, cancel: &dyn Fn() -> bool) -> Result<Long> {
+    let mut c = Command::new("git");
+    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY"] {
+        c.env_remove(key);
+    }
+    c.args(args);
+    run_long(c, dir, &format!("git {}", args[0]), input, limit, cancel)
+}
+/// Stopped with everything it started at the limit, or once `cancel` says so.
+pub(super) fn run_long(mut cmd: Command, dir: &Path, what: &str, input: Option<Vec<u8>>, limit: std::time::Duration, cancel: &dyn Fn() -> bool) -> Result<Long> {
+    use std::process::Stdio;
+    const MOST: usize = 8 * 1024 * 1024;
+    #[cfg(test)]
+    let _step = super::steps::begin(dir, what);
+    let _ = what;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.current_dir(crate::agent::plain(dir)).env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let start = std::time::Instant::now();
+    let mut process = crate::agent::Process::spawn(&mut cmd).map_err(|e| e.to_string())?;
+    if let (Some(data), Some(mut pipe)) = (input, process.0.stdin.take()) {
+        // It may end without reading it all; its exit says why.
+        std::thread::spawn(move || { let _ = std::io::Write::write_all(&mut pipe, &data); });
+    }
+    let read = |mut pipe: Box<dyn Read + Send>| std::thread::spawn(move || {
+        let (mut buf, mut all) = ([0; 8192], vec![]);
+        while let Ok(n) = pipe.read(&mut buf) {
+            if n == 0 { break; }
+            all.extend_from_slice(&buf[..n]);
+            if all.len() > MOST { all.drain(..all.len() - MOST); }
+        }
+        all
+    });
+    let (out, err) = (read(Box::new(process.0.stdout.take().unwrap())), read(Box::new(process.0.stderr.take().unwrap())));
+    let (code, stop) = loop {
+        if let Some(exit) = process.0.try_wait().map_err(|e| e.to_string())? { break (exit.code(), None); }
+        if cancel() { break (None, Some("cancelled")); }
+        if start.elapsed() >= limit { break (None, Some("timeout")); }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    };
+    // Also what it left running, which would keep the pipes open.
+    drop(process);
+    Ok(Long { code, out: out.join().unwrap_or_default(), err: err.join().unwrap_or_default(), stop })
+}
 fn head(p: &Path) -> Result<String> {
     git(p, &["rev-parse", "--verify", "HEAD"])
 }
@@ -76,9 +189,16 @@ fn branch(p: &Path) -> Result<String> {
     git(p, &["symbolic-ref", "--short", "HEAD"])
 }
 pub(super) fn clean(p: &Path) -> Result<()> {
-    if !git(p, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
+    if dirty(p)? {
         return Err("작업 폴더 변경을 보존했습니다.".into());
     }
+    settled(p)
+}
+fn dirty(p: &Path) -> Result<bool> {
+    Ok(!quiet(p, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty())
+}
+/// No merge, rebase or the like is half done.
+pub(super) fn settled(p: &Path) -> Result<()> {
     for f in [
         "MERGE_HEAD",
         "CHERRY_PICK_HEAD",
@@ -103,6 +223,7 @@ fn common(p: &Path) -> Result<PathBuf> {
         .map_err(|e| e.to_string())
 }
 pub(super) fn tree(store: &Path, root: &Path, id: &str) -> Result<PathBuf> {
+    let id = &shared(store, id);
     let p = path(store, id)?.canonicalize().map_err(|e| e.to_string())?;
     if p.parent() != Some(store)
         || !p.join(".git").is_file()
@@ -122,7 +243,7 @@ pub(super) fn unlocked(p: &Path) -> Result<()> {
     Ok(())
 }
 fn unmerged(p: &Path) -> Result<Vec<String>> {
-    Ok(git(p, &["diff", "--name-only", "--diff-filter=U", "-z"])?
+    Ok(quiet(p, &["diff", "--name-only", "--diff-filter=U", "-z"])?
         .split_terminator('\0')
         .map(str::to_string)
         .collect())
@@ -133,8 +254,20 @@ fn storage(db: &Path) -> Result<PathBuf> {
         .and_then(|_| dir.canonicalize())
         .map_err(|e| e.to_string())
 }
+/// The worktree a worker of a team works in: its own, or the one of the worker
+/// it goes on from, which `<worker>.home` beside the worktrees names.
+pub(super) fn home(db: &Path, id: &str) -> String {
+    shared(&db.with_file_name("worktrees"), id)
+}
+fn shared(store: &Path, id: &str) -> String {
+    let said = Uuid::parse_str(id).ok().and_then(|u| fs::read_to_string(store.join(format!("{u}.home"))).ok());
+    said.and_then(|t| Uuid::parse_str(t.trim()).ok()).map_or_else(|| id.to_owned(), |u| u.to_string())
+}
 pub(super) fn worker(db: &Path, root: &Path, id: &str) -> Result<PathBuf> {
-    reopen(&storage(db)?, root, id)
+    // Only a lookup most of the time: nothing is asked then.
+    reopen(&storage(db)?, root, &home(db, id), |to| roots(db).map_or(true, |all| {
+        all.iter().any(|(project, e)| e.path == root && unseen(db, project, root, root, to))
+    }))
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Conflict {
@@ -142,6 +275,9 @@ struct Conflict {
     incoming: String,
     files: Vec<String>,
     index: Vec<String>,
+    /// The files are done: only its commit waits, for an answer about hooks.
+    #[serde(default)]
+    resolved: bool,
 }
 fn unaffected(p: &Path, files: &[String]) -> Result<Vec<String>> {
     Ok(git(p, &["ls-files", "--stage", "-z"])?
@@ -155,7 +291,8 @@ fn unaffected(p: &Path, files: &[String]) -> Result<Vec<String>> {
         .collect())
 }
 impl Conflict {
-    fn complete(&self, p: &Path) -> Result<()> {
+    /// Gives the tree that was committed, before a hook had its say.
+    fn complete(&self, p: &Path) -> Result<String> {
         if head(p)? != self.previous
             || git(p, &["rev-parse", "--verify", "MERGE_HEAD"])? != self.incoming
             || unaffected(p, &self.files)? != self.index
@@ -167,13 +304,32 @@ impl Conflict {
                 git(p, &["--literal-pathspecs", "add", "-A", "--", file])?;
             }
         }
-        git(p, &["diff", "--quiet"])?;
-        git(p, &["diff", "--cached", "--check"])?;
+        quiet(p, &["diff", "--quiet"])?;
+        quiet(p, &["diff", "--cached", "--check"])?;
+        let tree = quiet(p, &["write-tree"])?;
         git(p, &["commit", "--no-edit"])?;
-        clean(p)
+        Ok(tree)
     }
 }
-fn reopen(store: &Path, root: &Path, id: &str) -> Result<PathBuf> {
+/// The folder each worker is to have: `{worker: first worker of its folder}`,
+/// as the window or a paired computer planned it.
+fn crew(asked: &Value, workers: &[String]) -> Result<BTreeMap<String, String>> {
+    if asked.is_null() { return Ok(BTreeMap::new()); }
+    let bad = || "워커의 작업 폴더 구성을 확인하세요.".to_owned();
+    let crew: BTreeMap<String, String> = serde_json::from_value(asked.clone()).map_err(|_| bad())?;
+    let whole = (1..=5).contains(&workers.len()) && crew.len() == workers.len() && workers.iter().all(|w| crew.contains_key(w));
+    if !whole || crew.values().any(|first| crew.get(first) != Some(first)) { return Err(bad()); }
+    Ok(crew)
+}
+/// The hooks Git runs when it makes a folder, and when it takes one away.
+const ADD: [&str; 3] = ["post-checkout", "reference-transaction", "post-index-change"];
+/// Whether a step of Skiff's own in this folder would run a hook that work
+/// changed and nobody has looked at. Then it runs none, and so it does when
+/// that is not known. Those of the user run as ever.
+fn unseen(db: &Path, project: &str, root: &Path, at: &Path, to: &str) -> bool {
+    hooks::outstanding(db, project, root, hooks::Place::Folder(at), &ADD, &[], to).map_or(true, |d| !d.is_empty())
+}
+fn reopen(store: &Path, root: &Path, id: &str, unseen: impl FnOnce(&str) -> bool) -> Result<PathBuf> {
     let p = path(store, id)?;
     if !p.try_exists().map_err(|e| e.to_string())? {
         let name = format!("skiff/{id}");
@@ -181,11 +337,16 @@ fn reopen(store: &Path, root: &Path, id: &str) -> Result<PathBuf> {
             root,
             &["show-ref", "--verify", &format!("refs/heads/{name}")],
         )?;
-        git(root, &["worktree", "add", &crate::agent::plain(&p), &name])?;
+        let run = if unseen(&name) { quiet } else { git };
+        workspace::alone(root, || run(root, &["worktree", "add", &crate::agent::plain(&p), &name]))?;
     }
     tree(store, root, id)
 }
 impl Batch {
+    /// Everybody whose work is in it, also who goes on in the folder of another.
+    fn members(&self) -> Vec<&String> {
+        if self.crew.is_empty() { self.workers.iter().collect() } else { self.crew.keys().collect() }
+    }
     /// Evidence of one step that brings worker results together.
     fn note(&self, db: &Path, request: &Value, kind: &'static str, at: &Path) -> Option<super::checkpoint::Capture> {
         super::checkpoint::start(db, at, super::checkpoint::Source {
@@ -193,7 +354,7 @@ impl Batch {
             run: uid(),
             kind,
             project: request["project"].clone(),
-            work: json!({"id":self.integration,"workers":self.workers,"next":self.next,"base":self.base,"target":self.branch}),
+            work: json!({"id":self.integration,"workers":self.members(),"next":self.next,"base":self.base,"target":self.branch}),
             own: kind == "integration",
         })
     }
@@ -225,7 +386,7 @@ impl Batch {
                     return Ok(());
                 }
                 let index = unaffected(target, &files)?;
-                self.conflict = Some(Conflict { previous: expected, incoming, files, index });
+                self.conflict = Some(Conflict { previous: expected, incoming, files, index, resolved: false });
                 return self.checkpoint(store);
             }
             let current = head(target)?;
@@ -250,7 +411,9 @@ impl Batch {
         let file = path(store, id)?.with_extension("json");
         let data = fs::read(file).map_err(|_| "저장된 통합 기준이 없어 병합을 보류했습니다.")?;
         let mut b: Self = serde_json::from_slice(&data).map_err(|_| "통합 기록을 읽을 수 없습니다.")?;
-        if b.integration != id || b.owner != owner || b.root != root || b.workers != workers
+        let same = if b.crew.is_empty() { b.workers == workers } else { b.crew.keys().eq(workers.iter().collect::<BTreeSet<_>>()) };
+        let workers = &b.workers.clone();
+        if b.integration != id || b.owner != owner || b.root != root || !same
             || b.requires_test != multi || b.next > workers.len()
             || b.current_base().is_err() {
             return Err("시작 브랜치, 커밋 또는 작업 구성이 달라 재개를 보류했습니다.".into());
@@ -276,7 +439,9 @@ impl Batch {
                 return Err("충돌 대상이 변경됐습니다.".into());
             }
         } else {
-            clean(&target)?;
+            // A hook left something there, which the user looks at first.
+            let left = b.kept.iter().any(|k| k.worker == id && k.rest.is_some()) || b.making.as_ref().is_some_and(|m| m.worker == id);
+            if left { settled(&target)? } else { clean(&target)? }
             if head(&target)? != *b.tip.as_ref().unwrap_or(&b.base) {
                 return Err("통합 브랜치가 변경됐습니다.".into());
             }
@@ -285,7 +450,7 @@ impl Batch {
             let p = tree(store, root, worker)?;
             git(&p, &["merge-base", "--is-ancestor", &b.base, "HEAD"])?;
             if i < b.next {
-                clean(&p)?;
+                if b.kept.iter().any(|k| k.accepted && &k.worker == worker) { settled(&p)? } else { clean(&p)? }
                 git(&target, &["merge-base", "--is-ancestor", &head(&p)?, "HEAD"])?;
             }
         }
@@ -297,6 +462,8 @@ impl Batch {
             return Ok(());
         }
         let p = tree(store, &self.root, id)?;
+        // Kept to the end: an editor may have it open, or be about to.
+        let _use = super::workspace::editor::closing(&p)?;
         clean(&p)?;
         if id == self.integration {
             if let Some(expected) = &self.deps_hash {
@@ -306,7 +473,7 @@ impl Batch {
                 }
             }
         }
-        if !git(&p, &["status", "--porcelain", "--ignored", "-uall"])?.is_empty() {
+        if !quiet(&p, &["status", "--porcelain", "--ignored", "-uall"])?.is_empty() {
             return Err("추적되지 않은 파일이 남아 있습니다.".into());
         }
         let tip = self.tip.as_deref().ok_or("통합 결과 없음")?;
@@ -315,10 +482,8 @@ impl Batch {
             &self.root,
             &["merge-base", "--is-ancestor", &head(&p)?, tip],
         )?;
-        git(
-            &self.root,
-            &["worktree", "remove", &crate::agent::plain(&p)],
-        )?;
+        let run = if self.record.as_ref().is_some_and(|(db, project)| unseen(db, project, &self.root, &p, "HEAD")) { quiet } else { git };
+        workspace::alone(&self.root, || run(&self.root, &["worktree", "remove", &crate::agent::plain(&p)]))?;
         Ok(())
     }
     fn cleanup(&self, store: &Path) -> Value {
@@ -333,7 +498,11 @@ impl Batch {
         json!({"removed":removed,"retained":retained})
     }
 
+    #[cfg(test)]
     fn start(store: &Path, root: PathBuf, owner: String, workers: Vec<String>) -> Result<Self> {
+        Self::begin(store, root, owner, workers, None)
+    }
+    fn begin(store: &Path, root: PathBuf, owner: String, workers: Vec<String>, record: Option<(PathBuf, String)>) -> Result<Self> {
         if !(1..=5).contains(&workers.len())
             || !root.join(".git").exists()
             || store.starts_with(&root)
@@ -346,6 +515,7 @@ impl Batch {
             root,
             owner,
             workers,
+            crew: BTreeMap::new(),
             integration: uid(),
             tip: None,
             requires_test: false,
@@ -353,52 +523,148 @@ impl Batch {
             test_attempt: None,
             deps_hash: None,
             tested: false,
+            review: None,
             merging: false,
             finished: false,
             next: 0,
             conflict: None,
+            making: None,
+            kept: vec![],
+            record,
         };
+        let run = if b.record.as_ref().is_some_and(|(db, project)| unseen(db, project, &b.root, &b.root, &b.base)) { quiet } else { git };
         for id in b.workers.iter().chain([&b.integration]) {
             let p = path(store, id)?;
-            git(
-                &b.root,
-                &[
-                    "worktree",
-                    "add",
-                    "-b",
-                    &format!("skiff/{id}"),
-                    &crate::agent::plain(&p),
-                    &b.base,
-                ],
-            )?;
+            workspace::alone(&b.root, || run(&b.root, &["worktree", "add", "-b", &format!("skiff/{id}"), &crate::agent::plain(&p), &b.base]))?;
         }
         Ok(b)
     }
+    /// Hooks that work changed and that the next step runs, for the user to see
+    /// first. Nothing of that step has run then. `to`: what is checked out for
+    /// them, `worker`: the worktree it is about.
+    fn asks(&self, places: &[(&Path, &[&str])], to: &str, worker: &str) -> Result<Option<Value>> {
+        let Some((db, project)) = &self.record else { return Ok(None) };
+        let mut due = hooks::Due::default();
+        for (at, names) in places {
+            due.merge(hooks::outstanding(db, project, &self.root, hooks::Place::Folder(at), names, std::slice::from_ref(&self.base), to)?);
+        }
+        if due.is_empty() { return Ok(None); }
+        let files: Vec<Value> = due.files.iter().map(|n| json!({"path":n.path,"hash":n.hash})).collect();
+        Ok(Some(json!({"hooks":{"target":self.branch,"files":files,"names":due.names(),"scope":due.scope(),"from":self.base,"to":to,"worker":worker}})))
+    }
+    /// What is in a folder now, as Git would commit it.
+    fn tree_of(&self, store: &Path, p: &Path) -> Result<String> {
+        candidate::tree_of(self.record.as_ref().map_or(&store.join("registry"), |(db, _)| db), p, true)
+    }
+    /// A commit that was ordered as `tree`, after the hooks. One they changed
+    /// waits for the user and is not made again.
+    fn look(&mut self, store: &Path, id: &str, p: &Path, tree: &str) -> Result<Option<Value>> {
+        let (commit, to) = (head(p)?, git(p, &["rev-parse", "HEAD^{tree}"])?);
+        let rest = if dirty(p)? { Some(self.tree_of(store, p)?).filter(|t| *t != to) } else { None };
+        self.making = None;
+        self.kept.retain(|k| k.worker != id);
+        let tree = if tree.is_empty() { &to } else { tree };
+        if to == tree && rest.is_none() { return Ok(None); }
+        let kept = Kept { worker: id.into(), commit, from: tree.to_owned(), to, rest, accepted: false };
+        let held = kept.held(&self.branch);
+        self.kept.push(kept);
+        self.checkpoint(store)?;
+        Ok(Some(held))
+    }
+    /// What the user has to look at: a commit that was made, here or before a
+    /// restart. It gives what had been ordered.
+    fn made(&self, id: &str, head: &str) -> Option<String> {
+        self.making.iter().find(|m| m.worker == id && m.before != head).map(|m| m.tree.clone())
+            .or_else(|| self.kept.iter().find(|k| k.worker == id && !k.accepted).map(|k| k.from.clone()))
+    }
+    /// A hook said no: whatever comes next is not the commit that was ordered.
+    fn refused(&mut self, store: &Path, p: &Path) {
+        if self.making.as_ref().is_some_and(|m| head(p).is_ok_and(|h| h == m.before)) {
+            self.making = None;
+            let _ = self.checkpoint(store);
+        }
+    }
+    /// The commit of one worktree. Err: what the user has to see first.
+    fn commit(&mut self, store: &Path, id: &str, p: &Path, target: &Path) -> Result<std::result::Result<String, Value>> {
+        let top = head(p)?;
+        let mut tree = self.made(id, &top);
+        if tree.is_none() {
+            // Taken as it is: what it left in the folder stays there.
+            if self.kept.iter().any(|k| k.accepted && k.worker == id && k.commit == top) { return Ok(Ok(top)); }
+            if self.record.is_some() {
+                let now = self.tree_of(store, p)?;
+                // Neither a commit nor a merge comes of it.
+                if top == self.base && now == git(p, &["rev-parse", "HEAD^{tree}"])? {
+                    quiet(p, &["add", "-A", "--", "."])?;
+                    clean(p)?;
+                    return Ok(Ok(top));
+                }
+                if let Some(v) = self.asks(&[(p, &hooks::COMMIT), (target, &hooks::MERGE), (&self.root, &hooks::LAND)], &now, id)? { return Ok(Err(v)); }
+            }
+            git(p, &["add", "-A", "--", "."])?;
+            if !quiet(p, &["diff", "--cached", "--name-only"])?.is_empty() {
+                let ordered = quiet(p, &["write-tree"])?;
+                self.making = Some(Making { worker: id.into(), before: top, tree: ordered.clone() });
+                self.checkpoint(store)?;
+                git(p, &["commit", "-m", &format!("Skiff worker {}", &id[..8])]).inspect_err(|_| self.refused(store, p))?;
+                tree = Some(ordered);
+            }
+        }
+        if let Some(tree) = tree {
+            if let Some(v) = self.look(store, id, p, &tree)? { return Ok(Err(v)); }
+        }
+        clean(p)?;
+        head(p).map(Ok)
+    }
     fn integrate(&mut self, store: &Path) -> Result<Value> {
         let target = tree(store, &self.root, &self.integration)?;
-        if let Some(c) = &self.conflict {
-            c.complete(&target)?;
+        let joint = self.integration.clone();
+        if self.conflict.is_some() {
+            if self.record.is_some() {
+                if let Some(v) = self.asks(&[(&target, &hooks::COMMIT)], &self.tree_of(store, &target)?, &joint)? {
+                    self.conflict.as_mut().unwrap().resolved = true;
+                    self.checkpoint(store)?;
+                    return Ok(v);
+                }
+            }
+            let c = self.conflict.as_mut().unwrap();
+            // Not done after all: whoever resolves conflicts gets it back.
+            c.resolved = false;
+            let tree = c.complete(&target)?;
+            self.making = Some(Making { worker: joint.clone(), before: c.previous.clone(), tree: tree.clone() });
             self.next += 1;
             self.conflict = None;
             self.tip = Some(head(&target)?);
             self.checkpoint(store)?;
+            if let Some(v) = self.look(store, &joint, &target, &tree)? { return Ok(v); }
+        } else if let Some(tree) = self.made(&joint, &head(&target)?) {
+            if let Some(v) = self.look(store, &joint, &target, &tree)? { return Ok(v); }
+        } else if let Some(k) = self.kept.iter().find(|k| k.accepted && k.worker == joint && k.rest.is_some()) {
+            // What is checked and applied is the commit. Only what the user saw
+            // beside it is taken out of this folder, which nobody works in.
+            if dirty(&target)? && head(&target)? == k.commit && k.rest.as_deref() == Some(&*self.tree_of(store, &target)?) {
+                quiet(&target, &["reset", "-q", "--hard"])?;
+                quiet(&target, &["clean", "-fdq"])?;
+            }
         }
         clean(&target)?;
         if self.next == 0 && head(&target)? != self.base {
             return Err("통합 브랜치가 변경됐습니다.".into());
         }
         while self.next < self.workers.len() {
-            let id = &self.workers[self.next];
-            let p = tree(store, &self.root, id)?;
+            let id = self.workers[self.next].clone();
+            let p = tree(store, &self.root, &id)?;
             git(&p, &["merge-base", "--is-ancestor", &self.base, "HEAD"])?;
-            git(&p, &["add", "-A", "--", "."])?;
-            if !git(&p, &["diff", "--cached", "--name-only"])?.is_empty() {
-                git(&p, &["commit", "-m", &format!("Skiff worker {}", &id[..8])])?;
-            }
-            clean(&p)?;
-            let tip = head(&p)?;
+            let tip = match self.commit(store, &id, &p, &target)? { Ok(tip) => tip, Err(v) => return Ok(v) };
             if tip != self.base {
                 let previous = head(&target)?;
+                if self.record.is_some() {
+                    // With conflicts, or where Git is too old to say: what comes in.
+                    let merged = quiet(&target, &["merge-tree", "--write-tree", "--no-messages", &previous, &tip]).unwrap_or_else(|_| tip.clone());
+                    if let Some(v) = self.asks(&[(&target, &hooks::MERGE)], &merged, &joint)? { return Ok(v); }
+                }
+                self.making = Some(Making { worker: joint.clone(), before: previous.clone(), tree: String::new() });
+                self.checkpoint(store)?;
                 if let Err(e) = git(
                     &target,
                     &[
@@ -413,15 +679,18 @@ impl Batch {
                     if files.is_empty()
                         || git(&target, &["rev-parse", "--verify", "MERGE_HEAD"])? != tip
                     {
+                        self.refused(store, &target);
                         return Err(e);
                     }
                     let index = unaffected(&target, &files)?;
                     let out = json!({"conflicts":files,"worker":id});
+                    self.making = None;
                     self.conflict = Some(Conflict {
                         previous,
                         incoming: tip,
                         files,
                         index,
+                        resolved: false,
                     });
                     self.checkpoint(store)?;
                     return Ok(out);
@@ -430,13 +699,19 @@ impl Batch {
             self.next += 1;
             self.tip = Some(head(&target)?);
             self.checkpoint(store)?;
+            if tip != self.base {
+                if let Some(v) = self.look(store, &joint, &target, "")? { return Ok(v); }
+            }
         }
         git(&target, &["diff", "--check", &self.base, "HEAD"])?;
         self.tip = Some(head(&target)?);
         if let Some(hash) = dependencies::prepare(&self.root, &target)? {
             self.deps_hash = Some(hash);
-            self.checkpoint(store)?;
         }
+        // The last merge saved its intent before look() inspected the hook.
+        // Persist its clearance too. A later edit during verification must
+        // not be attributed to that hook after the daemon restarts.
+        self.checkpoint(store)?;
         git(&target, &["diff", "--stat", &self.base, "HEAD"]).map(Value::String)
     }
     fn finish(&mut self, store: &Path) -> Result<String> {
@@ -452,16 +727,24 @@ impl Batch {
         // tip passed the test before `advance`, even across a restart.
         let advanced = self.merging && current == *tip;
         if self.requires_test && !self.tested && !advanced {
-            return Err("통합 테스트가 통과하지 않았습니다.".into());
+            return Err(UNTESTED.into());
         }
         if head(&target)? != *tip {
             return Err("시작 브랜치 또는 커밋이 변경되어 병합을 보류했습니다.".into());
         }
         if current != *tip {
+            // A hook that comes to the branch by this is one work changed. One
+            // nobody has looked at does not run: it could not stop this any more.
+            let mut run: fn(&Path, &[&str]) -> Result<String> = git;
+            if let Some((db, project)) = &self.record {
+                hooks::landed(db, project, &self.root, &current, tip)?;
+                if self.asks(&[(&self.root, &hooks::LAND)], tip, &self.integration).map_or(true, |v| v.is_some()) { run = quiet; }
+            }
+            let tip = tip.clone();
             // Saved first so a restart after the fast-forward recognizes it.
             self.merging = true;
             self.checkpoint(store)?;
-            git(&self.root, &["merge", "--ff-only", "--no-overwrite-ignore", tip])?;
+            run(&self.root, &["merge", "--ff-only", "--no-overwrite-ignore", &tip])?;
         }
         Ok(self.summary())
     }
@@ -482,6 +765,25 @@ impl Batch {
         }
         Ok(())
     }
+}
+
+/// The user goes on with a commit that a hook changed, as it was shown. A batch
+/// that this process has not opened yet is answered in its file.
+pub(crate) fn keep(db: &Path, project: &str, owner: &str, id: &str, scope: &str) -> Result<()> {
+    const OTHER: &str = "커밋이나 작업 폴더가 바뀌었습니다. 새 결과를 확인하고 다시 진행하세요.";
+    let (root, store) = (super::root(db, project)?, storage(db)?);
+    let mut batches = BATCHES.lock().map_err(|_| "Git 작업 잠금 오류")?;
+    let mut saved = None;
+    let b = match batches.get_mut(id) {
+        Some(b) => b,
+        None => {
+            let data = fs::read(path(&store, id)?.with_extension("json")).map_err(|_| OTHER)?;
+            saved.insert(serde_json::from_slice::<Batch>(&data).map_err(|_| "통합 기록을 읽을 수 없습니다.")?)
+        }
+    };
+    if b.root != root || b.owner != owner { return Err("현재 세션의 Git 작업이 아닙니다.".into()); }
+    b.kept.iter_mut().find(|k| k.scope() == scope).ok_or(OTHER)?.accepted = true;
+    b.checkpoint(&store)
 }
 
 /// One Git step of a team's isolated worktrees. Runs in the host process
@@ -506,17 +808,29 @@ pub fn step(db: &Path, request: &Value) -> Result<Value> {
         }
         let mut batches = BATCHES.lock().map_err(|_| "Git 작업 잠금 오류")?;
         let action = request["action"].as_str().unwrap_or_default();
+        let record = request["project"].as_str().map(|p| (db.clone(), p.to_owned()));
+        // Its files are done when only a hook is waited for.
+        let conflict = |b: &Batch| b.conflict.as_ref().filter(|c| !c.resolved).map(|c| json!({"conflicts":c.files,"worker":b.workers.get(b.next)}));
         if action == "start" {
             if !root.join(".git").exists() {
                 return Ok(Value::Null);
             }
-            let ids =
+            let mut ids: Vec<String> =
                 serde_json::from_value(request["workers"].clone()).map_err(|_| "워커 목록 오류")?;
-            let mut b = Batch::start(&store, root, owner, ids)?;
+            let crew = crew(&request["crew"], &ids)?;
+            ids.retain(|id| crew.get(id).is_none_or(|first| first == id));
+            let mut b = Batch::begin(&store, root, owner, ids, record)?;
             b.requires_test = request["requiresTest"] == true;
+            let later: Vec<_> = crew.iter().filter(|(id, first)| id != first).collect();
+            for (id, first) in &later {
+                replace(&path(&store, id)?.with_extension("home"), first.as_bytes())?;
+            }
+            if !later.is_empty() { b.crew = crew.clone(); }
             b.checkpoint(&store)?;
             let id = b.integration.clone();
-            let result = json!({"id":id,"branch":b.branch});
+            let mut result = json!({"id":id,"branch":b.branch});
+            // Says that this host shares folders. An older one leaves it out.
+            if !request["crew"].is_null() { result["trees"] = json!(crew); }
             batches.insert(id, b);
             return Ok(result);
         }
@@ -530,14 +844,14 @@ pub fn step(db: &Path, request: &Value) -> Result<Value> {
             // up the one it left, as long as it belongs to the same session.
             if let Some(b) = batches.get(id) {
                 if b.root != root || b.owner != owner { return Err("이미 진행 중인 통합입니다.".into()); }
-                let conflict = b.conflict.as_ref().map(|c| json!({"conflicts":c.files,"worker":b.workers.get(b.next)}));
-                return Ok(json!({"conflict":conflict}));
+                return Ok(json!({"conflict":conflict(b)}));
             }
             let mut b = Batch::restore(&store, id, &root, &owner, &workers, request["requiresTest"] == true)?;
+            b.record = record;
             if b.finished {
                 return Ok(json!({"done":b.close(&store)?}));
             }
-            let conflict = b.conflict.as_ref().map(|c| json!({"conflicts":c.files,"worker":b.workers.get(b.next)}));
+            let conflict = conflict(&b);
             batches.insert(id.to_owned(), b);
             return Ok(json!({"conflict":conflict}));
         }
@@ -547,7 +861,7 @@ pub fn step(db: &Path, request: &Value) -> Result<Value> {
             .ok_or("현재 세션의 Git 작업이 아닙니다.")?;
         match action {
             "integrate" => {
-                b.tested = false;
+                (b.tested, b.review) = (false, None);
                 let into = tree(&store, &b.root, &b.integration)?;
                 let note = b.note(&db, &request, "integration", &into);
                 let result = b.integrate(&store);
@@ -558,13 +872,17 @@ pub fn step(db: &Path, request: &Value) -> Result<Value> {
                 // Only the pre-dispatch path can discard an unchanged batch.
                 for key in b.workers.iter().chain([&b.integration]) {
                     let p = tree(&store, &b.root, key)?;
-                    if head(&p)? != b.base || !git(&p, &["status","--porcelain","--ignored","-uall"])?.is_empty() {
+                    if head(&p)? != b.base || !quiet(&p, &["status","--porcelain","--ignored","-uall"])?.is_empty() {
                         return Err("변경된 워크트리를 보존했습니다.".into());
                     }
                 }
                 b.tip = Some(b.base.clone());
                 let result = b.cleanup(&store);
                 if result["retained"].as_array().is_some_and(|a| a.is_empty()) {
+                    // Nobody worked there, so nobody asks for it later.
+                    for (member, _) in b.crew.iter().filter(|(member, first)| member != first) {
+                        let _ = fs::remove_file(path(&store, member)?.with_extension("home"));
+                    }
                     fs::remove_file(path(&store, id)?.with_extension("json")).map_err(|e| e.to_string())?;
                 }
                 batches.remove(id);
@@ -575,8 +893,13 @@ pub fn step(db: &Path, request: &Value) -> Result<Value> {
                 if b.next != b.workers.len() || b.conflict.is_some() {
                     return Err("통합이 끝나지 않았습니다.".into());
                 }
-                return Ok(json!({"project":request["project"],"target":b.branch,"base":b.base,"commit":b.tip.as_ref().unwrap_or(&b.base),
-                    "advanced":b.merging && b.tip.as_ref() == Some(&head(&b.root)?)}));
+                let advanced = b.merging && b.tip.as_ref() == Some(&head(&b.root)?);
+                let hooks = match &b.tip {
+                    Some(tip) if !advanced && *tip != b.base => b.asks(&[(&b.root, &hooks::LAND)], tip, &b.integration)?,
+                    _ => None,
+                };
+                return Ok(json!({"hooks":hooks.map(|v| v["hooks"].clone()),"project":request["project"],"target":b.branch,"base":b.base,"commit":b.tip.as_ref().unwrap_or(&b.base),
+                    "advanced":advanced,"untested":b.requires_test && !b.tested && !advanced,"review":b.review}));
             }
             "advance" if b.requires_test => {
                 let note = b.note(&db, &request, "apply", &b.root);
@@ -700,7 +1023,7 @@ mod tests {
                 assert_eq!(result["removed"].as_array().unwrap().len(), 2);
                 assert!(kept.join("draft").exists());
                 assert!(!target.exists());
-                reopen(&store, &p, &b.integration).unwrap();
+                reopen(&store, &p, &b.integration, |_| false).unwrap();
                 continue;
             }
             result.unwrap();
@@ -732,6 +1055,21 @@ mod tests {
     }
 }
 
+/// The folders of a team whose result was applied: the id of the joint one,
+/// which has dependencies as well, and the cleanup.
+#[cfg(test)]
+pub(super) fn applied(store: &Path, root: &Path, worker: &str) -> (String, impl Fn() -> Value + Send + Sync) {
+    let mut b = Batch::start(store, root.to_owned(), uid(), vec![worker.to_owned()]).unwrap();
+    fs::write(tree(store, root, worker).unwrap().join(format!("{worker}.txt")), "team").unwrap();
+    b.integrate(store).unwrap();
+    b.finish(store).unwrap();
+    let modules = tree(store, root, &b.integration).unwrap().join("node_modules");
+    fs::create_dir(&modules).unwrap();
+    fs::write(modules.join("x.js"), "x").unwrap();
+    b.deps_hash = Some(dependencies::fingerprint(&modules).unwrap());
+    let store = store.to_owned();
+    (b.integration.clone(), move || b.cleanup(&store))
+}
 #[cfg(test)]
 mod restart_after_git {
     use super::*;

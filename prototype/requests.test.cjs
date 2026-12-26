@@ -346,6 +346,50 @@ test('a tool request says why, where and until when',()=>{
  assert.doesNotMatch(remote,/hostTools:|localAccept/);
  assert.match(card({...a,computer:'<Mac>'}),/Windows → &lt;Mac&gt;/)
 });
+test('a push shows every commit that would go up',()=>{
+ const t=setup(),ask=more=>t.ctx.approvalCard(t.ask(t.main,'a',{id:'a',kind:'tool',tool:'Skiff · Git 푸시',summary:'origin · main · 커밋 2개',...more}));
+ const html=ask({commits:[['0123456789','둘째 <b>'],['fedcba9876','첫째']]});
+ assert.match(html,/0123456<\/span> 둘째 &lt;b&gt;<\/div>.*fedcba9<\/span> 첫째<\/div>/);assert.doesNotMatch(html,/01234567|외 /);
+ assert.match(ask({commits:[['0123456789','하나']],more:4}),/외 4개/);
+ // What the card cannot name is counted, for a push and for a file change.
+ assert.match(ask({commits:[['0123456789','하나']],protected:2}),/보호 경로 2개 포함/);
+ assert.match(ask({protected:true}),/보호 경로 포함/);assert.doesNotMatch(ask({protected:0}),/보호 경로/);
+ // A paired computer without access to Git gets the number only.
+ assert.doesNotMatch(ask({}),/undefined|0123456/)
+});
+test('a commit and a pull request show all that becomes public, and a hook of the work',()=>{
+ const t=setup(),ask=more=>t.ctx.approvalCard(t.ask(t.main,'a',{id:'a',kind:'tool',tool:'Skiff · Git 커밋',summary:'main · 파일 2개\n제목',...more}));
+ const html=ask({text:'본문 <b>\n끝',files:['src/<a>.js','.githooks/pre-commit'],more:3,hooks:['.githooks/pre-commit']});
+ assert.match(html,/본문 &lt;b&gt;\n끝/);assert.match(html,/<div>src\/&lt;a&gt;\.js<\/div><div>\.githooks\/pre-commit<\/div>.*외 3개/);
+ assert.match(html,/바뀐 훅 파일 · \.githooks\/pre-commit/);
+ // The answer lets them run, and what is new in them can be read first.
+ const at={project:'app',from:'1'.repeat(40),to:'2'.repeat(40)};
+ assert.match(html,/바뀐 훅 실행 허용/);assert.doesNotMatch(html,/변경 보기/);
+ assert.match(ask({hooks:['.githooks/pre-commit'],change:at}),/localHooks:a.*변경 보기.*거절.*바뀐 훅 실행 허용/);
+ const far=t.ctx.approvalCard({id:'p',kind:'tool',tool:'Skiff · Git 커밋',hooks:['.githooks/pre-commit'],change:at},'peer:answer:0',{host:'맥'});
+ assert.doesNotMatch(far,/변경 보기/);assert.match(far,/바뀐 훅 실행 허용/);
+ // On a paired computer that may not read the names.
+ assert.match(ask({hooks:2}),/바뀐 훅 파일 2개.*이번 호출 허용/s);
+ assert.doesNotMatch(ask({}),/훅|외 |undefined/)
+});
+test('without the Git grant a request says what it is about and not what is in it',()=>{
+ const t=setup(),card=(a,git)=>t.ctx.approvalCard({id:'a',...a},'peer:answer:1',{git}),note=/내용은 Git 조회 권한 필요/g;
+ const edit={kind:'fileChange',changes:[{path:'src/a.js',kind:'update',diff:'+geheim'},{path:'src/b.js',kind:'add',diff:'+geheim'}]};
+ assert.match(card(edit,true),/\+geheim/);assert.doesNotMatch(card(edit,true),note);
+ // From a host that sends it all the same, and from one that leaves it out.
+ for(const a of [edit,{...edit,unread:true,changes:edit.changes.map(c=>({...c,diff:''}))}]){
+  const html=card(a,false);
+  assert.match(html,/src\/a\.js.*src\/b\.js/s);assert.match(html,/파일 2개를 변경할까요/);
+  assert.equal(html.match(note).length,1);assert.doesNotMatch(html,/geheim|sourceDiff/)
+ }
+ const call={kind:'mcp',server:'s',tool:'write',params:[{name:'text',value:'geheim'}]};
+ assert.match(card(call,true),/geheim/);assert.doesNotMatch(card(call,false),/geheim/);
+ for(const a of [call,{kind:'mcp',server:'s',tool:'write',unread:true},{kind:'tool',tool:'Look',unread:true}])assert.equal(card(a,false).match(note).length,1);
+ // Nothing is missing from these.
+ for(const a of [{kind:'command',command:'npm test'},{kind:'mcp',server:'s',tool:'list',params:[]},{kind:'tool',tool:'Look',summary:'제목'}])assert.doesNotMatch(card(a,false),note);
+ const root=grantRoot=>card({kind:'fileChange',changes:[],escalate:true,grantRoot},false);
+ assert.match(root('src/deep'),/폴더 쓰기 권한 요청 · src\/deep · 이번/);assert.match(root(true),/폴더 쓰기 권한 요청 · 이번/)
+});
 test('runs without a known outcome wait for the user',async()=>{
  const run=(id,session,more)=>({id,session,kind:'command',label:'Lab shell',state:'unknown',why:'interrupted',at:1,remote:false,target:false,...more});
  let effects=[run('e1','one',{remote:true}),run('e2','main',{why:'timeout'}),run('e3','one',{target:true}),run('e4','gone')],check='unknown';
@@ -365,7 +409,7 @@ test('runs without a known outcome wait for the user',async()=>{
  await t.asks.action('effect','list');
  assert.match(t.ctx.shown,/다른 컴퓨터의 요청/);assert.match(t.ctx.shown,/삭제된 대화의 요청/);
  await t.asks.action('effect','check','e1');
- assert.deepEqual(t.toasts,['아직 결과를 확인할 수 없습니다.']);
+ assert.deepEqual(t.toasts,['아직 결과를 확인할 수 없습니다. 실행한 컴퓨터에서 확인하세요.']);
  await t.asks.action('effect','absent','e1');
  assert.deepEqual(t.sent.filter(([,a])=>a.op!=='list').at(-1),['effects',{op:'settle',id:'e1',outcome:'absent'}]);
  assert.doesNotMatch(t.asks.dock(t.main),/e1/);
@@ -377,6 +421,20 @@ test('runs without a known outcome wait for the user',async()=>{
  effects=effects.filter(e=>e.id!=='e2');t.asks.effect({id:'e2',state:'done'});
  await new Promise(ok=>setTimeout(ok,150));
  assert.equal(t.asks.dock(t.main),'<div id="askDock"></div>')
+});
+test('a run elsewhere that cannot be looked up names where to look, and stays open',async()=>{
+ let error;
+ const run=(id,remote)=>({id,session:'main',kind:remote?'command':'push',label:'x',state:'unknown',why:'interrupted',at:1,remote,target:false});
+ const t=setup({reply:async(kind,args)=>{if(args.op==='list')return {effects:[run('far',true),run('own',false)]};throw error}});
+ await t.asks.load();
+ const look=async(id,e)=>{error=e;t.toasts.length=0;await t.asks.action('effect','check',id);return plain(t.toasts)};
+ assert.deepEqual(await look('far','remote_offline:맥'),['연결이 끊겨 결과를 조회하지 못했습니다. 실행한 컴퓨터에서 확인하세요.']);
+ assert.deepEqual(await look('far',Error('권한이 없습니다.')),['권한이 없습니다. 실행한 컴퓨터에서 확인하세요.']);
+ // Settled meanwhile, and one that ran here: nobody else to ask.
+ assert.deepEqual(await look('far','이미 확인했거나 상태가 바뀐 실행입니다.'),['이미 확인했거나 상태가 바뀐 실행입니다.']);
+ assert.deepEqual(await look('own','조회 실패'),['조회 실패']);
+ assert.ok(t.sent.every(([,a])=>['list','check'].includes(a.op)),'nothing is settled or run');
+ assert.match(t.asks.dock(t.main),/effect:check:far/)
 });
 test('a daemon that does not know the list, or fails to read it, hides nothing known',async()=>{
  let fail=false;
@@ -391,4 +449,28 @@ test('a worker question can be answered from the main conversation',async()=>{
  assert.match(html,/W1 · one의 질문/);assert.match(html,/localAnswer:q:0\.0/);assert.match(html,/localReply:q/);
  await t.asks.answer('q',{answers:{way:['A']}});
  assert.deepEqual(t.sent,[['answer',{run:'run-one',id:'q',decision:{answers:{way:['A']}}}]])
+});
+test('a push or a pull request without a known outcome can be looked up again',async()=>{
+ const run=(id,kind)=>({id,session:'main',kind,label:'origin · topic',state:'unknown',why:'interrupted',at:1,remote:false,target:false});
+ const t=setup({reply:async(kind,args)=>args.op==='list'?{effects:[run('p','push'),run('q','pr'),run('c','command')]}:{state:'unknown'}});
+ await t.asks.load();
+ const cards=t.asks.dock(t.main).split('aria-label="실행 결과 확인"').slice(1);
+ assert.equal(cards.length,3);
+ for(const [i,name] of ['푸시','PR 만들기'].entries()){
+  assert.ok(cards[i].includes('<h3>'+name+' 실행 여부를 확인하세요</h3>'));
+  assert.match(cards[i],/다시 조회/);assert.match(cards[i],/확인할 때까지 같은 작업 보류/)
+ }
+ assert.doesNotMatch(cards[2],/다시 조회/);assert.match(cards[2],/이 연결의 작업 보류/);
+ await t.asks.action('effect','check','p');
+ assert.deepEqual(t.sent.filter(([,a])=>a.op!=='list'),[['effects',{op:'check',id:'p'}]])
+});
+test('the activity of a run on screen below a dialog is drawn once the dialog closes',async()=>{
+ const code=read('projects.js').match(/^const toolFrames[\s\S]*?^}$/m)[0],a={uid:'a'},b={uid:'b'},c={uid:'c'};
+ const seen=async(s,open)=>{
+  const done=[];
+  const show=new Function('setTimeout','save','ui','remoteUI','dialog','cur','besideCurrent','asks','refreshWorkerStrip','refreshInspector','$',code+'\nreturn showActivity')(
+   f=>f(),()=>{},{},{current:()=>null},{open},()=>a,s=>s===b,{missed:()=>done.push('later')},()=>done.push('strip'),()=>{},()=>null);
+  show(s,{streaming:true});return done.join()
+ };
+ assert.deepEqual([await seen(a,true),await seen(b,true),await seen(c,true),await seen(b,false),await seen(c,false)],['later','later','','strip',''])
 });

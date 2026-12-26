@@ -16,7 +16,7 @@ function closeModal(){
   if(caretBack?.[0]===document.activeElement)caretBack[0].setSelectionRange(caretBack[1],caretBack[2]);
   caretBack=null
  }
- if(ui.modal==='peerAdd'||ui.modal==='peerInvite'||ui.modal==='confirmChoice')dialog.replaceChildren();
+ if(ui.modal==='peerAdd'||ui.modal==='peerInvite'||ui.modal==='confirmChoice'||ui.modal==='kept')dialog.replaceChildren();
  if(ui.modal==='search'){peerSearch.clear();dialog.replaceChildren()}
  ui.modal='';ui.record='';ui.checked=[];delete ui.searchIndex;
 }
@@ -47,7 +47,11 @@ function confirmChoice(title,description,action,apply,cancel=closeModal){
 }
 const options=(arr,v)=>each(arr,(t,i)=>`<option value="${i}" ${i===v?'selected':''}>${esc(t)}</option>`);
 const select=(key,arr,v)=>`<select aria-label="${key}" data-select="${key}">${options(arr,v)}</select>`;
-const field=(title,control)=>`<label class="setting row">${title}<span class="end row">${control}</span></label>`;
+const field=(title,control)=>{
+ const inputs=String(control).match(/<(input|textarea|select)\b/g);
+ const tag=inputs?.length===1&&!/<button\b/.test(control)?'label':'div';
+ return '<'+tag+' class="setting row">'+title+'<span class="end row">'+control+'</span></'+tag+'>'
+};
 const menuItem=(a,ico,t,sub='',on=false)=>btn(a,ic(ico,18,'accent')+`<div class="grow">${esc(t)}${sub?`<small>${esc(sub)}</small>`:''}</div>`+(on?ic('Check',16,'accent'):''),'menuItem'+selected(on));
 const refTypes=['전체','세션','파일','폴더','커밋','워커','터미널','DB','서버','메모리'];
 function references(){

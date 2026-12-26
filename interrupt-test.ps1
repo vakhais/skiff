@@ -1,7 +1,7 @@
 # Explicit live subscription test. Uses an isolated registry, WebView and temporary Git repo.
 # Run in a separate PowerShell. Never point the fixture at a real project.
 $ErrorActionPreference='Stop'
-$flags='SKIFF_RESTART_TEST','SKIFF_INTERRUPT_TEST','SKIFF_TEST_PHASE','WEBVIEW2_USER_DATA_FOLDER'
+$flags='SKIFF_RESTART_TEST','SKIFF_INTERRUPT_TEST','SKIFF_REAL_PROVIDERS','SKIFF_TEST_PHASE','WEBVIEW2_USER_DATA_FOLDER'
 $previous=@{}
 foreach($flag in $flags){$previous[$flag]=[Environment]::GetEnvironmentVariable($flag)}
 if($env:SKIFF_TREE_TEST -or $env:SKIFF_EXIT_TEST -or $env:SKIFF_LIVE_TEST -or $env:SKIFF_AGENT_TEST -or $env:SKIFF_TEAM_TEST){throw 'Run without other smoke flags'}
@@ -10,6 +10,7 @@ Push-Location -LiteralPath $PSScriptRoot
 try {
     $env:SKIFF_RESTART_TEST=[guid]::NewGuid().ToString()
     $env:SKIFF_INTERRUPT_TEST='1'
+    $env:SKIFF_REAL_PROVIDERS='1'
     $temp=(Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path.TrimEnd('\')
     $base=Join-Path $temp "skiff-restart-$env:SKIFF_RESTART_TEST"
     $created=New-Item -ItemType Directory -Path $base

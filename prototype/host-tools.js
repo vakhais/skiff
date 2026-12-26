@@ -1,5 +1,5 @@
 'use strict';
-// This catalog lives only in the host settings dialog. It is never a workspace
+// This catalog lives only in the tool settings page. It is never a workspace
 // document and cannot be picked up by simulated shells, SQLite or a peer.
 const hostTools=(()=>{
  const kinds={all:'전체',terminal:'터미널',ssh:'SSH',database:'DB',browser:'브라우저'};
@@ -26,11 +26,8 @@ const hostTools=(()=>{
  const choices=(key,items,value)=>'<select name="'+key+'">'+each(Object.entries(items),([id,name])=>option(id,name,id===value))+'</select>';
  const toggle=(key,on)=>'<input type="checkbox" name="'+key+'"'+(on?' checked':'')+'>';
  let catalog,filter='all',editing,pending=false,seq=0;
- dialog.addEventListener('close',()=>{
-  if(dialog.open&&ui.modal==='hostTools')return;
-  ++seq;catalog=editing=null;pending=false;
-  if(!dialog.open&&dialog.querySelector('#hostConnection,#hostFeedback,.hostPolicies'))dialog.replaceChildren()
- });
+ function reset(){++seq;catalog=editing=null;pending=false}
+ const show=(title,body)=>settingsDetail(2,title,body);
  const driver=id=>catalog.drivers.find(d=>d.id===id);
  const find=id=>catalog?.profiles.find(row=>row.id===id);
  const target=r=>({owner:catalog.owner,id:r.id,revision:r.revision});
@@ -58,8 +55,8 @@ const hostTools=(()=>{
    '<div class="row wrap"><b>'+esc(p.name)+'</b>'+badge(label,p.environment==='production'?'red':p.environment==='staging'?'gold':'')+
    '<span class="small '+(health.state==='unreachable'?'gold':'')+'" data-health="'+esc(health.state)+'">'+status[health.state]+' '+esc(checks)+'</span></div>'+
    '<small>'+esc(destination(p))+(credential?' · '+(p.tls||p.caPem||row.tlsRequired?'TLS':'로컬')+' · '+credential:'')+'</small><small>'+esc(link)+' · '+access+'</small></div>'+
-   (repo&&p.enabled?(sqlLogin?button('test:'+id,'DB 접속 확인','miniBtn'):'')+button('check:'+id,p.address?'TCP 확인':'경로 확인','miniBtn')+button('preview:'+id,'권한','miniBtn'):'')+
-   ib('hostTools:edit:'+id,'Pencil',p.name+' 설정')+'</div>'
+   (repo&&p.enabled?button((sqlLogin?'test:':'check:')+id,'연결 테스트','flatBtn','title="'+(sqlLogin?'읽기 전용 계정으로 SELECT 1 실행':p.address?'TCP 응답 확인':'경로 확인')+'"')+
+    ib('hostTools:more:'+id,'MoreHorizontal',p.name+' 관리','flatIc',16):ib('hostTools:edit:'+id,'Pencil',p.name+' 설정','flatIc',14))+'</div>'
  }
  function list(kind){
   filter=Object.hasOwn(kinds,kind)?kind:'all';
@@ -69,13 +66,11 @@ const hostTools=(()=>{
   const project=projectFor(cur());
   const here=entries.filter(r=>repoFor(r.profile)),others=entries.filter(r=>!repoFor(r.profile));
   const title=project?'현재 프로젝트 · '+esc(project.name):'이 컴퓨터';
-  const body='<div class="row wrap hostToolTabs">'+tabs+button('new',ic('Plus',14)+'연결 등록','primary act end')+'</div>'+
+  const body='<div class="row wrap hostToolTabs">'+tabs+button('new',ic('Plus',14)+'연결 등록','flatBtn end')+'</div>'+
    (project?pane(title,each(here,line)||'<p class="small">이 프로젝트에 연결한 '+(filter==='all'?'도구':kinds[filter])+'가 없어요.</p>'):'')+
    (others.length||!project?pane(project?'그 외 연결':title,each(others,line)||'<p class="small">이 컴퓨터에 등록한 연결이 없어요.</p>'):'')+
-   '<p class="small">DB 접속 확인은 읽기 전용 계정으로 SELECT 1을 실행합니다. TCP 확인은 포트 응답만 검사합니다.</p>'+
-   (filter==='browser'&&$('.pagePanel [data-new-address]')?btn('webExample','예시 페이지','flatBtn'):'')+
    '<div id="hostFeedback" class="small" role="status"></div>';
-  modal('hostTools',esc(remoteUI.machine())+' 연결',body,true)
+  show(esc(remoteUI.machine()),body)
  }
  function accessForm(f,profile){
   const d=driver(f.elements.driver.value),env=f.elements.environment.value;
@@ -113,8 +108,9 @@ const hostTools=(()=>{
    '<small id="connectionHint"></small>'+
    '<details id="hostScope" open><summary>'+ic('ChevronRight',12)+'사용 범위<small id="scopeSummary" class="end"></small></summary><label class="row">'+toggle('computerWide',p?.computerWide??!eligible.length)+'기기 단위로 사용</label><small>프로젝트 등록 없이 허용한 기기에서 사용합니다. 로컬 명령은 별도 작업 폴더에서 실행됩니다.</small><div class="hostRepoList scroll">'+(repoList||'<p class="small">기기 단위 사용에는 레포가 필요하지 않습니다.</p>')+'</div>'+
    (missing.length?'<p class="gold small">등록 해제되었거나 권한이 바뀐 레포 '+missing.length+'개는 저장 시 연결에서 빠집니다.</p>':'')+'</details>'+
-   field('연결 사용',toggle('enabled',p?.enabled??true))+
+   (row?setLine('연결 사용',setSwitch('name="enabled"',p.enabled,'연결 사용'),'','label'):'')+
    '<details id="hostAdvanced" open><summary>'+ic('ChevronRight',12)+'고급 설정 · 권한<small id="accessSummary" class="end"></small></summary>'+
+   (row?'':setLine('연결 사용',setSwitch('name="enabled"',true,'연결 사용'),'','label'))+
    '<div class="row wrap hostActors"><b>에이전트 접근</b><label>'+toggle('main',p?.main)+'메인</label><label>'+toggle('workers',p?.workers)+'워커</label>'+
    '<label id="webAccess">'+toggle('automation',p?.automation)+'브라우저 조작</label>'+
    '<label id="pgAccess">'+toggle('queries',p?.queries)+'스키마·SQL 조회</label></div>'+
@@ -122,16 +118,16 @@ const hostTools=(()=>{
    '<label class="row">'+toggle('shared',p?.shared)+'공유 대화·기기 간 에이전트 사용 허용</label>'+
    '<small id="hostToolAudience">이 프로젝트를 공유받은 기기에서도 대화에 나온 연결 정보를 볼 수 있습니다.</small>'+
    '<label class="row" id="peerBrowserAccess">'+toggle('peerBrowser',p?.peerBrowser??true)+'허용한 기기에서 브라우저 보기·조작</label>'+
-   '<small id="peerBrowserNote">컴퓨터 공유 범위에서 기기별로 끌 수 있습니다. 새 페이지를 열 수 있으며, 에이전트 화면을 이어받으려면 브라우저 조작과 공유 프로젝트 대화도 허용하세요.</small>'+
+   '<small id="peerBrowserNote">기기별로 끄려면 컴퓨터 → 해당 기기 더보기 → 공유 예외를 여세요. 에이전트 화면을 이어받으려면 브라우저 조작과 공유 프로젝트 대화도 허용하세요.</small>'+
    '<label class="row" id="peerAccess">'+toggle('peerUser',p?.peerUser??true)+'허용된 기기에서 사용자가 직접 실행</label>'+
-   '<small id="peerNote">기기별 범위 설정에서 직접 실행을 끌 수 있습니다. 셸은 호스트 계정 권한으로 실행되고 DB는 읽기 전용입니다.</small>'+
+   '<small id="peerNote">컴퓨터 → 해당 기기 더보기 → 공유 예외에서 직접 실행을 끌 수 있습니다. 셸은 호스트 계정 권한으로 실행되고 DB는 읽기 전용입니다.</small>'+
 
    '<label class="row" id="commandAccess">'+toggle('commands',p?.commands)+'에이전트 셸 명령 허용</label>'+
    '<small id="commandNote">실행 호스트의 계정 권한으로 실행합니다. 프로젝트 밖에도 영향을 줄 수 있습니다. 명령과 결과가 대화에 포함될 수 있습니다.</small>'+
    '<details><summary>'+ic('ChevronRight',12)+'작업별 권한</summary><div id="toolPolicies"></div><small>에이전트의 직접 연결 확인은 기본 차단입니다. 허용하면 등록한 대상의 TCP 응답이나 로컬 경로를 검사할 수 있습니다.</small></details></details>'+
    '<span class="red small" role="alert" id="hostFeedback"></span>'+
    '<div class="row wrap hostSave">'+(row?button('remove:'+row.id,'연결 삭제','flatBtn red'):'')+'<span class="grow"></span>'+button('back','취소')+submit+'</div></form>';
-  modal('hostTools',(row?'연결 설정 · ':'연결 등록 · ')+esc(remoteUI.machine()),html,true);
+  show((row?'연결 설정 · ':'연결 등록 · ')+esc(remoteUI.machine()),html);
   const f=$('#hostConnection'),el=f.elements;
   const display=(node,show)=>{node.hidden=!show;for(const input of $$('input,textarea',node))input.disabled=!show};
   const secret=$('#dbSecret',f);
@@ -175,8 +171,8 @@ const hostTools=(()=>{
    const requirement=sql?' (SQL 조회 시 필수)':' (선택)';
    $('#loginCaption').textContent='사용자 이름'+requirement;
    $('#databaseCaption').textContent='데이터베이스'+requirement;
-   $('#hostAdvanced').open=!sql||!!row;
-   $('#hostScope').open=!sql||!!missing.length;
+   $('#hostAdvanced').open=false;
+   $('#hostScope').open=!!missing.length||(!el.computerWide.checked&&!$('input[name=repo]:checked',f));
    el.address.placeholder=sql?'db.example.com 또는 127.0.0.1':'localhost';
    $('#connectionHint').textContent=sql?'':
     spec.kind==='database'?'현재 이 종류는 연결 설정과 TCP 응답 확인만 지원합니다.':
@@ -242,17 +238,17 @@ const hostTools=(()=>{
   const columns=['user','main','worker'];
   const permission=key=>'<span class="'+(key==='deny'?'red':key==='ask'?'gold':'fg2')+'">'+rules[key]+'</span>';
   const rows=each(policy.user,({id},i)=>'<tr><th scope="row">'+ops[id]+'</th>'+each(columns,key=>'<td>'+permission(policy[key][i].policy)+'</td>')+'</tr>');
-  modal('hostTools',esc(row.profile.name)+' · 작업별 권한',
+  show(esc(row.profile.name)+' · 작업별 권한',
    '<p class="small">'+esc(remoteUI.machine())+' / '+esc(repo.name)+' · '+envs[row.profile.environment]+(planSessions.has(cur().uid)?' · 계획 모드':'')+'</p>'+
    '<table class="hostPolicies"><thead><tr><th>작업</th><th>사용자</th><th>메인</th><th>워커</th></tr></thead><tbody>'+rows+'</tbody></table>'+
    '<p class="small">현재 모드의 정책입니다. 터미널·SSH, 읽기 전용 DB 조회와 독립 브라우저를 지원합니다. 브라우저는 페이지 읽기와 이동이 모두 허용돼야 열 수 있습니다. DB 쓰기와 파일 업로드는 지원하지 않습니다.</p>'+
-   '<div class="row">'+button('back','목록')+button('edit:'+row.id,'설정 수정','softBtn end')+'</div>',true)
+   '<div class="row">'+button('back','목록')+button('edit:'+row.id,'설정 수정','softBtn end')+'</div>')
  }
  async function request(work){
   if(pending||!native())return;
   const token=++seq,session=cur().uid;
   pending=true;
-  const valid=()=>token===seq&&native()&&cur().uid===session&&dialog.open&&ui.modal==='hostTools';
+  const valid=()=>token===seq&&native()&&cur().uid===session&&settingsAt(2)&&!!$('#hostPage');
   try{await work(valid)}catch(e){
    if(valid())feedback(String(e).includes('알 수 없는 명령')?'실행 중인 데몬을 업데이트한 뒤 다시 열어 주세요.':e)
   }finally{if(seq===token)pending=false}
@@ -262,7 +258,7 @@ const hostTools=(()=>{
   if(op==='list'||op==='create'||op==='settings'){
    if(pending)return;
    catalog=null;editing=null;
-   modal('hostTools',esc(remoteUI.machine())+' 연결','<p id="hostFeedback" role="status">연결을 읽는 중…</p>',true);
+   show(esc(remoteUI.machine())+' 연결','<p id="hostFeedback" role="status">연결을 읽는 중…</p>');
    return request(async valid=>{
     const data=await command('catalog');
     if(!valid())return;
@@ -271,13 +267,19 @@ const hostTools=(()=>{
     else if(op==='settings'&&find(id))form(find(id))
    })
   }
-  if(!catalog||pending||ui.modal!=='hostTools')return;
+  if(!catalog||pending||!settingsAt(2))return;
   if(op==='filter')return list(id);
   if(op==='back')return list(filter);
   if(op==='new')return form(null);
   const row=find(id);if(!row)return;
+  if(op==='more'){
+   const anchor=$('[data-go="hostTools:more:'+CSS.escape(id)+'"]');
+   const items=[{go:'hostTools:edit:'+id,label:'연결 설정',icon:'Pencil'},{go:'hostTools:preview:'+id,label:'작업별 권한',icon:'ShieldCheck'}];
+   if($('[data-go="hostTools:test:'+CSS.escape(id)+'"]'))items.push({go:'hostTools:check:'+id,label:'TCP 응답 확인'});
+   return skiffMenus.list(anchor,items,{name:row.profile.name+' 관리',choice:true,end:true})
+  }
   if(op==='edit')return form(row);
-  if(op==='remove')return modal('hostTools','연결 삭제',
+  if(op==='remove')return show('연결 삭제',
    '<p>'+esc(row.profile.name)+' 연결 설정을 '+esc(remoteUI.machine())+'에서 삭제할까요?</p><p class="small">해당 연결은 모든 프로젝트와 에이전트에서 사용할 수 없게 됩니다.</p>'+
    '<div class="row">'+button('edit:'+id,'취소')+button('delete:'+id,'삭제','softBtn red end')+'</div>');
   return request(async valid=>{
@@ -306,7 +308,7 @@ const hostTools=(()=>{
     const health=await command('check',args);
     if(!valid())return;
     row.health=health;list(filter);feedback(row.profile.name+' · '+status[health.state]);
-    $('[data-go="hostTools:check:'+row.id+'"]')?.focus()
+    $('[data-go="hostTools:check:'+row.id+'"],[data-go="hostTools:more:'+row.id+'"]')?.focus()
    }
   })
  }
@@ -319,7 +321,7 @@ const hostTools=(()=>{
   catalog=data;list(filter);feedback(receipt.warning||(op==='remove'?'연결을 삭제했어요.':remoteUI.machine()+'에 저장했어요.'))
  }
  async function submit(f){
-  if(!editing||!catalog||ui.modal!=='hostTools'||f!==$('#hostConnection'))return;
+  if(!editing||!catalog||!settingsAt(2)||f!==$('#hostConnection'))return;
   const data=new FormData(f),value=k=>String(data.get(k)||'').trim();
   const profile={name:value('name'),driver:value('driver'),environment:value('environment'),address:value('address'),
    port:Number(value('port'))||null,login:value('login'),database:value('database'),repos:data.getAll('repo'),computerWide:data.has('computerWide'),
@@ -342,5 +344,5 @@ const hostTools=(()=>{
    await save('save',args,valid)
   })
  }
- return {shortcut,action,submit}
+ return {shortcut,action,submit,reset}
 })();

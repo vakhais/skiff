@@ -12,7 +12,7 @@ const noticeTypes={
 // announced once and what already waited is not.
 function noticeWatch(){
  let known=null,present=new Set();
- // rows: {key, source, wait, count, result, quiet, failed, team, teamBusy}.
+ // rows: {key, source, wait, count, result, quiet, failed, team, teamBusy, plans}.
  // source is the paired computer, '' for this one. result is null while
  // running, team is the phase of a team that took part in the run.
  return (rows,settling=false)=>{
@@ -23,12 +23,15 @@ function noticeWatch(){
    const teamed=!!r.teamBusy||old?.result===null&&old.teamed;
    next.set(r.key,{...r,teamed,last:r.result??old?.last});
    if(!known||settling||!old&&back)continue;
+   const over=r.plans?.find(p=>!p.open&&p.over&&old?.plans?.some(x=>x.id===p.id&&x.open));
    if(r.wait&&(r.wait!==old?.wait||r.count>old.count))events.push({key:r.key,type:/^(질문|판단)/.test(r.wait)?'question':'approval'});
+   else if(over)events.push({key:r.key,type:'error',plan:over.id});
    else if(old&&r.result&&(old.result===null||back)){
     // A team ends without a run of its own, so the result can look the same.
     // Between planning and the run itself the previous result shows again.
     const type=teamed&&r.team?{done:'team',failed:'error'}[r.team]:r.result===old.last||r.quiet?'':r.failed?'error':'done';
-    if(type)events.push({key:r.key,type})
+    const plan=teamed&&r.team?null:r.plans?.find(p=>p.last&&!p.open);
+    if(type)events.push({key:r.key,type,...(plan&&{plan:plan.id})})
    }
   }
   known=next;present=sources;
@@ -47,17 +50,20 @@ const notices=(()=>{
  const call=request=>window.__TAURI__.core.invoke('notice',{request});
  const wants=type=>state.notices?.[type]??noticeTypes[type][1];
  const usable=()=>native()&&['on','ask','blocked'].includes(status);
+ // Why a request that waited for its plan needs the user.
+ const remotePlans=r=>(r.limits||[]).map(l=>({id:l.id,last:l.last,open:l.open,over:l.over||'',text:l.over?limitText(limitOf({limit:l})):recoverClass.quota}));
  function rows(){
   const waits=new Map(waitingChats().map(r=>[r.key,r])),all=new Map();
   const add=(key,row)=>all.set(key,{key,wait:waits.get(key)?.kind||'',count:waits.get(key)?.count||0,title:waits.get(key)?.title||'',...row});
   for(const s of state.sessions){
    if(s.deleted||s.parent!==null||!s.provider)continue;
-   add(s.uid,{title:s.name,where:projectFor(s)?.name,...localResult(s,teamBusy(s)),
+   const plans=hostQueue.plans(s);
+   add(s.uid,{title:s.name,where:projectFor(s)?.name,...localResult(s,teamBusy(s),plans),plans,
     failed:['failed','stopped'].includes(s.run?.phase),team:teamResult(s)||s.team?.phase,teamBusy:teamBusy(s)})
   }
   const rooms=remoteUI.rooms().filter(r=>r.peer&&!remoteUI.offline(r.peer)),teams=remoteTeams(rooms);
   for(const r of rooms)if(!r.parent)
-   add(remoteUI.keyOf(r),{source:r.peer,title:remoteUI.title(r),where:r.host,...remoteResult(r),failed:r.status==='실패',
+   add(remoteUI.keyOf(r),{source:r.peer,title:remoteUI.title(r),where:r.host,...remoteResult(r),plans:remotePlans(r),failed:r.status==='실패',
     team:{완료:'done',실패:'failed'}[r.status],teamBusy:teams.has(r.peer+'/'+r.id)});
   for(const key of waits.keys()){
    const source=key.includes('/')?key.split('/')[0]:'';
@@ -75,11 +81,11 @@ const notices=(()=>{
   if(mac){const key=openMain();if(key!==last){last=key;look()}}
   if(!realWorkspace())return;
   const list=rows();
-  for(const {key,type} of watch(list,Date.now()<settled)){
+  for(const {key,type,plan} of watch(list,Date.now()<settled)){
    if(!usable()||!wants(type))continue;
    const r=list.find(x=>x.key===key);
    shown.add(key);
-   call({action:'show',key,title:r.title||'Skiff',body:[r.wait||{error:'오류로 중단됨',team:'팀 작업 완료',done:'완료'}[type],r.where].filter(Boolean).join(' · ')})
+   call({action:'show',key,title:r.title||'Skiff',body:[plan&&r.plans.find(p=>p.id===plan).text||r.wait||{error:'오류로 중단됨',team:'팀 작업 완료',done:'완료'}[type],r.where].filter(Boolean).join(' · ')})
     .then(x=>{status=x.state==='seen'?status:x.state},()=>{})
   }
  }

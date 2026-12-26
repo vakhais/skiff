@@ -3,20 +3,20 @@
 use super::*;
 
 impl Lab {
-    fn start(&self, text: &str) -> (String, String) {
+    pub(super) fn start(&self, text: &str) -> (String, String) {
         let one = id();
         let v = self.op("peer", self.first(&id(), &one, text)).unwrap();
         (v["room"]["id"].as_str().unwrap().to_owned(), one)
     }
-    fn is(&self, key: &str, state: &str) {
+    pub(super) fn is(&self, key: &str, state: &str) {
         self.until(state, || self.state(key) == state);
     }
-    fn item(&self, device: &str, sid: &str, key: &str) -> Value {
+    pub(super) fn item(&self, device: &str, sid: &str, key: &str) -> Value {
         let list = self.op(device, self.on(device, sid, json!({"action":"list"}))).unwrap();
         assert_eq!(list["recover"], 1);
         list["recovery"].as_array().unwrap().iter().find(|v| v["id"] == key).cloned().unwrap_or(Value::Null)
     }
-    fn act(&self, device: &str, sid: &str, action: &str, key: &str, more: Value) -> R<Value> {
+    pub(super) fn act(&self, device: &str, sid: &str, action: &str, key: &str, more: Value) -> R<Value> {
         let mut a = json!({"action":action,"id":id(),"request":key,"version":self.item(device, sid, key)["version"]});
         for (k, v) in more.as_object().unwrap() {
             a[k] = v.clone();
@@ -300,8 +300,12 @@ fn pictures_go_back_to_their_author_and_others_hear_how_many() {
     let page = lab.sync("tablet", &sid);
     assert!(!page.to_string().contains("SECRET"));
     assert_eq!(page["events"].as_array().unwrap().iter().find(|e| e["run"] == "seen").unwrap()["body"]["shots"], 2);
+    let summary = transcript::public_turn("seen", &json!({"commandCounts":{"passed":5,"unresolved":1,"retested":0,"command":"SECRET"}}));
+    assert_eq!(summary["commandCounts"],json!({"passed":5,"unresolved":1,"retested":0}));
     let turn = transcript::public_turn("seen", &json!({"prompt":"끝난 지시","shots":2,"refs":["SECRET"]}));
     assert_eq!(turn, json!({"run":"seen","prompt":"끝난 지시","shots":2}));
+    let turn = transcript::public_turn("seen", &json!({"text":"답","at":1000,"startedAt":2000}));
+    assert_eq!(turn, json!({"run":"seen","text":"답","at":1000}));
 }
 
 #[test]
@@ -374,4 +378,38 @@ fn a_workers_question_reaches_the_paired_main_where_it_may_be_answered() {
     lab.done(&run);
     assert_eq!(lab.sync("peer", &sid)["asks"], json!([]));
     assert_eq!(lab.calls()[2]["decision"], "accept");
+}
+
+#[test]
+fn what_a_worker_wants_to_change_is_read_with_git_only() {
+    let lab = Lab::new();
+    let (sid, one) = lab.start("메인");
+    lab.done(&one);
+    let child = id();
+    {
+        let mut r = lab.h.remote.lock().unwrap();
+        let mut room = r.rooms[&sid].clone();
+        room["parent"] = json!(sid);
+        room["workspace"]["session"] = json!(child);
+        r.rooms.insert(child.clone(), room);
+    }
+    let (run, _) = lab.send("peer", &child, "[until:go] 작업");
+    lab.until("started", || lab.calls().len() == 2);
+    let ask = json!({"id":"f","kind":"fileChange","reason":"plan.txt 고치기","changes":[{"path":"src/plan.txt","kind":"update","diff":"@@ -1 +1 @@\n-old\n+geheim"}]});
+    assert!(lab.h.publish(&child, &run, json!({"approval":ask})));
+    let seen = |files: bool, git: bool| {
+        local(&lab.h, json!({"op":"scope","device":"peer","excluded":[],"fileRead":files,"gitRead":git})).unwrap();
+        // The main hears of it, and the worker itself shows it.
+        let asked = lab.sync("peer", &sid)["asks"][0]["body"]["approval"].clone();
+        let own = lab.sync("peer", &child)["events"].as_array().unwrap().iter().rev().find_map(|e| e["body"].get("approval").cloned()).unwrap();
+        assert_eq!(asked, own);
+        asked
+    };
+    assert_eq!(seen(true, true)["changes"][0]["diff"], ask["changes"][0]["diff"]);
+    let names = seen(true, false);
+    assert_eq!((&names["changes"], &names["unread"]), (&json!([{"path":"src/plan.txt","kind":"update","diff":""}]), &json!(true)));
+    let none = seen(false, false).to_string();
+    assert!(!none.contains("plan") && !none.contains("geheim") && none.contains("update"), "{none}");
+    lab.go("go");
+    lab.done(&run);
 }

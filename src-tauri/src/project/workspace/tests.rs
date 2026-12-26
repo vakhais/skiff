@@ -246,3 +246,93 @@ fn a_paired_computer_learns_no_path_and_no_commit() {
     let text = v.to_string();
     assert!(!text.contains("worktrees") && !text.contains(&l.work("s").base) && v.get("excluded").is_none(), "{text}");
 }
+
+#[test]
+fn worktrees_of_one_repository_are_made_and_removed_one_at_a_time() {
+    let l = lab(true);
+    l.go("s", "1").unwrap();
+    let own = l.work("s");
+    let (seen, busy) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicBool::new(false));
+    // By the folder of the project, by a worktree of it and by its Git folder.
+    std::thread::scope(|s| for at in [&l.root, &own.path, &own.common] {
+        let (seen, busy) = (&seen, &busy);
+        s.spawn(move || alone(at, || {
+            assert!(!busy.swap(true, std::sync::atomic::Ordering::SeqCst), "two at once");
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            busy.store(false, std::sync::atomic::Ordering::SeqCst);
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+    });
+    assert_eq!(seen.into_inner(), 3);
+}
+
+#[test]
+fn a_slow_turn_is_waited_for_only_so_long_and_its_end_gives_nothing_away() {
+    use std::sync::mpsc::{channel, Sender};
+    let l = lab(true);
+    let (at, limit) = (common_dir(&l.root).unwrap(), Duration::from_millis(300));
+    steps::short(&at, limit);
+    let slow = Duration::from_secs(20);
+    // Whether it was still on when it was let go.
+    let turn = |s: &Sender<Instant>| {
+        let ((go, gate), (root, s)) = (channel::<()>(), (l.root.clone(), s.clone()));
+        (go, std::thread::spawn(move || alone(&root, || { s.send(Instant::now()).unwrap(); gate.recv_timeout(slow).is_ok() })))
+    };
+    let (began, begins) = channel();
+    let (go, first) = turn(&began);
+    begins.recv().unwrap();
+    let asked = Instant::now();
+    let (on, second) = turn(&began);
+    let beside = begins.recv().unwrap();
+    assert!(beside - asked >= limit, "it waits first");
+    let _ = go.send(());
+    assert!(first.join().unwrap(), "the slow one was waited for to its end");
+    // It is the turn of the one that went on, whatever became of the first.
+    let asked = Instant::now();
+    let (end, third) = turn(&began);
+    std::thread::sleep(Duration::from_millis(30));
+    let over = Instant::now();
+    on.send(()).unwrap();
+    let next = begins.recv().unwrap();
+    assert!(next >= over || next - asked >= limit, "two at once");
+    assert!(second.join().unwrap());
+    end.send(()).unwrap();
+    assert!(third.join().unwrap());
+    let fell = std::thread::scope(|s| s.spawn(|| alone(&l.root, || panic!("half way"))).join());
+    assert!(fell.is_err() && !TURNS.lock().unwrap().contains_key(&at));
+}
+
+#[test]
+fn a_hook_of_the_user_holds_up_no_other_conversation() {
+    let (l, other) = (lab(true), lab(true));
+    let at = common_dir(&l.root).unwrap();
+    steps::short(&at, Duration::from_millis(300));
+    // It goes on until it is let go, or says that nobody did.
+    let hook = at.join("hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    // The computer can name another folder for the hooks of all repositories.
+    line(&l.root, &["config", "core.hooksPath", &crate::agent::plain(hook.parent().unwrap()).replace('\\', "/")]).unwrap();
+    fs::write(&hook, "#!/bin/sh\ncd \"$(git rev-parse --git-common-dir)\"\n: > began\ni=0\nwhile [ ! -f go ]; do\n  [ $i -lt 600 ] || { : > late; exit 0; }\n  i=$((i+1))\n  sleep 0.1\ndone\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (db, ask) = (l.db.clone(), json!({"action":"start","session":"team","project":l.project,"tier":4,"requiresTest":false,"workers":[uid()]}));
+    let team = std::thread::spawn(move || team::step(&db, &ask));
+    while !at.join("began").exists() {
+        assert!(!team.is_finished(), "the hook did not run");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Both need the records of all conversations, one of them the repository.
+    std::thread::scope(|s| {
+        let same = s.spawn(|| l.go("s", "1").unwrap());
+        other.go("s", "1").unwrap();
+        assert_ne!(same.join().unwrap(), l.root);
+    });
+    assert!(!at.join("late").exists() && !team.is_finished(), "they waited for the hook");
+    fs::write(at.join("go"), "").unwrap();
+    assert!(team.join().unwrap().unwrap()["id"].is_string());
+    // The original, the two of the team and that of the conversation.
+    assert_eq!(line(&l.root, &["worktree", "list", "--porcelain"]).unwrap().lines().filter(|r| r.starts_with("worktree ")).count(), 4);
+}

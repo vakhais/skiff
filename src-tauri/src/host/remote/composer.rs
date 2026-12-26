@@ -30,7 +30,7 @@ impl ModelList {
             .collect()
     }
 
-    fn allows(&self, value: &Value) -> bool {
+    pub(super) fn allows(&self, value: &Value) -> bool {
         self.entries
             .iter()
             .any(|(id, _)| !id.is_empty() && value == id)
@@ -125,6 +125,67 @@ pub(super) fn initialize(v: &mut Value, target: &Value, modern: bool) {
     );
 }
 
+/// The settings a first message was written with. What is not allowed here is
+/// refused, never replaced. They stay pending until the owner has adopted them.
+pub(super) fn begin(h: &Host, r: &Remote, v: &mut Value, target: &Value, a: &Value) -> R<()> {
+    let first = &a["first"];
+    let mode = first["mode"].as_u64().filter(|n| matches!(n, 2 | 4 | 5)).ok_or(DENY)?;
+    if a["composer"] != true || !first["plan"].is_boolean() {
+        return Err(DENY.into());
+    }
+    if mode > cap_of(h, target)? {
+        return Err("프로젝트의 실행 모드를 확인하세요.".into());
+    }
+    let default = v["model"].clone();
+    let model = &first["model"];
+    if !model.is_null() {
+        let listed = r.models.get(text(v, "provider")?).is_some_and(|l| l.allows(model));
+        if !model.is_string() || *model != default && !listed {
+            return Err("실행 컴퓨터에서 쓸 수 없는 모델이에요. 모델을 다시 선택하세요.".into());
+        }
+        v["model"] = model.clone();
+    }
+    v["targetModel"] = default;
+    v["plan"] = first["plan"].clone();
+    publish(v, target, &json!({"mode":mode,"branch":target["branch"]}), &Value::Null);
+    v["pendingComposer"] = json!(true);
+    Ok(())
+}
+
+/// What a new conversation may choose at most, also when the project was
+/// restricted after the window published it.
+pub(super) fn cap_of(h: &Host, target: &Value) -> R<u64> {
+    let now = crate::project::agent_ceiling(&h.registry, text(target, "root")?)?;
+    Ok((now as u64).min(target["cap"].as_u64().unwrap_or(2)))
+}
+
+/// Another message for a creation id carries the settings of the draft. The
+/// conversation may have others by now. Without any it is an older app's.
+pub(super) fn as_begun(room: &Value, first: &Value) -> bool {
+    let c = &room["composer"];
+    let model = if first["model"].is_null() { &room["targetModel"] } else { &first["model"] };
+    first.is_null() || c["mode"] == first["mode"] && c["plan"] == first["plan"] && c["model"] == *model
+}
+
+/// The agent whose models must be known before this creation can be checked.
+/// The list is gone after a restart, a message written offline is not.
+pub(super) fn unlisted(r: &Remote, a: &Value, device: &str) -> Option<String> {
+    let new = match a["op"].as_str()? {
+        "create" | "createFirst" => a,
+        "queue" | "queueFirst" => &a["create"],
+        _ => return None,
+    };
+    let model = new["first"]["model"].as_str()?;
+    let target = r.targets.get(new["target"].as_str()?).filter(|t| visible(r, t, device))?;
+    let choice = target["choices"].as_array()?.iter().find(|c| c["provider"] == new["provider"])?;
+    let provider = choice["provider"].as_str()?;
+    let known = choice["model"] == model
+        || r.models.get(provider).is_some_and(|l| l.allows(&new["first"]["model"]))
+        || new["id"].as_str().is_some_and(|k| r.lifecycle.get(k) == Some(&0))
+        || r.rooms.values().any(|v| v["createdBy"] == device && v["createKey"] == new["id"]);
+    (!known).then(|| provider.to_owned())
+}
+
 fn current(room: &Value, request: &Value) -> R<()> {
     if !room["composer"]["rev"].is_string()
         || request["composerRevision"] != room["composer"]["rev"]
@@ -134,6 +195,26 @@ fn current(room: &Value, request: &Value) -> R<()> {
     Ok(())
 }
 
+/// Whose models a device may look up: those of the conversation, or of an
+/// agent it may hand a request of it to. Before there is one, those of an agent
+/// it could begin a conversation with in this repository.
+pub(super) fn listed(h: &Host, r: &Remote, a: &Value, device: &str) -> R<String> {
+    if a["session"].is_null() && !a["target"].is_null() {
+        let target = r.targets.get(text(a, "target")?).filter(|t| visible(r, t, device)).ok_or(DENY)?;
+        let provider = text(a, "provider")?;
+        let offered = target["choices"].as_array().is_some_and(|l| l.iter().any(|c| c["provider"] == provider));
+        if !offered || cap_of(h, target).map_err(|_| DENY)? < 2 {
+            return Err(DENY.into());
+        }
+        return Ok(provider.to_owned());
+    }
+    let own = editable(h, r, a, device)?;
+    let provider = if a["provider"].is_null() { own } else { text(a, "provider")? };
+    if provider != own && !requests::agents(h, r, text(a, "session")?, device).iter().any(|v| v["provider"] == provider) {
+        return Err(DENY.into());
+    }
+    Ok(provider.to_owned())
+}
 pub(super) fn editable<'a>(h: &Host, r: &'a Remote, a: &Value, device: &str) -> R<&'a str> {
     let sid = text(a, "session")?;
     let room = r
@@ -227,20 +308,46 @@ pub(super) fn change(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<Val
     Ok(result)
 }
 
-/// A worker without a worktree of its own works in the folder of its main.
-/// Only this computer says so.
-fn with_main(room: &Value) -> Value {
+/// The conversation goes on with another provider, after `from` had it.
+pub(super) fn hand_over(room: &Value, from: &str, provider: &str, model: &str) -> Value {
+    let mut v = room.clone();
+    let mut before = v["providers"].as_array().cloned().unwrap_or_default();
+    for old in [json!(from), v["provider"].clone()] {
+        if old != provider && !before.contains(&old) {
+            before.push(old);
+        }
+    }
+    if v["provider"] != provider {
+        v["pendingProvider"] = json!(true);
+        v.as_object_mut().unwrap().remove("prior");
+    }
+    v["providers"] = json!(before);
+    (v["provider"], v["model"]) = (json!(provider), json!(model));
+    if v["composer"].is_object() {
+        v["composer"]["rev"] = revision();
+        v["composer"]["model"] = json!(model);
+        v["composer"]["context"] = Value::Null;
+        v["pendingComposer"] = json!(true);
+    }
+    v
+}
+
+/// Only this computer says whose folder a conversation works in.
+pub(super) fn with_main(r: &Remote, room: &Value) -> Value {
     let mut ws = room["workspace"].clone();
     if let Some(ws) = ws.as_object_mut() {
         ws.remove("shareWith");
-        if let Some(main) = room["parent"].as_str().filter(|_| room["worktree"] != true) {
-            ws.insert("shareWith".into(), json!(main));
+        ws.remove("lead");
+        if let Some(owner) = super::sessions::folder_of(r, room) {
+            ws.insert("shareWith".into(), json!(owner));
+            // Not the main, but a worker it goes on from.
+            if room["parent"] != owner { ws.insert("lead".into(), json!(true)); }
         }
     }
     ws
 }
-pub(super) fn turn_workspace(h: &Host, room: &Value, a: &Value) -> R<Value> {
-    let mut ws = with_main(room);
+pub(super) fn turn_workspace(h: &Host, r: &Remote, room: &Value, a: &Value) -> R<Value> {
+    let mut ws = with_main(r, room);
     if a.get("composerRevision").is_none() {
         // Legacy viewers show approval-required mode. Never upgrade them.
         return Ok(ws);
@@ -253,4 +360,18 @@ pub(super) fn turn_workspace(h: &Host, room: &Value, a: &Value) -> R<Value> {
     ws["tier"] = json!(mode);
     crate::project::agent_root(&h.registry, &ws)?;
     Ok(ws)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_folder_of_another_worker_is_not_that_of_the_main() {
+        let room = |folder: Value| json!({"parent":"main","folder":folder,"workspace":{"session":"w2","project":"app","shareWith":"x","lead":true}});
+        let of = |folder: Value| { let w = with_main(&Remote::default(), &room(folder)); (w["shareWith"].clone(), w["lead"].clone()) };
+        assert_eq!(of(json!("w1")), (json!("w1"), json!(true)));
+        for folder in [json!("main"), Value::Null] { assert_eq!(of(folder), (json!("main"), Value::Null)); }
+        // One of its own, whatever was stored before.
+        assert_eq!(of(json!("w2")), (Value::Null, Value::Null));
+    }
 }

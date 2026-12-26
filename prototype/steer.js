@@ -79,8 +79,7 @@ async function requeueSteer(s,pending,item){
   // Ahead of the queue, behind the ones that came back before it.
   const at=rows.findIndex(q=>!own.has(q.requestId));
   if(!changeQueue(s,'insert',{text:item.text,refs:[],requestId:item.id,live:queueScope(s)},at)){
-   if(!s.draft)s.draft=item.text;
-   return
+   hostQueue.spare(s,item.id,item.text);return
   }
   save();
   if(kept)return hostQueue.adopt(s);

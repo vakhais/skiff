@@ -20,8 +20,16 @@ function composerContext({delivery,worker,parent}){
   (worker?.place?'<small class="cut end">'+esc(worker.place)+'</small>':'')+
   (parent?ib(parent,'CornerUpLeft','메인 대화로 돌아가기','flatIc end',14):'')+'</div>'
 }
-function liveDockBar({tools,model,modelGo,actions}){
- return (tools||'')+'<span class="grow"></span>'+
+// A menu can discover other model names, but opening it on one device must
+// never rename the current model. Keep provider IDs for unknown versions.
+function dockModelLabel(id){
+ if(!id||id==='default')return '기본 모델';
+ if(['haiku','sonnet','opus'].includes(id))return id[0].toUpperCase()+id.slice(1);
+ return id.replace(/^gemini-4-neon-(low|medium|high|xhigh)$/i,(_,effort)=>
+  'Gemini Neon ('+({low:'Low',medium:'Medium',high:'High',xhigh:'Extra High'})[effort.toLowerCase()]+')')
+}
+function liveDockBar({tools,model,modelGo,actions,agent=''}){
+ return (tools||'')+'<span class="grow"></span>'+agent+
   (modelGo?btn(modelGo,'<span class="cut">'+esc(model)+'</span>'+ic('ChevronDown',12),'cPill dockModel','모델 · '+model,'aria-haspopup="listbox" aria-expanded="false"'):'')+actions
 }
 // `way` is set while a turn runs: the button says what it does, `ways` opens the choice.
@@ -42,16 +50,23 @@ function liveModeTools(n,plan,cap,modes,plans){
 const addButton=go=>btn(go,ic('Plus',16),'cIc','파일과 화면 추가','aria-haspopup="menu" aria-expanded="false"');
 function addMenu(anchor,{pick,files,mark}){
  skiffMenus.list(anchor,[pick&&{go:pick,icon:'Paperclip',label:'파일 선택'},files&&{go:files,icon:'AtSign',label:'파일 탭에서 참조'},
-  mark&&{go:mark,icon:'PenLine',label:'브라우저 화면에 표시해서 첨부'}].filter(Boolean),{name:'추가',width:236,choice:true})
+  mark&&{go:mark,icon:'PenLine',label:'브라우저 화면에 표시해서 첨부'},
+  pick==='localPick'&&{label:'선택 파일만 사용',icon:'Files',divider:true,note:'›',run:()=>fileModeMenu(anchor)}].filter(Boolean),{name:'추가',width:236,choice:true})
 }
 
+function fileModeMenu(anchor){
+ skiffMenus.list(anchor,[0,1].map(n=>({go:'localModeSet:'+n,label:permissionLevels[n].name,icon:modeIcons[n],
+  description:permissionLevels[n].note})),{name:'선택 파일만 사용',choice:true,width:252})
+}
 // `togglePlan` adds the plan-first switch below the modes.
-function liveModeMenu(anchor,n,cap,{select,plan,togglePlan,host=remoteUI.machine()}){
- skiffMenus.list(anchor,[...executionModes.map(m=>({
-  ...(select?{run:()=>select(m),disabled:m>cap}:{go:'localModeSet:'+m}),icon:modeIcons[m],label:permissionLevels[m].name,title:permissionLevels[m].note,
+function liveModeMenu(anchor,n,cap,{select,fileModes=false,plan,togglePlan,host=remoteUI.machine(),name='이 대화의 실행 모드'}){
+ const choices=fileModes?[...executionModes,0,1]:executionModes;
+ skiffMenus.list(anchor,[...choices.map(m=>({
+  divider:m===0,
+  ...(select?{run:()=>select(m),disabled:m>cap}:{go:'localModeSet:'+m}),icon:modeIcons[m],label:(m<2?'선택 파일만 · ':'')+permissionLevels[m].name,title:permissionLevels[m].note,
   description:[m>cap&&(select?'프로젝트에서 제한':'권한 변경 필요'),m===5&&fullAccessNote(host)].filter(Boolean).join(' · ')
  })),...(togglePlan?[{icon:'ListChecks',label:'계획 먼저',title:'에이전트가 질문하고 계획만 세웁니다. 파일을 바꾸지 않습니다.',on:!!plan,divider:true,run:togglePlan}]:[])],
- {name:'이 대화의 실행 모드',width:260,selected:executionModes.indexOf(n),choice:true})
+ {name,width:260,selected:choices.indexOf(n),choice:true})
 }
 
 // The host resolves the displayed revision. A paired viewer never sends

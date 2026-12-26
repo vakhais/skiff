@@ -142,14 +142,16 @@ fn find(db: &Connection, id: &str) -> R<Option<Row>> {
 /// `true`: the row was in one of the states it may leave.
 fn step(db: &Connection, id: &str, from: &str, state: &str, why: Option<&str>, code: Option<i64>) -> R<bool> {
     let ended = (!matches!(state, "prepared" | "waiting" | "started")).then(now);
-    db.execute(
+    let moved = db.execute(
         &format!("UPDATE effects SET state=?2,why=?3,code=?4,ended=?5 WHERE id=?1 AND state IN ({from})"),
         params![id, state, why, code, ended],
     )
     .map(|n| n == 1)
-    .map_err(err)
+    .map_err(err)?;
+    if moved { changes::followed(db, id, state, why)?; }
+    Ok(moved)
 }
-fn digest(db: &Connection, kind: &str, request: &Value) -> R<String> {
+pub(in crate::host) fn digest(db: &Connection, kind: &str, request: &Value) -> R<String> {
     db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('effect-key',?1)", [secret()]).map_err(err)?;
     let key: String = db.query_row("SELECT value FROM meta WHERE key='effect-key'", [], |r| r.get(0)).map_err(err)?;
     let text = json!([key, kind, request]).to_string();
@@ -192,6 +194,14 @@ pub(super) fn open(db: &Connection, run: &str) -> R<bool> {
         |r| r.get(0),
     )
     .map_err(err)
+}
+
+/// Where a run changed something outside, and whether it did.
+pub(super) fn settled(db: &Connection, run: &str) -> R<Vec<(String, bool)>> {
+    let list = rows(db, "(run=?1 OR root=?1) AND external=1 AND state IN ('done','ran','refused','absent') ORDER BY at,rowid", [run])?;
+    // The label of these says only where.
+    let what = |kind: &str| match kind { "push" => "푸시 · ", "pr" => "PR · ", _ => "" };
+    Ok(list.into_iter().map(|row| (format!("{}{}", what(&row.kind), row.label), matches!(row.state.as_str(), "done" | "ran"))).collect())
 }
 
 fn view(row: &Row, state: &str, why: Option<&str>) -> Value {
@@ -283,6 +293,7 @@ impl Host {
     fn effect_changed(&self, id: &str) {
         let row = find(&self.store.lock().unwrap().db, id).ok().flatten();
         if let Some(row) = row.filter(|r| r.side != "target") {
+            if matches!(row.kind.as_str(), "push" | "pr") { self.changed(&row.session); }
             self.publish(&row.session, &row.run, json!({"effect":view(&row, &row.state, row.why.as_deref())}));
         }
     }
@@ -359,7 +370,8 @@ impl Host {
             }
             Some("check") => {
                 let id = a["id"].as_str().ok_or(SETTLED)?;
-                tools::delegation::reconcile(self, id)?;
+                let own = find(&self.store.lock().unwrap().db, id)?.is_some_and(|r| r.side == "local" && matches!(r.kind.as_str(), "push" | "pr"));
+                if own { self.look_remote(id)?; } else { tools::delegation::reconcile(self, id)?; }
                 let row = find(&self.store.lock().unwrap().db, id)?.ok_or(SETTLED)?;
                 Ok(json!({"state":row.state}))
             }

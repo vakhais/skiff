@@ -2,7 +2,11 @@
 pub(crate) mod changes;
 mod manifest;
 pub(crate) mod history;
+pub(crate) mod hooks;
+pub(crate) mod pick;
+pub(crate) mod restore;
 pub(crate) mod review;
+pub(crate) mod select;
 #[cfg(test)]
 pub(crate) mod steps;
 pub(crate) mod team;
@@ -48,6 +52,13 @@ pub fn registry_path(app: &tauri::AppHandle) -> Result<PathBuf> {
         let path = std::env::temp_dir().join(format!("skiff-tree-{key}"));
         fs::create_dir_all(&path).map_err(|e|e.to_string())?;
         return Ok(path.join("registry.json"));
+    }
+    // The plain window checks: beside their browser profile, as their host.
+    #[cfg(feature = "smoke")]
+    if std::env::var("SKIFF_ISOLATED_TEST").as_deref() == Ok("1") {
+        let profile = PathBuf::from(std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").ok_or("missing test profile")?);
+        fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
+        return Ok(profile.join("projects-test.json"));
     }
     let base = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&base).map_err(|e| e.to_string())?;
@@ -126,7 +137,12 @@ fn save(db: &Path, list: &Roots) -> Result<()> {
 pub(crate) fn enrolled(db: &Path, project: &str) -> bool {
     fs::read(db).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).is_some_and(|v| v["projects"][project]["apply"] == "auto")
 }
-fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+/// All of these.
+pub(crate) fn enrolled_all(db: &Path) -> Vec<String> {
+    let list = fs::read(db).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or_default();
+    list["projects"].as_object().into_iter().flatten().filter(|(_, v)| v["apply"] == "auto").map(|(k, _)| k.clone()).collect()
+}
+fn beside(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
     let dir = path.parent().ok_or("상위 경로 없음")?;
     let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
     temp.write_all(bytes)
@@ -137,8 +153,33 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
             .set_permissions(meta.permissions())
             .map_err(|e| e.to_string())?
     }
-    temp.persist(path).map_err(|e| e.to_string())?;
+    Ok(temp)
+}
+/// A file of the user: at once or not at all. Whoever has it open may be
+/// saving it, and that must not end under what is written here.
+fn overwrite(path: &Path, bytes: &[u8]) -> Result<()> {
+    beside(path, bytes)?.persist(path).map_err(|e| e.to_string())?;
     Ok(())
+}
+/// A record of Skiff, which nobody else writes. Windows refuses for a moment
+/// while somebody reads the old one. A rename at least gets past those who
+/// share it, unlike `persist`.
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    let temp = beside(path, bytes)?.into_temp_path().keep().map_err(|e| e.to_string())?;
+    let mut left = 20;
+    let done = loop {
+        match fs::rename(&temp, path) {
+            Err(e) if cfg!(windows) && left > 0 && matches!(e.raw_os_error(), Some(5 | 32)) => {
+                left -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            done => break done,
+        }
+    };
+    if done.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    done.map_err(|e| e.to_string())
 }
 // Identity for matching checkouts only. Never send the origin (it may include credentials).
 fn remote_key(raw: &str) -> Option<String> {
@@ -251,6 +292,7 @@ pub async fn local_projects(
     action: String,
     id: Option<String>,
     level: Option<u8>,
+    kept: Option<manifest::Kept>,
 ) -> Result<Value> {
     let db = registry(&window)?;
     #[cfg(feature = "smoke")]
@@ -262,7 +304,19 @@ pub async fn local_projects(
             .add_filter("Skiff 프로젝트",&["json"]).pick_file().await else {return Ok(Value::Null)};
         return manifest::prepare(&db,file.path());
     }
-    if action == "applyManifest" { return manifest::register(&db,id.as_deref()); }
+    if action == "previewFolders" {
+        let Some(folders)=rfd::AsyncFileDialog::new().set_title("Skiff · 프로젝트 레포지토리 선택")
+            .pick_folders().await else {return Ok(Value::Null)};
+        let folders: Vec<PathBuf>=folders.iter().map(|f|f.path().to_path_buf()).collect();
+        return manifest::select(&db,id.as_deref(),&folders);
+    }
+    if action == "applyManifest" { return manifest::register(&db,id.as_deref(),kept.as_ref()); }
+    #[cfg(feature = "smoke")]
+    if action == "fixtureFolders" && std::env::var_os("SKIFF_RESTART_TEST").is_some()
+        && std::env::var("SKIFF_TEST_PHASE").is_ok_and(|v| v.ends_with("-catalog")) {
+        let folders = ["api","web","db","ops"].map(|name| db.with_file_name("four").join(name));
+        return manifest::select(&db, None, &folders);
+    }
     #[cfg(feature = "smoke")]
     if action == "fixtureManifest" && std::env::var_os("SKIFF_RESTART_TEST").is_some() {
         return manifest::prepare(&db,&db.with_file_name("lab").join("skiff.project.json"));
@@ -509,7 +563,7 @@ pub(crate) fn protected(name: &str) -> bool {
             .iter()
             .any(|x| lower.ends_with(x))
 }
-fn is_link(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -563,32 +617,55 @@ pub(crate) fn list_dir(root: &Path, dir: &str) -> Result<Value> {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        let folder = meta.is_dir() && !is_link(&meta);
-        let blocked = if protected(&name) {
-            "보호 경로"
-        } else if is_link(&meta) {
-            "연결 경로"
-        } else if meta.is_file() && meta.len() > LIMIT {
-            "192KB 초과"
-        } else if !folder && !meta.is_file() {
-            continue;
-        } else {
-            ""
-        };
-        let rel = if prefix.is_empty() {
-            name.clone()
-        } else {
-            format!("{prefix}/{name}")
-        };
-        rows.push((!folder, name.to_lowercase(), json!({"name":name,"path":rel,"dir":folder,"size":if folder {Value::Null} else {json!(meta.len())},"blocked":blocked})));
+        let kind = if is_link(&meta) { Node::Link } else if meta.is_dir() { Node::Folder } else if meta.is_file() { Node::File(meta.len()) } else { Node::Other };
+        rows.extend(tree_row(prefix, name, kind));
     }
+    Ok(tree_rows(prefix, rows, false))
+}
+enum Node { Folder, File(u64), Link, Other }
+type Row = (bool, String, Value);
+fn tree_row(prefix: &str, name: String, kind: Node) -> Option<Row> {
+    let blocked = match kind {
+        _ if protected(&name) => "보호 경로",
+        Node::Link => "연결 경로",
+        Node::File(size) if size > LIMIT => "192KB 초과",
+        Node::Other => return None,
+        _ => "",
+    };
+    let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+    let (folder, size) = match kind { Node::Folder => (true, None), Node::File(size) => (false, Some(size)), _ => (false, None) };
+    Some((!folder, name.to_lowercase(), json!({"name":name,"path":rel,"dir":folder,"size":size,"blocked":blocked})))
+}
+fn tree_rows(prefix: &str, mut rows: Vec<Row>, clipped: bool) -> Value {
     rows.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    let truncated = rows.len() > TREE_LIMIT;
+    let truncated = clipped || rows.len() > TREE_LIMIT;
     let entries: Vec<Value> = rows.into_iter().take(TREE_LIMIT).map(|r| r.2).collect();
-    Ok(json!({"dir":prefix,"entries":entries,"truncated":truncated}))
+    json!({"dir":prefix,"entries":entries,"truncated":truncated})
+}
+/// The same of a folder as a commit has it. `top`: the project below the top
+/// of its repository.
+fn list_commit(repo: &Path, commit: &str, top: &str, dir: &str) -> Result<Value> {
+    let prefix = dir.trim_matches('/');
+    if !prefix.is_empty() && !history::readable(prefix) {
+        return Err("인증 정보 또는 보호 경로입니다.".into());
+    }
+    let at = [top, prefix].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/");
+    let out = history::git(repo, &["ls-tree", "-z", "-l", "--full-tree", &format!("{commit}:{at}")], 4 * 1024 * 1024)
+        .map_err(|_| "프로젝트 내부 폴더만 열 수 있습니다.")?;
+    let rows = out.data.split_inclusive(|b| *b == 0).filter_map(|row| {
+        let (about, name) = std::str::from_utf8(row.strip_suffix(&[0])?).ok()?.split_once('\t')?;
+        let [mode, kind, _, size] = about.split_whitespace().collect::<Vec<_>>()[..] else { return None };
+        let kind = match (mode, kind) {
+            ("100644" | "100755", _) => Node::File(size.parse().ok()?),
+            (_, "tree") => Node::Folder,
+            _ => Node::Link,
+        };
+        tree_row(prefix, name.to_owned(), kind)
+    }).collect();
+    Ok(tree_rows(prefix, rows, out.clipped))
 }
 #[tauri::command]
-pub async fn list_tree(window: WebviewWindow, project: String, dir: String, session: Option<String>) -> Result<Value> {
+pub async fn list_tree(window: WebviewWindow, project: String, dir: String, seat: Option<workspace::Seat>) -> Result<Value> {
     let db = registry(&window)?;
     // Keep the synthetic docking project readable across focus and polling refreshes.
     #[cfg(feature = "smoke")]
@@ -596,29 +673,32 @@ pub async fn list_tree(window: WebviewWindow, project: String, dir: String, sess
         let sample = tempfile::tempdir().map_err(|e| e.to_string())?;
         fs::write(sample.path().join("README.md"), "Sample").map_err(|e| e.to_string())?;
         let root = sample.path().canonicalize().map_err(|e| e.to_string())?;
-        return list_dir(&root, &dir);
+        let mut rows = list_dir(&root, &dir)?;
+        rows["place"] = json!({"kind":"folder"});
+        return Ok(rows);
     }
-    list_dir(&seen_from(&db, root(&db, &project)?, session)?, &dir)
+    seen_dir(&db, &project, &dir, &seat.unwrap_or_default())
 }
-/// The folder as the conversation `session` sees it: its own worktree if it
-/// works in one, the registered folder otherwise.
-fn seen_from(db: &Path, root: PathBuf, session: Option<String>) -> Result<PathBuf> {
-    match session {
-        Some(s) => Ok(workspace::of(db, &root, &s)?.unwrap_or(root)),
-        None => Ok(root),
+/// The rows and whose they are, from one look: they are shown together.
+fn seen_dir(db: &Path, project: &str, dir: &str, seat: &workspace::Seat) -> Result<Value> {
+    let view = workspace::view(db, project, seat)?;
+    let mut rows = view.list(dir)?;
+    rows["place"] = view.place();
+    Ok(rows)
+}
+fn seen_text(db: &Path, project: &str, file: &str, seat: &workspace::Seat) -> Result<Value> {
+    if entry(db, project)?.level < 2 {
+        return Err("프로젝트의 파일 읽기 권한을 확인하세요.".into());
     }
+    let view = workspace::view(db, project, seat)?;
+    Ok(json!({"text":view.text(file)?,"place":view.place()}))
 }
 /// A local preview never creates a model attachment or changes the selection.
 #[tauri::command]
-pub async fn preview_text(window: WebviewWindow, project: String, file: String, session: Option<String>) -> Result<String> {
-    let db = registry(&window)?;
-    let target = entry(&db, &project)?;
-    if target.level < 2 {
-        return Err("프로젝트의 파일 읽기 권한을 확인하세요.".into());
-    }
-    read_source(&seen_from(&db, target.path, session)?, &file)
+pub async fn preview_text(window: WebviewWindow, project: String, file: String, seat: Option<workspace::Seat>) -> Result<Value> {
+    seen_text(&registry(&window)?, &project, &file, &seat.unwrap_or_default())
 }
-fn read_source(root: &Path, name: &str) -> Result<String> {
+pub(crate) fn read_source(root: &Path, name: &str) -> Result<String> {
     let path = resolve(root, name)?;
     if !path.is_file()
         || !path
@@ -632,6 +712,9 @@ fn read_source(root: &Path, name: &str) -> Result<String> {
     fs::File::open(path)
         .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut bytes))
         .map_err(|e| e.to_string())?;
+    decoded(bytes)
+}
+fn decoded(bytes: Vec<u8>) -> Result<String> {
     if bytes.len() > LIMIT as usize || bytes.contains(&0) {
         return Err("192KB 이하 텍스트만 지원합니다.".into());
     }
@@ -968,7 +1051,7 @@ impl Change {
         let path = dir.join(&self.name);
         match self.op {
             Op::Delete => discard(&path),
-            _ => replace(&path, self.after.as_bytes()),
+            _ => overwrite(&path, self.after.as_bytes()),
         }
     }
 }
@@ -1494,6 +1577,26 @@ mod tests {
         assert!(!ctx.root.join(FILE).exists());
         assert!(ctx.root.join("other.txt").exists());
         assert!(gone[0].apply(&ctx.root).is_err());
+    }
+    /// An editor that has the file open writes it a moment later.
+    #[cfg(windows)]
+    #[test]
+    fn an_update_never_waits_out_an_editor_that_is_saving() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for share in [1, 7] {
+            let (_d, ctx) = editing();
+            let made = propose(&ctx, json!([{"op":"update","path":FILE,"before":"41","after":"42"}])).unwrap();
+            let path = ctx.root.join(FILE);
+            let mut editor = fs::File::options().write(true).share_mode(share).open(&path).unwrap();
+            let save = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                editor.set_len(0).and_then(|_| editor.write_all(b"theirs")).unwrap();
+            });
+            assert!(made[0].apply(&ctx.root).is_err(), "{share}");
+            save.join().unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), "theirs", "{share}");
+            assert_eq!(fs::read_dir(&ctx.root).unwrap().flatten().filter(|e| e.path().is_file()).count(), 1, "{share}");
+        }
     }
     #[test]
     fn mixed_changes_are_reviewed_separately() {

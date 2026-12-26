@@ -4,7 +4,7 @@
 // what the chip shows, never the text it stands for.
 const citeKinds={message:['메시지','MessageSquare'],session:['세션','MessageSquare'],worker:['워커','Bot'],file:['파일','FileCode2'],folder:['폴더','Folder'],
  commit:['커밋','GitCommitHorizontal'],terminal:['터미널','Terminal'],db:['DB','Database'],server:['서버','Server'],memory:['메모리','BookOpen'],
- rows:['결과','Table2'],output:['출력','SquareTerminal'],page:['브라우저','Globe']};
+ change:['변경','FileDiff'],rows:['결과','Table2'],output:['출력','SquareTerminal'],page:['브라우저','Globe']};
 const citeMost=12;
 // "src/a.rs#10-20" names lines of a file. Without them it is the file itself.
 function citeQuery(query){
@@ -183,11 +183,15 @@ else globalThis.pickedRefs=(()=>{
   else{to.s.refs.push(...more);save();update()}
  }
  // All or none, and only into the draft that was chosen for it.
- async function attach(to,items,still=()=>true){
+ async function make(to,items){
   const made=[];
+  for(const x of items)made.push(citeRef(await call(to,{action:'pick',...x}),to.key));
+  return made
+ }
+ async function attach(to,items,still=()=>true){
   // A tab may have moved on since it was listed. The host compares.
   if(items.some(x=>x.source?.tab))await liveBrowser.settle();
-  for(const x of items)made.push(citeRef(await call(to,{action:'pick',...x}),to.key));
+  const made=await make(to,items);
   if(!still()||to.fresh&&!alive(to))throw Error('대화가 바뀌어 첨부하지 않았어요.');
   put(to,made)
  }
@@ -232,11 +236,12 @@ else globalThis.pickedRefs=(()=>{
   if(kind!=='shown')return add({kind,source:{path,...(room?{}:{project:localRoot(cur())?.id})}});
   const read=centre.read(),pre=button&&shownText(button);
   if(!pre||typeof pre.source!=='string')return toast('파일을 연 뒤 추가하세요.');
+  if(room&&!(read?.peer&&read.path===path))return toast('파일을 연 뒤 추가하세요.');
   const lines=aimed?.pre===pre?aimed.lines:linesIn(pre),text=pre.source.replace(/\r\n/g,'\n');
   aimed=null;
   if(lines?.bad)return toast(noLines);
   const seen=await digest(lines?text.split('\n').slice(lines.from-1,lines.to).join('\n'):text);
-  return add({kind:'file',seen,source:{path,project:read?.kind==='file'&&read.path===path?read.repo:localRoot(cur())?.id,...lines}})
+  return add({kind:'file',seen,source:{path,...(room?{}:{project:read?.kind==='file'&&read.path===path?read.repo:localRoot(cur())?.id}),...lines}})
  }
  function ownSessions(to,q){
   if(!to.s)return [];
@@ -263,7 +268,7 @@ else globalThis.pickedRefs=(()=>{
   pop.innerHTML='<div class="scroll choices" role="listbox" aria-label="참조할 자료">'+(items.map((x,i)=>{
    const [name,icon]=citeKinds[x.kind];
    return '<button type="button" role="option" aria-selected="'+(i===at)+'" class="menuItem'+(i===at?' on':'')+'" data-cite="'+i+'">'+ic(icon,18,'accent')+
-    '<div class="grow">'+esc(x.label)+'<small>'+esc([name,x.detail].filter(Boolean).join(' · '))+'</small></div>'+
+    '<div class="grow">'+esc(x.label)+'<small>'+esc([name,x.detail,x.locked?'내용은 Git 조회 권한 필요':''].filter(Boolean).join(' · '))+'</small></div>'+
     (inside(x)?'<span class="flatIc" data-cite-into="'+i+'" title="폴더 열기 · →">'+ic('ChevronRight',14)+'</span>':'')+'</button>'
   }).join('')||'<p>'+(now==='wait'?'찾는 중…':now==='lost'?esc(open.note||'목록을 불러오지 못했어요.'):'일치하는 대상이 없습니다.')+'</p>')+
    (!open.lines&&items.some(x=>x.kind==='file')?'<p>파일 이름 뒤에 #10-20을 붙이면 그 줄만 참조합니다.</p>':'')+'</div>';
@@ -325,9 +330,10 @@ else globalThis.pickedRefs=(()=>{
    const got=await call(to,{action:'open',cites:[ref.cite]});
    if(!list(to).some(x=>x.cite===ref.cite)||!same(to.fresh?startTo():to.room?here():localTo(to.s),to))return;
    if(typeof got.text!=='string')return toast(got.title||ref.label);
-   modal('cite',esc(ref.label),'<pre class="filePreview scroll" tabindex="0" aria-label="참조한 내용"></pre>');
+   const file=to.s?editors.cited(to.s,got):null,open=file&&editors.button(to.s,file.target.project);
+   modal('cite',esc(ref.label),(open?'<div class="row"><small class="cut grow">'+esc(file.path)+'</small>'+open+'</div>':'')+'<pre class="filePreview scroll" tabindex="0" aria-label="참조한 내용"></pre>');
    const pre=$('.filePreview',dialog);
-   pre.textContent=got.text;
+   pre.textContent=got.text;pre.cited=file;
    const watch=()=>setTimeout(async()=>{
     if(!pre.isConnected||!dialog.open)return;
     const {lost}=await call(to,{action:'check',cites:[ref.cite]}).catch(()=>({lost:[ref.cite]}));
@@ -396,7 +402,7 @@ else globalThis.pickedRefs=(()=>{
   return refs.length?'<div class="refList">'+refs.map(r=>'<span class="ref'+(off(r)?' gold':'')+'"><button type="button" data-cite-chip="open:'+esc(r.cite)+'" title="'+esc(off(r)||r.label)+'">'+ic(off(r)?'TriangleAlert':r.icon,12)+
    '<span class="cut">'+esc(r.label)+'</span></button><button type="button" class="ic" data-cite-chip="drop:'+esc(r.cite)+'" title="첨부 제거" aria-label="첨부 제거">'+ic('X',11)+'</button></span>').join('')+'</div>':''
  };
- return {attach,close,changed,chips,add,act,here,linesIn,noLines,starting,start:startTo,alive,to:roomTo,move:(from,to)=>drafts.move(from,to),clear:key=>drafts.set(key,[]),
+ return {attach,make,set:drafts.set,close,changed,chips,add,act,here,digest,linesIn,noLines,starting,start:startTo,alive,to:roomTo,move:(from,to)=>drafts.move(from,to),clear:key=>drafts.set(key,[]),
   // The app ended right after they went into their conversation.
   settle:taken=>{const now=drafts.get(first),left=now.filter(r=>!taken(r.session));if(left.length<now.length)drafts.set(first,left)},
   startChips:()=>chips(first,r=>strayed(r)?astray(r):''),ids:key=>drafts.get(key).map(r=>r.cite),drop:(key,ids)=>drafts.set(key,drafts.get(key).filter(r=>!ids.includes(r.cite))),

@@ -2,6 +2,7 @@
 //! Only the local owner can submit a plan. The desktop only observes it.
 use super::*;
 use std::{collections::HashSet, thread, time::Duration};
+pub(super) mod limit;
 type R<T> = Result<T, String>;
 fn key(v: &Value) -> R<&str> {
     v.as_str()
@@ -14,16 +15,46 @@ pub(super) fn going(db: &rusqlite::Connection, id: &str) -> R<()> {
     let on: Option<bool> = db.query_row(
         "SELECT state='multi' AND NOT EXISTS(SELECT 1 FROM meta WHERE key='cancel-team/'||finales.id) FROM finales WHERE id=?1",
         [id], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
-    if on == Some(true) { Ok(()) } else { Err("작업 중단".into()) }
+    if on == Some(true) { Ok(()) } else { Err(STOPPED.into()) }
+}
+/// Keeps a team from going on, also after a restart of the host.
+fn cancelled(db: &rusqlite::Connection, id: &str) -> R<()> {
+    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('cancel-team/'||?1,'true')", [id]).map(|_| ()).map_err(|e| e.to_string())
+}
+/// The team that wrote this run down and has not started it: it waits for its
+/// turn or a slot, and the next host would start it.
+pub(super) fn coming(db: &rusqlite::Connection, run: &str) -> Option<String> {
+    db.query_row("SELECT id FROM finales f WHERE f.state IN ('multi','recovering') AND NOT EXISTS(SELECT 1 FROM events WHERE run=?1)
+        AND NOT EXISTS(SELECT 1 FROM meta WHERE key='cancel-team/'||f.id)
+        AND (EXISTS(SELECT 1 FROM json_each(f.result,'$.attempts') a WHERE a.value=?1)
+            OR EXISTS(SELECT 1 FROM json_each(f.result,'$.checks') c WHERE json_extract(c.value,'$.run')=?1))", [run], |r| r.get(0)).optional().ok().flatten()
+}
+/// Whether the end of a team was stopped and is not over yet. `id` is the one
+/// of the end or, for a single repository, of the batch.
+pub(super) fn stopping(db: &rusqlite::Connection, id: &str) -> bool {
+    db.query_row("SELECT EXISTS(SELECT 1 FROM finales WHERE (id=?1 OR batch=?1) AND state='stopping')", [id], |r| r.get(0)).unwrap_or(false)
+}
+/// A team held before it began to apply goes on with an answer or the end of
+/// a turn. Not once it was stopped.
+pub(super) fn stop_held(db: &rusqlite::Connection, id: &str) -> R<bool> {
+    let e = |e: rusqlite::Error| e.to_string();
+    let apply: Option<String> = db.query_row("SELECT json_extract(f.result,'$.apply') FROM finales f WHERE f.id=?1 AND f.state='held' AND json_type(f.result,'$.apply')='text'
+        AND NOT EXISTS(SELECT 1 FROM applies a WHERE a.id=json_extract(f.result,'$.apply') AND a.state='applying')", [id], |r| r.get(0)).optional().map_err(e)?;
+    let Some(apply) = apply else { return Ok(false) };
+    db.execute("UPDATE finales SET result=json_remove(json_set(result,'$.reason',?2),'$.block','$.apply') WHERE id=?1", [id, STOPPED]).map_err(e)?;
+    apply::team_stopped(db, &apply)?;
+    Ok(true)
 }
 fn validate(p: &Value) -> R<()> {
+    // A window has another way for one repository. A paired computer has not.
     let lanes = p["lanes"]
         .as_array()
-        .filter(|a| (2..=5).contains(&a.len()))
+        .filter(|a| (2..=5).contains(&a.len()) || a.len() == 1 && p["origin"].is_object())
         .ok_or("레포 구성 오류")?;
+    let joint = lanes.len() > 1;
     let workers = p["workers"]
         .as_array()
-        .filter(|a| (2..=5).contains(&a.len()))
+        .filter(|a| (1..=5).contains(&a.len()))
         .ok_or("워커 구성 오류")?;
     let owner = key(&lanes[0]["git"]["session"])?;
     let mut runs = HashSet::new();
@@ -47,7 +78,7 @@ fn validate(p: &Value) -> R<()> {
             return Err("워크트리 범위 오류".into());
         }
     }
-    if !p["summary"]["workspace"].is_null() || p["command"].as_str().unwrap_or("").is_empty() {
+    if !p["summary"]["workspace"].is_null() || joint && p["command"].as_str().unwrap_or("").is_empty() {
         return Err("통합 설정 오류".into());
     }
     for l in lanes {
@@ -55,7 +86,7 @@ fn validate(p: &Value) -> R<()> {
         let project = key(&g["project"])?;
         if !repos.insert(project)
             || g["session"] != owner
-            || g["requiresTest"] != true
+            || g["requiresTest"] != joint
             || l["check"]["session"] != l["batch"]
             || l["check"]["workspace"]["project"] != project
         {
@@ -109,9 +140,10 @@ impl Host {
                     }
                     false
                 } else {
-                    store.db.execute("INSERT INTO finales(id,batch,after,plan,state,result,at) VALUES(?1,?2,'[]',?3,'multi','{}',?4)",params![id,batch,p.to_string(),now()]).map_err(db_err)?;
-                    let gits: Vec<&Value> = p["lanes"].as_array().unwrap().iter().map(|l| &l["git"]).collect();
-                    apply::register_team(&store.db, &id, &gits)?;
+                    let tx = store.db.unchecked_transaction().map_err(db_err)?;
+                    tx.execute("INSERT INTO finales(id,batch,after,plan,state,result,at) VALUES(?1,?2,'[]',?3,'multi','{}',?4)",params![id,batch,p.to_string(),now()]).map_err(db_err)?;
+                    apply::enter_team(&tx, &id, p["lanes"].as_array().unwrap())?;
+                    tx.commit().map_err(db_err)?;
                     true
                 }
             };
@@ -126,7 +158,7 @@ impl Host {
             if !belongs {
                 return Err("실행 중인 팀의 워커가 아닙니다.".into());
             }
-            store.db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('cancel-team/'||?1,'true')",[&id]).map_err(db_err)?;
+            cancelled(&store.db, &id)?;
             self.cancelled_workers
                 .lock()
                 .unwrap()
@@ -138,19 +170,34 @@ impl Host {
                 let _ = agent::cancel(next);
             }
         }
-        if a["stop"] == true {
-            store
-                .db
-                .execute(
-                    "UPDATE finales SET state='stopping' WHERE id=?1 AND state='multi'",
-                    [&id],
-                )
-                .map_err(db_err)?;
+        if a["stop"] == true && !stop_held(&store.db, &id)? {
+            // Half a change is no safer: what has begun to be applied goes on.
+            // After it only the summary is left to end.
+            let result: Option<String> = store.db.query_row("SELECT result FROM finales WHERE id=?1", [&id], |r| r.get(0)).optional().map_err(db_err)?;
+            let result: Value = result.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+            if result["phase"] == "synthesis" || !super::remote::team_applying(&store, &id, &result)? {
+                store
+                    .db
+                    .execute(
+                        "UPDATE finales SET state='stopping' WHERE id=?1 AND state='multi'",
+                        [&id],
+                    )
+                    .map_err(db_err)?;
+            }
         }
         store.db.query_row("SELECT state,result FROM finales WHERE id=?1 AND json_type(plan,'$.lanes')='array'",[&id],|r|{
    let result:String=r.get(1)?;
    Ok(json!({"state":r.get::<_,String>(0)?,"result":serde_json::from_str::<Value>(&result).unwrap_or_default()}))
   }).optional().map_err(db_err)?.ok_or_else(||"멀티 레포 실행 기록 없음".into())
+    }
+    /// Stops a run of a team before it began. Such a stop ends the team as one
+    /// of a worker that runs does.
+    pub(super) fn cancel_coming(&self, run: &str) -> bool {
+        let store = self.store.lock().unwrap();
+        let Some(id) = coming(&store.db, run) else { return false };
+        if cancelled(&store.db, &id).is_err() { return false; }
+        self.cancelled_workers.lock().unwrap().insert(run.to_owned());
+        true
     }
     /// Runs a registered plan on a thread of its own, up to its result.
     pub(super) fn launch_multi(self: &Arc<Self>, id: &str, plan: &Value) {
@@ -158,8 +205,8 @@ impl Host {
         let task = id.to_owned();
         let plan = plan.clone();
         thread::spawn(move || {
-            let mut out = json!({"phase":"working","started":[],"merged":{},"applied":[],"checks":[]});
-            let result = validate(&plan).and_then(|_| host.drive(&task, &plan, &mut out));
+            let mut out = json!({"phase":"working","boot":host.boot,"started":[],"merged":{},"applied":[],"checks":[]});
+            let result = validate(&plan).and_then(|_| host.drive(&task, &plan, &mut out, false));
             for worker in plan["workers"].as_array().into_iter().flatten() {
                 host.cancelled_workers
                     .lock()
@@ -187,7 +234,7 @@ impl Host {
             )
             .map_err(|e| e.to_string())?;
         if n == 0 {
-            return Err("작업 중단".into());
+            return Err(STOPPED.into());
         }
         Ok(())
     }
@@ -208,6 +255,8 @@ impl Host {
                     .ok_or_else(|| d["error"].as_str().unwrap_or("실행 실패").to_owned());
             }
             drop(store);
+            #[cfg(test)]
+            self.cut();
             if !live || self.cancelled_workers.lock().unwrap().contains(run) {
                 let _ = agent::cancel(run);
             }
@@ -240,6 +289,11 @@ impl Host {
         if let Some(e) = r["error"].as_str() {
             return Err(e.into());
         }
+        // A cancel just before it was taken found no run to end, and
+        // `multi_wait` may still be waiting for another one.
+        if self.cancelled_workers.lock().unwrap().contains(key(&turn["run"])?) {
+            let _ = agent::cancel(key(&turn["run"])?);
+        }
         Ok(())
     }
 
@@ -249,6 +303,9 @@ impl Host {
         let run = out["attempts"][original].as_str().unwrap_or(original);
         let store = self.store.lock().unwrap();
         let Some(result) = self.results(&store, &[run.to_owned()]) else {
+            if limit::owed(&store.db, out, original, run)? {
+                return Ok(None);
+            }
             if out["started"].as_array().is_some_and(|a| a.contains(&json!(original))) {
                 return Err("워커 결과 기록 누락".into());
             }
@@ -270,8 +327,12 @@ impl Host {
         Ok(None)
     }
 
-    fn resume_drive(self: &Arc<Self>, id: &str, p: &Value, out: &mut Value) -> R<()> {
-        if out["recoveries"].as_u64().unwrap_or(0) >= 3 || !out["started"].is_array()
+    /// `answered`: it only waited for the user. That is not kept, or no crash
+    /// after it would count.
+    fn resume_drive(self: &Arc<Self>, id: &str, p: &Value, out: &mut Value, answered: bool) -> R<()> {
+        // It only waited for a plan, which no restart cut short.
+        let slept = answered || out["waiting"] == true;
+        if !slept && out["recoveries"].as_u64().unwrap_or(0) >= 3 || !out["started"].is_array()
             || !out["checks"].is_array() || !out["applied"].as_array().is_some_and(Vec::is_empty)
             || !out["merged"].as_object().is_some_and(serde_json::Map::is_empty) {
             return Err("자동 복구 범위 확인 필요".into());
@@ -282,20 +343,30 @@ impl Host {
                 return Err("워크트리 상태 확인 필요".into());
             }
         }
-        out["recoveries"] = json!(out["recoveries"].as_u64().unwrap_or(0) + 1);
-        self.multi_save(id, out)?;
-        self.drive(id, p, out)
+        if !slept {
+            out["recoveries"] = json!(out["recoveries"].as_u64().unwrap_or(0) + 1);
+            self.multi_save(id, out)?;
+        }
+        self.drive(id, p, out, true)
     }
-    fn drive(self: &Arc<Self>, id: &str, p: &Value, out: &mut Value) -> R<()> {
+    fn drive(self: &Arc<Self>, id: &str, p: &Value, out: &mut Value, recovering: bool) -> R<()> {
         let workers = p["workers"].as_array().unwrap();
         let lanes = p["lanes"].as_array().unwrap();
         let mut replies = json!({});
-        let recovering = out["recoveries"].as_u64().unwrap_or(0) > 0;
         let mut waiting = Vec::new();
+        // Turned down because their plan is used up.
+        let mut limited = Vec::new();
         for w in workers {
             let run = key(&w["turn"]["run"])?;
             if recovering {
-                if let Some(reply) = self.recovery_turn(run, out)? {
+                let found = match self.recovery_turn(run, out) {
+                    Err(e) if e == agent::LIMIT_REACHED => {
+                        limited.push(run.to_owned());
+                        None
+                    }
+                    found => found?,
+                };
+                if let Some(reply) = found {
                     replies[run] = json!(reply.chars().take(1800).collect::<String>());
                     if !out["started"].as_array().unwrap().contains(&json!(run)) {
                         out["started"].as_array_mut().unwrap().push(json!(run));
@@ -306,6 +377,13 @@ impl Host {
             waiting.push(w);
         }
         while !waiting.is_empty() {
+            if !limited.is_empty() || out["limit"].is_object() {
+                self.full_access_kept(p, out, &replies)?;
+            }
+            for run in std::mem::take(&mut limited) {
+                self.worker_limited(id, p, out, &run, &replies)?;
+            }
+            self.wake(id, out)?;
             let mut started = Vec::new();
             let mut failure = None;
             for w in &waiting {
@@ -318,6 +396,9 @@ impl Host {
                 }
                 let mut turn = w["turn"].clone();
                 let run = key(&turn["run"])?.to_owned();
+                if limit::sleeps(out, &run) {
+                    continue;
+                }
                 if !deps.is_empty() {
                     let inputs: Vec<_> =
                         deps.iter().map(|d| &replies[d.as_str().unwrap()]).collect();
@@ -332,13 +413,18 @@ impl Host {
                     if let Some(limit) = turn["workspace"]["startupRetries"].as_i64() {
                         turn["workspace"]["startupRetries"] = json!((limit - out["starts"][&run].as_i64().unwrap_or(0)).max(0));
                     }
-                    turn["prompt"] = json!(format!("호스트 재시작으로 중단된 작업입니다. 기존 워크트리의 결과를 먼저 확인하고 완료한 동작은 반복하지 말고 남은 부분만 진행하세요.\n{}", turn["prompt"].as_str().unwrap_or("")));
+                    if let Some(prompt) = self.taken_over(out, &run, &mut turn).map_err(|e| limit::held(out, &e))? {
+                        turn["prompt"] = json!(prompt);
+                    } else {
+                        let why = if out["limit"][&run].is_object() { "사용 한도로 멈춘" } else { "호스트 재시작으로 중단된" };
+                        turn["prompt"] = json!(format!("{why} 작업입니다. 기존 워크트리의 결과를 먼저 확인하고 완료한 동작은 반복하지 말고 남은 부분만 진행하세요.\n{}", turn["prompt"].as_str().unwrap_or("")));
+                    }
                 }
-                if let Err(e) = self
-                    .origin_allows(p)
-                    .and_then(|_| self.multi_save(id, out))
-                    .and_then(|_| self.multi_turn(id, p, &turn))
-                {
+                #[cfg(feature = "smoke")]
+                if !deps.is_empty() {
+                    self.crash_checkpoint("follow")?;
+                }
+                if let Err(e) = self.multi_save(id, out).and_then(|_| self.multi_start(id, p, out, &turn)) {
                     failure = Some(e);
                     break;
                 }
@@ -350,6 +436,10 @@ impl Host {
             if let Err(e) = self.multi_save(id, out) {
                 failure = Some(e)
             }
+            if started.is_empty() && failure.is_none() && waiting.iter().any(|w| limit::sleeps(out, w["turn"]["run"].as_str().unwrap_or(""))) {
+                self.multi_rest(id, out)?;
+                continue;
+            }
             if started.is_empty() {
                 return Err(failure.unwrap_or("선행 작업 확인 불가".into()));
             }
@@ -358,6 +448,7 @@ impl Host {
                     Ok(reply) => {
                         replies[&run] = json!(reply.chars().take(1800).collect::<String>())
                     }
+                    Err(e) if e == agent::LIMIT_REACHED => limited.push(run),
                     Err(e) => failure = Some(e),
                 }
             }
@@ -374,6 +465,11 @@ impl Host {
             if stat["conflicts"].is_array() {
                 out["conflict"] = stat;
                 return Err("병합 충돌".into());
+            }
+            if let Some(b) = self.hooked_team(id, lanes, lane, &stat)? {
+                out["block"] = b["kind"].clone();
+                out["apply"] = json!(id);
+                return Err(b["reason"].as_str().unwrap_or_default().into());
             }
             let stat = stat.as_str().ok_or("통합 결과 누락")?;
             let mut check = lane["check"].clone();
@@ -424,8 +520,7 @@ impl Host {
                 .unwrap()
                 .push(json!({"batch":lane["batch"],"prompt":check["prompt"],"run":check["run"]}));
             self.multi_save(id, out)?;
-            self.origin_allows(p)?;
-            self.multi_turn(id, p, &check)?;
+            self.multi_start(id, p, out, &check)?;
             let text = self.multi_wait(id, key(&check["run"])?)?;
             if text.lines().last().map(str::trim) != Some("SKIFF_PASS") {
                 let repo = lane["name"].as_str().unwrap_or("레포");
@@ -448,7 +543,7 @@ impl Host {
             let store = self.store.lock().unwrap();
             let mut q = store
                 .db
-                .prepare("SELECT id,plan,result FROM finales WHERE state='recovering'")
+                .prepare("SELECT id,plan,result FROM finales WHERE state='recovering' AND json_type(plan,'$.lanes')='array'")
                 .map_err(|e| e.to_string())?;
             let rows = q
                 .query_map([], |r| {
@@ -481,7 +576,7 @@ impl Host {
             let host = self.clone();
             thread::spawn(move || {
                 let outcome = validate(&p).and_then(|_| match out["phase"].as_str() {
-                    Some("working" | "integrating" | "checking") => host.resume_drive(&id, &p, &mut out),
+                    Some("working" | "integrating" | "checking") => host.resume_drive(&id, &p, &mut out, false),
                     Some("synthesis") => host.summarize_multi(&id, &p, &mut out, true),
                     Some("crosscheck") if out["recoveries"].as_u64().unwrap_or(0) >= 3 =>
                         Err("통합 검사 자동 복구 횟수 초과".into()),
@@ -501,10 +596,12 @@ impl Host {
 
     /// After the user decided about what had stopped the application.
     pub(super) fn resume_multi(self: &Arc<Self>, id: &str, p: &Value, out: &mut Value) {
+        // Held before anything was checked: the rest of the integration comes first.
+        let hooks = matches!(out["block"].as_str(), Some("hooks" | "altered")) && out["phase"] == "integrating";
         for k in ["reason", "block", "apply"] {
             out.as_object_mut().map(|o| o.remove(k));
         }
-        match validate(p).and_then(|_| self.commit_multi(id, p, out, true)) {
+        match validate(p).and_then(|_| if hooks { self.resume_drive(id, p, out, true) } else { self.commit_multi(id, p, out, true) }) {
             Ok(()) => self.finale_set(id, "complete", out),
             Err(reason) => {
                 out["reason"] = json!(reason);
@@ -514,7 +611,7 @@ impl Host {
     }
 
     #[cfg(feature = "smoke")]
-    fn crash_checkpoint(&self, point: &str) -> R<()> {
+    pub(super) fn crash_checkpoint(&self, point: &str) -> R<()> {
         if std::env::var("SKIFF_CRASH_AT").as_deref() == Ok(point)
             && std::env::var_os("SKIFF_RESTART_TEST").is_some()
         {
@@ -550,6 +647,7 @@ impl Host {
         recover: bool,
     ) -> R<()> {
         let lanes = p["lanes"].as_array().ok_or("레포 구성 누락")?;
+        let one = lanes.len() == 1;
         let mut cleanup_only = false;
         if recover {
             let applied = out["applied"].as_array().ok_or("적용 기록 누락")?;
@@ -568,6 +666,11 @@ impl Host {
                 let batch = key(&lane["batch"])?;
                 let restored = self.git_step(lane, "resume")?;
                 if !restored["done"].is_null() {
+                    // With one repository that was all of it, whoever saved it.
+                    if one {
+                        out["applied"] = json!([batch]);
+                        cleanup_only = true;
+                    }
                     if !cleanup_only {
                         return Err("병합 기록을 다시 확인하세요.".into());
                     }
@@ -582,6 +685,10 @@ impl Host {
         // Once a part is applied the rest follows: half a change is no safer.
         let begun = out["applied"].as_array().is_some_and(|a| !a.is_empty())
             || recover && self.team_intent(id)?;
+        if one && !cleanup_only {
+            self.commit_one(id, p, out, begun)?;
+            cleanup_only = true;
+        }
         if !cleanup_only {
             if !begun { self.check_team_share(id, p, out)?; }
             // A result for exactly these commits, command, folders and programs
@@ -617,6 +724,9 @@ impl Host {
             }
             if test["again"].is_string() { out["testAgain"] = test["again"].clone(); }
             out["test"] = test.clone();
+            if test["status"] == "skipped" {
+                return Err("일부 검사가 생략돼 병합을 보류했어요. 검사 로그를 확인해 주세요.".into());
+            }
             if test["code"] != 0 || test["status"] != "passed" {
                 return Err("통합 테스트 미통과".into());
             }
@@ -671,11 +781,33 @@ impl Host {
         self.summarize_multi(id, p, out, false)
     }
 
+    /// The only repository of a team: its own check passed, and there is
+    /// nothing to test it together with.
+    fn commit_one(&self, id: &str, p: &Value, out: &mut Value, begun: bool) -> R<()> {
+        let lane = &p["lanes"][0];
+        if !begun { self.check_team_share(id, p, out)?; }
+        let mut proof = json!({"review":lane["check"]["run"]});
+        if let Some(stamp) = p["origin"]["renewal"].as_str() { proof["renewal"] = json!(stamp); }
+        let opened = if begun { self.open_team(id, std::slice::from_ref(lane), &proof) } else { self.open_multi(id, p, &proof) };
+        if let Err(block) = opened {
+            out["block"] = block["kind"].clone();
+            out["apply"] = json!(id);
+            return Err(block["reason"].as_str().unwrap_or("반영 보류").into());
+        }
+        out["phase"] = json!("finishing");
+        self.multi_save(id, out)?;
+        let done = self.git_step(lane, "finish").inspect_err(|e| self.stuck_team(id, e, &out["applied"]));
+        if done.is_err() { out["apply"] = json!(id); }
+        out["merged"][key(&lane["batch"])?] = done?;
+        out["applied"] = json!([lane["batch"]]);
+        self.multi_save(id, out)
+    }
     // All Git work has finished. Never reopen a batch or re-run the suite here.
     fn summarize_multi(self: &Arc<Self>, id: &str, p: &Value, out: &mut Value, recover: bool) -> R<()> {
         let lanes = p["lanes"].as_array().ok_or("요약 레포 누락")?;
         let applied = out["applied"].as_array().ok_or("병합 기록 누락")?;
-        if out["test"]["status"] != "passed" || out["test"]["code"] != 0
+        let joint = lanes.len() > 1;
+        if joint && (out["test"]["status"] != "passed" || out["test"]["code"] != 0)
             || applied.len() != lanes.len()
             || lanes.iter().zip(applied).any(|(l,a)| a != &l["batch"] || !out["merged"][a.as_str().unwrap_or("")].is_object())
         {
@@ -700,13 +832,13 @@ impl Host {
         let data = json!({"goal":p["goal"],"reports":out["reports"],"status":out["test"]["status"],"code":out["test"]["code"],"merged":lanes.iter().map(|lane| &lane["name"]).collect::<Vec<_>>()});
         summary["prompt"]=json!(format!("도구 없이 다음 JSON 데이터를 참고해 작업 결과를 한국어로 종합하세요. 미검증 범위를 구분하세요.\n{data}"));
         out["summary"] = match self
-            .multi_turn(id, p, &summary)
+            .multi_start(id, p, out, &summary)
             .and_then(|_| self.multi_wait(id, summary["run"].as_str().unwrap()))
         {
             Ok(text) => json!(text),
             Err(e) => {
                 out["summaryError"] = json!(e);
-                json!("통합 테스트 통과 · 전체 레포 병합 완료. 에이전트 종합 실패.")
+                json!(if joint { "통합 테스트 통과 · 전체 레포 병합 완료. 에이전트 종합 실패." } else { "병합 완료. 에이전트 종합 실패." })
             }
         };
         Ok(())
@@ -773,6 +905,24 @@ mod tests {
         assert_eq!(out["attempts"].as_object().unwrap().len(),1);
         assert!(key(&out["attempts"]["restart"]).is_ok());
         assert_eq!(out["starts"]["restart"], 2);
+    }
+
+    #[test]
+    fn a_run_a_team_wrote_down_comes_until_it_began_or_was_stopped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(&tmp.path().join("host.db")).unwrap();
+        for (id, state) in [("a","multi"), ("b","recovering"), ("c","held"), ("d","multi")] {
+            store.db.execute("INSERT INTO finales VALUES(?1,'b','[]','{}',?2,?3,1)",
+                params![id,state,json!({"attempts":{"first":format!("{id}-worker")},"checks":[{"run":format!("{id}-check")}]}).to_string()]).unwrap();
+        }
+        cancelled(&store.db, "d").unwrap();
+        for (run, team) in [("a-worker",Some("a")), ("a-check",Some("a")), ("b-check",Some("b")), ("c-worker",None), ("d-worker",None), ("d-check",None), ("first",None)] {
+            assert_eq!(coming(&store.db, run).as_deref(), team, "{run}");
+        }
+        store.append("s", "a-check", &json!({"prompt":"x"})).unwrap();
+        assert_eq!(coming(&store.db, "a-check"), None);
+        let h = Host::new(store, tmp.path().join("registry.json")).unwrap();
+        assert!(h.cancel_coming("b-check") && !h.cancel_coming("b-worker") && !h.cancel_coming("c-worker"));
     }
 
     #[test]

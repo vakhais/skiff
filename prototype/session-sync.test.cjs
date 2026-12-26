@@ -4,6 +4,29 @@ const assert=require('node:assert/strict');
 const {sessionHistory,sessionCursor,projectSessionRows,syncSession,olderSession}=require('./session-sync.js');
 const session=()=>({session:true,id:'first',start:66,provider:'codex'});
 const event=(seq,body,run='a')=>({seq,run,body});
+test('peer keeps main turns, crew anchor and missed check, never the private worker reports',()=>{
+ const crewId='test-team';
+ const history=sessionHistory([{text:'plan',crewId,teamPlan:true},{text:'private',workerReport:{},crewId},
+  {text:'main progress'},{text:'skip',crewId,testResult:{code:0,status:'skipped'}},
+  {text:'internal',crewId,testResult:{code:0,status:'passed'}},{text:'internal',crewId,mergeResult:true},{text:'main result'}]);
+ assert.deepEqual(history.map(m=>m.text),['plan','main progress','skip','main result']);
+ assert.equal(projectSessionRows(session(),history,[])[0].crewId,crewId)
+});
+test('only the identical command in the same directory settles a failure, peers get counts only',()=>{
+ const run='test', activity=[], emit=(command,exitCode=0,cwd='private')=>activity.push({command,exitCode,cwd,status:'completed',output:'private'});
+ const project=()=>sessionHistory([{runId:run,text:'done',activity}])[0];
+ emit('secret',1);
+ for(let i=1;i<=5;i++)emit('unrelated '+i);
+ assert.deepEqual(project().commandCounts,{passed:5,unresolved:1,retested:0});
+ emit('secret',0,'other');
+ assert.equal(project().commandCounts.unresolved,1);
+ emit('secret');
+ const row=project();
+ assert.doesNotMatch(JSON.stringify(row),/secret|private|unrelated/);
+ assert.deepEqual(projectSessionRows(session(),[row],[])[0].commandCounts,{passed:7,unresolved:0,retested:1});
+ emit('secret',1);
+ assert.deepEqual(project().commandCounts,{passed:7,unresolved:1,retested:0})
+});
 test('attempts and corrections reach a paired device, live and as history',async()=>{
  const attempt={n:2,first:'a',kind:'auto',unsent:['a']};
  const kept=sessionHistory([{me:true,runId:'b',text:'q',attempt},{runId:'b',text:'x',attempt},{me:true,runId:'c',text:'r',revises:'b'},{runId:'c',text:'y'}]);
@@ -101,12 +124,17 @@ test('paired messages keep measured durations and provider identity without expo
   messages[1].elapsedMs=value;
   assert.equal(sessionHistory(messages)[0].elapsedMs,undefined)
  }
+ // Written before the conversation went to another agent, on any page.
+ const given={run:'h',prompt:'q',text:'a',provider:'claude'};
+ assert.deepEqual(projectSessionRows(session(),[given,{...given,run:'i',provider:undefined}],[]).map(t=>t.provider),['claude','codex']);
  const legacy=projectSessionRows(r,sessionHistory(pair('old')),[]).at(-1);
  assert.equal(legacy.elapsedMs,undefined);
  const worker=projectSessionRows(r,[],[{...event(1,{prompt:'worker',provider:'claude',worker:{label:'W2'}},'w'),at:10}]).at(-1);
  assert.equal(worker.provider,'claude');assert.equal(worker.startedAt,10000);
  projectSessionRows(r,[],[{...event(2,{done:{result:{text:'done'}}},'w'),at:17}]);
- assert.equal(worker.elapsedMs,7000);assert.equal(worker.streaming,false)
+ assert.equal(worker.elapsedMs,7000);assert.equal(worker.streaming,false);
+ projectSessionRows(r,[{run:'w',text:'done'}],[]);
+ assert.equal(worker.elapsedMs,undefined)
 });
 test('an ongoing request folds into one finished turn, including approvals, with no duplicated deltas',()=>{
  const r=session();
@@ -199,4 +227,9 @@ test('instructions added mid-turn keep their outcome live and in history',()=>{
  assert.deepEqual(r.rows[0].steers.map(x=>[x.text,x.status]),[['반영','delivered']]);
  projectSessionRows(r,[{...sent,run:'a'}],[]);
  assert.deepEqual(r.rows[0].steers.map(x=>x.status),['delivered','returned'])
+});
+test('the stamp of restores is the one of the last answer, and goes with the access',async()=>{
+ const r=session(),page=more=>({start:r.start,next:1,events:[],...more});
+ await syncSession(r,async()=>page({changes:'5:1'}));assert.equal(r.changes,'5:1');
+ await syncSession(r,async()=>page());assert.equal(r.changes,undefined)
 });

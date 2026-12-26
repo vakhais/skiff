@@ -1,7 +1,9 @@
 //! Read-only Git. The registered host resolves the checkout. A shared reader
-//! only sees published branches and tracked changes in the shared root.
+//! only sees published branches and tracked changes in the folder of the
+//! conversation it reads.
 use super::*;
 use std::{
+    collections::BTreeSet,
     hash::{DefaultHasher, Hash, Hasher},
     process::{Command, Stdio},
     thread,
@@ -11,6 +13,9 @@ use std::{
 const PAGE: usize = 80;
 pub(super) const PATCH_LIMIT: usize = 192 * 1024;
 const FILE_LIMIT: usize = 600;
+/// Why the folder of a conversation cannot be read. No other one is instead.
+pub(crate) const GONE: &str = "이 대화의 작업 폴더와 브랜치가 없습니다.";
+pub(crate) const KEPT: &str = "작업 폴더가 정리돼 커밋한 내역만 볼 수 있습니다.";
 pub(super) struct Output {
     pub(super) data: Vec<u8>,
     pub(super) clipped: bool,
@@ -26,6 +31,20 @@ pub(super) fn git_with(
     env: &[(&str, PathBuf)],
     input: Option<Vec<u8>>,
 ) -> Result<Output> {
+    let (out, code) = git_code(dir, args, cap, env, input)?;
+    if code != Some(0) && !out.clipped {
+        return Err("저장소 또는 선택한 내역을 읽지 못했습니다. 새로고침해 주세요.".into());
+    }
+    Ok(out)
+}
+/// The same for a command whose exit code is an answer.
+pub(super) fn git_code(
+    dir: &Path,
+    args: &[&str],
+    cap: usize,
+    env: &[(&str, PathBuf)],
+    input: Option<Vec<u8>>,
+) -> Result<(Output, Option<i32>)> {
     let exe = crate::agent::find_on_path("git", &[]).ok_or("Git을 찾지 못했습니다.")?;
     #[cfg(test)]
     let _step = super::steps::begin(dir, format!("git {}", args[0]));
@@ -54,6 +73,8 @@ pub(super) fn git_with(
             "--no-optional-locks",
             "--literal-pathspecs",
             "--no-replace-objects",
+            "-c",
+            &super::workspace::unhooked(),
             "-c",
             "core.fsmonitor=false",
             "-c",
@@ -105,16 +126,13 @@ pub(super) fn git_with(
         .map_err(|_| "Git 출력 오류")?
         .map_err(|_| "Git 출력 읽기 실패")?;
     let clipped = data.len() > cap;
-    if !status.success() && !clipped {
-        return Err("저장소 또는 선택한 내역을 읽지 못했습니다. 새로고침해 주세요.".into());
-    }
     data.truncate(cap);
-    Ok(Output { data, clipped })
+    Ok((Output { data, clipped }, status.code()))
 }
 pub(super) fn valid_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
-pub(super) fn readable(path: &str) -> bool {
+pub(crate) fn readable(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
         && !path.contains(['\0', '\\'])
@@ -122,8 +140,62 @@ pub(super) fn readable(path: &str) -> bool {
             .split('/')
             .all(|p| !p.is_empty() && p != "." && p != ".." && !protected(p))
 }
+/// What a commit has at one path.
+#[derive(PartialEq)]
+pub(super) struct Leaf {
+    pub mode: String,
+    pub id: String,
+    /// None for what is no file.
+    pub size: Option<usize>,
+}
+/// What `commit` has at these paths. Many of them take one process.
+pub(super) fn entries(top: &Path, commit: &str, paths: &BTreeSet<&str>) -> Result<HashMap<String, Leaf>> {
+    let mut out = HashMap::new();
+    for some in paths.iter().copied().collect::<Vec<_>>().chunks(40) {
+        let mut args = vec!["ls-tree", "-z", "-l", "--full-tree", commit, "--"];
+        args.extend(some);
+        for row in git(top, &args, 1024 * 1024)?.data.split(|b| *b == 0) {
+            let Some((at, name)) = std::str::from_utf8(row).ok().and_then(|r| r.split_once('\t')) else { continue };
+            let [mode, _, id, size] = at.split_whitespace().collect::<Vec<_>>()[..] else { continue };
+            out.insert(name.to_owned(), Leaf { mode: mode.into(), id: id.into(), size: size.parse().ok() });
+        }
+    }
+    Ok(out)
+}
+/// The content of these blobs, in their order. Many of them take one process.
+pub(super) fn contents(top: &Path, ids: &[&str], env: &[(&str, PathBuf)]) -> Result<Vec<Vec<u8>>> {
+    const NOT: &str = "Git 객체를 읽지 못했습니다.";
+    let mut out = vec![];
+    for some in ids.chunks(200) {
+        let input = (some.join("\n") + "\n").into_bytes();
+        let all = git_with(top, &["cat-file", "--batch"], 256 * 1024 * 1024, env, Some(input))?.data;
+        let mut rest = all.as_slice();
+        for _ in some {
+            let end = rest.iter().position(|b| *b == b'\n').ok_or(NOT)?;
+            let size = std::str::from_utf8(&rest[..end]).ok().and_then(|h| h.rsplit(' ').next()?.parse::<usize>().ok()).filter(|n| end + 1 + n < rest.len()).ok_or(NOT)?;
+            out.push(rest[end + 1..end + 1 + size].to_vec());
+            rest = &rest[end + size + 2..];
+        }
+    }
+    Ok(out)
+}
+/// Mode and text each of these has in a commit, or why it has none to compare.
+pub(super) type Stored = (Option<String>, std::result::Result<Option<Vec<u8>>, &'static str>);
+pub(super) fn texts(top: &Path, commit: &str, paths: &BTreeSet<&str>) -> Result<HashMap<String, Stored>> {
+    let (mut out, mut ask): (HashMap<String, Stored>, Vec<(String, String)>) = Default::default();
+    for (name, e) in entries(top, commit, paths)? {
+        let why = if !matches!(&*e.mode, "100644" | "100755") { Some("special") } else if e.size.is_some_and(|n| n <= 2 * 1024 * 1024) { None } else { Some("size") };
+        if why.is_none() { ask.push((e.id, name.clone())); }
+        out.insert(name, (Some(e.mode), Err(why.unwrap_or("copy"))));
+    }
+    for ((_, name), bytes) in ask.iter().zip(contents(top, &ask.iter().map(|a| &*a.0).collect::<Vec<_>>(), &[])?) {
+        let side = if bytes.contains(&0) { Err("binary") } else if std::str::from_utf8(&bytes).is_err() { Err("encoding") } else { Ok(Some(bytes)) };
+        if let Some(v) = out.get_mut(name) { v.1 = side; }
+    }
+    Ok(out)
+}
 /// The given paths that Git tracks here. Empty outside a repository.
-pub(super) fn tracked(dir: &Path, paths: &[&str]) -> std::collections::HashSet<String> {
+pub(crate) fn tracked(dir: &Path, paths: &[&str]) -> std::collections::HashSet<String> {
     let mut found = std::collections::HashSet::new();
     if !dir.join(".git").exists() {
         return found;
@@ -215,11 +287,8 @@ pub(super) fn working_files(dir: &Path) -> Result<(String, Vec<Value>, bool)> {
     files.truncate(FILE_LIMIT);
     Ok((branch, files, clipped))
 }
-fn status(dir: &Path, shared: bool) -> Result<Value> {
-    let (branch, mut files, clipped) = working_files(dir)?;
-    if shared {
-        files.retain(|f| f["kind"] != "new" && f["locked"] == false);
-    }
+/// The branches and the worktrees of the repository.
+fn refs(dir: &Path) -> Result<(Vec<Value>, Vec<Value>)> {
     let refs = git(
         dir,
         &[
@@ -262,6 +331,28 @@ fn status(dir: &Path, shared: bool) -> Result<Value> {
             tree["stale"] = json!(true)
         }
     }
+    Ok((branches, trees))
+}
+/// The same as `status` for a folder that is gone: `dir` only has its commits.
+fn kept_status(dir: &Path, commit: &str, branch: &str, shared: bool) -> Result<Value> {
+    let (branches, mut trees) = refs(dir)?;
+    for t in &mut trees {
+        t["current"] = json!(false);
+    }
+    if shared {
+        trees.clear();
+    }
+    let mut stamp = DefaultHasher::new();
+    (KEPT, commit, branch, &branches, &trees).hash(&mut stamp);
+    Ok(json!({"branch":branch,"files":[],"clipped":false,"branches":branches,"trees":trees,
+        "stamp":format!("{:016x}",stamp.finish()),"empty":false}))
+}
+fn status(dir: &Path, shared: bool) -> Result<Value> {
+    let (branch, mut files, clipped) = working_files(dir)?;
+    if shared {
+        files.retain(|f| f["kind"] != "new" && f["locked"] == false);
+    }
+    let (branches, mut trees) = refs(dir)?;
     if shared {
         trees.retain(|t| t["current"] == true);
         for t in &mut trees {
@@ -628,6 +719,38 @@ pub(crate) fn blob(dir: &Path, commit: &str, path: &str) -> Result<Vec<u8>> {
     }
     Ok(out.data)
 }
+/// The commit a name stands for.
+pub(super) fn tip(dir: &Path, name: &str) -> Option<String> {
+    named(dir, name).ok().flatten()
+}
+/// The same, where no such name and no answer are not the same thing.
+pub(super) fn named(dir: &Path, name: &str) -> Result<Option<String>> {
+    let (out, code) = git_code(dir, &["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")], 256, &[], None)?;
+    match code {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&out.data).trim().to_owned()).filter(|id| valid_id(id))),
+        Some(1) => Ok(None),
+        _ => Err("Git 저장소를 읽지 못했습니다.".into()),
+    }
+}
+/// A regular file as a commit has it, with its name from the top of the
+/// repository. The blob of a link is only the path it points to.
+pub(super) fn regular(dir: &Path, commit: &str, name: &str, cap: usize) -> Option<Vec<u8>> {
+    regular_with(dir, commit, name, cap, &[])
+}
+pub(super) fn regular_with(dir: &Path, commit: &str, name: &str, cap: usize, env: &[(&str, PathBuf)]) -> Option<Vec<u8>> {
+    if !valid_id(commit) {
+        return None;
+    }
+    let row = git_with(dir, &["ls-tree", "--full-tree", "-z", commit, "--", name], name.len() + 256, env, None).ok()?.data;
+    let row = String::from_utf8(row).ok()?;
+    let (about, found) = row.strip_suffix('\0')?.split_once('\t')?;
+    let id = about.strip_prefix("100644 blob ").or_else(|| about.strip_prefix("100755 blob "))?;
+    if found != name || !valid_id(id) {
+        return None;
+    }
+    let out = git_with(dir, &["cat-file", "blob", id], cap, env, None).ok()?;
+    (!out.clipped).then_some(out.data)
+}
 /// The current commit, if it has exactly this content under the path.
 pub(crate) fn head_with(dir: &Path, path: &str, same: impl Fn(Vec<u8>) -> bool) -> Option<String> {
     let out = git(dir, &["rev-parse", "--verify", "HEAD^{commit}"], 256).ok()?;
@@ -635,46 +758,58 @@ pub(crate) fn head_with(dir: &Path, path: &str, same: impl Fn(Vec<u8>) -> bool) 
     same(blob(dir, &id, path).ok()?).then_some(id)
 }
 
-/// `session` and its own `worker` checkout come from the host's room, never
-/// from the reader. Only a review looks at that checkout.
+/// `seat` comes from the host's room, never from the reader, and alone decides
+/// the folder.
 pub(crate) fn shared_read(
     db: &Path,
     project: &str,
-    session: &str,
-    worker: bool,
+    seat: &workspace::Seat,
     request: &Value,
 ) -> Result<Value> {
     let mut r = request.clone();
-    if !r.is_object() || ["project", "worker", "session"].iter().any(|k| r.get(k).is_some()) {
+    if !r.is_object() || ["project", "worker", "session", "at"].iter().any(|k| r.get(k).is_some()) {
         return Err("공유 호스트에서 선택한 레포만 조회할 수 있습니다.".into());
     }
     r["project"] = json!(project);
-    // The conversation's own worktree, once it works there.
-    let folder = root(db, project)?;
-    if !worker && workspace::of(db, &folder, session)?.is_some() {
-        r["worker"] = json!(session);
-    }
-    let review = matches!(
-        r["action"].as_str(),
-        Some("review" | "reviewPatch" | "reviewStamp")
-    );
-    if review {
-        r["session"] = json!(session);
-        if worker {
-            r["worker"] = json!(session);
-        }
-    }
-    let mut view = read_scoped(db, &r, true)?;
+    // Whose state before a reply a review compares with.
+    r["session"] = json!(seat.session);
+    let mut view = read_scoped(db, &r, seat, Some(seat), true)?;
     if let Some(files) = view.get_mut("files").and_then(Value::as_array_mut) {
         files.retain(|f| f["locked"] == false);
     }
     Ok(view)
 }
 
+/// For the window. `at`: the conversation whose folder is shown. Without it the
+/// folder is that of `worker`, else the registered one. `seat`: who would refer
+/// to a file.
 pub(crate) fn read(db: &Path, r: &Value) -> Result<Value> {
-    read_scoped(db, r, false)
+    let seat = serde_json::from_value(r["seat"].clone()).unwrap_or_default();
+    let at = (!r["at"].is_null())
+        .then(|| {
+            serde_json::from_value::<workspace::Seat>(r["at"].clone())
+                .ok()
+                .filter(|s| !s.session.is_empty())
+                .ok_or("작업할 대화를 확인하세요.")
+        })
+        .transpose()?;
+    read_scoped(db, r, &seat, at.as_ref(), false)
 }
-fn read_scoped(db: &Path, r: &Value, shared: bool) -> Result<Value> {
+/// The version of a file in this folder that a reference would take. None: the
+/// conversation has its files elsewhere, so it would take another one. Empty:
+/// no text to refer to, which the host says itself.
+fn citable(db: &Path, project: &str, seat: &workspace::Seat, dir: &Path, path: &str) -> Option<String> {
+    let here = workspace::view(db, project, seat).is_ok_and(|v| v.dir() == Some(dir));
+    // As `host/remote/cites.rs` compares it.
+    here.then(|| read_source(dir, path).map(|t| checkpoint::hash(t.replace("\r\n", "\n").as_bytes())).unwrap_or_default())
+}
+fn read_scoped(
+    db: &Path,
+    r: &Value,
+    seat: &workspace::Seat,
+    at: Option<&workspace::Seat>,
+    shared: bool,
+) -> Result<Value> {
     let project = r["project"].as_str().ok_or("레포를 선택하세요.")?;
     let folder = {
         let _lock = STORE.lock().map_err(|_| "프로젝트 잠금 오류")?;
@@ -685,17 +820,13 @@ fn read_scoped(db: &Path, r: &Value, shared: bool) -> Result<Value> {
             "선택 파일만 허용한 레포입니다. 전체 Git 내역을 조회할 권한이 없습니다.".into(),
         );
     }
-    let mut dir = folder.path.clone();
-    if let Some(worker) = r["worker"].as_str() {
-        let store = db
-            .with_file_name("worktrees")
-            .canonicalize()
-            .map_err(|_| "워크트리가 정리됐습니다.")?;
-        dir = match workspace::of(db, &dir, worker)? {
-            Some(own) => own,
-            None => team::tree(&store, &dir, worker)?,
-        };
-    }
+    let view = at.map(|seat| workspace::view(db, project, seat)).transpose()?;
+    let kept = view.as_ref().and_then(|v| v.kept());
+    let dir = match (&view, r["worker"].as_str()) {
+        (Some(v), _) => v.dir().or(kept.map(|k| k.0)).ok_or(GONE)?.to_owned(),
+        (None, Some(worker)) => workspace::checkout(db, &folder.path, worker)?,
+        (None, None) => folder.path.clone(),
+    };
     if !dir.join(".git").exists() {
         return Err("선택한 폴더는 Git 저장소 루트가 아닙니다.".into());
     }
@@ -717,13 +848,57 @@ fn read_scoped(db: &Path, r: &Value, shared: bool) -> Result<Value> {
             return Err("추적 전 파일은 공유하지 않습니다.".into());
         }
     }
+    let look = || match kept {
+        Some((_, commit, branch)) => kept_status(&dir, commit, branch, shared),
+        None => status(&dir, shared),
+    };
+    // The files in `dir` are not of this conversation any more.
+    if kept.is_some() {
+        match (r["action"].as_str(), r["kind"].as_str()) {
+            (Some("status" | "stamp" | "reviewStamp" | "log" | "compare" | "commit"), _)
+            | (Some("patch"), Some("commit" | "compare")) => {}
+            (Some("review"), _) if shared => {
+                return Ok(json!({"note":KEPT,"files":[],"added":0,"removed":0}))
+            }
+            _ => return Err(KEPT.into()),
+        }
+    }
     let result = match r["action"].as_str() {
-        Some("status") => status(&dir, shared),
-        Some("stamp" | "reviewStamp") => status(&dir, shared).map(|s| json!({"stamp":s["stamp"]})),
-        Some("log") => log(&dir, r, shared),
+        Some("status") => look().map(|mut s| {
+            if let Some(v) = &view {
+                let mut place = v.place();
+                if let (true, Some(p)) = (shared, place.as_object_mut()) {
+                    // As the tree of files names it for a paired computer.
+                    p.remove("id");
+                    p.remove("worker");
+                    if let Some(id) = p.get_mut("commit") {
+                        *id = json!(id.as_str().and_then(|c| c.get(..9)));
+                    }
+                }
+                s["place"] = place;
+            }
+            s
+        }),
+        Some("stamp" | "reviewStamp") => look().map(|s| json!({"stamp":s["stamp"]})),
+        Some("log") => match kept {
+            Some((_, commit, _)) if r["ref"] == "HEAD" => {
+                let mut r = r.clone();
+                r["ref"] = json!(commit);
+                log(&dir, &r, shared)
+            }
+            _ => log(&dir, r, shared),
+        },
         Some("compare") => comparison(&dir, r),
         Some("commit") => commit(&dir, r["id"].as_str().unwrap_or("")),
-        Some("patch") => patch(&dir, r, shared),
+        Some("patch") => {
+            // Before the diff: an edit in between is refused when it is picked.
+            let own = matches!(r["kind"].as_str(), Some("work" | "new"));
+            let version = r["path"].as_str().filter(|_| own).map(|p| citable(db, project, seat, &dir, p));
+            patch(&dir, r, shared).map(|mut p| {
+                if let Some(version) = version { p["version"] = json!(version); }
+                p
+            })
+        }
         Some("review" | "reviewPatch") => review::read(db, &dir, &folder.path, r, shared),
         Some("remember") if !shared => {
             review::remember(db, r["session"].as_str().unwrap_or(""), &dir).map(|_| json!({}))

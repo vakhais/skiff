@@ -1,5 +1,15 @@
 'use strict';
 // Peer conversations never replace the local project registry, drafts or tools.
+// Only the paired public key identifies a device in both directions.
+function computerConnections({peers,devices}){
+ const incoming=new Map(Object.entries(devices));
+ const rows=Object.entries(peers).map(([id,peer])=>{
+  const device=incoming.get(peer.pk);
+  if(device)incoming.delete(peer.pk);
+  return {id,peer,device}
+ });
+ return rows.concat(Array.from(incoming,([id,device])=>({id,device})))
+}
 function computerLabel(peer,name){
  return peer?'<span data-peer-name="'+esc(peer)+'">'+esc(name)+'</span>':esc(name)
 }
@@ -15,7 +25,7 @@ const remoteUI=(()=>{
  const screens=new Map(),titles=new Map(),drafts=new Map(),imports=new Map(),unsent=new Map();
  let status,active,timer,busy=false,rooms=[];
  const input=(id,title,type='text')=>'<label class="setting row">'+title+'<input class="end" type="'+type+'" id="'+id+'" autocomplete="off"></label>';
- const share=s=>api('share',{session:s.uid,name:s.name,provider:s.provider,project:s.localId,model:modelOf(s),prior:s.run?.providerSessionId||null});
+ const share=s=>api('share',{session:s.uid,name:s.name,provider:s.provider,project:s.localId,model:modelOf(s),prior:threadOf(s)});
  const cursors=new Map(),feeds=new Map(),privacyBusy=new Set(),composerAcks=new WeakMap();
  // Only conversations of another computer keep a queue here. Shared bots of
  // this one have no reader that could go on with it.
@@ -98,10 +108,12 @@ const remoteUI=(()=>{
    items.push({id:s.uid,target:target.id,scope:target.scope,name:s.name,untitled:!!s.awaitingTitle,
     mode:modeOf(s),composerAck:composerAcks.get(s),branch:s.worktree?s.branch:target.branch,
     context:usage?{used:usage.used,limit:usage.limit}:null,
-    provider:s.provider,model:modelOf(s)||null,prior:s.run?.providerSessionId||null,
-    parent:main===s?null:main.uid,worktree:!!s.worktree,blocked:teamBusy(main)||!!s.workerWaiting,
+    provider:s.provider,model:modelOf(s)||null,prior:threadOf(s),
+    parent:main===s?null:main.uid,folder:places.owner(s).uid,worktree:!!s.worktree,blocked:teamBusy(main)||!!s.workerWaiting,
+    ...(main!==s?{verification:verificationOf(main,s),crewId:s.crewId}:
+      teamBusy(s)&&s.team.crewId?{crewId:s.team.crewId,crewPhase:s.team.phase}:{}),
     limited:modeOf(s)<2,plan:planSessions.has(s.uid),queuePending:!!s.queue.length,
-    status:main===s?mainState(s):workerState(s),time:sessionTime(s),position,worker:main===s?null:tag(position)})
+    ...(main!==s&&s.waitsUntil?{status:'재개 대기',waitsUntil:s.waitsUntil}:{status:main===s?mainState(s):workerState(s)}),time:sessionTime(s),position,worker:main===s?null:tag(position)})
   }
   let changed=false;
   for(const p of profiles){
@@ -215,7 +227,10 @@ const remoteUI=(()=>{
   }
   refreshRequests()
  }
+ // What is in the files, their names alone, or neither.
+ const sees=r=>r.gitRead?2:r.fileRead?1:0;
  function reconcile(){
+  paintComputers();
   syncProjectOwners();
   browserComputer.reconcile();
   const visible=new Set(rooms.map(keyOf));
@@ -229,13 +244,15 @@ const remoteUI=(()=>{
   if(active){
    const room=rooms.find(r=>keyOf(r)===active.key);
    if(room){
-    const before=delivery(active),renamed=active.host!==room.host||active.name!==room.name,reviewed=reviewable(active);
+    const before=delivery(active),renamed=active.host!==room.host||active.name!==room.name,reviewed=reviewable(active),seen=sees(active);
     if(active.browserGeneration!==room.browserGeneration||!room.browserAccess){
      screens.delete(active.key);active.imageScope=null
     }
     Object.assign(active,room);
+    // What was read before says too little now, or what may not be shown.
+    if(seen!==sees(active)){active.reread=true;if(active.rows)paint(active,active.rows)}
     if(reviewed!==reviewable(active))render();
-    if(before!==delivery(room)&&active.rows)paint(active,active.rows);
+    if(active.rows&&(before!==delivery(room)||active.rows.some(t=>t.crewId)))paint(active,active.rows);
     updatePeerDock(active)
     paintTitle(active);
     if(renamed){
@@ -270,17 +287,19 @@ const remoteUI=(()=>{
   browserComputer.renamed(feed.peer,record.name)
  }
  // One conversation of a paired computer, with what its host supports.
+ // A worker that waits for its plan, in the clock of whoever looks.
+ const statusOf=r=>r.waitsUntil?limitText({state:'reserved',reset:r.waitsUntil}):r.status;
  const roomOf=(feed,r)=>({...r,peer:feed.peer,host:feed.host,live:feed.live===1,hosted:feed.hosted===1,composer:r.composer??null,branch:r.gitRead?r.branch:null});
  // Written while that computer is away, and not made there yet.
  const unmadeOf=feed=>queue.unmade(feed.peer).map(r=>({...roomOf(feed,r),hosted:true}));
  function applyFeed(feed,result,order=Infinity){
   if(feeds.get(feed.peer)!==feed)return;
   const reconnected=feed.offline;
-  feed.offline=false;feed.loaded=true;
+  feed.offline=false;feed.loaded=true;feed.denied=!!result.denied;
   if(result.unchanged){if(reconnected)reconcile();queue.tick(waitingRooms(feed.peer),active?.key);return}
   feed.rev=result.revision;
   peerLabel(feed,result.peerLabel,true);
-  feed.live=result.live;feed.hosted=result.queue;feed.search=result.search;feed.cites=result.cites;
+  feed.live=result.live;feed.hosted=result.queue;feed.search=result.search;feed.cites=result.cites;feed.restore=result.restore;feed.fileText=result.fileText;feed.fileWork=result.fileWork;
   pickedRefs.changed(feed.peer);
   const wrap=r=>roomOf(feed,r);
   feed.targets=(result.targets||[]).map(wrap);
@@ -314,7 +333,7 @@ const remoteUI=(()=>{
    if(order!==feed.order||feeds.get(feed.peer)!==feed)return;
    if(isOffline(e)){
     if(!feed.offline){
-     feed.offline=true;
+     feed.offline=true;paintComputers();
      await queue.ready;
      const known=new Set(rooms.map(keyOf)),more=unmadeOf(feed).filter(r=>!known.has(keyOf(r)));
      if(more.length){rooms=rooms.concat(more);repaintTree()}
@@ -322,7 +341,7 @@ const remoteUI=(()=>{
     }
     if(active?.peer===feed.peer)connectionFailure(active,e)
    }
-   else applyFeed(feed,{rooms:[]})
+   else applyFeed(feed,{rooms:[],denied:true})
   }
  }
  // A background watch must not supersede the explicit read following a
@@ -347,7 +366,7 @@ const remoteUI=(()=>{
  async function adopt(st){
   let added=false;
   for(const r of st.rooms){
-   if(!r.session||(!r.pending&&!r.pendingComposer)||!localRoots.some(t=>t.id===r.root))continue;
+   if(!r.session||(!r.pending&&!r.pendingComposer&&!r.pendingProvider)||!localRoots.some(t=>t.id===r.root))continue;
    let s=state.sessions.find(s=>s.uid===r.id);
    if(!s){
     if(!r.pending)continue;
@@ -355,6 +374,9 @@ const remoteUI=(()=>{
      uid:r.id,provider:r.provider,localId:r.root,agentModel:r.model,awaitingTitle:true};
     setMode(s,r.composer?.mode??2);initRun(s);state.sessions.push(s);added=true
    }
+   // Handed over while this window was closed. The next list it publishes says
+   // that it knows.
+   if(r.pendingProvider&&s.provider!==r.provider&&s.localId===r.root){takeOver(s,r.provider,r.model);added=true}
    const c=r.composer;
    if(!r.pendingComposer||!c?.rev||s.provider!==r.provider||s.localId!==r.root||composerAcks.get(s)===c.rev)continue;
    // An owner can restrict a session to selected files while a peer edit
@@ -433,15 +455,16 @@ const remoteUI=(()=>{
  // from replacing what the user opened meanwhile.
  // opened(key,sent) hands the draft over. `sent`: the queue has the message and
  // its references already.
- async function start(peer,target,provider,{id,text,cites=[],here,opened}){
+ async function start(peer,target,provider,{id,text,cites=[],first,here,opened}){
   await queue.ready;
   const feed=feeds.get(peer),place=feed?.targets.find(t=>t.id===target&&t.choices.includes(provider));
+  if(first&&(!place?.first||feed.hosted!==1))throw Error('실행 컴퓨터의 연결과 Skiff 버전을 확인하세요.');
   // Stored here first, also while that computer is there. If the app ends at
   // any point the same draft gives the same request: it is found in the queue,
   // or that computer answers for the one it has.
   if(text&&feed?.hosted===1&&place){
    const {scope,group,repoKey,repoCount,name:repo}=place;
-   const room={peer,id,start:0,session:true,unmade:true,untitled:true,target,provider,scope,group,repoKey,repoCount,repo,name:promptTitle(text,[]),status:'대기'};
+   const room={peer,id,start:0,session:true,unmade:true,untitled:true,target,provider,first,scope,group,repoKey,repoCount,repo,name:promptTitle(text,[]),status:'대기'};
    const away=!!feed.offline,request=await firstRequestId(id,[target,provider,text,cites]);
    const item={...roomOf(feed,room),offline:away};
    let shown;
@@ -469,15 +492,15 @@ const remoteUI=(()=>{
   // A computer from before the queue: it makes the conversation, then gets the
   // message once. It has no place for references.
   if(cites.length)throw Error('실행 컴퓨터의 Skiff를 업데이트해야 참조를 보낼 수 있어요.');
-  const item=await create(peer,target,provider,{id,here,opened:key=>{if(text)drafts.set(key,text);opened(key,false)}});
+  const item=await create(peer,target,provider,{id,first,here,opened:key=>{if(text)drafts.set(key,text);opened(key,false)}});
   if(item&&text&&active?.key===keyOf(item))await action('send');
   return item
  }
- async function create(peer,target,provider,{id=rpcId(),here,opened}={}){
+ async function create(peer,target,provider,{id=rpcId(),first,here,opened}={}){
   const feed=feeds.get(peer);
   if(!feed||feed.offline||!feed.targets.some(t=>t.id===target&&t.choices.includes(provider)))
    throw Error('실행 컴퓨터와 저장소 연결을 다시 확인하세요.');
-  const request={op:'create',target,provider,id,composer:true};
+  const request={op:first?'createFirst':'create',target,provider,id,composer:true,first};
   const room=await rpc(peer,request);
   await refreshPeer(feed);
   const item=rooms.find(r=>r.peer===peer&&r.id===room.id&&r.start===room.start&&r.target===target);
@@ -505,44 +528,129 @@ const remoteUI=(()=>{
   return [...groups.values()].map(g=>pane(esc(g.name),g.rows.join(''))).join('')
  }
  function scope(device){
+  if(device&&!status.devices[device])return open();
+  const toggle=(title,control)=>setLine(title,control,'','label');
   const excluded=device?status.devices[device].excluded||[]:status.excluded;
   const {targets,items}=catalog();
   const choices=new Map([...targets,...items.filter(i=>i.scope.startsWith('b:'))].map(r=>[r.scope,(r.group?'프로젝트 · '+r.group:'봇 · '+r.name)]));
-  modal('peerScope',device?esc(status.devices[device].name)+'에 공유':'컴퓨터 공유 범위',
+  const page=detail(device?esc(status.devices[device].name)+'에 공유':'공유 예외',
    '<p>새 항목도 자동으로 포함됩니다. 컴퓨터에서 제외한 항목은 모든 기기에 적용됩니다.</p>'+
    [...choices].map(([id,name])=>{const blocked=device&&status.excluded.includes(id);
-   return field(esc(name),'<input type="checkbox" data-scope="'+esc(id)+'" '+(blocked?'disabled':excluded.includes(id)?'':'checked')+'>')}).join('')+
-   (device?field('파일 탐색<small>공유 레포의 폴더와 파일 이름을 표시합니다.</small>',
-    '<input id="peerFileRead" type="checkbox" '+(status.devices[device].fileRead?'checked':'')+'>')+
-    field('Git 조회 허용<small>공유 프로젝트의 브랜치 이력과 추적 중인 파일의 변경 내용을 이 기기에 표시합니다.</small>',
-    '<input id="peerGitRead" type="checkbox" '+(status.devices[device].gitRead?'checked':'')+'>')+
-    field('브라우저 보기·조작<small>허용한 웹 연결의 화면을 이 기기에 표시하고 직접 입력할 수 있게 합니다.</small>',
-    '<input id="peerBrowserGrant" type="checkbox" '+(status.devices[device].browserAccess?'checked':'')+'>')+
-    field('도구 직접 실행<small>별도로 허용한 연결에서 호스트 계정으로 셸·SSH 명령 실행과 DB 조회를 허용합니다.</small>',
-    '<input id="peerDirectTools" type="checkbox" '+(status.devices[device].directTools?'checked':'')+'>'):'')+
-   button('apply:'+(device||''),'저장','primary act')+button('home','취소'))
+   return toggle(esc(name),'<input class="setSwitch" type="checkbox" role="switch" data-scope="'+esc(id)+'" '+(blocked?'disabled':excluded.includes(id)?'':'checked')+'>')}).join('')+
+   (device?toggle('파일 탐색<small>공유 레포의 폴더와 파일 이름을 표시합니다.</small>',
+    '<input id="peerFileRead" class="setSwitch" type="checkbox" role="switch" '+(status.devices[device].fileRead?'checked':'')+'>')+
+    toggle('Git 조회 허용<small>브랜치 이력과 추적 파일의 변경을 표시합니다. 파일 탐색도 허용하면 워커 전용 폴더의 새 텍스트 파일도 열 수 있습니다.</small>',
+    '<input id="peerGitRead" class="setSwitch" type="checkbox" role="switch" '+(status.devices[device].gitRead?'checked':'')+'>')+
+    toggle('브라우저 보기·조작<small>허용한 웹 연결의 화면을 이 기기에 표시하고 직접 입력할 수 있게 합니다.</small>',
+    '<input id="peerBrowserGrant" class="setSwitch" type="checkbox" role="switch" '+(status.devices[device].browserAccess?'checked':'')+'>')+
+    toggle('도구 직접 실행<small>별도로 허용한 연결에서 호스트 계정으로 셸·SSH 명령 실행과 DB 조회를 허용합니다.</small>',
+    '<input id="peerDirectTools" class="setSwitch" type="checkbox" role="switch" '+(status.devices[device].directTools?'checked':'')+'>'):'')+
+   button('apply:'+(device||''),'저장','primary act')+button('home','취소'));
+  // An inherited exclusion is not a device choice.
+  if(page)page.scopeEdit={device:device||null,excluded:[...excluded]}
+ }
+ function scopeChanges(page,device){
+  const edit=page?.scopeEdit;
+  if(!edit||edit.device!==device)throw Error('공유 설정을 다시 열어 주세요.');
+  const excluded=new Set(edit.excluded),edited=[];
+  for(const el of page.querySelectorAll('[data-scope]')){
+   const id=el.dataset.scope;
+   if(el.disabled||el.checked===el.defaultChecked)continue;
+   edited.push(id);
+   if(el.checked)excluded.delete(id);else excluded.add(id)
+  }
+  const args={device,excluded:[...excluded],edited};
+  for(const [key,id] of Object.entries({fileRead:'peerFileRead',directTools:'peerDirectTools',browserAccess:'peerBrowserGrant',gitRead:'peerGitRead'})){
+   const el=page.querySelector('#'+id);
+   if(el&&el.checked!==el.defaultChecked)args[key]=el.checked
+  }
+  return args
+ }
+ function detail(title,html){
+  return settingsDetail(7,title,html)
+ }
+ function manage(){
+  const st=status,on=st.computer&&st.ip;
+  detail('이 컴퓨터',setGroup('',setLine(esc(st.machine)+'<small>'+esc(st.ip||'공유 안 함')+'</small>',button('alias','별칭 편집'))+
+   setLine('다른 기기 연결<small>연결한 기기는 내 계정으로 작업을 실행하고 승인할 수 있어요.</small>',
+    button(on?'invite':'enable',on?'연결 코드 만들기':'공유 시작','flatBtn'))+
+   (st.computer?setLine('공유 예외',button('scope','편집'+ic('ChevronRight',12),'flatBtn')):'')+
+   st.rooms.filter(r=>!r.scope).map(r=>setLine(esc(r.name),button('confirm:unshare:'+r.id,'개별 공유 해제'))).join('')+
+   (st.ip?setLine('이 컴퓨터 공유',button('confirm:disable','공유 중지','flatBtn red')):''))+
+   button('home',ic('ChevronLeft',13)+'컴퓨터','flatBtn'))
+ }
+ function peerMenu(id){
+  const anchor=$('[data-go="peer:options:'+CSS.escape(id)+'"]'),p=status.peers[id];
+  if(!anchor)return;
+  const key=p?p.pk:id,d=status.devices[key],items=[];
+  if(p)items.push({label:'별칭 편집',go:'peer:alias:'+id,icon:'Pencil'});
+  if(d)items.push({label:d.computer?'공유 예외':'컴퓨터 공유 허용',go:'peer:scope:'+key,icon:'SlidersHorizontal'});
+  items.push({label:'세부 정보',go:'peer:info:'+id,icon:'Info'});
+  if(p)items.push({label:'내 연결 제거…',go:'peer:confirm:forget:'+id,divider:true});
+  if(d)items.push({label:'이 컴퓨터 접근 해제…',go:'peer:confirm:revoke:'+key,divider:!p});
+  skiffMenus.list(anchor,items,{choice:true,name:'컴퓨터 관리',end:true,width:204})
+ }
+ function peerInfo(id){
+  const p=status.peers[id],d=status.devices[p?p.pk:id];
+  if(!p&&!d)return open();
+  const list=p?rooms.filter(r=>r.peer===id):[],bots=list.filter(r=>r.scope?.startsWith('b:')).length;
+  detail(esc(p?.name||d.name),setGroup('',
+   setLine('주소',esc(p?.ip||d?.ip||'확인 중'))+
+   (p?setLine('공유 이름','<span data-device-name="'+esc(p.pk)+'">'+esc(p.sharedName||d?.name||p.name)+'</span>'):'')+
+   (p&&feeds.get(id)?.loaded&&!feeds.get(id).denied?setLine(feeds.get(id).offline?'마지막 동기화':'공유 항목',
+    '대화 '+(list.length-bots)+' · 봇 '+bots+' · 레포 '+feeds.get(id).targets.length):''))+
+   button('home',ic('ChevronLeft',13)+'컴퓨터','flatBtn'))
+ }
+ function confirmPeer(op,id){
+  const st=status,peer=st.peers[id],device=st.devices[id];
+  const entry={
+   disable:['공유 중지','연결한 모든 기기에서 이 컴퓨터에 접근할 수 없게 됩니다.'],
+   revoke:['이 컴퓨터 접근 해제',device&&device.name+'에서 이 컴퓨터에 접근할 수 없게 됩니다.'],
+   forget:['내 연결 제거',peer&&peer.name+'에 접속하는 연결을 제거합니다. 상대 기기의 접근 권한은 바뀌지 않습니다.'],
+   unshare:['개별 공유 해제','이 대화의 개별 공유를 해제합니다.']
+  }[op];
+  if(!entry?.[1])return open();
+  detail(entry[0],'<p>'+esc(entry[1])+'</p><div class="row">'+button('home','취소')+button(op+(id?':'+id:''),entry[0],'flatBtn red')+'</div>')
+ }
+ function computerRows(){
+  const rows=computerConnections(status);
+  return rows.map(({id,peer,device})=>{
+   const feed=peer&&feeds.get(id),name=peer?.name||device.name;
+   const direction=peer&&device?'양방향':peer?'내가 접속':status.ip?'이 컴퓨터에 접근 허용':'이 컴퓨터 공유 중지됨';
+   const state=feed?(feed.offline?'연결 끊김':feed.denied?'연결 확인 필요':feed.loaded?'연결됨':'확인 중'):'';
+   return computerRow('Monitor',name,direction,state,!!feed?.loaded&&!feed.offline&&!feed.denied,
+    ib('peer:options:'+id,'MoreHorizontal',name+' 관리','flatIc',16),peer?'data-peer-row':'data-device-row')
+  }).join('')||'<p class="small">연결된 컴퓨터가 없습니다.</p>'
+ }
+ function computerRow(icon,name,sub,state,on,actions,attrs=''){
+  return '<div class="computerRow" '+attrs+'>'+ic(icon,17)+
+   '<div class="computerName"><strong>'+esc(name)+'</strong><small>'+esc(sub)+'</small></div>'+
+   '<span class="computerStatus'+(on?' online':'')+'">'+esc(state)+'</span>'+actions+'</div>'
+ }
+ function paintComputers(){
+  const page=$('#computerPage'),st=status;
+  if(!st||!page?.querySelector('#peerRooms'))return;
+  const shared=!!st.ip&&st.computer;
+  const body=setGroup('이 컴퓨터',computerRow(mac?'Laptop':'Monitor',st.machine,mac?'macOS':'Windows',
+   shared?'공유 중':st.ip?'개별 공유 중':'공유 안 함',!!st.ip,
+   button('manage',(shared?'연결 코드·공유 관리':st.ip?'공유 관리':'이 컴퓨터 공유')+ic('ChevronRight',12),'flatBtn')))+
+   '<section class="setGroup"><h3 class="row">연결된 컴퓨터'+button('add',ic('Plus',14)+'컴퓨터 추가','flatBtn end')+'</h3><div id="peerRooms">'+computerRows()+'</div></section>';
+  if(page.rendered===body)return;
+  const focused=page.contains(document.activeElement)&&document.activeElement.dataset.go;
+  if(page.querySelector('[data-menu-open]'))skiffMenus.close();
+  page.innerHTML=page.rendered=body;
+  if(focused)($('[data-go="'+CSS.escape(focused)+'"]',page)||$('button',page))?.focus({preventScroll:true})
  }
  async function open(){
-  modal('peers','컴퓨터','<p role="status" id="loadingPeers" class="small">연결 상태를 확인하고 있습니다…</p>');
-  const loading=$('#loadingPeers');
+  if(!desktop.enabled||desktop.child)return;
+  const page=detail('','<div id="peerRooms" role="status">연결 확인 중…</div>');
+  page.rendered=null;
+  paintComputers();
   try{
    await refresh();
-   if(!dialog.open||!loading.isConnected)return;
-   // A catalog event may have replaced the local snapshot while we waited.
-   const st=status;
-   const devices=Object.entries(st.devices).map(([id,d])=>field('<span data-device-name="'+esc(id)+'">'+esc(d.name)+'</span> · '+esc(d.ip),button('scope:'+id,d.computer?'범위 설정':'컴퓨터 공유 허용')+button('revoke:'+id,'연결 해제'))).join('');
-   const local=pane('이 컴퓨터',field(esc(st.machine)+'<small>'+(st.ip?esc(st.ip):'공유 안 함')+'</small>',
-    button('alias','별칭')+(st.computer?button('scope','공유 범위'):'')+(st.ip?button('disable','공유 중지'):'')+button(st.computer&&st.ip?'invite':'enable',st.computer&&st.ip?'기기 추가':'공유','primary act'))+
-    '<p class="small">연결한 기기는 기본적으로 공유 대화와 워커를 보고 실행·승인하며 Git·파일과 허용된 도구를 사용할 수 있어요. 범위 설정에서 끌 수 있습니다. 대화 우클릭으로 비공개를 설정하세요. 초안과 전송 전 대기열은 이 컴퓨터에만 남습니다.</p>' +btn('hostTools:list:all',ic('Cable',13)+' 이 컴퓨터의 도구 연결','softBtn')+devices+
-    st.rooms.filter(r=>!r.scope).map(r=>field(esc(r.name),button('unshare:'+r.id,'개별 공유 해제'))).join(''));
-   const peers=Object.entries(st.peers).map(([id,p])=>{
-    const list=rooms.filter(r=>r.peer===id);
-    return field(computerLabel(id,p.name)+' · '+esc(p.ip)+'<small>'+esc(feeds.get(id)?.offline?'연결 끊김':list.filter(r=>!r.scope?.startsWith('b:')).length+'개 대화 · '+list.filter(r=>r.scope?.startsWith('b:')).length+'개 봇 · '+(feeds.get(id)?.targets.length||0)+'개 레포')+'</small>',button('alias:'+id,'별칭')+button('forget:'+id,'목록에서 삭제'))
-   }).join('')||'<p class="small">다른 컴퓨터에서 Skiff를 공유한 뒤 이곳에서 연결 코드를 입력하세요.</p>';
-   modal('peers','컴퓨터',local+pane('연결한 컴퓨터','<div id="peerRooms">'+peers+'</div>',button('home','새로고침')+button('add','컴퓨터 추가','primary act'))+
-    '<details><summary>'+ic('ChevronRight',13)+'예시 환경</summary>'+btn('hostSamples','예시 호스트별 대화','softBtn')+'</details>')
+   if(page.isConnected)paintComputers()
   }catch(e){
-   if(dialog.open&&loading.isConnected)modal('peers','컴퓨터','<p class="red" role="alert">'+esc(String(e))+'</p>'+button('home','다시 시도'))
+   if(page.querySelector('#peerRooms'))detail('','<p class="red" role="alert">'+esc(String(e))+'</p>'+button('home','다시 시도'))
   }
  }
  function leave(){
@@ -603,9 +711,13 @@ const remoteUI=(()=>{
    select.onchange();
    edit.oninput=()=>{reset();draft.set(key(),edit.value)};
    cancel.onclick=reset;
+   const disarm=e=>{
+    if(e.key==='Escape'&&armed&&!e.isComposing&&e.keyCode!==229){e.preventDefault();e.stopPropagation();reset()}
+   };
+   run.onkeydown=cancel.onkeydown=disarm;
    edit.onkeydown=e=>{
     if(e.isComposing||e.keyCode===229)return;
-    if(e.key==='Escape'&&armed){e.preventDefault();reset()}
+    disarm(e);
     if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!e.repeat){e.preventDefault();e.stopPropagation();run.click()}
    };
    run.onclick=async()=>{
@@ -633,15 +745,16 @@ const remoteUI=(()=>{
     }catch(e){if(valid())info.textContent=String(e)+' · 실행 여부를 확인한 뒤 다시 시도하세요.'}
     finally{box.querySelector('[data-go]').disabled=run.disabled=edit.disabled=select.disabled=false}
    };
-   edit.onkeydown=e=>{if(!e.isComposing&&e.keyCode!==229&&(e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();e.stopPropagation();if(!e.repeat)run.click()}}
   }catch(e){if(valid())box.textContent=String(e)}
  }
  const peerTabs=['tasks','git','browser','shell','sql','files'];
+ // An older host has the registered folder there in place of a worker's own.
+ const working=r=>!r.parent&&!r.worktree||feeds.get(r.peer)?.fileWork===1;
  function available(r,id){
   if(id==='tasks')return true;
   if(['browser','shell','sql'].includes(id)&&r.peer&&r.scope?.startsWith('p:'))return true;
   if(id==='browser')return !!r.browserAccess;
-  return !r.offline&&!!({git:r.gitRead,files:r.fileRead,shell:r.directTools,sql:r.directTools})[id]
+  return !r.offline&&!!({git:r.gitRead,files:r.fileRead&&working(r),shell:r.directTools,sql:r.directTools})[id]
  }
  function sharedTools(r){
   const current=available(r,r.tool)?r.tool:'tasks';
@@ -654,7 +767,7 @@ const remoteUI=(()=>{
   const tabs=order.map(i=>{
    const id=peerTabs[i];
    if(!id||(!r.scope?.startsWith('p:')&&i))return '';
-   const reason=r.offline?'연결 중단':'실행 컴퓨터의 공유 범위와 대화 권한을 확인하세요.';
+   const reason=r.offline?'연결 중단':id==='files'&&r.fileRead&&!working(r)?'실행 컴퓨터의 Skiff를 업데이트하세요.':'실행 컴퓨터의 공유 범위와 대화 권한을 확인하세요.';
    return toolTab(i,'peer:tool:'+id,current===id,'',available(r,id)?'':toolNames[i]+' · '+reason)
   }).join('');
   return '<div class="toolHead row"><div class="tools row">'+tabs+'</div>'+
@@ -668,19 +781,22 @@ const remoteUI=(()=>{
  async function refreshPeerTree(){
   const r=active,t=r?.tree;
   if(!t||r.tool!=='files'||!available(r,'files')||document.hidden||!document.hasFocus()||!$('#peerFiles')||t.checking)return;
-  const dirs=[...t.dirs.keys()].filter(dir=>!dir||dir.split('/').every((_,i,p)=>t.open.has(p.slice(0,i+1).join('/'))));
+  const dirs=shownDirs(t);
   if(!dirs.length)return;
   const dir=dirs[(t.cursor||0)%dirs.length],before=t.dirs.get(dir);
   t.cursor=(t.cursor||0)+1;
   if(before?.loading)return;
   t.checking=true;
-  try{
-   const next=await rpc(r.peer,{op:'fileTree',session:r.id,start:r.start,dir});
-   if(active===r&&r.tree===t&&available(r,'files')&&JSON.stringify(before)!==JSON.stringify(next)){
-    t.dirs.set(dir,next);paintPeerFiles(r)
-   }
-  }catch{if(active===r&&r.tree===t){t.dirs.delete(dir);paintPeerFiles(r)}}
+  try{showPeerDir(r,t,dir,before,await listPeer(r,dir))}
   finally{t.checking=false}
+ }
+ const listPeer=(r,dir)=>rpc(r.peer,{op:'fileTree',session:r.id,start:r.start,dir}).catch(()=>({error:'폴더를 열지 못했습니다. 목록을 새로고침하세요.'}));
+ function showPeerDir(r,t,dir,old,next){
+  if(active!==r||r.tree!==t||!available(r,'files'))return;
+  const did=takeDir(t,dir,old,next),read=centre.read();
+  if(did)paintPeerFiles(r);
+  // Its row tells that the open file changed as well.
+  if(did==='moved'||did&&!old.loading&&read?.peer&&read.path.split('/').slice(0,-1).join('/')===dir)centre.refresh(r.id)
  }
  window.setInterval(refreshPeerTree,5000);
  function paintPeerFiles(r){
@@ -690,16 +806,14 @@ const remoteUI=(()=>{
   const valid=()=>active===r&&r.start===start&&r.tree===t&&available(r,'files');
   async function load(dir){
    if(!valid()||t.dirs.has(dir))return;
-   t.dirs.set(dir,{loading:true});
-   try{
-    const data=await rpc(r.peer,{op:'fileTree',session:r.id,start,dir});
-    if(valid())t.dirs.set(dir,data)
-   }catch{if(valid())t.dirs.set(dir,{error:'폴더를 열지 못했습니다. 목록을 새로고침하세요.'})}
-   if(valid())paintPeerFiles(r)
+   const mark={loading:true};t.dirs.set(dir,mark);
+   const next=await listPeer(r,dir);
+   if(valid())showPeerDir(r,t,dir,mark,next)
   }
   const filter=box.querySelector('.fileSearch'),typing=filter===document.activeElement;
   const focus=box.contains(document.activeElement)&&document.activeElement.dataset.go;
-  box.innerHTML='<div class="pad localFiles">'+renderFileTree(name,t,load,true,null,'peer:file')+'</div>';
+  box.innerHTML='<div class="pad localFiles">'+renderFileTree(name,t,load,true,null,'peer:file',r.branch||'')+'</div>';
+  markPreview(box.querySelector('.localFiles'));
   if(filter)filterFiles(box.querySelector('.localFiles'),filter,typing);
   if(focus)Array.from(box.querySelectorAll('[data-go]')).find(el=>el.dataset.go===focus)?.focus({preventScroll:true})
  }
@@ -709,8 +823,22 @@ const remoteUI=(()=>{
   for(const el of form.querySelectorAll('[data-peer-name]'))if(el.dataset.peerName===r.peer)el.textContent=r.host;
   box.replaceWith(form)
  }
+ // The text of a tracked file there needs both reading grants.
+ const texts=r=>!!r&&paired(r)&&feeds.get(r.peer)?.fileText===1&&!!r.gitRead&&available(r,'files');
+ async function text({peer,room,start,path}){
+  if(active?.key!==room||active.peer!==peer||active.start!==start)throw '파일을 열 수 없어요.';
+  const got=await read(active,{op:'fileText',path}).catch(e=>{throw isOffline(e)?'연결이 끊겨 파일을 열 수 없어요.':e});
+  if(typeof got.text!=='string')throw '파일을 열 수 없어요.';
+  return {text:got.text,place:active?.tree?.place}
+ }
+ function openFile(r,path){
+  if(!texts(r))return;
+  centre.open({kind:'file',peer:r.peer,room:r.key,start:r.start,repo:r.id,path,key:JSON.stringify([r.key,r.start,path]),title:path.split('/').at(-1),icon:'FileText',hint:path})
+ }
  function updateTools(){
   const panel=$('#peerTools'),r=active;
+  // A text that may not be read any more leaves the screen at once.
+  if(r&&$('[data-read="file"]')&&!centre.read())return render();
   if(!panel||!r)return;
   if(!available(r,r.tool))r.tool='tasks';
   if(!available(r,'files')||r.treeStart!==r.start){r.tree=null;r.treeStart=r.start}
@@ -719,7 +847,7 @@ const remoteUI=(()=>{
    r.directForms=new Map();r.directStart=r.start;r.directGrant=r.directGeneration;
    if(!r.directTools)r.toolDrafts?.clear()
   }
-  const key=[r.tool||'tasks',reviewing(r),browserComputer.selected(r.tool)?.key,!!r.gitRead,!!r.fileRead,!!r.directTools,r.directGeneration,!!r.browserAccess,r.browserGeneration,r.start,!!r.offline].join('/');
+  const key=[r.tool||'tasks',reviewing(r),browserComputer.selected(r.tool)?.key,!!r.gitRead,!!r.fileRead,working(r),texts(r),!!r.directTools,r.directGeneration,!!r.browserAccess,r.browserGeneration,r.start,!!r.offline].join('/');
   if(panel.dataset.key!==key){
    peerBrowser.unmount();
    if(r.offline||!r.browserAccess){
@@ -819,9 +947,11 @@ const remoteUI=(()=>{
  const editable=r=>!!r.composer?.rev&&executionModes.includes(r.composer.mode)&&!readOnlyRoom(r)&&!r.blocked;
  // The conversation runs on this computer, repository and branch.
  function statusBar(r){
-  const part=(icon,text)=>text?'<span class="row cut" title="'+esc(text)+'">'+ic(icon,13)+'<span class="cut">'+esc(text)+'</span></span>':'';
+  const part=(icon,text,id,label)=>!text?'':available(r,id)?btn('peer:tool:'+id,ic(icon,13)+'<span class="cut">'+esc(text)+'</span>','cut',label+' · '+text):
+   '<span class="row cut" title="'+esc(text)+'">'+ic(icon,13)+'<span class="cut">'+esc(text)+'</span></span>';
+  const privacy=r.peer&&!r.offline?'<span class="row sessionPrivacy" title="공유 설정은 실행 컴퓨터에서 변경할 수 있습니다">'+ic('Link2',13)+'<span>공유 중</span></span>':'';
   return '<footer class="row">'+btn('host',ic('Monitor',13)+'<span class="cut" id="peerHost">'+esc(r.peer?r.host:machine())+'</span>','cut','컴퓨터 관리')+
-   part('Folder',r.repo||r.name)+(r.place&&editable(r)?places.button('peer:dockPlace',r.place,r.branch,needLinks.of(r.key).length):part('GitBranch',r.branch))+'<span class="grow"></span>'+(editable(r)?contextStatus({context:r.composer.context},''):'')+'</footer>'
+   part('Folder',r.repo||r.name,'files','파일')+(r.place&&editable(r)?places.button('peer:dockPlace',r.place,r.branch,needLinks.of(r.key).length):part('GitBranch',r.branch,'git','Git'))+privacy+'<span class="grow"></span>'+(editable(r)?contextStatus({context:r.composer.context},''):'')+'</footer>'
  }
  function dockParts(r){
   const provider=providerNames[r.provider]||r.provider||'에이전트',worker=!!r.parent;
@@ -834,7 +964,7 @@ const remoteUI=(()=>{
   const control=r.offline&&!r.hosted||!r.rows?'':(r.run&&!r.offline?ib('peer:cancel','Square','응답 중단','cIc',15):'')+
    (readOnlyRoom(r)?r.run?'':'<small>실행 컴퓨터에서 관리</small>':r.run&&!way&&!queue.edit(r.key)?'':
     liveSend('peer:send',target,worker,way?way==='Queue':waiting,way||'','peer:dockWays',reviewing(r)?reviewView.sending():''));
-  const bar=liveDockBar({tools,model:r.models?.find(m=>m.id===c?.model)?.name||c?.model||provider,
+  const bar=liveDockBar({tools,model:dockModelLabel(c?.model),
    modelGo:enabled&&'peer:dockModel',actions:'<span id="peerControl" class="row">'+control+'</span>'});
   return {target,placeholder:worker?r.worker||r.name:provider,context,bar}
  }
@@ -859,8 +989,8 @@ const remoteUI=(()=>{
    patchLiveContent(bottom,line);bottom.shown=line
   }
   for(const [id,html] of [['peerTeam',peerTeam.bar(r)],['pendingQueue',queues(r)?pendingQueue(queue.items(r.key),queueView(r)):''],
-   ['peerEdit',queue.edit(r.key)?recoverEditBar(queue.edit(r.key).text,'peer:recover:leave:0',r.offline||r.loadingImages?0:recoverMissing(queue.edit(r.key),shots(r)),'peer:recover:without:0'):''],
-   ['peerNotes',!readOnlyRoom(r)&&reviewable(r)?reviewView.chips():''],['peerCites',pickedRefs.chips(r.key)]]){
+   ['peerEdit',queue.edit(r.key)?.ask?askBar(queue.edit(r.key).name,'peer:recover:leave:0'):queue.edit(r.key)?recoverEditBar(queue.edit(r.key).text,'peer:recover:leave:0',r.offline||r.loadingImages?0:recoverMissing(queue.edit(r.key),shots(r)),'peer:recover:without:0'):''],
+   ['peerNotes',!readOnlyRoom(r)&&reviewable(r)?reviewView.chips():''],['peerCites',pickedRefs.chips(r.key,x=>x.type==='file'&&r.gitRead===false?'Git 조회 권한이 꺼졌어요. 켠 뒤 파일을 다시 선택하세요.':'')]]){
    const el=$('#'+id,dock);
    if(el.shown===html)continue;
    const go=el.contains(document.activeElement)&&document.activeElement.dataset.go;
@@ -900,17 +1030,22 @@ const remoteUI=(()=>{
   box.dispatchEvent(new Event('input',{bubbles:true}));
   box.focus({preventScroll:true})
  }
- async function pickFile(r,anchor,dir=''){
-  if(active!==r||!available(r,'files')||!anchor?.isConnected)return;
-  const title=dir||r.repo||r.name;
+ function pickFile(r,anchor){
+  return pickFrom(anchor,r.repo||r.name,()=>active===r&&available(r,'files'),
+   dir=>rpc(r.peer,{op:'fileTree',session:r.id,start:r.start,dir}),path=>mention(r,path))
+ }
+ async function pickFrom(anchor,name,allowed,read,select,dir=''){
+  if(!allowed()||!anchor?.isConnected)return;
+  const title=dir||name;
   skiffMenus.list(anchor,[{label:'파일을 불러오는 중…',disabled:true}],{name:title});
-  const valid=()=>active===r&&available(r,'files')&&skiffMenus.isOpen(anchor)&&anchor.isConnected;
+  const valid=()=>allowed()&&skiffMenus.isOpen(anchor)&&anchor.isConnected;
+  const open=path=>pickFrom(anchor,name,allowed,read,select,path);
   try{
-   const data=await rpc(r.peer,{op:'fileTree',session:r.id,start:r.start,dir});
+   const data=await read(dir);
    if(!valid())return;
    const items=data.entries.map(e=>({label:e.name,description:e.blocked,disabled:!!e.blocked,
-    icon:e.dir?'Folder':'FileText',run:()=>e.dir?pickFile(r,anchor,e.path):mention(r,e.path)}));
-   if(dir)items.unshift({label:'상위 폴더',icon:'CornerUpLeft',run:()=>pickFile(r,anchor,dir.split('/').slice(0,-1).join('/'))});
+    icon:e.dir?'Folder':'FileText',run:()=>e.dir?open(e.path):allowed()&&select(e.path)}));
+   if(dir)items.unshift({label:'상위 폴더',icon:'CornerUpLeft',run:()=>open(dir.split('/').slice(0,-1).join('/'))});
    if(!items.length)items.push({label:'빈 폴더',disabled:true});
    if(data.truncated)items.push({label:'처음 400개만 표시',disabled:true});
    skiffMenus.list(anchor,items,{name:title,width:330,search:items.length>9})
@@ -927,6 +1062,7 @@ const remoteUI=(()=>{
    showModelList(anchor,models,r.composer.model,providerNames[r.provider],id=>changeSetting(r,rev,'model',id))
   }catch(e){if(valid()){skiffMenus.close();toast(String(e))}}
  }
+ const applies=r=>({title:r.name||'',name:titleIn(r),choices:()=>linkChoices(r),call:call=>rpc(r.peer,{op:'queue',action:'apply',session:r.id,start:r.start,call},queue.pair(r.key))});
  function dockAction(op){
   const r=active,anchor=$('[data-go="peer:'+op+'"]')||$('[data-go="peer:dockAdd"]');
   if(!r||!anchor||r.offline||r.setting||!r.rows)return;
@@ -947,7 +1083,7 @@ const remoteUI=(()=>{
   if(r.run)return toast('응답이 끝난 뒤 설정을 바꾸세요.');
   const {rev,mode,cap,plan}=r.composer;
   if(op==='dockPlace')return r.place&&places.menu(anchor,r.place,{select:to=>changeSetting(r,rev,'location',to),
-   apply:r.hosted&&!r.unmade&&!r.offline?applyDialog.entry({title:r.name||'',name:titleIn(r),choices:()=>linkChoices(r),call:call=>rpc(r.peer,{op:'queue',action:'apply',session:r.id,start:r.start,call},queue.pair(r.key))}):null,
+   apply:r.hosted&&!r.unmade&&!r.offline?applyDialog.entry(applies(r)):null,
    links:r.hosted&&!r.unmade&&!r.offline?needLinks.item(r.key,()=>linkChoices(r),titleIn(r),()=>{if(active===r)updatePeerDock(r)}):null});
   if(op==='dockModel')return peerModels(r,anchor,rev);
   if(op==='dockModes')return liveModeMenu(anchor,mode,cap,{select:n=>changeSetting(r,rev,'mode',n),plan,togglePlan:()=>changeSetting(r,rev,'plan',!plan),host:r.host})
@@ -978,29 +1114,65 @@ const remoteUI=(()=>{
   const questions=open.some(a=>a.questions),approvals=open.some(a=>!a.questions);
   return questions&&approvals?'답변·승인 대기':questions?'답변 대기':'승인 대기'
  }
+ const workersOf=room=>rooms.filter(r=>r.peer===room.peer&&r.parent===room.id&&!r.verification);
+ // Only children visible to this device contribute to the count. Opening
+ // the row never subscribes to a private thread or switches the recipient.
+ function peerCrews(room,rows){
+  const lines=new Map(),sets=new Map(),children=workersOf(room);
+  for(const t of rows){
+   if(t.crewId){
+    const crew=children.filter(r=>r.crewId===t.crewId);
+    // A session can contain several plans. Never relabel an older crew.
+    const label=room.crewId===t.crewId&&room.blocked&&!room.offline?crewPhaseLabel(room.crewPhase):'';
+    if(crew.length)lines.set(t,workerLine(t.crewId,crew.map(r=>({
+     id:r.id,go:'peer:room:'+keyOf(r),name:titleOf(r),status:statusOf(r),mark:providerMark(r.provider),provider:providerNames[r.provider],detail:r.repo
+    })),label))
+   }
+   // Streamed delegated turns can also arrive without a separate room.
+   if(!t.worker||t.open.size||t.unsure?.size||t.steers?.length)continue;
+   const key=t.worker.parent||t.run;
+   if(!sets.has(key))sets.set(key,new Map());
+   sets.get(key).set(t.worker.session||t.run,t);
+   lines.set(t,'')
+  }
+  for(const [key,list] of sets){
+   const tasks=[...list.values()];
+   lines.set(tasks[0],workerLine(room.id+'-'+key,tasks.map(t=>({
+    id:t.worker.session||t.run,name:t.worker.label||'워커',status:turnLabel(t),mark:providerMark(t.provider||room.provider),
+    provider:providerNames[t.provider||room.provider],detail:teamReason(t.error||t.text||'').slice(0,240)
+   }))))
+  }
+  return lines
+ }
+ // Also the ones a request was split up between, which have no conversation
+ // of their own. Another agent may have gone on with one of them.
+ const crewOf=(room,runs=[])=>[...workersOf(room).map(r=>({tag:r.worker,name:titleOf(r),state:statusOf(r)})),
+  ...new Map((room.rows||[]).filter(t=>runs.includes(t.worker?.parent)).map(t=>[t.worker.session,{tag:t.worker.label,name:t.prompt.slice(0,200),state:turnLabel(t)}])).values()];
  function sharedTasks(room,rows){
   const live=rows.filter(t=>t.streaming),last=rows.findLast(t=>!t.worker);
   const latest=rows.slice(Math.max(0,rows.lastIndexOf(last)));
   const needs=each([...(room.pending||[])],([i,{a,label}])=>taskRequest('peer:locate:'+i,label,
    [room.host,room.repo||room.name].filter(Boolean).join(' · '),a.questions?'답변 대기':'승인 대기'));
   const waiting=room.browserWaiting&&room.browserAccess&&!room.offline;
-  const workers=rooms.filter(r=>r.peer===room.peer&&r.parent===room.id);
-  const jobs=each(workers,r=>btn('peer:room:'+keyOf(r),providerMark(r.provider)+'<span class="mono">'+esc(r.worker||'')+'</span>'+
-   '<span class="grow">'+esc(titleOf(r))+'</span><small class="'+statusColor(r.status)+'">'+esc(r.status||'')+'</small>','remoteJob',titleOf(r)+' · 대화 열기'));
+  const workers=workersOf(room);
+  const job=r=>btn('peer:room:'+keyOf(r),providerMark(r.provider)+'<span class="mono">'+esc(r.worker||'')+'</span>'+
+   '<span class="grow">'+esc(titleOf(r))+'</span><small class="'+statusColor(r.status)+'">'+esc(statusOf(r)||'')+'</small>','remoteJob'+(r.status==='완료'&&!inspectorPage(room).finished?' finishedWorker':''),titleOf(r)+' · 대화 열기');
   inspectorRequest(room,last?.prompt||'');
   const asks=(room.offline?'':needs)+(waiting?taskRequest('peer:tool:browser','브라우저 열기',room.host,'입력 대기'):''),ended=workers.filter(r=>r.status==='완료').length;
-  return (asks?pane('확인 필요',asks):'')+
+  const jobs=each(workers,job)+(ended?completedToggle(room,ended):'');
+  const results=[],records=[];
+  for(const t of latest)if(t.commandCounts)(t.commandCounts.unresolved||t.commandCounts.retested?results:records).push(commandPanel(t.run,t.commandCounts));
+  return (asks?pane('확인 필요',asks):'')+(live.length?'<div class="row commandLine">실행 중</div>':'')+results.join('')+
    (jobs?pane('워커',jobs,'<small>'+ended+'/'+workers.length+' 완료</small>'):'')+
    sharedChanges(room,rows,latest)+
-   inspectorHistory(room,'flow',latest,t=>inspectorStep(t.worker?.label||providerNames[t.provider||room.provider]||room.provider,turnLabel(t),t.replyTime||t.time||'',t.open.size?'warn':t.error?'err':t.streaming?'':'ok'))+
-   group('scope-'+room.key,'공유 범위','<p class="small">'+esc(room.host)+' · '+esc(room.name)+'</p>')
+   inspectorHistory(room,'flow',latest,t=>inspectorStep(t.worker?.label||providerNames[t.provider||room.provider]||room.provider,turnLabel(t),t.replyTime||t.time||'',t.open.size?'warn':t.error?'err':t.streaming?'':'ok'),records.join(''))
  }
  function sharedChanges(room,rows,latest){
   if(!room.gitRead)return '';
   const item=t=>({runId:t.run,workspaceChanges:t.workspaceChanges}),done=list=>list.filter(t=>!t.streaming).map(item).filter(showsChanges);
-  const now=done(latest).map(m=>changeSummary(m,'inspector')).join('');
+  const now=done(latest);
   const older=inspectorHistory(room,'changes',done(rows.slice(0,-latest.length||undefined)),m=>changeSummary(m,'inspector'));
-  return now||older?pane('변경 파일',now+older,room.offline?'':btn('mode:3','검토','flatBtn')):''
+  return inspectorFiles(now,older,!room.offline)
  }
  function refreshTasks(){
   refreshRequests();
@@ -1042,11 +1214,12 @@ const remoteUI=(()=>{
    target.innerHTML='<p class="small">아직 메시지가 없어요. 이 컴퓨터에서 실행할 작업을 입력하세요.</p>';
    target.rendered=null
   }else if(!target.rendered){
-   target.replaceChildren();target.rendered=new WeakMap()
+   target.replaceChildren();target.rendered=new WeakMap();target.restored=new Map()
   }
   if(room.historyBefore&&!target.querySelector('[data-go="peer:earlier"]'))
    target.insertAdjacentHTML('afterbegin',button('earlier','이전 메시지 보기','softBtn earlier'));
   const trail=requestTrail(rows),fix=queues(room)&&queue.recovers(room.key),open=fix?queue.recovery(room.key):[];
+  const crews=peerCrews(room,rows);
   for(const t of rows){
    const existing=target.rendered.get(t);
    let ask=existing?.ask||null;
@@ -1054,13 +1227,17 @@ const remoteUI=(()=>{
    if(!t.worker&&t.prompt!=null&&t.prompt!==''&&!trail.repeats(t)){
     const stamp=recoverStamp(trail.mark(t),fix&&!String(t.run).startsWith('message-')?'peer:recover:edit:'+t.run:'')+(t.time?'<time>'+esc(t.time)+'</time>':'');
     if(!existing){
-     target.insertAdjacentHTML('beforeend','<article data-key="user-'+esc(t.run)+'" class="mine row"><div class="userBlock"><div class="utter">'+esc(t.prompt)+'</div><div class="stamp row"></div></div></article>');
+     target.insertAdjacentHTML('beforeend',userBubble(t.prompt,'','','',t.run));
      ask={el:target.lastElementChild.querySelector('.stamp')}
     }
     if(ask&&ask.shown!==stamp)ask.el.innerHTML=ask.shown=stamp
    }
-   const failed=open.find(r=>r.run===t.run),again=failed?recoverRow(failed,{go:'peer:recover:',host:room.host}):'';
-   const extra=recoverCount(trail.count(t))+again,folded=!t.streaming&&trail.folded.has(t.run);
+   const failed=open.find(r=>r.run===t.run);
+   if(failed?.limit?.reset)recovery.renew(room.key,failed.limit.reset,()=>{if(active?.key===room.key&&active.rows)paint(active,active.rows)});
+   const again=failed?recoverRow(failed,{go:'peer:recover:',host:room.host}):'';
+   const head=!t.streaming&&changeTotal(t)?restores.head({peer:room},t.run,t.workspaceChanges.record):'';
+   const progress=crews.get(t)||'';
+   const extra=recoverCount(trail.count(t))+again+head+progress,folded=!t.streaming&&trail.folded.has(t.run);
    // Keep open forms in the request lookup even on an unrelated event.
    if(existing&&existing.revision===t.revision&&existing.extra===extra&&existing.folded===folded&&!t.open.size)continue;
    if(t.userOnly||folded){
@@ -1070,22 +1247,27 @@ const remoteUI=(()=>{
    const provider=t.provider||room.provider;
    const label=turnLabel(t);
    const sender=turnStatus(esc(providerNames[provider]||provider||'에이전트'),t,t.streaming,label==='완료'?'작업 완료':label);
-   const html='<article data-key="reply-'+esc(t.run)+'" class="reply'+(t.error?' isWarn':t.streaming?' live':'')+'"><i class="turnNode"></i><div class="col">'+
+   const compact=!!t.worker&&crews.has(t)&&!again;
+   const html=compact?'<div class="teamStrip" '+(progress?'':'hidden')+'>'+progress+'</div>':
+   '<article data-key="reply-'+esc(t.run)+'" class="reply'+(t.error?' isWarn':t.streaming?' live':'')+'"><i class="turnNode"></i><div class="col">'+
    replySender(providerMark(provider),sender+recoverCount(trail.count(t)),t.worker?.label||room.worker,t.replyTime,t.text?'peer:copyReply:'+encodeURIComponent(t.run):'')+
    (t.worker?'<p class="small">'+esc(t.prompt.slice(0,240))+'</p>':'')+
-   renderReply(t)+(room.gitRead&&!t.streaming?changeSummary({runId:t.run,workspaceChanges:t.workspaceChanges},'peer'):'')+(t.error&&t.error!==t.text?'<p class="gold">'+esc(t.error)+'</p>':'')+
+   renderReply(t)+(t.crewId?progress:'')+(room.gitRead&&!t.streaming?changeSummary({runId:t.run,workspaceChanges:t.workspaceChanges},'peer',head):'')+(t.error&&t.error!==t.text?'<p class="gold">'+esc(t.error)+'</p>':'')+
    (t.found&&!t.streaming?'<div class="steps">'+foundSources.html(room.peer??null,room.id,room.start,t.run)+'</div>':'')+
    (again||(t.unsure?.size?'<p class="gold">실행 결과 확인 필요 · '+esc(room.host)+'에서 확인</p>':''))+asks.stack('peer-'+t.run,[...t.open.values()].map(a=>{
     const key=JSON.stringify([t.run,a.id,a.questions?.map(q=>[q.id,q.isSecret])]);
     const i=prior.get(key)??room.nextId++;
     room.pending.set(i,{key,a,run:t.run,label:t.worker?.label||'메인'});
     const form=a.questions?a.questions.map((q,j)=>input('peerQ'+i+'-'+j,esc(q.question||q.header),q.isSecret?'password':'text')).join('')+
-     button('answer:'+i+':reply','답하기')+button('answer:'+i+':decline','건너뛰기'):approvalCard(a,'peer:answer:'+i,{host:room.host});
+     button('answer:'+i+':reply','답하기')+button('answer:'+i+':decline','건너뛰기'):approvalCard(a,'peer:answer:'+i,{host:room.host,git:!room.peer||!!room.gitRead});
     return {id:a.id,html:form,cls:'peerRequest',attrs:' id="peerRequest'+i+'"'+(room.offline?' inert':'')}
    }))+'</div></article>';
-   if(existing?.node)patchLiveContent(existing.node,html);
-   else target.insertAdjacentHTML('beforeend',html);
-   const node=existing?.node||target.lastElementChild,added=steerRows(t,t.run).map(([,row])=>row).join('');
+   let node=existing?.node;
+   if(node&&existing.compact!==compact){
+    node.insertAdjacentHTML('beforebegin',html);const next=node.previousElementSibling;node.remove();node=next
+   }else if(node)patchLiveContent(node,html);
+   else{target.insertAdjacentHTML('beforeend',html);node=target.lastElementChild}
+   const added=steerRows(t,t.run).map(([,row])=>row).join('');
    let steers=existing?.steers;
    if(added){
     steers??=Object.assign(document.createElement('div'),{className:'peerSteers'});
@@ -1093,8 +1275,9 @@ const remoteUI=(()=>{
     // Below the work while it goes on, above the finished answer.
     if(t.streaming?node.nextSibling!==steers:node.previousSibling!==steers)t.streaming?node.after(steers):node.before(steers)
    }else{steers?.remove();steers=null}
-   target.rendered.set(t,{node,steers,ask,extra,folded,revision:t.revision})
+   target.rendered.set(t,{node,steers,ask,extra,folded,compact,revision:t.revision})
   }
+  if(rows.length)paintRestores(room,rows,target);
   for(const {id,value,range} of room.inputs||[]){
    const el=document.getElementById(id);
    if(!el)continue;
@@ -1111,8 +1294,26 @@ const remoteUI=(()=>{
   const ended=room.run&&!live&&!pending;
   room.run=live?live.run:pending?own.run:null;
   updatePeerDock(room);
-  if(ended)reviewView.refreshPeer(room.key);
+  if(ended){reviewView.refreshPeer(room.key);centre.refresh(room.id)}
   refreshTail(scroll,!!rows.length,editing)
+ }
+ // What was restored, below the answer it came after. A folded attempt has
+ // nothing on screen, so it goes below what stands before that.
+ function paintRestores(room,rows,target){
+  const end=i=>{const {node,steers,ask}=target.rendered.get(rows[i])||{};return node?steers&&node.nextSibling===steers?steers:node:ask?.el.closest('article')};
+  const at=new Map(),old=target.restored,now=target.restored=new Map();
+  for(const [from,list] of [...restores.rows({peer:room},rows.map(t=>t.run),rows.map(t=>t.startedAt),!!room.historyBefore)].sort((a,b)=>a[0]-b[0])){
+   let i=from;while(i>=0&&!end(i))i--;
+   if(i>=0)at.set(i,[...(at.get(i)||[]),...list])
+  }
+  for(const [i,list] of at){
+   const after=end(i);
+   const box=old.get(rows[i].run)||Object.assign(document.createElement('div'),{className:'restoreRows'}),html=list.map(([,row])=>row).join('');
+   if(box.shown!==html){patchLiveContent(box,html,true);box.shown=html}
+   if(after.nextSibling!==box)after.after(box);
+   now.set(rows[i].run,box)
+  }
+  for(const [run,box] of old)if(now.get(run)!==box)box.remove()
  }
  const isOffline=e=>String(e?.message??e).startsWith('remote_offline:');
  function connectionFailure(room,error){
@@ -1138,6 +1339,11 @@ const remoteUI=(()=>{
  async function poll(room,scheduled=false){
   if(room!==active||!$('#peerLog'))return;
   if(room.polling)return room.polling;
+  if(room.reread){
+   rememberInputs();
+   Object.assign(room,{reread:false,turns:null,rows:null,seq:0,historyAfter:0,historyBefore:null});
+   $('#peerLog').rendered=null
+  }
   const prev=room.seq,prevHistory=room.historyAfter,wasWaiting=room.browserWaiting;
   room.polling=(async()=>{
    try{
@@ -1157,7 +1363,7 @@ const remoteUI=(()=>{
     room.offline=false;room.synced=now();
     if(retry)updateTools();
     if(retry||prev!==room.seq||wasWaiting!==room.browserWaiting||prevHistory!==room.historyAfter||!room.pending||!$('#peerLog').childElementCount)paint(room,rows);
-    if(paired(room)){queue.advance(room);peerTeam.tick(room)}
+    if(paired(room)){queue.advance(room);peerTeam.tick(room);restores.sync(room)}
    }catch(e){connectionFailure(room,e)}
    finally{
     room.polling=null;
@@ -1172,6 +1378,7 @@ const remoteUI=(()=>{
  }
  function view(item){
   if(!item)return;
+  closeProjectPage(false);
   newChat.close();
   if(dialog.open)closeModal();
   closeSettings();
@@ -1232,11 +1439,32 @@ const remoteUI=(()=>{
   if(box){box.value=text;box.focus({preventScroll:true})}
  }
  const joined=(...parts)=>parts.filter(Boolean).join('\n\n');
+ // A request with chosen material (restore.js), as in a local conversation.
+ const takenBy=e=>e.ask?'작성 중인 요청을 먼저 보내거나 취소하세요.':'수정 중인 요청을 먼저 보내거나 취소하세요.';
+ function free(r){
+  const e=queue.edit(r.key),wrong=e&&!(e.ask&&(drafts.get(r.key)||'')===e.text)?takenBy(e):!e&&(shots(r)||r.loadingImages)?'첨부한 화면을 먼저 보내거나 지워 주세요.':'';
+  if(!wrong)return true;
+  toast(wrong);if(active===r)$('#peerDraft')?.focus();
+  return false
+ }
+ function ask(r,name,text,refs){
+  if(!free(r))return;
+  const prior=queue.edit(r.key)?.prior||{draft:drafts.get(r.key)||'',cites:pickedRefs.ids(r.key)};
+  queue.setEdit(r.key,{ask:true,name,text,draft:text,prior});
+  unsent.delete(r.key);pickedRefs.set(r.key,refs);
+  setDraft(r,text);
+  if(active===r)updatePeerDock(r)
+ }
+ function closeAsk(r,e,more=''){
+  // A correction of an earlier version left the references in the field.
+  if(e.prior.cites){pickedRefs.clear(r.key);pickedRefs.restore(r.key,e.prior.cites)}
+  closeEdit(r,joined(e.prior.draft,more))
+ }
  function openEdit(r,run){
   if(!queues(r)||!queue.recovers(r.key))return;
   const now=queue.edit(r.key),t=r.rows?.find(t=>t.run===run&&!t.worker);
   if(now){
-   if(now.of!==run)toast('수정 중인 요청을 먼저 보내거나 취소하세요.');
+   if(now.of!==run)toast(takenBy(now));
    return $('#peerDraft')?.focus()
   }
   const failed=failedOf(r,run),text=failed?.text??t?.prompt;
@@ -1247,8 +1475,8 @@ const remoteUI=(()=>{
   // A finished request keeps no pictures, and those of another device or
   // without the browser permission are not handed out again.
   const pics=Math.max(pictures.length,failed?.shots||0,t?.shots||0);
-  queue.setEdit(r.key,{of:run,replaces:!!failed,text,draft:text,...(pics?{pics}:{}),prior:{draft:drafts.get(r.key)||''}});
-  unsent.delete(r.key);
+  queue.setEdit(r.key,{of:run,replaces:!!failed,text,draft:text,...(pics?{pics}:{}),prior:{draft:drafts.get(r.key)||'',cites:pickedRefs.ids(r.key)}});
+  unsent.delete(r.key);pickedRefs.clear(r.key);
   if(pictures.length&&allowed)screens.set(r.key,{scope:r.imageScope,start:r.start,items:pictures.map(x=>({...x}))});
   setDraft(r,text);
   if(failed?.cites?.length)pickedRefs.restore(r.key,failed.cites);
@@ -1286,35 +1514,66 @@ const remoteUI=(()=>{
   if(queue.edit(r.key)!==e)return;
   const now=drafts.get(r.key)||'';
   if(out.state==='sent')pickedRefs.drop(r.key,cites);
+  if(out.state!=='next')pickedRefs.restore(r.key,e.prior.cites);
   // Typed while the host was answering: that is not in the request.
   if(out.state==='sent')closeEdit(r,joined(e.prior.draft,now===draft?'':now));
   else if(out.state!=='next')closeEdit(r,joined(now,e.prior.draft),true);
   if(out.text&&out.state!=='sent')toast(out.text);
   if(active===r){clearTimeout(timer);timer=setTimeout(()=>poll(r),150)}
  }
- const recovering=new Set(),movedTo=new Map();
+ // `asked`: as in recovery.js.
+ const recovering=new Set(),asked=new Map();
  async function recoverAction(op,id){
   const r=active;
   if(!r||!queues(r))return;
   if(op==='edit')return openEdit(r,id);
-  if(op==='leave'){const e=queue.edit(r.key);return e&&closeEdit(r,e.prior.draft)}
+  if(op==='leave'){const e=queue.edit(r.key);return e&&closeAsk(r,e)}
   if(op==='without'){
    const e=queue.edit(r.key);
    if(e){e.pics=shots(r);queue.setEdit(r.key,e);updatePeerDock(r)}
    return
   }
   const failed=queue.recovery(r.key).find(x=>x.id===id);
-  if(!failed||recovering.has(id)||!['again','moved','park'].includes(op))return;
+  // An older host has none of the others and shows nothing that leads to them.
+  if(!failed||recovering.has(id)||!['again','moved','park','look'].includes(op)&&!queue.reserves(r.key))return;
+  const go='peer:recover:';
+  if(op==='more')return recoverMenu(failed,go);
   if(r.offline)return toast('연결되면 다시 시도하세요.');
+  if(op==='look'&&failed.act==='check'){
+   recovering.add(id);
+   try{
+    const result=await recoverLook(failed,r.host,()=>queue.refresh(r));
+    if(active===r&&result.text)toast(result.text)
+   }catch(e){
+    if(active===r){if(isOffline(e))connectionFailure(r,e);else toast(String(e))}
+   }finally{recovering.delete(id)}
+   return
+  }
+  if(op==='mode')return recoverModes(failed,go,'',r.composer?.cap||0,r.host,tier=>recoverTell(r,failed,{action:'mode',tier}));
+  if(op==='handoff')return asked.has(id)&&recoverTell(r,failed,{action:op,...asked.get(id),...recoverChosen()});
+  if(op==='handover')return recoverTell(r,failed,{action:op});
+  if(op==='moved')return recoverTell(r,failed,{action:'again',place:null,...asked.get(id)});
+  if(['again','park','reserve','limit','resume'].includes(op))return recoverTell(r,failed,{action:op})
+ }
+ async function recoverTell(r,{id,version,runs},args){
+  if(recovering.has(id))return;
   recovering.add(id);
   try{
-   const reply=await queue.tell(r,{action:op==='moved'?'again':op,request:id,version:failed.version,...(op==='moved'?{place:movedTo.get(id)??null}:{})});
-   if(dialog.open&&ui.modal==='recoverMoved')closeModal();
+   const reply=await queue.tell(r,args.action==='resume'?args:{request:id,version,...args});
+   if(args.action==='handover'){
+    if(reply.conflict)return toast('다른 곳에서 먼저 처리했어요.');
+    if(active!==r||dialog.open)return;
+    if(!reply.agents?.length)return toast('넘길 수 있는 에이전트가 없어요.');
+    asked.set(id,{version});
+    return recoverHandover(reply,'peer:recover:handoff:'+id,async provider=>rpc(r.peer,{...dockRequest(r,'models'),provider}),crewOf(r,runs))
+   }
+   if(dialog.open&&['recoverMoved','handover'].includes(ui.modal))closeModal();
    if(reply.conflict)return toast('다른 곳에서 먼저 처리했어요.');
    if(reply.moved){
-    movedTo.set(id,reply.place);
-    return active===r?recoverMoved(reply,'peer:recover:moved:'+id):undefined
+    asked.set(id,{...args,place:reply.place});
+    return active===r&&!dialog.open?recoverMoved(reply,'peer:recover:moved:'+id):undefined
    }
+   asked.delete(id);
    if(reply.draft){
     const e=queue.edit(r.key);
     // The field belongs to the correction. This waits below it.
@@ -1335,7 +1594,7 @@ const remoteUI=(()=>{
    const asked=box.value;
    if(!await needLinks.settle(r.key,asked,()=>linkChoices(r),titleIn(r),()=>{if(active===r)updatePeerDock(r)})||active!==r||box.value!==asked)return
   }
-  const own=queue.notes(r.key),entry=screens.get(r.key);
+  const asked=queue.edit(r.key),own=asked?[]:queue.notes(r.key),entry=screens.get(r.key);
   const payload=pairedTurnPayload({...r,run:null,...(r.hosted?{offline:false,blocked:false}:{})},own.length?reviewMessage(box.value,own):box.value,entry,unsent.get(r.key));
   if(!payload)return;
   const way=wayOf(r),text=payload.prompt,draft=box.value,run=r.run;
@@ -1344,6 +1603,10 @@ const remoteUI=(()=>{
   const cites=r.hosted?pickedRefs.ids(r.key):[];
   if(cites.length)item.cites=cites;
   const saved=()=>{
+   if(asked){
+    const now=drafts.get(r.key)||'';
+    return queue.edit(r.key)===asked?closeAsk(r,asked,now===draft?'':now):undefined
+   }
    if(cites.length)pickedRefs.drop(r.key,cites);
    if(box.value===draft&&(!drafts.has(r.key)||drafts.get(r.key)===draft)&&screens.get(r.key)===entry)emptyDraft(r);
    if(own.length)queue.setNotes(r.key,queue.notes(r.key).filter(n=>!own.includes(n)))
@@ -1387,14 +1650,14 @@ const remoteUI=(()=>{
     if(queue.items(r.key).some(x=>x.id===item.id&&!x.host&&!x.sending&&x.text===item.text))return;
     // The confirmed one runs. The other goes to the draft, or stays open.
     const draft=$('#peerDraft');
-    if(active!==r||!draft||draft.value)return toast('다른 기기에서 대기열이 변경됐어요. 내용을 복사한 뒤 닫으세요.');
+    if(active!==r||!draft||draft.value||queue.edit(r.key))return toast('다른 기기에서 대기열이 변경됐어요. 내용을 복사한 뒤 닫으세요.');
     draft.value=text;drafts.set(r.key,text);closeModal()
    };
    return
   }
   if(op==='restoreQueued'){
    const box=$('#peerDraft');
-   if(!box||box.readOnly||box.value||shots(r))return toast('작성 중인 초안을 먼저 비워 주세요.');
+   if(!box||box.readOnly||box.value||shots(r)||queue.edit(r.key))return toast('작성 중인 초안을 먼저 비워 주세요.');
    if(!await queue.act(r,'restore',i))return;
    // The draft is its only copy now, also when another conversation is open
    // or something was typed meanwhile.
@@ -1455,9 +1718,13 @@ const remoteUI=(()=>{
     if(!entry.items.length)screens.delete(r.key);
     unsent.delete(r.key);saveScreens(r,entry.items);paintScreens(r);return
    }
+   if(op==='manage')return manage();
+   if(op==='options')return peerMenu(id);
+   if(op==='info')return peerInfo(id);
+   if(op==='confirm')return confirmPeer(id,choice);
    if(op==='alias'){
     const p=id&&status.peers[id];
-    modal('alias','컴퓨터 별칭',input('machineName',id?'이 기기에서만 쓸 이름':'연결한 기기에 표시할 이름')+
+    detail('컴퓨터 별칭',input('machineName',id?'이 기기에서만 쓸 이름':'연결한 기기에 표시할 이름')+
      (p?.namePinned&&p.sharedName?button('followAlias:'+id,'공유 이름 사용 · '+esc(p.sharedName)):'')+
      (p?.previousName&&p.previousName!==p.name?button('previousAlias:'+id,'이전 이름 입력 · '+esc(p.previousName)):'')+
      button('home','취소')+button('saveAlias'+(id?':'+id:''),'저장','primary act'));
@@ -1472,13 +1739,13 @@ const remoteUI=(()=>{
     const follow=op==='followAlias',name=follow?status.peers[id]?.sharedName:$('#machineName').value.trim();
     if(!name||Object.entries(status.peers).some(([key,p])=>key!==id&&p.name===name)||id&&machine()===name)return toast('서로 다른 컴퓨터 이름을 입력하세요.');
     await api('alias',{id,name,follow});
-    await reloadLocal();closeModal();if(!id)render();return open()
+    await reloadLocal();if(!id)render();if($('#machineName'))return open();return
    }
    if(op==='home')return await open();
    if(op==='privacy')return await privacy(id);
    if(op==='back'){leave();return render()}
    if(op==='scope')return scope(id);
-   if(op==='apply'){await api('scope',{device:id||null,fileRead:$('#peerFileRead')?.checked,directTools:$('#peerDirectTools')?.checked,browserAccess:$('#peerBrowserGrant')?.checked,gitRead:$('#peerGitRead')?.checked,excluded:$$('[data-scope]:not(:checked)').map(el=>el.dataset.scope)});return await open()}
+   if(op==='apply'){const origin=$('#computerPage');await api('scope',scopeChanges(origin,id||null));return origin?.isConnected?await open():await reloadLocal()}
    if(op==='reloadTools'&&active&&$('#peerToolForm')){
     const panel=$('#peerTools');
     active.directForms?.delete(panel.dataset.key);
@@ -1488,17 +1755,20 @@ const remoteUI=(()=>{
     const wide=$('.sharedPair').classList.toggle('peerWide');
     $('[data-go="peer:wide"]').innerHTML=ic(wide?'Minimize2':'Maximize2',13);return
    }
+   if(op==='fileMention'&&active&&available(active,'files')){
+    if($('.sharedPair').classList.contains('peerWide')){
+     $('.sharedPair').classList.remove('peerWide');
+     $('[data-go="peer:wide"]').innerHTML=ic('Maximize2',13)
+    }
+    return mention(active,decodeURIComponent(id))
+   }
    if(op.startsWith('file')&&active?.tool==='files'&&available(active,'files')){
     const t=active.tree;
-    if(op==='fileRefresh')active.tree={dirs:new Map(),open:t.open};
+    if(op==='filePreview')return openFile(active,decodeURIComponent(id));
+    if(op==='fileRefresh'){active.tree={...t,dirs:new Map(),checking:false};centre.refresh(active.id)}
     if(op==='fileDir'){
      const path=decodeURIComponent(id);
      if(!t.open.delete(path))t.open.add(path)
-    }
-    if(op==='fileMention'){
-      $('.sharedPair').classList.remove('peerWide');
-      $('[data-go="peer:wide"]').innerHTML=ic('Maximize2',13);
-      return mention(active,decodeURIComponent(id))
     }
     return paintPeerFiles(active)
    }
@@ -1510,7 +1780,7 @@ const remoteUI=(()=>{
    if(op==='room')return await view(rooms.find(r=>keyOf(r)===id));
    if(op==='create')return await create(id,choice,go.split(':')[3]);
    if(op==='add'){
-    modal('peerAdd','컴퓨터 추가','<form id="peerPair"><p>다른 컴퓨터의 Skiff에서 공유를 누르고 일회용 코드를 붙여 넣으세요.</p>'+
+    detail('컴퓨터 추가','<form id="peerPair"><p>다른 컴퓨터의 설정 → 컴퓨터에서 만든 일회용 코드를 붙여 넣으세요.</p>'+
      '<label>연결 코드<input id="peerCode" type="password" autocomplete="off" required></label>'+
      '<div class="row">'+button('home','취소','softBtn end')+'<button id="peerConnect" class="primary act" type="submit" disabled>연결</button></div></form>');
     const code=$('#peerCode'),join=$('#peerConnect');
@@ -1518,10 +1788,13 @@ const remoteUI=(()=>{
     $('#peerPair').onsubmit=e=>{e.preventDefault();if(!join.disabled)action('join')};
     code.focus();return
    }
-   if(op==='enable')await publish(true);
    if(op==='invite'||op==='enable'){
-    await refresh();const {token,qr}=await api('invite');
-    modal('peerInvite','기기 페어링','<p>다른 Skiff에서 컴퓨터 추가를 선택하세요. 코드는 10분간 한 번만 사용할 수 있어요.</p><svg width="230" height="230" viewBox="0 0 '+qr.size+' '+qr.size+'" style="background:white"><path fill="black" d="'+qr.path+'"/></svg><textarea readonly id="inviteCode" aria-label="일회용 코드" style="width:100%"></textarea>'+button('copy','코드 복사')+button('home','돌아가기'));
+    detail('연결 코드','<p id="makingCode" role="status">코드 생성 중…</p>'+button('home','취소'));
+    const loading=$('#makingCode');
+    if(op==='enable')await publish(true);
+    await refresh();if(!loading.isConnected)return;
+    const {token,qr}=await api('invite');if(!loading.isConnected)return;
+    detail('연결 코드','<p>다른 Skiff에서 컴퓨터 추가를 선택하세요. 코드는 10분간 한 번만 사용할 수 있어요.</p><svg width="230" height="230" viewBox="0 0 '+qr.size+' '+qr.size+'" style="background:white"><path fill="black" d="'+qr.path+'"/></svg><textarea readonly id="inviteCode" aria-label="일회용 코드" style="width:100%"></textarea>'+button('copy','코드 복사')+button('home','돌아가기'));
     $('#inviteCode').value=token;return
    }
    if(op==='copy'){const node=$('#inviteCode');node.select();await navigator.clipboard.writeText(node.value);return toast('복사했어요.')}
@@ -1540,7 +1813,9 @@ const remoteUI=(()=>{
     if(!r||!box||r.offline&&!(op==='send'&&r.hosted))return;
     // Whatever way it would go: not without what is attached to it.
     if(op==='send'&&pickedRefs.ids(r.key)?.length&&feeds.get(r.peer)?.loaded&&!takesCites(r.peer))return toast('실행 컴퓨터의 Skiff를 업데이트하거나 참조를 지운 뒤 보내세요.');
-    if(op==='send'&&queue.edit(r.key))return await sendEdit(r,box);
+    const asked=op==='send'&&queue.edit(r.key);
+    if(asked&&!asked.ask)return await sendEdit(r,box);
+    if(asked&&!(queues(r)&&r.hosted))return toast('실행 컴퓨터의 Skiff를 업데이트하거나 요청을 취소한 뒤 보내세요.');
     if(op==='send'&&queues(r)&&(r.hosted||r.run||queue.items(r.key).length))return await sendLater(r,box);
     const own=op==='send'&&paired(r)?queue.notes(r.key):[];
     const request={session:r.id,start:r.start,id:rpcId(),op};
@@ -1604,12 +1879,12 @@ const remoteUI=(()=>{
     code.readOnly=true;join.disabled=true;join.textContent='연결 중…';
     try{await api('join',{token:code.value.trim()})}
     finally{code.readOnly=false;join.disabled=false;join.textContent='연결'}
-    if(!code.isConnected||!dialog.open)return
+    if(!code.isConnected)return
    }
    else if(op==='unshare')await api(op,{session:id});
    else await api(op,{id});
-   await open()
-  }catch(e){toast(String(e))}finally{busy=false}
+   if(settingsAt(7))await open();else await reloadLocal()
+  }catch(e){if($('#makingCode'))detail('연결 코드','<p class="red" role="alert">'+esc(String(e))+'</p>'+button('home','돌아가기'));else toast(String(e))}finally{busy=false}
  }
  function incoming(e){
   if(e.body.worker)return;
@@ -1620,16 +1895,21 @@ const remoteUI=(()=>{
    while(running(s)&&state.sessions.includes(s))await new Promise(resolve=>setTimeout(resolve,150));
    if(!state.sessions.includes(s)||s.messages.some(m=>m.runId===e.run))return;
    // A message of this window that the host started from its queue.
-   const own=!e.body.remote&&e.body.request,prior=s.run?.providerSessionId;
-   beginRun(s,s.provider,prior,!!prior);s.run.id=e.run;s.run.hostTurn=true;s.run.requestModel=modelOf(s);
+   const own=!e.body.remote&&e.body.request;
+   // A request that waited keeps the agent it was written for. Only a handover
+   // changes the one of the conversation.
+   const to=e.body.provider||s.provider,prior=threadOf(s,to);
+   if(e.body.attempt?.kind==='handoff')takeOver(s,to,e.body.attempt.agent?.model);
+   beginRun(s,to,prior,!!prior);
+   Object.assign(s.run,{id:e.run,hostTurn:true,model:providerIndex(to),requestModel:modelOf(to===s.provider?s:{provider:to})});
    if(!e.body.report)nameOnFirstSend(s,e.body.prompt,[]);
    const when=e.at?new Date(e.at*1000).toTimeString().slice(0,5):now();
    const {attempt,revises,shots}=e.body,part={...(attempt?{attempt}:{}),...(revises?{revises}:{}),...(shots?{shots}:{})};
-   const pending={text:'',startedAt:e.at?e.at*1000:Date.now(),time:when,runId:e.run,model:providerIndex(s.provider),streaming:true,...(attempt?{attempt}:{})};
+   const pending={text:'',startedAt:e.at?e.at*1000:Date.now(),time:when,runId:e.run,model:providerIndex(to),streaming:true,...(attempt?{attempt}:{})};
    if(!e.body.report)s.messages.push({me:true,runId:e.run,time:when,text:e.body.prompt,...part,...(own?{refs:own.refs||[],sources:own.sources}:{sources:'원격 지시'})});
    s.messages.push(pending);
    liveRuns.set(s.uid,{id:e.run,root:places.folder(s)});save();
-   if(cur()===s&&!dialog.open&&!active)render();
+   if(cur()===s&&!active){if(dialog.open)asks.missed();else render()}
    await trackHostTurn(s,pending,null,e.body.prompt,own?.context?s.workerInbox:null,!!s.localId)
   });
   imports.set(s.uid,chain);
@@ -1679,6 +1959,17 @@ const remoteUI=(()=>{
  const searchPeer=(peer,request)=>rpc(peer,{...request,op:'search'});
  // It keeps references of a request, and makes them for a first one.
  const takesCites=peer=>feeds.get(peer)?.cites===1;
- return {keeps,searches,read,cites:takesCites,cite:(peer,request)=>rpc(peer,{...request,op:'cite'}),search:searchPeer,repaint:()=>active&&updatePeerDock(active),earlier,mode,resume,notes,reviewable,restoreDirect,forget:uid=>cursors.delete(uid),reloadPeer:peer=>refreshPeer(feeds.get(peer)),
-  machine,registeredAt,start,sharesLocal,offline,pendingPeer,mountDirect,peers:()=>status?.peers||{},changed,flushPending,hostEvent,repaintTree,makePrivate,isPrivate,privacyButton,targets,title:titleOf,rooms:()=>rooms,current:()=>active,keyOf,inline,tree,leave,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
+ // It can take changes back. An older one refuses the name of the request.
+ const takesRestores=peer=>feeds.get(peer)?.restore===1;
+ async function restoreCall(r,call){
+  const old='실행 컴퓨터의 Skiff를 업데이트하거나 공유 권한을 확인하세요.';
+  if(!takesRestores(r.peer))throw Error(old);
+  try{return await rpc(r.peer,{op:'restore',session:r.id,start:r.start,call},queue.pair(r.key))}
+  catch(e){throw String(e?.message??e).includes('페어링과 공유 권한을 확인하세요')?Error(old):e}
+ }
+ // Its main takes a request with references from here.
+ const takesAsk=r=>queues(r)&&!!r.hosted&&!r.unmade&&!r.offline&&!r.parent&&takesCites(r.peer);
+ return {keeps,pickFrom,searches,read,texts,text,restores:takesRestores,restoreCall,applies,asks:takesAsk,asking:key=>!!queue.edit(key)?.ask,free,ask,
+  restored:key=>{if(active?.key===key&&active.rows&&$('#peerLog'))paint(active,active.rows)},cites:takesCites,cite:(peer,request)=>rpc(peer,{...request,op:'cite'}),search:searchPeer,repaint:()=>active&&updatePeerDock(active),earlier,mode,resume,notes,reviewable,restoreDirect,forget:uid=>cursors.delete(uid),reloadPeer:peer=>refreshPeer(feeds.get(peer)),
+  machine,registeredAt,start,sharesLocal,offline,pendingPeer,mountDirect,peers:()=>status?.peers||{},changed,flushPending,hostEvent,repaintTree,makePrivate,isPrivate,privacyButton,targets,title:titleOf,statusOf,rooms:()=>rooms,current:()=>active,keyOf,inline,tree,leave,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
 })();

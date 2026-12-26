@@ -10,12 +10,13 @@ use super::*;
 use std::collections::HashMap;
 
 const WAITING: &str = "함께 통과해야 하는 작업의 결과를 기다립니다.";
-const OTHER: &str = "함께 반영할 다른 작업의 확인을 기다립니다.";
+pub(super) const OTHER: &str = "함께 반영할 다른 작업의 확인을 기다립니다.";
 const LEFT: &str = "함께 검사하는 조건이 해제됐습니다. 다시 확인하세요.";
 const REPLACED: &str = "함께 검사할 작업이 다른 작업으로 바뀌었습니다. 조건을 해제하고 다시 선택하세요.";
 const LATE: &str = "선택한 작업이 모두 이미 반영을 시작해 함께 반영하는 조건을 등록하지 않았습니다.";
 const TARGETS: &str = "작업들의 대상 브랜치가 달라 함께 검사할 수 없습니다.";
 const NOTHING: &str = "아직 반영할 독립 작업이 없는 대화는 함께 검사할 수 없습니다.";
+const GUEST: &str = "다른 작업의 폴더를 이어서 쓰는 작업은 함께 검사할 수 없습니다. 그 폴더를 만든 작업을 선택하세요.";
 const TAKEN: &str = "이미 다른 작업과 함께 검사하도록 등록돼 있습니다. 먼저 그 조건을 해제하세요.";
 const ALTERED: &str = "함께 검사할 작업의 지시가 바뀌었습니다. 조건을 해제하고 다시 선택하세요.";
 pub(super) const SHARED: &str = "함께 반영할 작업을 모두 결정할 권한이 없습니다. 실행 컴퓨터에서 확인하세요.";
@@ -78,6 +79,13 @@ pub(super) fn landed(db: &Connection, work: &str) -> R<()> {
     db.execute("UPDATE apply_joint_parts SET done=1 WHERE work=?1", [work]).map_err(err)?;
     Ok(())
 }
+/// The files of one of them are not what was checked together any more.
+pub(super) fn parted(db: &Connection, id: &str) -> R<()> {
+    db.execute("UPDATE applies SET approved=NULL,authority=NULL,state='held',result=CASE WHEN hold IS NULL THEN ?2 ELSE result END
+        WHERE state NOT IN ('checking','applying','applied') AND id IN (SELECT work FROM apply_joint_parts WHERE joint=?1 AND done=0)",
+        params![id, json!({"kind":"joint","reason":OTHER}).to_string()]).map_err(err)?;
+    Ok(())
+}
 /// Why the combination does not let this one be applied.
 pub(super) fn block(db: &Connection, e: &Effort) -> R<Option<&'static str>> {
     if e.kind != "work" {
@@ -113,7 +121,11 @@ fn missing(db: &Connection, p: &Part) -> R<Option<(&'static str, &'static str)>>
     Ok(match state.as_deref() {
         Some("cancelled") => Some(("cancelled", "함께 검사할 작업이 취소됐습니다. 조건을 해제하거나 다시 선택하세요.")),
         Some("failed") => Some(("failed", "함께 검사할 작업이 실패했습니다. 그 작업을 다시 실행하세요.")),
-        None | Some("done") if !running => None,
+        None | Some("done") if !running => match line::lacks(db, &p.session)? {
+            Some(true) => Some(("waiting", WAITING)),
+            Some(false) => Some(("failed", line::LEFT)),
+            None => None,
+        },
         _ => Some(("waiting", WAITING)),
     })
 }
@@ -192,6 +204,10 @@ impl Host {
                 if list.iter().any(|m| m.0 == sid) { return Err("같은 대화를 두 번 선택할 수 없습니다.".into()); }
                 list.push((sid, Some(request), goal));
             }
+            // The folder would be applied without the others, by its first one.
+            for (sid, request, _) in &list {
+                if queue::links::guest(db, sid, request.as_deref())? { return Err(GUEST.into()); }
+            }
             Ok(list)
         };
         let first = resolve(&self.store.lock().unwrap().db)?;
@@ -243,10 +259,12 @@ impl Host {
                     None => true,
                 };
                 if work.is_none() && ended { return Err(NOTHING.into()); }
-                let done = ended && old.as_ref().is_some_and(|e| e.state == "applied" && work.as_ref().is_some_and(|w| e.proof["runs"] == json!(w.runs)));
+                // What is on its branch already is not what is still to come.
+                let over = old.as_ref().is_some_and(|e| e.state == "applied" && work.as_ref().is_some_and(|w| e.proof["runs"] == json!(w.runs)));
+                let done = over && ended && line::lacks(&tx, sid)?.is_none();
                 if !done && old.as_ref().is_none_or(|e| e.state != "applying") { held += 1; }
                 tx.execute("INSERT INTO apply_joint_parts(joint,n,session,request,goal,work,done) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                    params![id, n as i64, sid, request, goal, work.as_ref().map(|w| &w.id), done]).map_err(err)?;
+                    params![id, n as i64, sid, request, goal, work.as_ref().filter(|_| done || !over).map(|w| &w.id), done]).map_err(err)?;
                 // What was approved was this change alone.
                 if let Some(w) = work {
                     tx.execute("UPDATE applies SET approved=NULL WHERE id=?1 AND state NOT IN ('applying','applied')", [&w.id]).map_err(err)?;
@@ -457,7 +475,7 @@ impl Host {
                 if resumed {
                     for e in all { self.compared(e, lanes(e).first().ok_or(GONE)?)?; }
                 }
-                git::advance(&self.registry, project, target, base, commit)?
+                self.advanced(&all.iter().collect::<Vec<_>>(), lane)?
             }
             git::Landed::Moved => return Err(git::MOVED.into()),
         };

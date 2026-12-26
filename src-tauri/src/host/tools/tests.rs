@@ -235,7 +235,7 @@ impl Typist<'_> {
         panic!("{text:?} x{times}: {:?}", self.screen);
     }
     fn quoted(&self, text: &str) -> bool {
-        self.h.tools.sessions.quote("app", &self.t, text).unwrap().is_some()
+        self.h.tools.sessions.quote("app", None, &self.t, text).unwrap().is_some()
     }
 }
 
@@ -280,6 +280,61 @@ fn the_real_shell_tells_output_from_what_was_typed() {
         assert!(!p.quoted("late-2") && !p.quoted("mine>"));
     }
     p.ask("close", json!({}));
+}
+
+#[test]
+fn a_shell_starts_in_the_folder_of_its_conversation_or_not_at_all() {
+    use crate::host::testing::git;
+    let (dir, h) = setup();
+    let repo = dir.path().join("work");
+    let root = repo.canonicalize().unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let folder = |id: &str| dir.path().join("worktrees").join(id);
+    let ids = [0, 1].map(|_| Uuid::new_v4().to_string());
+    fs::create_dir(dir.path().join("worktrees")).unwrap();
+    for id in &ids {
+        git(&repo, &["worktree", "add", "-q", "-b", &format!("skiff/{id}"), folder(id).to_str().unwrap()]);
+    }
+    let mut a = request(&h);
+    a["profile"] = json!({"name":"Lab Terminal","driver":"local","environment":"development","repos":["app"],"enabled":true});
+    send(&h, &a).unwrap();
+    let c = get(&h, a["id"].as_str().unwrap(), 1).unwrap();
+    let team = |id: &str| json!({"seat":{"session":id,"owner":id,"worker":true,"team":true}});
+    let at = |a: &Value| terminal::start(&h, &c, "app", a);
+    for id in &ids {
+        assert_eq!(at(&team(id)).unwrap(), folder(id).canonicalize().unwrap());
+    }
+    for a in [json!({"seat":{"session":"main","owner":"main"}}), json!({"session":"main"}), json!({})] {
+        assert_eq!(at(&a).unwrap(), root, "{a}");
+    }
+    // A shell that is open stays where it is, whoever asks for it again.
+    let mut t = json!({"op":"terminal","pane":Uuid::new_v4().to_string(),"action":"open","id":a["id"],"owner":h.id,"revision":1,"repo":"app","seat":team(&ids[0])["seat"]});
+    let epoch = send(&h, &t).unwrap()["epoch"].clone();
+    t["seat"] = team(&ids[1])["seat"].clone();
+    assert_eq!(send(&h, &t).unwrap()["epoch"], epoch);
+    let used = |id: &str| h.tools.terminal_in(&folder(id).canonicalize().unwrap());
+    assert!(used(&ids[0]) && !used(&ids[1]) && !h.tools.terminal_in(&root));
+    t["epoch"] = epoch;
+    assert_eq!(h.tools.sessions.open_in("app", Some(&ids[0])).len(), 1);
+    for other in [None, Some(ids[1].as_str())] {
+        assert!(h.tools.sessions.open_in("app", other).is_empty());
+        assert!(h.tools.sessions.quote("app", other, &t, "line").is_err());
+    }
+    t["action"] = json!("close");
+    send(&h, &t).unwrap();
+    // Given back: its branch has no folder, and the registered one is not it.
+    git(&repo, &["worktree", "remove", folder(&ids[1]).to_str().unwrap()]);
+    for a in [team(&ids[1]), team(&Uuid::new_v4().to_string()), json!({"seat":{}}), json!({"seat":"main"})] {
+        assert!(at(&a).is_err(), "{a}");
+    }
+    t["pane"] = json!(Uuid::new_v4().to_string());
+    t["action"] = json!("open");
+    assert!(send(&h, &t).is_err() && !h.tools.terminal_in(&root));
+    // A shell on another computer needs no folder of this one.
+    let mut far = get(&h, a["id"].as_str().unwrap(), 1).unwrap();
+    far.profile.driver = Driver::Ssh;
+    assert_eq!(terminal::start(&h, &far, "app", &team(&ids[1])).unwrap(), root);
 }
 
 #[test]

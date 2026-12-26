@@ -1,27 +1,28 @@
 'use strict';
 // The paired queue between two real computers, Windows and macOS. Started on
 // Windows. Both need the same sources and `node tests/native/build.cjs QUEUE`.
-//   SKIFF_QA_MAC_ROOT=<checkout on the Mac> node tests/native/queue-devices.cjs <windows|mac> [runs]
+//   SKIFF_QA_MAC_ROOT=<checkout on the Mac> node tests/native/queue-devices.cjs <windows|mac> [runs] [flow]
 // The first argument is the computer with the window. The other one runs the
-// work. SKIFF_QA_MAC is the SSH name of the Mac (default skiff-mac, see
+// work. `flow` is the way through two repositories (flow.cjs) instead.
+// SKIFF_QA_MAC is the SSH name of the Mac (default skiff-mac, see
 // docs/18-macos.md), SKIFF_QA_LOG a folder for the steps of every run,
 // SKIFF_QA_BACKGROUND=1 keeps the window of the Mac hidden and its clock on.
 const cp=require('node:child_process'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const readline=require('node:readline'),{randomInt}=require('node:crypto');
-const {host,viewer,scenario,sleep}=require('./queue-roles.cjs');
+const {host,viewer,scenario,sleep}=require('./queue-roles.cjs'),{flow}=require('./flow.cjs');
 const roles={host,viewer};
 
 // On the Mac, in the session of the signed-in user: a window needs one. It
 // reads commands from a file and answers on its output.
-async function agent(role,dir){
+async function agent(role,dir,repos){
  const file=path.join(dir,'in'),say=x=>process.stdout.write('@'+JSON.stringify(x)+'\n');
  let me,at=0,rest='',heard=Date.now(),left=false;
  const run=async({id,op,args})=>{
   try{
    if(op==='ping')return;
-   me??=roles[role]();
+   me??=roles[role]({repos:+repos});
    const value=await me[op](...args,...(op==='phase'?[event=>say({id,event})]:[]));
-   say({id,value:value??null});
+   say({id,value:(op==='stop'&&repos>1?await me.left():value)??null});
    if(op==='stop')left=true
   }catch(e){say({id,error:String(e?.message||e)})}
  };
@@ -41,13 +42,13 @@ async function agent(role,dir){
  process.exit(0)
 }
 const quote=x=>"'"+String(x).replaceAll("'","'\\''")+"'";
-async function far(role,port){
+async function far(role,port,repos){
  const mac=process.env.SKIFF_QA_MAC||'skiff-mac',root=process.env.SKIFF_QA_MAC_ROOT;
  if(!root)throw Error('SKIFF_QA_MAC_ROOT is the checkout on the Mac');
  const flags=['-o','BatchMode=yes','-o','ConnectTimeout=8','-o','ServerAliveInterval=5',mac];
  const dir=cp.execFileSync('ssh',[...flags,'umask 077; mktemp -d /private/tmp/skiff-queue.XXXXXX'],{encoding:'utf8',windowsHide:true}).trim();
  if(!/^\/private\/tmp\/skiff-queue\.\w+$/.test(dir))throw Error('Unexpected folder');
- const job='SKIFF_TEST_PEER_PORT='+port+' node tests/native/queue-devices.cjs --agent '+role+' '+dir;
+ const job='SKIFF_TEST_PEER_PORT='+port+' node tests/native/queue-devices.cjs --agent '+role+' '+dir+' '+repos;
  const out=cp.spawn('ssh',[...flags,'cd '+quote(root)+' && : > '+dir+'/in && sh mac-gui.sh '+quote(job)],{windowsHide:true,stdio:['ignore','pipe','inherit']});
  const send=cp.spawn('ssh',[...flags,'cat >> '+dir+'/in'],{windowsHide:true,stdio:['pipe','ignore','inherit']});
  const open=new Map();let next=0,ready;
@@ -75,14 +76,16 @@ async function far(role,port){
   const id=++next,event=typeof args.at(-1)==='function'?args.pop():null;
   open.set(id,{resolve,reject,event});write({id,op,args})
  });
- const me=Object.fromEntries(['start','gate','offline','asked','sessions','alive','phase','stopDaemon'].map(op=>[op,call(op)]));
+ const me=Object.fromEntries(['start','gate','offline','asked','sessions','alive','phase','stopDaemon','code',
+  'kill','restart','target','owner','calls','say','file','has','testing','joint','read','repos','git','text','write','disk','checked','link','unlink','ask'].map(op=>[op,call(op)]));
  return {...me,async stop(){
-  try{await Promise.race([call('stop')(),sleep(30000).then(()=>{throw Error('The Mac did not clean up')})])}
+  try{return await Promise.race([call('stop')(),sleep(30000).then(()=>{throw Error('The Mac did not clean up')})])}
   finally{await close()}
  }}
 }
-async function check([window,runs='1']){
- if(!['windows','mac'].includes(window))throw Error('windows or mac');
+async function check([window,runs='1',which]){
+ if(!['windows','mac'].includes(window)||which&&which!=='flow')throw Error('windows or mac, runs, flow');
+ const repos=which?2:1;
  const logs=process.env.SKIFF_QA_LOG||fs.mkdtempSync(path.join(os.tmpdir(),'skiff-queue-devices-'));
  fs.mkdirSync(logs,{recursive:true});
  let passed=0;
@@ -93,12 +96,12 @@ async function check([window,runs='1']){
   let home,away,result;
   try{
    // One after the other: what is there is cleaned up when the next one fails.
-   home=window==='mac'?host():await far('host',port);
-   away=window==='mac'?await far('viewer',port):viewer();
-   result=await scenario(home,away,{log,options:process.env.SKIFF_QA_BACKGROUND?{background:true}:{}});
+   home=window==='mac'?host({repos}):await far('host',port,repos);
+   away=window==='mac'?await far('viewer',port,repos):viewer();
+   result=await (which?flow:scenario)(home,away,{log,options:process.env.SKIFF_QA_BACKGROUND?{background:true}:{}});
    passed++
   }catch(e){log('FAILED',String(e?.message||e));result={failed:String(e?.message||e).slice(0,300)}}
-  finally{for(const x of [away,home])try{await x?.stop()}catch(e){log('cleanup',String(e));console.log('cleanup',String(e));process.exitCode=1}}
+  finally{for(const x of [away,home])try{const left=await x?.stop()??(which&&await x?.left());if(left?.length)throw Error('still running: '+left)}catch(e){log('cleanup',String(e));console.log('cleanup',String(e));process.exitCode=1}}
   const file=path.join(logs,window+'-'+String(run).padStart(2,'0')+'.log');fs.writeFileSync(file,lines.join('\n')+'\n');
   // Every run is reported. A failed one is not tried again.
   console.log('RUN '+run+' window on '+window+' '+((Date.now()-begun)/1000).toFixed(1)+' s '+JSON.stringify(result))

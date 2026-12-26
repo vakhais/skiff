@@ -52,19 +52,21 @@ const html = read('index.html')
       }
       if(file==='native-smoke.js'&&process.env.SKIFF_UI_BENCH==='1')code=read('ui-bench.js');
       if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_GIT_TEST==='1'){
-        if(file==='native-smoke.js')code=read('git-smoke.js');
+        if(file==='native-smoke.js')code=['changes','hooks','git'].map(n=>read(n+'-smoke.js')).join('\n');
         // The SSH-launched WKWebView is occluded even in a visible fixture.
-        // Keep the Git timer running there. Git, IPC and files remain real.
+        // Keep the timers of Git and of the review running there. Git, IPC and files remain real.
         if(file==='git.js'&&process.platform==='darwin')code=code.replace('const pauseWatch=()=>document.hidden&&!desktop.gitOut;','const pauseWatch=()=>false;');
+        if(file==='review.js'&&process.platform==='darwin')code=code.replace('!edit&&!document.hidden&&','!edit&&');
         // Only sample data in UI captures. Do not query account quotas.
         if(file==='app.js')code=code.replace('recoverCodex();loadProviders();','recoverCodex();');
       }
-      if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_QUEUE_TEST==='1'){
-        if(file==='native-smoke.js')code=read('queue-smoke.js');
+      if(process.env.SKIFF_RESTART_TEST&&[process.env.SKIFF_QUEUE_TEST,process.env.SKIFF_CREW_TEST,process.env.SKIFF_OLD_WINDOW_TEST].includes('1')){
+        if(file==='native-smoke.js')code=read(process.env.SKIFF_QUEUE_TEST==='1'?'queue-smoke.js':process.env.SKIFF_CREW_TEST==='1'?'team-smoke.js':'old-window-smoke.js');
         if(file==='app.js')code=code.replace('recoverCodex();loadProviders();','recoverCodex();');
       }
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_CONVERSATION_TEST==='1')code=read('conversation-smoke.js');
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_SESSION_RESUME_TEST==='1')code=read('session-resume-smoke.js');
+      if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&[process.env.SKIFF_QUEUE_TEST,process.env.SKIFF_SESSION_RESUME_TEST].includes('1'))code=read('retry-smoke.js')+'\n'+code;
       if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_LAB_TEST==='1')code=read('lab-smoke.js');
       if(process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_PEER_BROWSER_TEST==='1'){
         if(file==='native-smoke.js')code=read('peer-browser-smoke.js');

@@ -6,10 +6,19 @@
 //! falls back to the registered folder when that fails, and nothing here
 //! merges, removes or prunes: `past` and `state` are for the steps that will.
 use super::*;
-use std::process::Command;
+use std::{
+    collections::BTreeMap,
+    process::Command,
+    sync::Condvar,
+    time::{Duration, Instant},
+};
 
 mod lifecycle;
 pub(crate) use lifecycle::*;
+pub(crate) mod editor;
+pub(crate) use editor::in_editor;
+mod view;
+pub(crate) use view::*;
 
 static RECORDS: Mutex<()> = Mutex::new(());
 
@@ -72,6 +81,10 @@ pub(crate) struct Work {
     /// What the environment was prepared for (`environment`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     env: Option<String>,
+    /// (what was chosen here, the commit a hook made of it) that the user took
+    /// as it is, see `candidate::meant`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted: Vec<(String, String)>,
 }
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub(crate) struct Record {
@@ -104,7 +117,7 @@ pub(crate) enum Place {
     New,
 }
 
-pub(super) fn digest(parts: &[&str]) -> String {
+pub(crate) fn digest(parts: &[&str]) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     for p in parts {
@@ -118,9 +131,16 @@ pub(super) fn digest(parts: &[&str]) -> String {
 pub(super) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     git_with(dir, args, None, None)
 }
+/// For the steps of Skiff itself: the hooks of a folder can be the work of the
+/// agent there, and nobody asked for them.
+pub(super) fn unhooked() -> String {
+    format!("core.hooksPath={}", crate::agent::plain(&std::env::temp_dir().join(format!("skiff-no-hooks-{}", std::process::id()))))
+}
 /// `index`: one of its own instead of that of the folder. `objects`: where new
 /// objects go instead of the repository.
 pub(super) fn git_with(dir: &Path, args: &[&str], index: Option<&Path>, objects: Option<&Path>) -> Result<Vec<u8>> {
+    #[cfg(test)]
+    super::steps::ran(dir);
     let mut c = Command::new("git");
     #[cfg(windows)]
     {
@@ -137,14 +157,11 @@ pub(super) fn git_with(dir: &Path, args: &[&str], index: Option<&Path>, objects:
     if let Some(objects) = objects {
         c.env("GIT_OBJECT_DIRECTORY", crate::agent::plain(objects));
     }
-    let hooks = std::env::temp_dir().join(format!("skiff-no-hooks-{}", std::process::id()));
     let o = c
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .arg("-c")
-        .arg(format!("core.hooksPath={}", crate::agent::plain(&hooks)))
-        .args(["-c", "core.fsmonitor=false", "-c", "core.longpaths=true"])
+        .args(["-c", &unhooked(), "-c", "core.fsmonitor=false", "-c", "core.longpaths=true"])
         .args(args)
         .output()
         .map_err(|e| e.to_string())?;
@@ -193,40 +210,40 @@ fn save(db: &Path, r: &Record) -> Result<()> {
 
 impl Work {
     /// The folder a turn works in, after checking with plain file reads that
-    /// it is still the worktree Skiff made: its place, its link to the
-    /// repository in both directions, and its branch.
+    /// it is still the worktree Skiff made.
     pub(crate) fn open(&self, db: &Path) -> Result<PathBuf> {
-        let moved = |why: &str| format!("독립 작업 폴더를 확인하지 못해 실행을 보류했습니다 · {why}");
-        let store = db.with_file_name("worktrees").canonicalize().map_err(|_| moved("폴더가 없습니다."))?;
-        let meta = fs::symlink_metadata(&self.path).map_err(|_| moved("폴더가 없습니다."))?;
-        let path = self.path.canonicalize().map_err(|_| moved("폴더가 없습니다."))?;
-        if is_link(&meta) || !meta.is_dir() || path != self.path || path.parent() != Some(&store)
-            || path.file_name().and_then(|n| n.to_str()) != Some(self.folder.as_ref().unwrap_or(&self.id))
-        {
-            return Err(moved("경로가 바뀌었습니다."));
-        }
-        let gitdir = linked(&path).ok_or_else(|| moved("Git 연결이 바뀌었습니다."))?;
-        if self.gitdir.as_ref().is_some_and(|g| *g != gitdir)
-            || gitdir.parent().and_then(Path::parent) != Some(&self.common)
-            || back(&gitdir) != Some(path.join(".git"))
-        {
-            return Err(moved("Git 연결이 바뀌었습니다."));
-        }
-        let name = format!("refs/heads/{}", self.branch);
-        let read = |f: &str| fs::read_to_string(gitdir.join(f)).unwrap_or_default().trim().to_owned();
-        // During a rebase Git detaches HEAD and remembers the branch.
-        if read("HEAD") != format!("ref: {name}")
-            && read("rebase-merge/head-name") != name
-            && read("rebase-apply/head-name") != name
-        {
-            return Err(moved("브랜치가 바뀌었습니다."));
-        }
+        self.checked(db).map_err(|why| format!("독립 작업 폴더를 확인하지 못해 실행을 보류했습니다 · {why}"))
+    }
+    fn checked(&self, db: &Path) -> std::result::Result<PathBuf, &'static str> {
+        let path = checked(db, &self.path, self.folder.as_ref().unwrap_or(&self.id), self.gitdir.as_deref(), &self.common, &self.branch)?;
         let dir = if self.prefix.is_empty() { path } else { path.join(&self.prefix) };
         if !dir.is_dir() || !dir.canonicalize().is_ok_and(|d| d == dir) {
-            return Err(moved("프로젝트 폴더가 없습니다."));
+            return Err("프로젝트 폴더가 없습니다.");
         }
         Ok(dir)
     }
+}
+/// A worktree of Skiff by its place, its link to the repository in both
+/// directions, and its branch. Err: what is not as it was made.
+fn checked(db: &Path, at: &Path, name: &str, gitdir: Option<&Path>, common: &Path, branch: &str) -> std::result::Result<PathBuf, &'static str> {
+    const NONE: &str = "폴더가 없습니다.";
+    let store = db.with_file_name("worktrees").canonicalize().map_err(|_| NONE)?;
+    let meta = fs::symlink_metadata(at).map_err(|_| NONE)?;
+    let path = at.canonicalize().map_err(|_| NONE)?;
+    if is_link(&meta) || !meta.is_dir() || path != at || path.parent() != Some(&store) || path.file_name().and_then(|n| n.to_str()) != Some(name) {
+        return Err("경로가 바뀌었습니다.");
+    }
+    let found = linked(&path).ok_or("Git 연결이 바뀌었습니다.")?;
+    if gitdir.is_some_and(|g| *g != found) || found.parent().and_then(Path::parent) != Some(common) || back(&found) != Some(path.join(".git")) {
+        return Err("Git 연결이 바뀌었습니다.");
+    }
+    let name = format!("refs/heads/{branch}");
+    let read = |f: &str| fs::read_to_string(found.join(f)).unwrap_or_default().trim().to_owned();
+    // During a rebase Git detaches HEAD and remembers the branch.
+    if read("HEAD") != format!("ref: {name}") && read("rebase-merge/head-name") != name && read("rebase-apply/head-name") != name {
+        return Err("브랜치가 바뀌었습니다.");
+    }
+    Ok(path)
 }
 /// The private Git folder a linked worktree points to.
 pub(super) fn linked(path: &Path) -> Option<PathBuf> {
@@ -242,14 +259,61 @@ fn back(gitdir: &Path) -> Option<PathBuf> {
     gitdir.join(text.trim()).canonicalize().ok()
 }
 
+/// The Git folder behind this `.git`, and the one all its worktrees share.
+fn dirs(dot: &Path) -> Option<(PathBuf, PathBuf)> {
+    let dir = if dot.is_dir() { dot.to_owned() } else { linked(dot.parent()?)? };
+    let common = fs::read_to_string(dir.join("commondir")).map_or(dir.clone(), |c| dir.join(c.trim()));
+    Some((dir, common))
+}
+fn common_dir(root: &Path) -> Option<PathBuf> {
+    let dot = root.ancestors().map(|p| p.join(".git")).find(|p| p.exists())?;
+    dirs(&dot)?.1.canonicalize().ok()
+}
+/// Adding or removing a worktree of one repository, one at a time: Git reads
+/// all of them for it and gives up on one that is only half there. That is so
+/// for a moment. What takes longer is a checkout or a hook of the user, and
+/// whoever waits may hold what every project needs: it goes on beside those.
+pub(super) fn alone<T>(root: &Path, act: impl FnOnce() -> T) -> T {
+    let at = if root.join("objects").is_dir() { root.canonicalize().ok() } else { common_dir(root) }.unwrap_or_else(|| root.to_owned());
+    let _turn = Turn::take(at);
+    act()
+}
+/// Who adds or removes in which repository, and since when.
+static TURNS: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
+static OVER: Condvar = Condvar::new();
+struct Turn(PathBuf, Instant);
+impl Turn {
+    fn take(at: PathBuf) -> Self {
+        let limit = Duration::from_secs(5);
+        #[cfg(test)]
+        let limit = steps::limit(&at, limit);
+        let until = Instant::now() + limit;
+        let mut all = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let now = Instant::now();
+            // Whoever went on beside another one has its own moment as well.
+            let left = all.get(&at).map_or(Duration::ZERO, |since| until.max(*since + limit / 10).saturating_duration_since(now));
+            if left.is_zero() {
+                all.insert(at.clone(), now);
+                return Turn(at, now);
+            }
+            all = OVER.wait_timeout(all, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+}
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut all = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        // Not the turn of somebody who did not wait for this one.
+        if all.get(&self.0) == Some(&self.1) { all.remove(&self.0); }
+        OVER.notify_all();
+    }
+}
 /// Whether a folder is inside a repository with a commit, from files alone.
 /// Only decides who waits for whom; `begin` asks Git itself.
 fn committed(root: &Path) -> bool {
     let Some(dot) = root.ancestors().map(|p| p.join(".git")).find(|p| p.exists()) else { return false };
-    let dir = if dot.is_dir() { dot } else {
-        match linked(dot.parent().unwrap()) { Some(d) => d, None => return true }
-    };
-    let common = fs::read_to_string(dir.join("commondir")).map_or(dir.clone(), |c| dir.join(c.trim()));
+    let Some((dir, common)) = dirs(&dot) else { return true };
     let Ok(head) = fs::read_to_string(dir.join("HEAD")) else { return true };
     match head.trim().strip_prefix("ref: ") {
         Some(name) => common.join(name).exists() || common.join("reftable").exists()
@@ -364,6 +428,7 @@ fn new_work(session: &str, repo: &Repo, store: &Path, generation: u32) -> Work {
         folder: None,
         used: environment::now(),
         env: None,
+        accepted: vec![],
     }
 }
 /// Uncommitted work an earlier version did in the registered folder.
@@ -453,8 +518,8 @@ pub(crate) fn begin(db: &Path, w: &Value, kept: Option<Kept>) -> Result<bool> {
         environment::room(&store)?;
         r.work = Some(work.clone());
         save(db, &r)?;
-        let made = git(&root, &["worktree", "add", "--quiet", "--no-track", "-b", &work.branch,
-            &crate::agent::plain(&work.path), &work.base]).and_then(|_| {
+        let made = alone(&root, || git(&root, &["worktree", "add", "--quiet", "--no-track", "-b", &work.branch,
+            &crate::agent::plain(&work.path), &work.base])).and_then(|_| {
             work.path = work.path.canonicalize().map_err(|e| e.to_string())?;
             work.gitdir = linked(&work.path);
             work.open(db)
@@ -490,6 +555,31 @@ pub(crate) fn joined(db: &Path, w: &Value, run: &str) -> Result<()> {
     save(db, &r)
 }
 
+/// The same for a restore, which writes like a run. Only into the very work it
+/// was looked at in.
+pub(super) fn entered(db: &Path, root: &Path, session: &str, id: &str, generation: u32, run: &str) -> Result<()> {
+    let _one = RECORDS.lock().map_err(|_| "작업 공간 잠금 오류")?;
+    let mut r = load(db, root, session)?.ok_or("작업 공간 기록이 없습니다.")?;
+    let work = r.work.as_mut().filter(|w| w.state == State::Ready && w.id == id && w.generation == generation).ok_or("작업 공간 기록이 바뀌었습니다.")?;
+    if !work.runs.iter().any(|x| x == run) {
+        work.runs.push(run.to_owned());
+        work.used = environment::now();
+    }
+    save(db, &r)
+}
+/// The user took `commit` for what was chosen there. Another work goes on from
+/// a branch, so only this very one has to know.
+pub(super) fn accepted(db: &Path, project: &str, session: &str, place: &Value, tree: &str, commit: &str) -> Result<()> {
+    let root = root(db, project)?;
+    let _one = RECORDS.lock().map_err(|_| "작업 공간 잠금 오류")?;
+    let Some(mut r) = load(db, &root, session)? else { return Ok(()) };
+    let pair = (tree.to_owned(), commit.to_owned());
+    match r.work.as_mut().filter(|w| json!({"id":w.id,"generation":w.generation}) == *place) {
+        Some(w) if !w.accepted.contains(&pair) => w.accepted.push(pair),
+        _ => return Ok(()),
+    }
+    save(db, &r)
+}
 /// Changes where the next turn runs. A worktree with work in it is kept, and
 /// is used again once the conversation returns to it.
 pub(crate) fn prefer(db: &Path, project: &str, session: &str, choice: &str) -> Result<()> {
@@ -532,9 +622,14 @@ pub(crate) fn status(db: &Path, project: &str, session: &str) -> Value {
         Ok(match work {
             Some(x) => {
                 let open = x.open(db);
-                json!({"location":location,"kind":"own","branch":x.branch,"base":x.base,"target":x.target,"work":x.id,
+                let mut v = json!({"location":location,"kind":"own","branch":x.branch,"base":x.base,"target":x.target,"work":x.id,
                     "generation":x.generation,"excluded":x.excluded,"path":crate::agent::plain(&x.path),"problem":open.err(),
-                    "pinned":r.as_ref().is_some_and(|r| r.pinned)})
+                    "pinned":r.as_ref().is_some_and(|r| r.pinned)});
+                if in_editor(&x.path) {
+                    v["editor"] = json!(true);
+                    v["folder"] = json!(x.folder.as_ref().unwrap_or(&x.id));
+                }
+                v
             }
             None => json!({"location":location,"kind":"folder","path":crate::agent::plain(&root),
                 "kept":r.is_some_and(|r| r.kept.is_some()),"git":committed(&root)}),

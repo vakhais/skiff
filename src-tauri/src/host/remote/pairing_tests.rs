@@ -298,3 +298,46 @@ fn names_scopes_and_shares_change_only_when_that_is_stored() {
     fails(&far, || local(&far, json!({"op":"unshare","session":"s"})));
     fails(&near, || local(&near, json!({"op":"alias","id":far.id,"name":"작업실"})));
 }
+
+#[test]
+fn the_text_of_a_file_comes_over_the_connection_with_both_grants() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (near, far) = (host(a.path()), open(b.path()));
+    let root = b.path().join("app");
+    std::fs::create_dir(&root).unwrap();
+    for args in [&["init", "-q", "-b", "main"][..], &["add", "a.txt"]] {
+        std::fs::write(root.join("a.txt"), "text\n").unwrap();
+        super::super::prepare("git", |c| { c.current_dir(&root).args(args); });
+    }
+    std::fs::write(&far.registry, json!({"version":2,"projects":{"app":{"path":root.canonicalize().unwrap(),"level":4}}}).to_string()).unwrap();
+    far.remote.lock().unwrap().computer = true;
+    enter(&near, &far, &code(&far)).unwrap();
+    let id = same(&far)["devices"].as_object().unwrap().keys().next().unwrap().clone();
+    let [target, sid, worker] = [(); 3].map(|_| uuid::Uuid::new_v4().to_string());
+    local(&far, json!({"op":"catalog","version":2,"targets":[{"id":target,"scope":"p:test","name":"repo","root":"app","group":"test","choices":[{"provider":"codex","model":"m"}]}],
+        "items":[{"id":sid,"scope":"p:test","target":target,"provider":"codex","name":"one"},
+            {"id":worker,"scope":"p:test","target":target,"provider":"codex","name":"two","parent":sid,"worktree":true,"blocked":true}],"history":[]})).unwrap();
+    // The worker is at it, in a worktree of its own.
+    let (at, branch) = (far.registry.with_file_name("worktrees").join(&worker), format!("skiff/{worker}"));
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    for args in [&["commit", "-qm", "first"][..], &["worktree", "add", "-q", "-b", &branch, at.to_str().unwrap()]] {
+        super::super::testing::git(&root, args);
+    }
+    std::fs::write(at.join("a.txt"), "of the worker\n").unwrap();
+    let grant = |on: bool| local(&far, json!({"op":"scope","device":id,"excluded":[],"gitRead":on,"fileRead":true})).unwrap();
+    let read = |op: &str, sid: &str| {
+        let rooms = list(&near, &far).unwrap();
+        assert_eq!((&rooms["fileText"], &rooms["fileWork"]), (&json!(1), &json!(1)));
+        let room = rooms["rooms"].as_array().unwrap().iter().find(|r| r["id"] == json!(sid)).unwrap().clone();
+        ask(&near, &far, json!({"op":op,"session":sid,"start":room["start"],"path":"a.txt","dir":""}))
+    };
+    grant(true);
+    for (sid, text) in [(&sid, "text\n"), (&worker, "of the worker\n")] {
+        assert_eq!(read("fileText", sid).unwrap(), json!({"text":text,"version":super::cites::hash(text)}));
+    }
+    grant(false);
+    for sid in [&sid, &worker] {
+        assert_eq!(read("fileText", sid).unwrap_err(), DENY);
+    }
+    assert_eq!(read("fileTree", &worker).unwrap()["place"], json!({"kind":"team"}));
+}

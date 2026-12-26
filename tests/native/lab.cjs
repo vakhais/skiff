@@ -4,6 +4,7 @@
 const {fixture,sleep}=require('./fixture.cjs'),{create}=require('../../lab/create.cjs');
 const path=require('node:path'),fs=require('node:fs'),cp=require('node:child_process'),assert=require('node:assert/strict');
 const live=process.argv.includes('--live'),names=['lab.infra','lab.db','lab.api','lab.front'];
+if(live)process.env.SKIFF_REAL_PROVIDERS='1';
 const exe=process.platform==='win32'?'node.exe':'node';
 const read=file=>JSON.parse(fs.readFileSync(file,'utf8'));
 async function runLab(){
@@ -60,7 +61,8 @@ async function runLab(){
   await run.phase('recover',{timeout:320000,extra:{SKIFF_TEST_BACKGROUND:'1'}});
   const out=snapshot();
   assert.equal(row().state,'complete');
-  assert.equal(out.testRuns,2);assert.equal(out.test.code,0);assert.equal(out.recoveries,1);
+  // What had passed before the first repository moved still counts.
+  assert.equal(out.testRuns,1);assert.equal(out.test.code,0);assert.equal(out.recoveries,1);
   assert.equal(out.applied.length,4);assert.equal(turns(),10); // 5 workers, 4 checks, 1 final summary
   assert.ok(out.summary&&!out.summaryError,'No provider summary');
   const plan=JSON.parse(db.prepare('SELECT plan FROM finales WHERE id=?').get(first.id).plan);
@@ -68,7 +70,7 @@ async function runLab(){
   assert.equal(new Set(unique).size,10);
   const terminal=db.prepare("SELECT count(*) n FROM events WHERE run=? AND json_type(body,'$.done.result') IS NOT NULL");
   for(const runId of unique)assert.equal(terminal.get(runId).n,1,'missing or duplicate result');
-  console.log('Recovery: four repositories, two checks, ten unique completed turns');
+  console.log('Recovery: four repositories, one combined test, ten unique completed turns');
   assert.equal(new Set(out.started).size,5);
   const expected=['lab.infra/priority.json','lab.api/priority.mjs','lab.api/priority.test.mjs','lab.front/src/priority.ts','lab.db/002-priority.sql'].sort();
   const changed=[];

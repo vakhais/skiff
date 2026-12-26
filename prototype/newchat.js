@@ -18,7 +18,13 @@ function pickStart(members,chosen,filter){
 }
 
 const newChat=(()=>{
- const textKey='skiff.view.newChat.'+storageKey;
+ const textKey='skiff.view.newChat.'+storageKey,privacyKey=textKey+'.private';
+ let privateDraft=false;
+ try{privateDraft=localStorage.getItem(privacyKey)==='1'}catch{}
+ function rememberPrivacy(hidden){
+  privateDraft=hidden;
+  try{if(hidden)localStorage.setItem(privacyKey,'1');else localStorage.removeItem(privacyKey)}catch{}
+ }
  let st=null,text='',saveText,sending=false,git=null,ticket=0,picking=false;
  try{text=localStorage.getItem(textKey)||''}catch{}
  const active=()=>!!st;
@@ -63,8 +69,7 @@ const newChat=(()=>{
  }
  const handed=()=>{try{localStorage.removeItem(sentKey)}catch{}};
  function checkpoint(v,id,body,cites){
-  const s=v.chat,x={id,text:body,cites,project:st.project,peer:v.member.peer,member:v.member.id,repo:v.root.id,provider:v.provider,hidden:st.hidden,
-   ...(s?{mode:modeOf(s),plan:planSessions.has(s.uid),model:s.agentModel??null}:{})};
+  const x={id,text:body,cites,project:st.project,peer:v.member.peer,member:v.member.id,repo:v.root.id,provider:v.provider,hidden:st.hidden,...v.first};
   clearTimeout(saveText);
   try{
    localStorage.setItem(sentKey,JSON.stringify(x));localStorage.setItem(textKey,text);
@@ -95,7 +100,7 @@ const newChat=(()=>{
  }
  // Who gets what is picked here: the conversation this screen would start.
  function place(v=st&&view()){
-  if(!v||v.note||!v.group||!v.member||!v.root||!v.provider)return null;
+  if(!v||v.note||!v.group||!v.member||!v.root||!v.provider||st.hidden&&v.member.peer)return null;
   const at=[v.root.name,hostName(v.member)].filter(Boolean).join(' · ');
   if(!v.member.peer)return v.chat&&{fresh:true,key:v.chat.uid,s:v.chat,at};
   const id=ids.of(spot(v.member,v.root),v.provider);
@@ -129,16 +134,24 @@ const newChat=(()=>{
   if(sending)return focus();
   if(!filter&&!candidates(project).length)return toast('이 프로젝트에서 새 대화를 시작할 수 있는 컴퓨터가 없어요.');
   if(filter&&!startMembers(project).some(m=>(m.peer||'local')===filter))return toast('표시 중인 컴퓨터에 이 프로젝트가 없어요.');
+  closeProjectPage(false);
   remoteUI.leave();
   if(!st||st.project!==project.id||filter&&st.filter!==filter){
    forget(st?.chat);
-   st={project:project.id,key:project.key,filter,member:null,repo:null,hidden:false,
+   st={project:project.id,key:project.key,filter,member:null,repo:null,hidden:privateDraft,models:new Map(),
     provider:st?.provider||cur().provider||agentProviders.find(p=>p.ready)?.id||'codex',chat:null};
    settle();
    // Not today's defaults: another computer or agent would run it again.
    const x=pending();
-   if(x?.text===text.trim()&&x.project===project.id&&(!filter||(x.peer||'local')===filter))
-    Object.assign(st,{member:x.member,repo:x.repo,provider:x.provider,hidden:!!x.hidden})
+   if(x?.text===text.trim()&&x.project===project.id&&(!filter||(x.peer||'local')===filter)){
+    Object.assign(st,{member:x.member,repo:x.repo,provider:x.provider,hidden:!!x.hidden||privateDraft,fixed:true});
+    // Local recovery belongs to resume(), including selected-file modes.
+    if(x.peer){
+     st.plan=!!x.plan;
+     if(![2,4].includes(x.mode))st.choose=true;else st.mode=x.mode;
+     if(x.model)st.models.set(x.provider,x.model)
+    }
+   }
   }
   finishMark();
   ui.botPage=false;ui.expanded=false;ui.drawer=false;ui.mobileTool=false;ui.detail=null;git=null;
@@ -146,6 +159,7 @@ const newChat=(()=>{
  }
  function close(){
   if(!st)return;
+  if(!text)rememberPrivacy(false);
   forget(st.chat);st=null;git=null;ticket++
  }
  function leave(){if(sending)return;close();update();focusDraft()}
@@ -166,15 +180,29 @@ const newChat=(()=>{
   if(root&&!st.repo)st.repo=root.id;
   const offline=!!member?.peer&&remoteUI.offline(member.peer);
   const providers=!root?[]:member.peer?root.choices.map(id=>({id,name:providerNames[id]||id,ready:true})):agentProviders;
-  const ready=providers.filter(p=>p.ready),provider=(ready.find(p=>p.id===st.provider)||ready[0])?.id||null;
+  const ready=providers.filter(p=>p.ready),provider=(ready.find(p=>p.id===st.provider)||(!st.fixed&&ready[0]))?.id||null;
   const note=member?.pending?'연결 확인 중…':offline&&!(root&&remoteUI.keeps(member.peer))?hostName(member)+' 연결이 끊겼어요.':!member?'실행 컴퓨터를 다시 선택하세요.':!root?'레포를 다시 선택하세요.':!provider?'사용할 수 있는 에이전트가 없어요.':'';
-  return {all,group,members,member,root,providers,provider,offline,note,chat:!note&&!member.peer?chatFor(root,provider):null}
+  const v={all,group,members,member,root,providers,provider,offline,note};
+  if(note)return v;
+  const peer=member.peer,chat=peer?null:chatFor(root,provider);
+  const cap=peer?root.first?.cap:root.level,mode=st.mode??(chat?modeOf(chat):defaultMode(cap??2));
+  const plan=st.plan??(chat&&planSessions.has(chat.uid))??false;
+  const model=st.models.get(provider)??(peer?root.first?.models?.[provider]:modelOf(chat))??null;
+  const block=peer&&st.hidden?'비공개 대화는 이 기기에서만 시작할 수 있어요. 실행 컴퓨터를 되돌리거나 공유를 선택하세요.':
+   peer&&(!root.first||!root.hosted)?'첫 메시지 설정을 사용하려면 실행 컴퓨터의 Skiff를 업데이트하세요.':
+   st.choose||mode>cap||peer&&mode<2?'이 컴퓨터에서 사용할 실행 모드를 선택하세요.':'';
+  if(chat&&!block){
+   if(st.mode!=null)setMode(chat,mode);
+   if(plan)planSessions.add(chat.uid);else planSessions.delete(chat.uid);
+   if(st.models.has(provider))chat.agentModel=model
+  }
+  return {...v,cap,chat,first:{mode,plan,model},block}
  }
  const hostName=m=>m.peer?m.host||remoteUI.peers()[m.peer]?.name||'기본 컴퓨터':remoteUI.machine();
  // A real session object that is not in the workspace yet. Mode, plan, model
  // and file selection use the same rules as an open conversation.
  function chatFor(root,provider){
-  if(st.chat?.localId!==root.id){forget(st.chat);st.choose=false;st.chat=agentSession(provider,root,ids.of('local/'+root.id,'',taken));resume(st.chat)}
+  if(st.chat?.localId!==root.id){forget(st.chat);st.chat=agentSession(provider,root,ids.of('local/'+root.id,'',taken));resume(st.chat)}
   else if(st.chat.provider!==provider)st.chat={...agentSession(provider,root,st.chat.uid),...(st.chat.restrictedMode!=null?{restrictedMode:st.chat.restrictedMode}:{})};
   return st.chat
  }
@@ -193,54 +221,60 @@ const newChat=(()=>{
    (repos.length>1||repos.length&&repos[0].name!==group.name?'<span class="newSlash" aria-hidden="true">/</span>'+picker('startRepo','시작 레포',repos.map(r=>[r.id,r.name]),root?.id):'')+
    (root?.branch?fact('브랜치',root.branch):'')+
    (members.length?picker('startComputer','실행 컴퓨터',members.map(m=>[m.id,hostName(m)]),member?.id):'')+
-   (member?.local&&root?privacy(root):'')
+   (member&&root?privacy(root,member.peer):'')
  }
- function privacy(root){
-  const shared=remoteUI.sharesLocal(root),[icon,label,tip]=st.hidden?['Lock','비공개','이 대화와 워커는 이 컴퓨터에서만 볼 수 있음']:
+ function privacy(root,peer){
+  const shared=peer||remoteUI.sharesLocal(root),[icon,label,tip]=st.hidden?['Lock','비공개','이 대화와 워커는 이 컴퓨터에서만 볼 수 있음']:
    shared?['','내 기기와 공유','프로젝트 공유 설정을 따름']:['','공유 안 함','현재 이 프로젝트는 다른 기기에 공유하지 않음'];
   return btn('newChat:private',(icon?ic(icon,14):'')+'<span>'+label+'</span>','newPick end'+(st.hidden?' gold':''),label+' · '+tip,'id="newChatPrivate" aria-pressed="'+st.hidden+'"'+(sending?' disabled':''))
  }
  function foot(v){
-  const s=v.chat,agent=s&&agentOn(s),picked=s&&pickedFiles.get(s.uid);
-  const tools=s?ib('newChat:pick','Paperclip',agent?'파일 선택 · 메시지에 경로 참조':picked?'파일 다시 선택 · '+picked.files.length+'개 선택됨':'보낼 파일 선택 · 최대 8개','cIc',15)+
+  const s=v.chat,agent=!!v.member?.peer||s&&agentOn(s),picked=s&&pickedFiles.get(s.uid);
+  const tools=v.first?ib('newChat:pick','Paperclip',agent?'파일 선택 · 메시지에 경로 참조':picked?'파일 다시 선택 · '+picked.files.length+'개 선택됨':'보낼 파일 선택 · 최대 8개','cIc',15)+
    (picked&&!agent?'<small>'+picked.files.length+'개</small>':'')+
-   liveModeTools(modeOf(s),planSessions.has(s.uid),levelName(v.root),'newChat:modes',agent):'';
-  return tools+'<span class="grow"></span>'+
-   (v.provider?btn('newChat:agents',providerMark(v.provider)+'<span class="cut">'+esc(providerNames[v.provider]||v.provider)+'</span>'+ic('ChevronDown',12),'cPill dockAgent','에이전트 · '+(providerNames[v.provider]||v.provider),'aria-haspopup="listbox" aria-expanded="false"'):'')+
-   (s?btn('newChat:models','<span class="cut">'+esc(modelName(s))+'</span>'+ic('ChevronDown',12),'cPill dockModel','모델 · '+modelName(s),'aria-haspopup="listbox" aria-expanded="false"'):'')+
-   btn('newChat:send',sending?'<i class="spin"></i>':ic('ArrowUp',15),'sendIcon',sending?'대화를 만드는 중':'대화 시작 · Enter',v.note||sending?'disabled':'')
+   liveModeTools(v.first.mode,v.first.plan,v.cap==null?'미확인':levelName({level:v.cap}),'newChat:modes',agent):'';
+  const label=v.provider?providerNames[v.provider]||v.provider:'에이전트 선택';
+  const agentButton=v.providers.length?btn('newChat:agents',(v.provider?providerMark(v.provider):'')+'<span class="cut">'+esc(label)+'</span>'+ic('ChevronDown',12),'cPill dockAgent','에이전트 · '+label,'aria-haspopup="listbox" aria-expanded="false"'):'';
+  return liveDockBar({tools,agent:agentButton,modelGo:v.first&&'newChat:models',model:dockModelLabel(v.first?.model),
+   actions:btn('newChat:send',sending?'<i class="spin"></i>':ic('ArrowUp',15),'sendIcon',sending?'대화를 만드는 중':'대화 시작 · Enter',v.note||v.block||sending?'disabled':'')})
  }
  function gitPanel(v){
-  if(!v.chat||!agentOn(v.chat))return '';
-  if(git?.id!==v.root.id)loadGit(v.root);
+  if(!v.root||!v.member)return '';
   const title='<header class="cut">'+esc(v.root.name)+'</header>';
+  const peer=v.member.peer;
+  if(!v.first||v.offline||peer&&!v.root.first?.git||!peer&&!agentOn(v.chat)){
+   git=null;ticket++;
+   return title+'<p>'+esc(v.note||(v.offline?'다시 연결되면 Git 내역을 표시해요.':'Git 조회 권한이 필요해요.'))+'</p>'
+  }
+  const id=spot(v.member,v.root);
+  if(git?.id!==id)loadGit(v,id);
   if(git.problem)return title+'<p>'+esc(git.problem)+'</p>';
   if(!git.base)return title+'<p>Git 내역을 불러오는 중…</p>';
   // A file with staged and unstaged edits comes back as two rows.
   const files=[...new Map([...git.base.files].reverse().map(f=>[f.path,f])).values()].reverse(),more=files.length-8;
-  return title+'<h3>커밋 전 변경'+(files.length?'':' 없음')+'</h3>'+
+  if(!files.length)return '';
+  return title+'<h3>커밋 전 변경 '+files.length+'</h3>'+
    each(files.slice(0,8),f=>'<div class="row rvFile" title="'+esc(f.path)+'">'+reviewView.pathHtml(f.path)+'<span class="grow"></span><small class="newChange'+(f.change==='U'?' red':'')+'">'+(changeWord[f.change]||'수정')+'</small></div>')+
-   (more>0?'<p>외 '+more+'개'+(git.base.clipped?' 이상':'')+'</p>':'')+
-   (git.commits.length?'<h3>최근 커밋</h3>'+each(git.commits,c=>'<div class="row rvFile" title="'+esc(c.subject+' · '+c.author)+'"><b class="cut">'+esc(c.subject||'제목 없음')+'</b><span class="grow"></span><small class="newChange">'+esc(c.date.slice(5,10).replace('-','.'))+'</small></div>'):'')
+   (more>0?'<p>외 '+more+'개'+(git.base.clipped?' 이상':'')+'</p>':'')
  }
  const changeWord={A:'새 파일','?':'새 파일',D:'삭제',U:'충돌',T:'유형 변경'};
  // The same read-only query as the Git tab, for a registered local repository.
- async function loadGit(root){
-  const mine=++ticket;git={id:root.id,base:null,commits:[]};
+ const preview=(v,kind,dir)=>remoteUI.rpc(v.member.peer,{op:'startPreview',target:v.root.id,provider:v.provider,kind,dir,...(kind==='git'?{statusOnly:true}:{})});
+ async function loadGit(v,id){
+  const mine=++ticket,root=v.root;git={id,base:null};
   const ask=request=>sourceApi('git_history',{request:{project:root.id,worker:null,...request}});
   try{
-   const base=await ask({action:'status'});
-   const commits=base.empty?[]:(await ask({action:'log',ref:'',query:'',offset:0})).commits.slice(0,6);
-   if(mine===ticket)git={id:root.id,base,commits}
-  }catch(e){if(mine===ticket)git={id:root.id,problem:String(e),commits:[]}}
+   const base=v.member.peer?(await preview(v,'git')).base:await ask({action:'status'});
+   if(mine===ticket)git={id,base}
+  }catch(e){if(mine===ticket)git={id,problem:String(e)}}
   if(mine===ticket&&st)refresh()
  }
  function page(){
   const v=view(),panel=gitPanel(v);
   return landingShell(viewTabs(viewTab('showChat','<span class="cut">새 대화</span>',true,'새 대화',{cls:'chatTab',close:ib('newChat:leave','X','새 대화 닫기','flatIc',13)})),
-   '','<div id="newChatGit" class="rvSide newGit">'+panel+'</div>',!panel,
+   '','<div id="newChatGit" class="rvSide newGit">'+panel+'</div>',!v.root,
    '<section class="newChat composer liveComposer" aria-label="새 대화">'+
-   '<div id="newChatNote" role="status">'+esc(v.group?v.note:'프로젝트를 다시 선택하세요.')+'</div>'+
+   '<div id="newChatNote" role="status">'+esc(v.group?v.note||v.block:'프로젝트를 다시 선택하세요.')+'</div>'+
    '<div id="newChatBar" class="row">'+bar(v)+'</div><div class="entry compDock"><div id="newChatRefs">'+pickedRefs.startChips()+'</div>'+
    '<textarea id="newChatText" rows="3" aria-label="새 대화 메시지" placeholder="메시지를 입력하세요…"'+(sending?' readonly':'')+'>'+esc(text)+'</textarea>'+
    '<div id="newChatFoot" class="row inputBar compFoot">'+foot(v)+'</div></div></section>')
@@ -249,7 +283,7 @@ const newChat=(()=>{
  function refresh(){
   if(!st||!$('#newChatText'))return;
   const v=view(),panel=gitPanel(v);
-  for(const [id,html] of [['newChatBar',bar(v)],['newChatFoot',foot(v)],['newChatNote',esc(v.group?v.note:'프로젝트를 다시 선택하세요.')],['newChatRefs',pickedRefs.startChips()],['newChatGit',panel]]){
+  for(const [id,html] of [['newChatBar',bar(v)],['newChatFoot',foot(v)],['newChatNote',esc(v.group?v.note||v.block:'프로젝트를 다시 선택하세요.')],['newChatRefs',pickedRefs.startChips()],['newChatGit',panel]]){
    const el=$('#'+id),kept=document.createElement('div');kept.innerHTML=html;
    if(!el||el.innerHTML===kept.innerHTML)continue;
    const inside=el.contains(document.activeElement)?document.activeElement:null,key=inside&&(inside.id?'#'+inside.id:'[data-go="'+inside.dataset.go+'"]');
@@ -257,14 +291,24 @@ const newChat=(()=>{
    if(key)$(key,el)?.focus({preventScroll:true})
   }
   $('#newChatText').readOnly=sending;
-  $('.work[data-active="home"]')?.classList.toggle('bare',!panel)
+  $('.work[data-active="home"]')?.classList.toggle('bare',!v.root)
  }
  function choose(id,value){
   if(sending)return;
-  if(id==='startProject'){const g=groups().find(g=>g.id===value);if(g)Object.assign(st,{project:g.id,key:g.key,filter:null,member:null,repo:null,hidden:false})}
-  if(id==='startComputer')Object.assign(st,{member:value,repo:null,hidden:false});
+  const prev=view();
+  if(id!=='agent'&&prev.first){
+   if(prev.first.mode===5){st.choose=true;delete st.mode}
+   if(prev.first.mode<=2)st.mode=prev.first.mode;
+   st.plan=prev.first.plan
+  }
+  if(id==='startProject'){const g=groups().find(g=>g.id===value);if(g)Object.assign(st,{project:g.id,key:g.key,filter:null,member:null,repo:null})}
+  if(id==='startComputer'){
+   const roots=prev.members.find(m=>m.id===value)?.roots||[];
+   const same=roots.filter(r=>prev.root?.repoKey&&r.repoKey===prev.root.repoKey);
+   Object.assign(st,{member:value,repo:same.length===1?same[0].id:null})
+  }
   if(id==='startRepo')st.repo=value;
-  if(id==='agent')st.provider=value;
+  if(id==='agent'){st.provider=value;st.fixed=true}
   refresh()
  }
  // Another agent cannot take over an id that may be in use. What was chosen for
@@ -286,7 +330,7 @@ const newChat=(()=>{
  async function create(submit=false){
   if(!st||sending)return;
   const v=view(),body=text.trim();
-  if(v.note||!v.group)return toast(v.note||'프로젝트를 다시 선택하세요.');
+  if(v.note||v.block||!v.group)return toast(v.note||v.block||'프로젝트를 다시 선택하세요.');
   if(submit&&!body)return focus();
   if(new TextEncoder().encode(body).length>64000)return toast('메시지는 64KB까지 보낼 수 있어요.');
   if(submit&&v.chat&&!agentOn(v.chat)&&!pickedFiles.get(v.chat.uid))return toast('이 요청에 포함할 파일을 선택하세요.');
@@ -312,7 +356,7 @@ const newChat=(()=>{
    if(v.member.peer)ids.tried(at,v.provider);
    if(submit)checkpoint(v,id,body,cites);
    if(v.member.peer){
-    const made=await remoteUI.start(v.member.peer,v.root.id,v.provider,{id,text:submit?body:'',cites,here,
+    const made=await remoteUI.start(v.member.peer,v.root.id,v.provider,{id,text:submit?body:'',cites,first:v.first,here,
      opened:(key,sent)=>{if(submit){setText('');handed()}sent?pickedRefs.clear('@new'):pickedRefs.move('@new',key);ids.drop(at);close()}});
     // It was made while another view was open. What was picked needs its id.
     if(!made&&!refs.length)ids.drop(at);
@@ -344,13 +388,39 @@ const newChat=(()=>{
   const v=view(),s=v.chat,anchor=document.querySelector('[data-go="newChat:'+go+'"]');
   if(go==='send')return create(true);
   if(sending||!anchor)return;
-  if(go==='private'){st.hidden=!st.hidden;return refresh()}
+  if(go==='private'){st.hidden=!st.hidden;rememberPrivacy(st.hidden);return refresh()}
   if(go==='agents')return skiffMenus.list(anchor,v.providers.map(p=>({label:p.name,description:p.ready?'':p.note||'',disabled:!p.ready,icon:'Bot',run:()=>choose('agent',p.id)})),{name:'에이전트',width:260,selected:v.providers.findIndex(p=>p.id===v.provider)});
-  if(!s)return;
-  if(go==='modes')return liveModeMenu(anchor,modeOf(s),v.root.level,{select:n=>{setMode(s,n);if(st)st.choose=false;refresh()},plan:planSessions.has(s.uid),
-   togglePlan:agentOn(s)&&(()=>{planSessions.has(s.uid)?planSessions.delete(s.uid):planSessions.add(s.uid);refresh()})});
-  if(go==='models')return modelMenu(s,anchor,id=>{s.agentModel=id;(state.agentModels||={})[s.provider]=id;save();refresh()});
+  if(!v.first)return;
+  const mine=st,valid=()=>st===mine&&!sending&&view().root?.id===v.root.id&&view().member?.id===v.member.id&&view().provider===v.provider;
+  if(go==='modes')return liveModeMenu(anchor,v.first.mode,v.cap??0,{host:hostName(v.member),select:n=>{
+   if(!valid())return;
+   st.mode=n;st.choose=false;refresh()
+  },plan:v.first.plan,togglePlan:(v.member.peer||agentOn(s))&&(()=>{if(valid()){st.plan=!v.first.plan;refresh()}})});
+  if(go==='models'){
+   const select=id=>{
+    if(!valid())return;
+    st.models.set(v.provider,id);
+    if(s){(state.agentModels||={})[s.provider]=id;save()}
+    refresh()
+   };
+   if(s)return modelMenu(s,anchor,select);
+   if(v.offline||!v.root.first)return toast('실행 컴퓨터에 연결되면 모델을 선택할 수 있어요.');
+   skiffMenus.list(anchor,[{label:'모델 목록을 불러오는 중…',disabled:true}],{name:'모델',width:300});
+   try{
+    const models=await remoteUI.rpc(v.member.peer,{op:'models',target:v.root.id,provider:v.provider});
+    if(valid()&&anchor.isConnected&&skiffMenus.isOpen(anchor))showModelList(anchor,models,v.first.model,providerNames[v.provider],select)
+   }catch(e){if(valid()&&skiffMenus.isOpen(anchor)){skiffMenus.close();toast(String(e))}}
+   return
+  }
   if(go==='pick'){
+   if(v.member.peer){
+    if(v.offline||!v.root.first?.files)return toast(v.offline?'연결되면 파일을 선택할 수 있어요.':'실행 컴퓨터의 파일 탐색 권한이 필요해요.');
+    return remoteUI.pickFrom(anchor,v.root.name,()=>valid()&&view().root.first?.files,dir=>preview(v,'tree',dir),path=>{
+     if(!valid())return;
+     const el=$('#newChatText');
+     el.value+=(el.value&&!/\s$/.test(el.value)?' ':'')+'@'+JSON.stringify(path)+' ';setText(el.value);focus()
+    })
+   }
    if(picking)return;
    let pick;picking=true;
    try{pick=await sourceApi('pick_sources',{project:s.localId,session:s.uid})}finally{picking=false}

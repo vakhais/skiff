@@ -61,6 +61,31 @@ test('looks while the app settles only record',()=>{
  assert.equal(w([{...row,count:2}]).length,1)
 });
 
+test('a reservation that ends is announced once, whatever else the conversation did',()=>{
+ const w=noticeWatch(),wait=(over,more)=>({failed:true,result:'1/failed'+(over||''),quiet:!over,plans:[{id:'q',last:true,open:!over,over:over||''}],...more});
+ run(w,{});
+ assert.deepEqual(run(w,{result:'1/failed',failed:true,plans:[{id:'q',last:true,open:false,over:''}]}),['error']);
+ assert.deepEqual(run(w,wait()),[]);
+ assert.deepEqual(run(w,wait('used')),['error']);
+ assert.deepEqual(run(w,wait('used')),[]);
+ // Reserved again and called off by the user, or started: nothing to say.
+ assert.deepEqual([run(w,wait()),run(w,{...wait(),plans:[{id:'q',last:true,open:false,over:''}]}),run(w,wait()),run(w,{})],[[],[],[],[]]);
+ // Its own attempt met the limit once more and it goes on waiting.
+ assert.deepEqual(run(w,wait('',{result:'2/failed'})),[]);
+ assert.deepEqual(run(w,{}),[]);
+ assert.deepEqual(run(w,wait('expired',{result:'3/failed'})),['error']);
+ // An earlier request ends its wait while another one runs.
+ const v=noticeWatch(),old=over=>({plans:[{id:'q',last:false,open:!over,over:over||''}]});
+ run(v,old());assert.deepEqual(run(v,old('account')),['error'])
+});
+
+test('a limit that ends while a result is unknown is one notice',()=>{
+ const w=noticeWatch(),at=(wait,over)=>({failed:true,wait,count:wait?1:0,result:'1/failed'+over,quiet:!over,plans:[{id:'q',last:true,open:!over,over}]});
+ run(w,at('',''));
+ assert.deepEqual(run(w,at('결과 확인','used')),['approval']);
+ assert.deepEqual([run(w,at('결과 확인','used')),run(w,at('','used'))],[[],[]])
+});
+
 // The whole module with the page around it replaced.
 function app({mac=true,state='on',opened=null,askError=null,toast=()=>{}}={}){
  const calls=[],heard={},performed=[],timers=new Map(),document={hidden:false,addEventListener:(name,f)=>heard[name]=f};
@@ -72,10 +97,11 @@ function app({mac=true,state='on',opened=null,askError=null,toast=()=>{}}={}){
   window:{addEventListener:(name,f)=>heard[name]=f,__TAURI__:{event:{listen:async(name,f)=>{heard[name]=f}},
    core:{invoke:async(_,{request})=>{calls.push(request);if(askError&&request.action==='ask')throw askError;return request.action==='opened'?{key:opened}:{state}}}}},
   waitingChats:()=>c.waits,unreadChats:()=>[],openChat:()=>c.open,openMain:()=>c.main??c.open,realWorkspace:()=>true,projectFor:()=>({name:'Skiff Lab'}),
-  teamBusy:s=>s.team?.phase==='working',perform:go=>performed.push(go),
+  teamBusy:s=>s.team?.phase==='working',hostQueue:{plans:s=>s.plans||[]},perform:go=>performed.push(go),
   setLine:(a,b)=>a+b,setToggle:a=>a,setGroup:(_,lines)=>lines,btn:(go,label)=>'['+go+' '+label+']',each:(a,f)=>a.map(f).join(''),save(){},
   remoteUI:{rooms:()=>c.rooms,offline:p=>c.away.has(p),keyOf:r=>r.peer+'/'+r.id+'/0',title:r=>r.name}};
- const notices=vm.runInNewContext(attention.slice(0,attention.indexOf('const readKey='))+source+'\nnotices',page);
+ const recovery=fs.readFileSync(require.resolve('./recovery.js'),'utf8');
+ const notices=vm.runInNewContext(attention.slice(0,attention.indexOf('const readKey='))+recovery.slice(0,recovery.indexOf('function recoverText'))+source+'\nnotices',page);
  const shown=()=>calls.filter(r=>r.action==='show').map(r=>r.key+' | '+r.title+' | '+r.body);
  const read=()=>calls.filter(r=>r.action==='read').map(r=>r.key);
  return {...c,c,page,notices,calls,heard,performed,shown,read,run:()=>{for(const [id,f] of [...timers])if(timers.delete(id))f()}}
@@ -100,6 +126,57 @@ test('requests of workers and results of teams name the main conversation only',
  a.sessions[0].team={phase:'working'};a.notices.sync();
  a.sessions[0].team={phase:'interrupted',error:'병합 보류'};a.notices.sync();
  assert.deepEqual(a.shown().slice(1),['main | 필터 개선 | 팀 작업 완료 · Skiff Lab','main | 필터 개선 | 오류로 중단됨 · Skiff Lab'])
+});
+test('a limit names itself and why it no longer waits',async()=>{
+ const a=app(),p={id:'q',last:true,open:false,over:'',text:'사용 한도 도달'},s=main({run:{id:'1',phase:'running'}});a.sessions.push(s);
+ await a.notices.start();a.c.now+=6000;a.notices.sync();
+ s.run.phase='failed';s.plans=[p];a.notices.sync();
+ s.plans=[{...p,open:true}];a.notices.sync();
+ // An approval of a worker is open as well: this is about the reservation.
+ a.c.waits=[{key:'main',kind:'승인 대기',count:1,title:'필터 개선'}];a.notices.sync();
+ s.plans=[{...p,over:'expired',text:'예약이 만료됐어요'}];a.notices.sync();a.notices.sync();
+ assert.deepEqual(a.shown(),['사용 한도 도달','승인 대기','예약이 만료됐어요'].map(x=>'main | 필터 개선 | '+x+' · Skiff Lab'))
+});
+test('a reservation of a paired computer that ends is told once, one that waits is not',async()=>{
+ const a=app(),room={peer:'p',id:'r',name:'원격 대화',host:'작업 PC',status:'실패',time:'10:00'},limit={id:'q',provider:'codex',state:'reserved',reset:9e6,over:null,open:true};
+ a.sessions.push(main());a.rooms.push(room);
+ await a.notices.start();a.c.now+=6000;a.notices.sync();
+ room.limits=[limit];a.notices.sync();
+ // Its own attempt was turned down again and is looked at.
+ room.limits=[{...limit,state:'checking'}];a.notices.sync();
+ assert.deepEqual(a.shown(),[]);
+ room.limits=[{...limit,state:'unknown',over:'expired',open:false}];a.notices.sync();a.notices.sync();
+ assert.deepEqual(a.shown(),['p/r/0 | 원격 대화 | 예약이 만료됐어요 · 작업 PC']);
+ // One that was called off says nothing.
+ room.limits=[limit];a.notices.sync();delete room.limits;a.notices.sync();
+ assert.equal(a.shown().length,1)
+});
+test('what an earlier request came to says nothing about a later run',async()=>{
+ const a=app(),s=main({run:{id:'2',phase:'running'}}),old={id:'q',last:false,open:false,over:'expired',text:'예약이 만료됐어요'};
+ const next=async(phase,plans)=>{s.run.phase=phase;s.plans=plans;a.notices.sync();return a.shown().map(x=>x.split(' | ')[2])};
+ a.sessions.push(s);s.plans=[old];
+ await a.notices.start();a.c.now+=6000;a.notices.sync();
+ assert.deepEqual(await next('failed',[old]),['오류로 중단됨 · Skiff Lab']);
+ a.calls.length=0;s.run.id='3';await next('running',[old]);
+ // This one waits for its plan and goes on by itself.
+ assert.deepEqual(await next('failed',[old,{id:'n',last:true,open:true,over:'',text:'사용 한도 도달'}]),[]);
+ // A team that fails later is not stopped by the limit of the last run.
+ const p={id:'n',last:true,open:false,over:'',text:'사용 한도 도달'};
+ s.plans=[p];s.team={phase:'working'};a.notices.sync();s.team={phase:'failed'};a.notices.sync();
+ assert.deepEqual(a.shown().map(x=>x.split(' | ')[2]),['오류로 중단됨 · Skiff Lab'])
+});
+test('a paired conversation names the limit that stopped it and is quiet while it waits',async()=>{
+ const a=app(),room={peer:'p',id:'r',name:'원격 대화',host:'작업 PC',status:'실행 중',time:'10:00'},limit={id:'q',last:true,provider:'codex',state:'checking',reset:null,over:null,open:false};
+ const next=(status,time,...limits)=>{Object.assign(room,{status,time,limits});a.notices.sync();return a.shown().map(x=>x.split(' | ')[2])};
+ a.sessions.push(main());a.rooms.push(room);
+ await a.notices.start();a.c.now+=6000;a.notices.sync();
+ assert.deepEqual(next('실패','10:01',limit),['사용 한도 도달 · 작업 PC']);
+ a.calls.length=0;
+ const wait={...limit,state:'reserved',reset:9e6,open:true};
+ next('실패','10:01',wait);next('실행 중','10:05');
+ assert.deepEqual(next('실패','10:06',wait),[],'turned down once more');
+ next('실행 중','10:10');
+ assert.deepEqual(next('실패','10:11',{...limit,last:false,state:'unknown',over:'expired'}),['오류로 중단됨 · 작업 PC'])
 });
 test('a remote conversation whose workers took part finishes as a team',async()=>{
  const a=app(),room={peer:'p',id:'r',name:'원격 대화',host:'작업 PC',status:'실행 중'};

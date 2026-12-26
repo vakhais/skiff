@@ -3,16 +3,20 @@
 // for the user. Read marks belong to the viewing computer, like the closed
 // view: never put them in the synced workspace or send them to a peer.
 // A mark is the result that was last on screen, '' while a run is still open.
+// Behind it stand the reservations that ended (`endedPlans`). One that was
+// seen stays seen, whatever run comes next.
 function readMarks(saved={}){
  const marks=new Map(Object.entries(saved)),unread=new Set();
+ const parts=/ [^ /]+\/[a-z]+/g,ends=x=>x.match(parts)||[],run=x=>x.replace(parts,'');
  // rows: {key, result, visible, quiet}. result is null while the run is open.
  // A conversation seen for the first time starts as read.
  function observe(rows){
   let changed=false;
   const put=(key,value)=>{if(marks.get(key)!==value){marks.set(key,value);changed=true}};
   for(const {key,result,visible,quiet} of rows){
-   if(result===null)put(key,'');
-   else if(visible||quiet||!marks.has(key))put(key,result);
+   const old=marks.get(key)??result??'',seen=ends(old);
+   if(result===null)put(key,seen.join(''));
+   else if(visible||!marks.has(key)||(quiet||run(result)===run(old))&&ends(result).every(x=>seen.includes(x)))put(key,result);
    if(result!==null&&marks.get(key)!==result)unread.add(key);
    else unread.delete(key)
   }
@@ -31,17 +35,21 @@ function teamResult(s){
  const {phase,error,cancelled}=s.team||{};
  return phase==='interrupted'&&error&&!cancelled?'failed':['done','failed'].includes(phase)?phase:''
 }
-function localResult(s,busy=false){
+const endedPlans=plans=>plans.filter(p=>!p.open&&p.over).map(p=>' '+p.id+'/'+p.over).join('');
+// `plans`: requests that wait for a used-up plan (host-queue.js). A run that is
+// resumed later has not failed yet, one that no longer is needs the user.
+function localResult(s,busy=false,plans=[]){
  const {id,phase='idle',interrupted}=s.run||{};
  if(busy||['running','retrying','waiting'].includes(phase))return {result:null};
  // Stopping a run is the user's own action. An interrupted host is not.
  // A team leaves the main run as it was, idle in a new conversation.
- return {result:(id||'')+'/'+phase,quiet:phase==='idle'&&!teamResult(s)||phase==='stopped'&&!interrupted}
+ return {result:(id||'')+'/'+phase+endedPlans(plans),
+  quiet:phase==='idle'&&!teamResult(s)||phase==='stopped'&&!interrupted||plans.some(p=>p.last&&p.open)}
 }
 function remoteResult(r){
- const status=r.status||'대기';
+ const status=r.status||'대기',plans=r.limits||[];
  if(!['완료','실패','중단','대기'].includes(status))return {result:null};
- return {result:status+'/'+(r.time||''),quiet:status==='대기'||status==='중단'}
+ return {result:status+'/'+(r.time||'')+endedPlans(plans),quiet:status==='대기'||status==='중단'||plans.some(p=>p.last&&p.open)}
 }
 // Remote conversations with a worker still running. The catalog has no team.
 const remoteTeams=rooms=>new Set(rooms.filter(r=>r.parent&&remoteResult(r).result===null).map(r=>r.peer+'/'+r.parent));
@@ -62,7 +70,7 @@ const chatMarks=(()=>{
   if(desktop.child)return;
   const open=openChat(),peers=new Map();
   const rows=state.sessions.filter(s=>!s.deleted&&s.parent===null).map(s=>
-   ({key:s.uid,visible:s.uid===open,...localResult(s,teamBusy(s))}));
+   ({key:s.uid,visible:s.uid===open,...localResult(s,teamBusy(s),hostQueue.plans(s))}));
   for(const r of remoteUI.rooms()){
    if(!r.peer||r.parent||remoteUI.offline(r.peer))continue;
    const key=remoteUI.keyOf(r);

@@ -102,6 +102,42 @@
   }
   if(['delegate','relay','relayback'].includes(mode)&&provider==='claude')s.agentModel='haiku';
   profiles[0].model=providerIndex(provider);profiles[0].prompt='Reply only BOT_OK to ping.';
+  if(mode==='groups'){
+   // Same layout on both computers. The four internal checks never count as people.
+   const crewId=crypto.randomUUID(),workers=[];
+   s.messages.push({me:true,text:'QA goal'},{crewId,teamPlan:true,text:'QA plan'});
+   for(let i=0;i<9;i++){
+    const id=['codex','claude','antigravity'][i%3],verification=i>=5;
+    const w={...newSession('QA '+i,providerIndex(id),state.sessions.indexOf(s),s.p,s.h,s.branch),
+     uid:crypto.randomUUID(),parentUid:s.uid,localId:root.id,provider:id,worktree:true,verification,
+     crewId:verification?undefined:crewId,messages:[{me:true,text:'sample'},{text:'finished'}],status:'완료'};
+    initRun(w);w.status='완료';state.sessions.push(w);workers.push(w);
+    s.messages.push({crewId,workerUid:w.uid,verification,workerReport:{worker:'W'+(i+1),name:w.name,status:'완료',provider:id,reply:'internal sample'},text:'internal sample'});
+    if(i===2)s.messages.push({text:'QA progress'})
+   }
+   s.messages.push({crewId,testResult:{status:'skipped',code:0},text:'QA skipped'},
+    {crewId,testResult:{status:'passed',code:0},text:'QA passed'},
+    {crewId,mergeResult:true,text:'QA git'},{text:'QA final',teamSummary:true});
+   s.team={crewId,phase:'working',goal:'QA goal',members:workers.map(w=>w.uid),tasks:workers.slice(0,5).map(w=>w.name),
+    batches:workers.slice(5).map(w=>({id:w.uid}))};
+   workers[3].status=workers[4].status='실행 중';
+   const inner=document.querySelector('#history>.historyInner[data-session]');
+   updateHistory(s,inner);
+   const active=$('#history .crewLine');
+   check(active?.querySelector('summary').textContent.includes('워커 5명 중 3명 완료'),'three of five');
+   active.querySelector('summary').click();
+   workers[3].status='완료';updateHistory(s,inner);
+   check(active.open&&active===$('#history .crewLine')&&active.querySelector('summary').textContent.includes('4명 완료'),'update progress in place');
+   active.querySelector('summary').click();
+   workers[4].status='완료';s.team.phase='done';
+   render();
+   check($$('#history .crewLine').length===1&&$('#history .crewLine>summary').textContent.includes('워커 5명 완료'),'one local line');
+   const mainText=$$('#history article').map(n=>n.textContent).join(' ');
+   check(/QA plan.*QA progress.*QA final/s.test(mainText)&&!mainText.includes('internal sample'),'keep main, hide reports');
+   check($$('.liveInspector .jobRow').length===5,'five local jobs');
+   const current=$$('.liveInspector .sourcePath').map(el=>el.textContent);
+   check(current.includes('QA passed')&&!current.includes('QA skipped')&&$('#history .crewList').textContent.includes('일부 검사 생략'),'latest check and retained history')
+  }
   if(mode==='room')await remoteUI.share(s);
   await remoteUI.publish(true);await log('listening');
   let peer;
@@ -118,11 +154,11 @@
    await api('scope',{device,excluded:[],directTools:true})
   }
   await remoteUI.open();
-  check($('#peerRooms')?.innerText.includes('개 대화'),'paired session list');
-  closeModal();
+  check($('#peerRooms [data-peer-row]')&&!dialog.open,'paired session list');
+  leaveSettings();
   const {rooms}=await rpc(peer,{op:'list'});
   if(ops)await until(async()=>{const list=(await rpc(peer,{op:'list'})).rooms;if(!list.some(x=>x.directTools))return false;rooms.splice(0,rooms.length,...list);return true},'remote tool grant');
-  const room={...rooms.find(r=>mode==='room'?r.name===other+' test':r.scope?.startsWith('p:')),peer,host:other};
+  const room={...rooms.find(r=>mode==='room'?r.name===other+' test':!r.parent&&r.scope?.startsWith('p:')),peer,host:other};
   check(room.provider===provider,'host identity');
   await remoteUI.refresh();
   const merged=explorerModel().groups.find(g=>g.local?.ids.includes(root.id));
@@ -392,8 +428,12 @@
    await remoteUI.action('tool:files');
    await until(()=>$('[data-go="peer:fileDir:files"]'),'remote folder');
    await remoteUI.action('fileDir:files');
-   const link=()=>$('#peerFiles [data-go^="peer:fileMention:files"]');
-   await until(link,'remote file');link().click();
+   const link=()=>$('#peerFiles [data-go^="peer:fileMention:files"],#peerFiles [data-go^="peer:filePreview:files"]');
+   await until(link,'remote file');
+   if(link().dataset.go.startsWith('peer:filePreview:')){
+    link().dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
+    $$('.contextMenu button').find(b=>b.textContent==='메시지에 경로 추가').click()
+   }else link().click();
    await until(()=>$('#peerDraft').value.includes(other+' 한글.txt'),'remote mention');
    await remoteUI.action('fileRefresh');await until(link,'remote tree refresh');
    await log('filesready');
@@ -455,10 +495,25 @@
      computer().selectedIndex=i;computer().dispatchEvent(new Event('change',{bubbles:true}));
      const m=merged.members[i],v=newChat.view();
      check(v.root?.id===(m.peer?m.targets[0]:m.roots[0]).id,'checkout on selected host');
-     check(v.provider&&!!$('#newChatPrivate')===!m.peer,'host provider and privacy');
+     check(v.provider&&$('#newChatPrivate')&&$('#newChatGit').getBoundingClientRect().width>0,'host provider and privacy');
+     check($$('#newChatFoot button').map(el=>el.dataset.go).join()==='newChat:pick,newChat:modes,newChat:agents,newChat:models,newChat:send','first controls on both computers');
     }
     newChat.leave();
     check(explorerModel().forRoom(room).id===merged.id&&cur()===s,'no implicit session change');
+    const activity=Array.from({length:6},(_,i)=>({command:'sample '+i,status:'completed',exitCode:i?0:1}));
+    const saved=s.messages;
+    try{
+     s.messages=[{me:true,text:'Check'},{runId:'probe',text:'Done',activity}];
+     const box=document.createElement('div');
+     box.innerHTML=projectInspector();
+     check(box.textContent.includes('미해결 명령 1건')&&box.textContent.includes('sample 0')&&!box.textContent.includes('sample 5'),'first failure visible and successes folded');
+     activity.push({...activity[0],exitCode:0});
+     box.innerHTML=projectInspector();
+     check(!box.textContent.includes('미해결 명령')&&box.textContent.includes('재검사 통과 1건'),'same command passed');
+     for(const text of ['고마워','이 프로젝트는 어떤거야?','워커 없이 메인만 진행'])check(!needsPlanner(s,text),'direct main route');
+     check(needsPlanner(s,'워커 2명에게 병렬로 나눠줘'),'delegate route')
+    }finally{s.messages=saved}
+    await log('failure, recheck and main routing verified');
     check(searchIndex().groups.filter(g=>g.local?.id===merged.local.id&&g.rooms.some(r=>r.peer===peer)).length===1,'one search scope');
     await log('single project, both start routes and one search scope passed')
    }
@@ -497,6 +552,43 @@
     check(!remoteUI.current()&&cur()!==s&&cur().localId===root.id&&state.sessions.includes(s),'created locally, kept first conversation');
     check(explorerModel().groups.length===1,'one project after starting on both hosts');
     await log('created on both computers, original sessions retained')
+    await remoteUI.view(remoteUI.rooms().find(r=>r.peer===peer&&r.id===room.id));
+    await until(()=>$('#peerLog')?.innerText.includes('QA final'),'paired crew transcript');
+    const lines=$$('#peerLog .crewLine'),logText=$('#peerLog').textContent;
+    check(lines.length===1&&lines[0].textContent.includes('워커 5명 완료')&&!lines[0].open,'one folded remote crew');
+    check(/QA plan[\s\S]*QA progress[\s\S]*QA final/.test(logText)&&!/QA git|internal sample/.test(logText),'paired main retained');
+    const box=$('#peerDraft'),view=remoteUI.current();
+    box.value='draft remains';box.dispatchEvent(new Event('input',{bubbles:true}));
+    lines[0].querySelector('summary').click();
+    const items=$$('.crewList>.row',lines[0]);
+    check(items.length===5,'five paired workers');
+    items[0].querySelector('summary').click();
+    check(items[0].querySelector('details').open&&!dialog.open&&remoteUI.current()===view&&box.value==='draft remains','expand inline, retain recipient');
+    for(const width of [280,320,420,540]){
+     lines[0].style.width=width+'px';
+     check(lines[0].scrollWidth<=lines[0].clientWidth+1,'worker overflow '+width)
+    }
+    lines[0].style.removeProperty('width');
+    lines[0].querySelector('summary').click();
+    check(!lines[0].open&&!dialog.open&&view.id===room.id,'collapse in place');
+    for(const kind of ['shell','sql']){
+     await remoteUI.action('tool:'+kind);
+     browserComputer.action('choose:'+kind);
+     const device=$('.devicePicker [data-go="webComputer:device:'+kind+':'+peer+'"]');
+     check(device&&!device.closest('details'),'device visible '+kind);
+     skiffMenus.close()
+    }
+    await remoteUI.action('tool:tasks');
+    const crew=$('#peerLog .crewLine');
+    if(!crew.open)crew.querySelector('summary').click();
+    const names=$$('.crewName',crew);
+    check(names.length===5,'shared worker links');
+    const target=names[0].dataset.go.slice('peer:room:'.length);
+    names[0].click();
+    await until(()=>remoteUI.current()?.key===target&&$('#peerLog')?.textContent.includes('finished'),'peer worker opened');
+    await remoteUI.view(remoteUI.rooms().find(r=>r.peer===peer&&r.id===room.id));
+    await until(()=>$('#peerDraft')?.value==='draft remains','peer main draft restored');
+    await log('inline crew 5 + checks 4, device picker, worker navigation and draft verified')
    }
    await save();await hostStore.flush();
    return emit('smoke-result','passed')

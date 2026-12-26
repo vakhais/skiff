@@ -7,7 +7,7 @@ const plain=v=>JSON.parse(JSON.stringify(v));
 
 // A host with two repositories, and elements only as far as the group uses them.
 function setup(){
- const sent=[],toasts=[],places={},control={};
+ const sent=[],toasts=[],places={},control={},resumes=new Set();
  const host={remove:false,
   a:{prepare:'npm ci',resources:['db:test'],keep:false,approved:false},b:{prepare:'',resources:[],keep:false,approved:true}};
  const computer={innerHTML:''};
@@ -17,6 +17,11 @@ function setup(){
  })();
  const box={open:true,dataset:{},querySelectorAll:()=>[place('a'),place('b')]};
  const c=vm.createContext({desktop:{enabled:true},needLinks:{local:()=>''},toast:t=>toasts.push(t),CSS:{escape:x=>x},
+  hostQueue:{reserves:()=>!control.older,resumes:id=>resumes.has(id),setResume:async(id,on)=>{
+   sent.push({resume:id,on});
+   if(control.fail)throw control.fail;
+   resumes[on?'add':'delete'](id)
+  }},
   ic:()=>'',esc:s=>String(s).replaceAll('"','&quot;'),each:(l,f)=>l.map(f).join(''),
   btn:(go,html,cls='',title='',attrs='')=>'<button data-go="'+go+'" '+attrs+'>'+html+'</button>',
   document:{querySelector:q=>q==='[data-env-computer]'?computer:place(/"(.+)"/.exec(q)[1])},
@@ -183,6 +188,36 @@ test('a save that ends after the dialog was opened anew leaves its edits alone',
  await x.env.act('save','a');
  assert.deepEqual(plain(x.host.a.resources),['three']);
  assert.equal(x.env.pending(x.edit),false)
+});
+
+test('going on after a limit is kept at once, by itself',async()=>{
+ const x=setup();
+ await x.open();
+ const box=x.place('b').querySelector('[data-env="resume"]');
+ assert.match(x.place('b').innerHTML,/data-env="resume"> 한도가 풀리면 자동으로 이어서 진행/);
+ x.type('b','resources','one');
+ x.sent.length=0;
+ x.type('b','resume',true);
+ await x.settle();
+ assert.deepEqual(x.sent,[{resume:'b',on:true}]);
+ assert.equal(box.checked,true);
+ // What was typed is neither sent nor lost, and nothing new waits to be saved.
+ assert.deepEqual(plain(x.edit.environment.edits),{b:{resources:'one'}});
+ assert.equal(x.host.b.resources.length,0);
+ await x.open();
+ assert.match(x.place('b').innerHTML,/data-env="resume" checked/);assert.doesNotMatch(x.place('a').innerHTML,/data-env="resume" checked/);
+ // Refused: it shows what the host has.
+ x.control.fail='거절';box.checked=false;
+ x.type('b','resume',false);
+ await x.settle();
+ assert.equal(box.checked,true);assert.deepEqual(x.toasts,['거절'])
+});
+
+test('an older host offers no automatic reservation',async()=>{
+ const x=setup();
+ x.control.older=true;
+ await x.open();
+ assert.doesNotMatch(x.place('a').innerHTML+x.place('b').innerHTML,/data-env="resume"/)
 });
 
 test('the switch of the computer exists once and sends only itself',async()=>{

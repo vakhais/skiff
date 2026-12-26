@@ -30,6 +30,49 @@ impl Drop for Step {
     }
 }
 
+static RAN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Also a process that is over at once, only for `count`.
+pub(super) fn ran(dir: &Path) {
+    RAN.lock().unwrap().push(dir.to_string_lossy().into_owned());
+}
+/// How many processes there were so far for the test in `root`.
+pub(crate) fn count(root: &Path) -> usize {
+    let name = root.file_name().unwrap().to_string_lossy().into_owned();
+    RAN.lock().unwrap().iter().filter(|d| d.contains(&name)).count() + LOG.lock().unwrap().iter().filter(|e| e.dir.contains(&name)).count()
+}
+
+type Act = Box<dyn FnMut(&str) -> bool + Send>;
+static ACTS: Mutex<Vec<(std::path::PathBuf, Act)>> = Mutex::new(Vec::new());
+/// Asks `act` at every named point of a write to a folder below `dir`. `false`:
+/// the host is gone at that point, and nothing after it happens.
+pub(crate) fn act(dir: &Path, act: impl FnMut(&str) -> bool + Send + 'static) {
+    let mut all = ACTS.lock().unwrap();
+    all.retain(|a| a.0 != dir);
+    all.push((dir.to_owned(), Box::new(act)));
+}
+pub(crate) fn point(dir: &Path, name: &str) -> bool {
+    // Not under the lock: an act may wait for another write.
+    let mine = {
+        let mut all = ACTS.lock().unwrap();
+        all.iter().position(|a| dir.starts_with(&a.0)).map(|i| all.swap_remove(i))
+    };
+    let Some((at, mut act)) = mine else { return true };
+    let on = act(name);
+    let mut all = ACTS.lock().unwrap();
+    // Another one may have been set meanwhile.
+    if !all.iter().any(|a| a.0 == at) { all.push((at, act)); }
+    on
+}
+
+static LIMITS: Mutex<Vec<(std::path::PathBuf, Duration)>> = Mutex::new(Vec::new());
+/// Whoever works for the registry `db` waits only so long.
+pub(crate) fn short(db: &Path, limit: Duration) {
+    LIMITS.lock().unwrap().push((db.to_owned(), limit));
+}
+pub(crate) fn limit(db: &Path, usual: Duration) -> Duration {
+    LIMITS.lock().unwrap().iter().find(|l| l.0 == db).map_or(usual, |l| l.1)
+}
+
 /// Without a process that starts or ends and without a new stage for this
 /// long, the work is stuck. It covers one process, not the whole run: the
 /// product itself gives up on a Git query after 12 seconds.

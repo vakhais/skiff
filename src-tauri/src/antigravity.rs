@@ -3,7 +3,7 @@
 //! `agy` and never handles its credentials. This module is a small ACP
 //! client over JSON-RPC stdio that maps session updates, permission
 //! requests and question forms to Skiff's events.
-use crate::agent::{clip, inside, plain, send, spawn_lines, Mode, Process};
+use crate::agent::{clip, inside, plain, send, spawn_lines, Mode, Process, Quota};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -26,6 +26,7 @@ pub(crate) fn no_self_update(cmd: &mut Command) {
     cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 }
 fn agy() -> Result<Command, String> {
+    crate::agent::real()?;
     let mut cmd = Command::new(executable().ok_or("Antigravity CLI(agy)를 찾지 못했습니다.")?);
     no_self_update(&mut cmd);
     Ok(cmd)
@@ -237,8 +238,19 @@ fn models_view(models: &Value) -> Value {
 /// The plan's quota by model group, from `agy usage --json`. Starts no
 /// model turn.
 pub(crate) fn usage() -> Result<Value, String> {
+    limits().map(|v| usage_view(&v))
+}
+/// agy does not say which account it uses.
+pub(crate) fn quota(model: &str, now: i64) -> (Quota, Option<String>) {
+    (limits().map_or_else(|e| crate::agent::unread(&e), |v| quota_view(&v, model, now)), None)
+}
+fn limits() -> Result<Value, String> {
     let mut cmd = agy()?;
-    cmd.args(["usage", "--json"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    cmd.args(["usage", "--json"]);
+    read_limits(cmd, Duration::from_secs(60))
+}
+fn read_limits(mut cmd: Command, most: Duration) -> Result<Value, String> {
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
     cmd.current_dir(scratch()?);
     #[cfg(windows)]
     {
@@ -253,12 +265,28 @@ pub(crate) fn usage() -> Result<Value, String> {
         let _ = std::io::Read::read_to_string(&mut out, &mut s);
         let _ = tx.send(s);
     });
-    let text = rx.recv_timeout(Duration::from_secs(60)).map_err(|_| "Antigravity 사용량 시간 초과")?;
+    let text = rx.recv_timeout(most).map_err(|_| "Antigravity 사용량 시간 초과")?;
     let v: Value = serde_json::from_str(&text).map_err(|_| "Antigravity 사용량 형식 오류")?;
     if v["status"] != "SUCCESS" {
         return Err(friendly(v["response"].as_str().unwrap_or("Antigravity 사용량 확인 실패")));
     }
-    Ok(usage_view(&v["command"]["data"]))
+    Ok(v["command"]["data"].clone())
+}
+/// The group of the model, by its name, or the only one there is.
+pub(crate) fn quota_view(data: &Value, model: &str, now: i64) -> Quota {
+    let groups: Vec<&Value> = data["groups"].as_array().into_iter().flatten().collect();
+    let family = crate::agent::family(model, &["default", "auto"]);
+    let named = |g: &&&Value| family.as_ref().is_some_and(|f| g["name"].as_str().unwrap_or("").to_lowercase().contains(f.as_str()));
+    let own: Vec<&&Value> = groups.iter().filter(|g| groups.len() == 1 || named(g)).collect();
+    let windows = |g: &'_ Value| -> Vec<(bool, Value)> {
+        g["buckets"].as_array().into_iter().flatten().filter_map(|b| Some((b["remaining_fraction"].as_f64()? <= 0.0, b["reset_time"].clone()))).collect()
+    };
+    if let [one] = own[..] {
+        return crate::agent::blocked(windows(one).iter().map(|w| (w.0, &w.1)), now);
+    }
+    let all: Vec<_> = if own.is_empty() { groups.iter().collect() } else { own };
+    let all: Vec<_> = all.into_iter().flat_map(|g| windows(g)).collect();
+    if all.is_empty() || all.iter().any(|w| w.0) { Quota::Vague } else { Quota::Open }
 }
 fn usage_view(data: &Value) -> Value {
     let mut windows = vec![];
@@ -341,18 +369,18 @@ fn connection_tool(call:&Value)->Option<&str>{
     let raw=&call["rawInput"];
     if call["name"]!="call_mcp_tool" || raw["ServerName"]!="skiff_connections" ||
         ["CommandLine","command_line","command"].iter().any(|k|raw.get(*k).is_some()) {return None}
-    raw["ToolName"].as_str().filter(|s|matches!(*s,"list_connections"|"connection_status"|"check_connection"|"run_command"|"postgres_schema"|"query_postgres"|"database_schema"|"query_database"|"browser_action"|"search_context"|"read_context"))
+    raw["ToolName"].as_str().filter(|s|matches!(*s,"list_connections"|"connection_status"|"check_connection"|"run_command"|"postgres_schema"|"query_postgres"|"database_schema"|"query_database"|"browser_action"|"search_context"|"read_context"|"select_changes"|"git_action"))
 }
 /// What the user sees for one permission request.
 fn approval_view(call: &Value, root: &Path) -> Value {
     let reason = call["rawInput"]["toolSummary"].as_str().filter(|r| !r.trim().is_empty()).map(|r| clip(r, 1000));
     if let Some(tool)=connection_tool(call){
         let args=&call["rawInput"]["Arguments"];
-        let params:Vec<_>=["connection","offset"].iter().filter_map(|key|args.get(*key).map(|v|
+        let params:Vec<_>=["connection","offset","do"].iter().filter_map(|key|args.get(*key).map(|v|
             json!({"name":key,"value":clip(&v.to_string(),100)}))).collect();
         return json!({"kind":"mcp","server":"skiff_connections","tool":tool,"params":params,
             "skiffTarget":crate::agent::check_handle("skiff_connections",tool,args),
-            "message":if tool=="browser_action"{"Skiff 브라우저 작업"}else if matches!(tool,"query_postgres"|"postgres_schema"|"database_schema"|"query_database"){"Skiff DB 조회"}else if tool=="run_command"{"Skiff 터미널 명령 요청"}else if tool=="check_connection"{"등록된 연결 상태 확인"}else{"이 세션에 허용된 연결 정보 조회"},"description":reason,"destructive":matches!(tool,"run_command"|"browser_action"),"openWorld":matches!(tool,"check_connection"|"run_command"|"browser_action")})
+            "message":if tool=="browser_action"{"Skiff 브라우저 작업"}else if matches!(tool,"query_postgres"|"postgres_schema"|"database_schema"|"query_database"){"Skiff DB 조회"}else if tool=="run_command"{"Skiff 터미널 명령 요청"}else if tool=="git_action"{"Skiff Git 작업 요청"}else if tool=="select_changes"{"이 대화의 변경 조회"}else if tool=="check_connection"{"등록된 연결 상태 확인"}else{"이 세션에 허용된 연결 정보 조회"},"description":reason,"destructive":matches!(tool,"run_command"|"browser_action"|"git_action"),"openWorld":matches!(tool,"check_connection"|"run_command"|"browser_action"|"git_action")})
     }
     match call["kind"].as_str() {
         Some("execute") => json!({"kind":"command","command":command_of(call),"cwd":"","reason":reason,"escalate":false,"network":Value::Null,"outside":false,"extra":[]}),
@@ -753,6 +781,21 @@ mod tests {
     use crate::agent::os_path;
 
     #[test]
+    fn a_usage_read_ends_with_an_answer_or_in_time() {
+        let read = |script: &str, ms| {
+            let mut cmd = Command::new("node");
+            cmd.args(["-e", script]);
+            read_limits(cmd, Duration::from_millis(ms))
+        };
+        let v = read(r#"console.log('{"status":"SUCCESS",\n"command":{"data":{"groups":[]}}}')"#, 20_000).unwrap();
+        assert_eq!(v, json!({"groups":[]}));
+        assert!(read(r#"console.log('{"status":"ERROR","response":"x"}')"#, 20_000).is_err() && read("process.exit(1)", 20_000).is_err());
+        let start = Instant::now();
+        assert!(read("setTimeout(()=>{},30000)", 600).is_err());
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
     fn cancel_during_initialization() {
         // A silent server should not hold the slot until the ACP startup timeout.
         let mut cmd = Command::new("node");
@@ -1003,6 +1046,25 @@ mod tests {
         let u = usage_view(&json!({"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.739,"reset_time":"2026-12-24T06:49:22Z"},{"window":"5h","remaining_fraction":1}]}]}));
         assert_eq!(u["windows"][0], json!({"label":"Gemini Models · 주간","used":26.1,"resetsAt":"2026-12-24T06:49:22Z"}));
         assert_eq!(u["windows"][1]["used"], 0.0);
+    }
+    #[test]
+    fn quota_counts_the_group_of_the_model() {
+        let now = 1_790_000_000_000; // 2026-09-21T14:13:20Z
+        let (soon, week) = (Quota::Full(1_790_003_600_000), Quota::Full(1_790_208_000_000));
+        let group = |name: &str, short: f64, long: f64| json!({"name":name,"buckets":[
+            {"window":"5h","remaining_fraction":short,"reset_time":"2026-09-21T15:13:20Z"},{"window":"weekly","remaining_fraction":long,"reset_time":"2026-09-24T00:00:00Z"}]});
+        let of = |groups: Value, model: &str| quota_view(&json!({"groups":groups}), model, now);
+        let two = |gemini: f64, other: f64| json!([group("Gemini Models", gemini, 0.5), group("Claude and GPT models", other, 0.5)]);
+        for (model, answer) in [("gemini-4-neon-low", soon), ("claude-sonnet-4-6", Quota::Open), ("gpt-oss-120b", Quota::Open), ("default", Quota::Vague), ("neon", Quota::Vague)] {
+            assert_eq!(of(two(0.0, 0.4), model), answer, "{model}");
+        }
+        assert_eq!((of(two(0.1, 0.0), "gemini-4-neon-low"), of(two(0.1, 0.1), "neon")), (Quota::Open, Quota::Open));
+        assert_eq!(of(json!([group("Models", 0.0, 0.0)]), "neon"), week);
+        assert_eq!(of(json!([group("Gemini Pro", 0.0, 1.0), group("Gemini Flash", 1.0, 1.0)]), "gemini-4-neon-low"), Quota::Vague);
+        // A free window has no reset. One that is used up needs one.
+        assert_eq!(of(json!([{"name":"Gemini","buckets":[{"window":"5h","remaining_fraction":1}]}]), "gemini-4"), Quota::Open);
+        assert_eq!(of(json!([{"name":"Gemini","buckets":[{"window":"5h","remaining_fraction":0}]}]), "gemini-4"), Quota::Vague);
+        assert_eq!((of(json!([]), "gemini-4"), of(json!([{"name":"Gemini","buckets":[]}]), "gemini-4")), (Quota::Vague, Quota::Vague));
     }
     #[test]
     #[ignore = "uses the Antigravity sign-in on a temporary fixture"]

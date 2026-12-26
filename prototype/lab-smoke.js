@@ -16,7 +16,7 @@
    assert(localRoots.length===0,'test registry must be empty');
    await localAction('localCreate');
    loadProjectManifest(projectEdit,await sourceApi('local_projects',{action:'fixtureManifest'}));
-   assert(!localRoots.length&&projectEdit.ids.length===4&&dialog.open,'preview');
+   assert(!localRoots.length&&projectEdit.ids.length===4&&projectOpen(projectEdit),'preview');
    await localAction('localSave');closeModal();await refreshRoots();
    assert(lab()?.roots.length===4&&lab().ids.every(id=>lab().roles[id]),'save project');
    assert(lab().roots.every(r=>r.level===4),'ceiling');

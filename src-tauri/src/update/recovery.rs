@@ -20,13 +20,12 @@ fn stub(version: &str) -> &'static [u8] {
         [OLD, NEW].map(|v| {
             let dir = tempfile::tempdir().unwrap();
             let out = dir.path().join("stub.exe");
-            let done = Command::new("rustc")
-                .args(["--edition", "2021", "-C", "strip=symbols", "-o"])
-                .arg(&out)
-                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/update/stub.rs"))
-                .env("STUB_VERSION", v)
-                .status();
-            assert!(done.unwrap().success());
+            crate::host::prepare("rustc", |c| {
+                c.args(["--edition", "2021", "-C", "strip=symbols", "-o"])
+                    .arg(&out)
+                    .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/update/stub.rs"))
+                    .env("STUB_VERSION", v);
+            });
             fs::read(out).unwrap()
         })
     });

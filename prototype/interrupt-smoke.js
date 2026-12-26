@@ -111,6 +111,8 @@
   }
   check(phase===4,'invalid phase');
   const batch=read(3),main=find(batch.main);
+  // The host says first that it holds the end of the team.
+  for(let n=0;n<300&&!canResumeTeam(main);n++)await pause(100);
   check(main.team.phase==='interrupted'&&batch.workers.length===3,'missing interrupted batch');
   openSession(state.sessions.indexOf(main));
   check(modeOf(main)===defaultMode(localRoot(main).level)&&canResumeTeam(main),'fresh mode or resume missing');

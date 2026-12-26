@@ -1,8 +1,10 @@
 'use strict';
 const innerPorts=new Map();
 let innerSend;
+// Whose tabs these are.
+const innerScope=kind=>kind===3?terminalKey():toolProject();
 function innerReturns(kind){
- return [...innerPorts.values()].filter(r=>r.kind===kind&&r.moved&&r.p===toolProject()).map(r=>{
+ return [...innerPorts.values()].filter(r=>r.kind===kind&&r.moved&&r.p===innerScope(kind)).map(r=>{
   const title=kind===4?r.item.target+' · SQL '+r.item.number:termName(activeLeaf(r.item));
   return btn('rejoin:'+r.id,ic('PanelRight',13)+esc(title)+' 복귀','miniBtn',title+' 다시 도킹')
  }).join('')
@@ -29,7 +31,7 @@ function setupInner({slot,post,raise,win,ready,fail}){
  innerSend=(type,data)=>post(parent,'inner',{op:type,...data});
  function tear(kind,index,atCursor=false){
   if(inner)return;
-  const p=toolProject(),t=kind===3?terminalState():null;
+  const p=innerScope(kind),t=kind===3?terminalState():null;
   const real=kind===4&&toolSurface.live();
   const native=real?pgPanel.prepare(index):null;
   if(real&&!native)return toast(desktop.child?'먼저 DB 창을 도킹하세요.':'조회가 끝나면 탭을 분리할 수 있어요.');
@@ -66,7 +68,7 @@ function setupInner({slot,post,raise,win,ready,fail}){
    if(packet)Object.assign(item,{text:packet.text,name:packet.name});
    chooseQuery(item);if(toolProject()===p)ui.db=item.target
   }
-  if(toolProject()===p&&!ui.botPage){
+  if(innerScope(kind)===p&&!ui.botPage){
    if(packet&&sides.includes(packet.side)&&slot===-1)placeTab(kind,packet.side);
    tool(kind);
    if(r.native&&!centre.wide())centre.sql()
@@ -86,7 +88,7 @@ function setupInner({slot,post,raise,win,ready,fail}){
    if(m.op==='init'){
     Object.assign(state,identify(m.context));local=m.kind;lay().tool=local;
     if(local===3){
-     state.terminals[toolProject()]={tabs:[m.item],index:0};
+     state.terminals[terminalKey()]={tabs:[m.item],index:0};
      for(const [k,v] of m.buffers)termBuffers.set(k,v)
     }else if(m.sqlFrame){
      sql=true;pgPanel.receive(m.sqlFrame)

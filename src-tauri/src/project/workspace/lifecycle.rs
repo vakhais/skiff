@@ -117,7 +117,7 @@ pub(crate) fn retire(db: &Path, r: &Record, id: &str) -> Result<()> {
             // Nothing was touched, as with a file another program holds open.
             Ok(()) => (work.state, Some(format!("{}{e}", environment::WAIT))),
             // Nor here: Git finds every file of the commit and more.
-            Err(k @ (environment::Keep::Files | environment::Keep::Unapplied)) => (work.state, Some(k.text().to_owned())),
+            Err(k @ (environment::Keep::Files | environment::Keep::Unapplied | environment::Keep::Editor)) => (work.state, Some(k.text().to_owned())),
             Err(_) => (State::Removing, Some(environment::Keep::Unknown.text().to_owned())),
         }
     } else {
@@ -135,7 +135,7 @@ pub(crate) fn recover(db: &Path) {
         for w in &open {
             if !w.path.exists() && !w.gitdir.as_ref().is_some_and(|g| g.exists()) {
                 r.set(&w.id, State::Gone);
-            } else if environment::judge(db, &Work { state: State::Done, ..w.clone() }).is_ok() {
+            } else if matches!(environment::judge(db, &Work { state: State::Done, ..w.clone() }), Ok(()) | Err(environment::Keep::Editor)) {
                 r.set(&w.id, State::Done);
             }
         }

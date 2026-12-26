@@ -108,6 +108,7 @@ function workerList(ids){
 }
 
 function inlineWorkers(){
+ if(cur().provider)return '';
  const ids=children(),mode=lay().mode;
  if(!ids.length||cur().parent!==null||mode!==5||lay().hidden)return '';
  const failed=ids.find(i=>lastFailure(state.sessions[i]));
@@ -198,7 +199,7 @@ function peerHistory(i){
    const line=m.me?
    '<article data-row="'+(remaining+k)+'" class="mine row"><div class="userBlock"><div class="utter">'+esc(m.text||'첨부 자료')+'</div><div class="stamp row">'+recovery.stamp(t,m)+esc(m.time||'')+'</div></div></article>':
    '<article data-row="'+(remaining+k)+'" class="reply'+(m.error?' isWarn':m.streaming?' live':'')+'"><i class="turnNode"></i><div class="col"><div class="row sender">'+agentMark(t,m)+'<b>'+esc(agentLabel(t,m))+'</b>'+recovery.count(m)+'<time>'+esc(m.time||'')+'</time></div>'+
-    renderReply(m,liveRuns.get(t.uid)?.progress)+(t.provider?agentActivity(seen(m))+changeSummary(m,'peer'):'')+
+    renderReply(m,liveRuns.get(t.uid)?.progress)+(t.provider?agentActivity(seen(m))+changeSummary(m,'peer',restores.head(t,m.runId,m.workspaceChanges?.record)):'')+
     (m.error?(diagnosticText(m)?'<div class="peerError mono">'+esc(diagnosticText(m))+'</div>':'')+btn('jump:'+i+':'+t.messages.indexOf(m),'오류 원문','flatBtn'):'')+recovery.row(t,m,start+k)+'</div></article>';
    return m.streaming?line+linked:linked+line
   }).join('')+
@@ -449,7 +450,7 @@ function toolMore(){
  const all=$$('[data-go="toolMore"]'),anchor=all.find(b=>b===document.activeElement)||all.find(b=>b.offsetWidth);
  if(!anchor)return;
  const work=anchor.closest('.work'),i=+work.dataset.active,kind=toolKind(i),side=work.dataset.side;
- const items=cur().provider?[{label:'실행 컴퓨터',icon:'Monitor',note:kind&&browserComputer.selected(kind)?.host||remoteUI.machine(),go:'webComputer:choose:'+kind,disabled:!kind}]:[];
+ const items=cur().provider&&kind?[{label:'실행 컴퓨터',icon:'Monitor',note:browserComputer.selected(kind)?.host||remoteUI.machine(),go:'webComputer:choose:'+kind}]:[];
  if(desktop.enabled){
   if(!toolSurface.mainOnly(i))items.push({label:'새 창으로 분리',icon:'ExternalLink',hint:displayKey('Ctrl+Shift+D'),go:'detach'});
   items.push({label:'탭 배치…',icon:'PanelsTopLeft',go:'dockMenu'})

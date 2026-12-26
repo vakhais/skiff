@@ -7,9 +7,9 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const {createPeerQueue}=require('./peer-queue.js');
 const {createStartIds,firstRequestId}=require('./refs.js');
+const {quiet,page}=require('./test-scope.cjs');
 const read=name=>fs.readFileSync(require.resolve('./'+name+'.js'),'utf8');
 const settle=async()=>{for(let i=0;i<12;i++)await new Promise(r=>setImmediate(r))};
-const quiet=given=>new Proxy(given,{get:(t,k)=>k in t?t[k]:()=>undefined});
 const DENY='페어링과 공유 권한을 확인하세요.';
 
 // The other computer. What it has survives the app.
@@ -56,13 +56,12 @@ async function app(h,disk,{away=false,hosted=true}={}){
    return structuredClone(reply)
   }})};
  for(const k of ['chatMarks','newChat','notices','gitView','chatMemory','hostQueue','liveBrowser','needLinks','applyDialog','peerBrowser','reviewView','browserComputer','conversations','browserDrafts','chatFind','peerSearch','pickedRefs','skiffMenus','teamPhases'])given[k]=quiet({});
- const scope=new Proxy(given,{has:(t,k)=>typeof k==='string',get:(t,k)=>k in t?t[k]:k in globalThis?globalThis[k]:()=>undefined});
  const source=read('remote').replace(' function view(item){',' function view(item){active={...item,key:keyOf(item),rows:[]};return}\n function pageView(item){'),end=source.lastIndexOf(' return {keeps,');
  const boot=` const boot=async()=>{status={peers:{mac:{pairing:'one'}}};
   const feed={peer:'mac',host:'Mac',order:0,targets:[{id:'t',peer:'mac',name:'repo',scope:'p:x',choices:['codex']}],live:1,hosted:1,cites:1,loaded:true};
   feeds.set('mac',feed);await queue.ready;await refreshPeer(feed)};
  return {boot,shown:()=>active,waiting:()=>queue.unmade('mac').flatMap(r=>queue.items(keyOf(r))),keeps,`;
- const remote=Function('scope','with(scope){return (function(){"use strict";'+source.slice(0,end)+boot+source.slice(end+' return {keeps,'.length)+'\nreturn remoteUI})()}')(scope);
+ const remote=page(source.slice(0,end)+boot+source.slice(end+' return {keeps,'.length)+'\nreturn remoteUI',given,'isArchived queueWait refreshRequests syncProjectOwners');
  await remote.boot();
  const ids=createStartIds(disk.local,'ids',()=>crypto.randomUUID());
  // As newchat.js: the draft goes when the message is stored, in one step.

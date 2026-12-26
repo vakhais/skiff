@@ -4,16 +4,11 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path');
+const {quiet,page}=require('./test-scope.cjs');
 const esc=v=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
-const quiet=given=>new Proxy(given,{get:(t,k)=>k in t?t[k]:()=>undefined});
 const settle=async()=>{for(let i=0;i<10;i++)await new Promise(r=>setImmediate(r))};
 const DB='44444444-4444-4444-8444-444444444444',SHELL='55555555-5555-4555-8555-555555555555';
 
-// Whatever a script needs beyond `given` answers nothing.
-function page(source,given){
- const scope=new Proxy(given,{has:(t,k)=>typeof k==='string',get:(t,k)=>k in t?t[k]:k in globalThis?globalThis[k]:()=>undefined});
- return Function('scope','with(scope){return (function(){"use strict";'+source+'\nreturn remoteUI})()}')(scope)
-}
 function element(){
  return {hidden:false,disabled:false,value:'',selectedIndex:0,kids:[],html:'',text:'',
   set innerHTML(v){this.html=v;this.kids=[]},get innerHTML(){return this.html},
@@ -39,7 +34,7 @@ function paired({tool='sql',cites=1,answer,find=()=>null}={}){
   active={...roomOf(feed,row),rows:[]};active.key=keyOf(active);rooms=[active];return active
  };
  return {openForTest,updateTools,keeps,`;
- const remote=page(source.slice(0,end)+open+source.slice(end+' return {keeps,'.length),{
+ const remote=page(source.slice(0,end)+open+source.slice(end+' return {keeps,'.length)+'\nreturn remoteUI',{
   $:find,$$:()=>[],esc,ic:n=>'['+n+']',ib:()=>'',ui:{},dialog:{},mac:false,lay:()=>({mode:0,order:[]}),centre:{active:()=>null},
   btn:(go,html)=>`<button data-go="${go}">${html}</button>`,toolNames:[],toolTab:()=>'',
   window:{setInterval(){},addEventListener(){}},document:{querySelector:()=>null,addEventListener(){},createElement:element,activeElement:null},
@@ -54,11 +49,26 @@ function paired({tool='sql',cites=1,answer,find=()=>null}={}){
    if(q.action==='list')return {connections:[{id:DB,revision:3,name:'db',driver:'postgres',environment:'dev'},{id:SHELL,revision:2,name:'sh',driver:'local',environment:'dev'}]};
    if(answer)return answer(q,waits);
    return q.action==='query'?{columns:['id','name'],rows:[['1','a'],['2','b']],result:'r1'}:{stdout:'one\r\ntwo',stderr:'',exitCode:0,durationMs:1,result:'o1'}
-  }})});
+  }})},'now queueWait refreshRequests teamPhases');
  const room=remote.openForTest({id:'s',start:7,session:true,scope:'p:x',name:'n',repo:'repo',provider:'codex',directTools:true,directGeneration:1},cites);
  room.tool=tool;
  return {remote,room,asked,added,notes,chosen,waits}
 }
+for(const tool of ['sql','shell'])test(tool+' Escape disarms without sending or losing a draft',async()=>{
+ const t=paired({tool}),p=pane();
+ await t.remote.mountDirect(t.room,p.box);
+ p.run.click=()=>p.run.onclick();
+ const key=(key,more={})=>p.edit.onkeydown({key,ctrlKey:key==='Enter',preventDefault(){},stopPropagation(){},...more});
+ p.edit.value='sample';p.edit.oninput();
+ key('Enter');assert.match(p.run.textContent,/이번만/);
+ key('Escape',{isComposing:true});assert.match(p.run.textContent,/이번만/);
+ let stopped=false;
+ key('Escape',{stopPropagation(){stopped=true}});
+ assert.equal(stopped,true);assert.doesNotMatch(p.run.textContent,/이번만/);
+ assert.equal(p.edit.value,'sample');
+ key('Enter');assert.match(p.run.textContent,/이번만/);
+ key('Enter',{repeat:true});assert.deepEqual(t.asked.map(q=>q.action),['list'])
+});
 // Typed, armed and confirmed, as the user does it.
 async function ask(p,text){
  p.edit.value=text;p.run.onclick();

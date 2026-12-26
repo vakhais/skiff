@@ -24,7 +24,7 @@ function lab(){
   state:{sessions:[chat],current:0},sessionModes:new Map(),localHost:()=>({command}),modelOf:()=>'first',providerIndex:()=>0,
   newSession:(name,model,parent,p,h,branch)=>({name,model,parent,p,h,branch,messages:[],queue:[]}),
   save:async()=>{},hostStore:{flush:async()=>{}},hostQueue:{settle(){},context(){}},dialog:{open:true},ui:{},toast:e=>{throw Error(e)},
-  confirmRegistration:ask=>ask(),now:()=>'',attachRun:async()=>{},afterLiveTurn(){},refreshFileTree(){},gitView:{refresh(){}},liveRuns:new Map(),approvalIds:new Set(),planSessions:new Set()});
+  confirmRegistration:ask=>ask(),now:()=>'',attachRun:async()=>{},afterLiveTurn(){},refreshFileTree(){},gitView:{refresh(){}},asks:{missed(){}},liveRuns:new Map(),approvalIds:new Set(),planSessions:new Set()});
  const api=vm.runInContext(source+'\n;({adoptTeams,testDecisions,teamBusy})',box);
  return {api,box,chat,host,calls,decisions:()=>calls.filter(c=>c[1].op==='teamDecide').map(c=>c[1])}
 }
@@ -59,4 +59,14 @@ test('a changed command is shown again, and an answer given elsewhere closes the
  await settle(()=>chat.team.multi.finished&&!api.testDecisions.has(chat.team));
  assert.equal(decisions().length,1);
  assert.equal(chat.team.error,'중단')
+});
+
+test('a worker that goes on in the worktree of another one is shown on its branch',async()=>{
+ const {api,box,host}=lab();
+ host.ask=null;host.state='multi';host.result={phase:'working',started:[]};
+ plan.workers.push({turn:turn('w3','r3','p2'),after:['r2']});plan.lanes[1].trees={w2:'w2',w3:'w2'};
+ try{
+  await api.adoptTeams();
+  assert.deepEqual(box.state.sessions.filter(s=>s.parentUid==='chat').map(w=>w.branch),['skiff/w1','skiff/w2','skiff/w2'])
+ }finally{plan.workers.pop();delete plan.lanes[1].trees;host.state='held';host.result={reason:'끝'}}
 });

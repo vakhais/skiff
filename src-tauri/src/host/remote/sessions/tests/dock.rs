@@ -27,22 +27,22 @@ fn paired_turn_uses_displayed_settings_not_the_viewer_workspace() {
     assert!(view["root"].is_null());
     let mut a = request(&r, &sid, "mode", json!(5));
     a["workspace"] = json!({"project":"web","tier":5,"plan":true});
-    let ws = composer::turn_workspace(&h, room, &a).unwrap();
+    let ws = composer::turn_workspace(&h, &r, room, &a).unwrap();
     assert_eq!(ws["project"], "app");
     assert_eq!(ws["tier"], 4);
     assert_eq!(ws["plan"], false);
     assert_eq!(
-        composer::turn_workspace(&h, room, &json!({})).unwrap()["tier"],
+        composer::turn_workspace(&h, &r, room, &json!({})).unwrap()["tier"],
         2
     );
     assert!(composer::change(&h, &mut r, &a, "peer").is_err());
     r.devices.get_mut("peer").unwrap()["gitRead"] = json!(false);
     assert!(summary(&r, &sid, &r.rooms[&sid], "peer")["branch"].is_null());
     configure(&h, tmp.path(), 2);
-    assert!(composer::turn_workspace(&h, &r.rooms[&sid], &a).is_err());
+    assert!(composer::turn_workspace(&h, &r, &r.rooms[&sid], &a).is_err());
     catalog(&h, &mut r, &c).unwrap();
     assert_eq!(r.rooms[&sid]["composer"]["mode"], 2);
-    assert!(composer::turn_workspace(&h, &r.rooms[&sid], &a).is_err());
+    assert!(composer::turn_workspace(&h, &r, &r.rooms[&sid], &a).is_err());
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn pending_changes_survive_a_stale_owner_and_reject_stale_peers() {
     let a = request(&r, &sid, "mode", json!(4));
     composer::change(&h, &mut r, &a, "peer").unwrap();
     assert!(composer::change(&h, &mut r, &a, "peer").is_err());
-    assert!(composer::turn_workspace(&h, &r.rooms[&sid], &a).is_err());
+    assert!(composer::turn_workspace(&h, &r, &r.rooms[&sid], &a).is_err());
     let plan = request(&r, &sid, "plan", json!(true));
     composer::change(&h, &mut r, &plan, "peer").unwrap();
     let model = request(&r, &sid, "model", json!("new-model"));
@@ -144,7 +144,7 @@ fn a_surviving_window_cannot_republish_stale_full_access_after_daemon_restart() 
     let reset = &r.rooms[&sid];
     assert_eq!(reset["composer"]["mode"], 4);
     assert_eq!(reset["pendingComposer"], true);
-    assert!(composer::turn_workspace(&h, reset, &full).is_err());
+    assert!(composer::turn_workspace(&h, &r, reset, &full).is_err());
 
     c["items"][0]["composerAck"] = reset["composer"]["rev"].clone();
     c["items"][0]["mode"] = json!(4);
@@ -152,6 +152,82 @@ fn a_surviving_window_cannot_republish_stale_full_access_after_daemon_restart() 
     assert!(r.rooms[&sid]["pendingComposer"].is_null());
     let fresh = request(&r, &sid, "mode", json!(5));
     assert!(composer::change(&h, &mut r, &fresh, "peer").is_ok());
+}
+
+#[test]
+fn a_first_message_brings_its_settings_until_the_owner_has_them() {
+    let (tmp, h, mut c) = fixture();
+    let mut r = h.remote.lock().unwrap();
+    catalog(&h, &mut r, &c).unwrap();
+    let target = c["targets"][0]["id"].clone();
+    let shown = list(&h, &r, &json!({}), "peer").unwrap();
+    let shown = shown["targets"].as_array().unwrap().iter().find(|t| t["id"] == target).unwrap();
+    assert_eq!(shown["first"]["cap"], 4);
+    assert_eq!(shown["first"]["models"], json!({"codex":"host model"}));
+    for (kind, flag, key) in [("git","gitRead","git"), ("tree","fileRead","files")] {
+        let req = json!({"kind":kind,"target":target,"provider":"codex"});
+        assert_eq!(shown["first"][key], r.devices["peer"][flag] == true);
+        let old = r.devices["peer"][flag].clone();
+        r.devices.get_mut("peer").unwrap()[flag] = json!(true);
+        assert!(preview::authorize(&h, &r, &req, "peer").is_ok());
+        assert!(preview::authorize(&h, &r, &req, "other").is_err());
+        r.devices.get_mut("peer").unwrap()[flag] = json!(false);
+        assert!(preview::authorize(&h, &r, &req, "peer").is_err());
+        r.devices.get_mut("peer").unwrap()[flag] = old;
+    }
+
+    let models = |r: &Remote, provider: &str, device: &str| {
+        composer::listed(&h, r, &json!({"op":"models","target":target,"provider":provider}), device)
+    };
+    assert_eq!(models(&r, "codex", "peer").unwrap(), "codex");
+    assert!(models(&r, "claude", "peer").is_err() && models(&r, "codex", "other").is_err());
+
+    let mut a = json!({"op":"create","id":id(),"target":target,"provider":"codex","composer":true,
+        "first":{"mode":2,"plan":true,"model":"listed"}});
+    assert_eq!(composer::unlisted(&r, &a, "peer").as_deref(), Some("codex"));
+    assert_eq!(composer::unlisted(&r, &json!({"op":"queueFirst","create":a}), "peer").as_deref(), Some("codex"));
+    assert!(composer::unlisted(&r, &a, "other").is_none());
+    assert!(create(&h, &mut r, &a, "peer").is_err());
+    r.models.insert("codex".into(), composer::ModelList::new(vec![("listed".into(), "Listed".into())]));
+    assert!(composer::unlisted(&r, &a, "peer").is_none());
+    let count = r.rooms.len();
+    for (key, value) in [("mode", json!(3)), ("mode", json!(5)), ("plan", Value::Null), ("model", json!("unknown")), ("model", json!(1))] {
+        let mut bad = a.clone();
+        bad["first"][key] = value;
+        assert!(create(&h, &mut r, &bad, "peer").is_err(), "{bad}");
+    }
+    assert_eq!(r.rooms.len(), count);
+
+    let made = create(&h, &mut r, &a, "peer").unwrap();
+    let sid = text(&made, "id").unwrap();
+    let settings = made["composer"].clone();
+    assert_eq!((&settings["mode"], &settings["plan"], &settings["model"]), (&json!(2), &json!(true), &json!("listed")));
+    assert_eq!((&r.rooms[sid]["workspace"]["plan"], &r.rooms[sid]["pendingComposer"]), (&json!(true), &json!(true)));
+    // The same creation again changes nothing, whatever it says now.
+    a["first"] = json!({"mode":4,"plan":false,"model":null});
+    assert_eq!(create(&h, &mut r, &a, "peer").unwrap()["composer"], settings);
+
+    // The window has the conversation, but not yet its settings.
+    c["items"].as_array_mut().unwrap().push(json!({"id":sid,"provider":"codex","target":target,"scope":"p:test","name":"first",
+        "mode":4,"plan":false,"model":"host model"}));
+    catalog(&h, &mut r, &c).unwrap();
+    assert_eq!((&r.rooms[sid]["composer"], &r.rooms[sid]["pendingComposer"]), (&settings, &json!(true)));
+    let item = c["items"].as_array_mut().unwrap().last_mut().unwrap();
+    for (key, value) in [("composerAck", &settings["rev"]), ("mode", &settings["mode"]), ("plan", &settings["plan"]), ("model", &settings["model"])] {
+        item[key] = value.clone();
+    }
+    catalog(&h, &mut r, &c).unwrap();
+    assert_eq!((&r.rooms[sid]["composer"], &r.rooms[sid]["pendingComposer"]), (&settings, &Value::Null));
+
+    // Restricted since the window published it.
+    configure(&h, tmp.path(), 2);
+    a["id"] = json!(id());
+    assert!(create(&h, &mut r, &a, "peer").is_err());
+    a["first"]["mode"] = json!(2);
+    let plain = create(&h, &mut r, &a, "peer").unwrap();
+    assert_eq!((&plain["composer"]["mode"], &plain["composer"]["model"]), (&json!(2), &json!("host model")));
+    configure(&h, tmp.path(), 1);
+    assert!(models(&r, "codex", "peer").is_err());
 }
 
 #[test]
@@ -169,7 +245,7 @@ fn new_session_defaults_to_auto_and_full_access_does_not_survive_restart() {
     assert_eq!(selected["mode"], 5);
     let turn = request(&r, sid, "plan", json!(false));
     assert_eq!(
-        composer::turn_workspace(&h, &r.rooms[sid], &turn).unwrap()["tier"],
+        composer::turn_workspace(&h, &r, &r.rooms[sid], &turn).unwrap()["tier"],
         5
     );
     drop(r);
@@ -177,5 +253,5 @@ fn new_session_defaults_to_auto_and_full_access_does_not_survive_restart() {
     let h = host(tmp.path());
     let r = h.remote.lock().unwrap();
     assert_eq!(r.rooms[sid]["composer"]["mode"], 4);
-    assert!(composer::turn_workspace(&h, &r.rooms[sid], &turn).is_err());
+    assert!(composer::turn_workspace(&h, &r, &r.rooms[sid], &turn).is_err());
 }

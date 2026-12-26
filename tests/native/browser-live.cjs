@@ -5,6 +5,7 @@ const {fixture,sleep}=require('./fixture.cjs');
 const {connect}=require('./host-client.cjs');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path');
+process.env.SKIFF_REAL_PROVIDERS='1';
 async function main(){
  const port=Number(process.argv[2]);
  assert.ok(Number.isInteger(port)&&port>1024&&port<65536,'Pass a disposable Lab port');

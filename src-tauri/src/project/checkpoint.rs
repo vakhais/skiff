@@ -13,7 +13,11 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const FILE_LIMIT: u64 = 2 * 1024 * 1024;
 const RUN_LIMIT: u64 = 48 * 1024 * 1024;
+#[cfg(not(test))]
 const HOST_LIMIT: u64 = 1024 * 1024 * 1024;
+/// Tests fill it with a real file.
+#[cfg(test)]
+pub(crate) const HOST_LIMIT: u64 = 128 * 1024 * 1024;
 const MAX_FILES: usize = 2000;
 /// Changed files of one folder that are read to name its exact tree.
 const SEAL_LIMIT: u64 = 512 * 1024 * 1024;
@@ -35,12 +39,16 @@ fn folder(db: &Path, session: &str) -> PathBuf {
 fn manifest(db: &Path, session: &str, run: &str) -> PathBuf {
     folder(db, session).join(digest(&[run]) + ".json")
 }
+/// Whether a run left a record of what it changed.
+pub(crate) fn noted(db: &Path, session: &str, run: &str) -> bool {
+    manifest(db, session, run).is_file()
+}
 fn write(db: &Path, m: &Value) -> Result<()> {
     let path = manifest(db, m["session"].as_str().unwrap_or(""), m["run"].as_str().unwrap_or(""));
     fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
     replace(&path, &serde_json::to_vec(m).map_err(|e| e.to_string())?)
 }
-fn hash(bytes: &[u8]) -> String {
+pub(super) fn hash(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -51,12 +59,14 @@ struct Seen {
     hash: Option<String>,
     bytes: Option<Vec<u8>>,
     why: Option<&'static str>,
+    /// As Git writes it. Where the system has none, the index tells.
+    mode: Option<&'static str>,
 }
 impl Seen {
     fn of(bytes: Vec<u8>) -> Self {
         let hash = Some(hash(&bytes));
         let why = if bytes.contains(&0) { Some("binary") } else if std::str::from_utf8(&bytes).is_err() { Some("encoding") } else { None };
-        Self { hash, bytes: why.is_none().then_some(bytes), why }
+        Self { hash, bytes: why.is_none().then_some(bytes), why, mode: None }
     }
     fn not(why: &'static str) -> Self {
         Self { why: Some(why), ..Self::default() }
@@ -65,11 +75,48 @@ impl Seen {
 /// Reads a file of the folder. Links, protected names and special files are
 /// never opened.
 fn read(top: &Path, name: &str) -> Option<Seen> {
+    let mut seen = open(top, name)?;
+    seen.mode = seen.hash.as_ref().and_then(|_| mode(&fs::symlink_metadata(top.join(name)).ok()?));
+    Some(seen)
+}
+#[cfg(unix)]
+pub(super) fn mode(meta: &fs::Metadata) -> Option<&'static str> {
+    use std::os::unix::fs::PermissionsExt;
+    Some(if meta.permissions().mode() & 0o100 != 0 { "100755" } else { "100644" })
+}
+#[cfg(not(unix))]
+pub(super) fn mode(_: &fs::Metadata) -> Option<&'static str> {
+    None
+}
+/// The bytes of a file as they are now, by the same rules. `Ok(None)`: there
+/// is none. Err: why it may not be read.
+pub(super) fn bytes(top: &Path, name: &str) -> std::result::Result<Option<Vec<u8>>, &'static str> {
+    match open(top, name) {
+        None => Ok(None),
+        Some(Seen { bytes: Some(b), .. }) => Ok(Some(b)),
+        Some(s) => Err(s.why.unwrap_or("access")),
+    }
+}
+/// Where case does not count, a name also finds the file that has it in other
+/// letters. For Git that is another file.
+pub(super) fn other(path: &Path, name: &str) -> bool {
+    let Ok(real) = path.canonicalize() else { return false };
+    let real: Vec<_> = real.components().rev().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    name.rsplit('/').zip(&real).any(|(a, b)| a != b && a.to_lowercase() == b.to_lowercase())
+}
+/// Whether the files of a repository are looked up without regard to case.
+pub(super) fn loose_names(top: &Path) -> bool {
+    line(top, &["config", "--type=bool", "core.ignorecase"]).is_ok_and(|v| v == "true")
+}
+fn open(top: &Path, name: &str) -> Option<Seen> {
     let path = match resolve(top, name) {
         Ok(p) => p,
         Err(_) if !fs::symlink_metadata(top.join(name)).is_ok() => return None,
         Err(_) => return Some(Seen::not("special")),
     };
+    if other(&path, name) {
+        return None;
+    }
     let Ok(meta) = fs::symlink_metadata(&path) else { return None };
     if !meta.is_file() {
         return Some(Seen::not("special"));
@@ -92,6 +139,8 @@ struct Side {
     /// Everything that differs from `head`, by name. None: the file is gone.
     dirty: BTreeMap<String, Option<Seen>>,
     untracked: HashSet<String>,
+    /// The index as Git lists it.
+    stage: Vec<u8>,
     /// Names that must not be written down.
     withheld: usize,
     /// Size and time of changed files whose content is not known here. Only
@@ -115,11 +164,20 @@ fn loose(top: &Path, name: &str) -> String {
     let meta = fs::symlink_metadata(top.join(name)).ok().map(|m| (m.len(), m.modified().ok()));
     format!("{name} {meta:?}")
 }
+/// The mode each tracked file has in an index listing.
+pub(super) fn modes(stage: &[u8]) -> std::collections::HashMap<&str, &'static str> {
+    stage.split(|b| *b == 0).filter_map(|row| {
+        let (at, name) = std::str::from_utf8(row).ok()?.split_once('\t')?;
+        Some((name, if at.starts_with("100755") { "100755" } else if at.starts_with("100644") { "100644" } else { return None }))
+    }).collect()
+}
 fn side(top: &Path) -> Result<Side> {
+    let stage = git(top, &["ls-files", "--stage", "-z"])?;
     let mut s = Side {
         head: line(top, &["rev-parse", "--verify", "HEAD^{commit}"])?,
         branch: line(top, &["symbolic-ref", "-q", "--short", "HEAD"]).ok(),
-        index: hash(&git(top, &["ls-files", "--stage", "-z"])?),
+        index: hash(&stage),
+        stage,
         dirty: BTreeMap::new(),
         untracked: HashSet::new(),
         withheld: 0,
@@ -178,34 +236,68 @@ pub(super) fn follows(top: &Path, a: &Value, b: &Value) -> bool {
         || a["branch"] == b["branch"] && b["withheld"] == 0 && b["dirty"] == json!([])
             && b["head"].as_str().is_some_and(|h| line(top, &["rev-parse", &format!("{h}^@")]).is_ok_and(|p| a["head"] == p)))
 }
-/// The bytes a clean file had in the folder. The commit has them, except for
-/// line endings: the size seen before the run tells which of the two forms was
-/// on disk. Files that go through a filter program are left out.
-fn committed(top: &Path, head: &str, name: &str, sizes: Option<&Snapshot>) -> Option<Seen> {
-    let at = format!("{head}:{name}");
-    let kind = git(top, &["--literal-pathspecs", "ls-tree", "-z", head, "--", name]).ok()?;
-    if kind.is_empty() {
-        return None;
+/// The same text with the line ends of Windows.
+fn returned(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() + text.len() / 16);
+    for c in text {
+        if *c == b'\n' && out.last() != Some(&b'\r') { out.push(b'\r'); }
+        out.push(*c);
     }
-    if !kind.starts_with(b"100") {
-        return Some(Seen::not("special"));
+    out
+}
+/// The bytes clean files had in the folder, of the first of these names. The
+/// commit has them, except for line endings: the size seen before the run tells
+/// which of the two forms was on disk. Files that go through a filter program
+/// are left out.
+fn committed(top: &Path, head: &str, names: &[&str], sizes: &Snapshot, until: std::time::Instant) -> HashMap<String, Option<Seen>> {
+    let names = &names[..names.len().min(200)];
+    let some: BTreeSet<&str> = names.iter().copied().collect();
+    let all = |why| names.iter().map(|n| ((*n).to_owned(), Some(Seen::not(why)))).collect();
+    let Ok(leaves) = super::history::entries(top, head, &some) else { return all("before") };
+    let Ok(filtered) = super::select::filtered(top, &some, &[], &["filter"]) else { return all("filter") };
+    let (mut out, mut ask, mut room) = (HashMap::new(), vec![], RUN_LIMIT);
+    for name in names {
+        let Some(leaf) = leaves.get(*name) else { out.insert((*name).to_owned(), None); continue };
+        let need = leaf.size.map_or(u64::MAX, |n| n as u64);
+        let why = if !leaf.mode.starts_with("100") { Some("special") } else if need > FILE_LIMIT { Some("size") } else if filtered.contains(*name) { Some("filter") } else { None };
+        let (None, Some(size)) = (why, sizes.size(name)) else {
+            out.insert((*name).to_owned(), Some(Seen::not(why.unwrap_or("before"))));
+            continue;
+        };
+        // The rest with the next ones, not all of it in memory.
+        if need > room { break; }
+        room -= need;
+        ask.push((*name, leaf, size));
     }
-    if line(top, &["cat-file", "-s", &at]).ok().and_then(|n| n.parse::<u64>().ok()).is_none_or(|n| n > FILE_LIMIT) {
-        return Some(Seen::not("size"));
+    let Ok(read) = super::history::contents(top, &ask.iter().map(|a| &*a.1.id).collect::<Vec<_>>(), &[]) else { return all("before") };
+    for ((name, leaf, size), bytes) in ask.into_iter().zip(read) {
+        let fits = |b: &Vec<u8>| b.len() as u64 == size;
+        let bytes = Some(bytes).map(|b| if fits(&b) { b } else { returned(&b) }).filter(fits).or_else(|| {
+            let ask = || git(top, &["cat-file", "--filters", &format!("{head}:{name}")]).ok().filter(fits);
+            (std::time::Instant::now() < until).then(ask).flatten()
+        });
+        let mode = Some(if leaf.mode == "100755" { "100755" } else { "100644" });
+        out.insert(name.to_owned(), Some(bytes.map_or(Seen::not("before"), |b| Seen { mode, ..Seen::of(b) })));
     }
-    let attr = git(top, &["check-attr", "-z", "filter", "--", name]).unwrap_or_default();
-    if !matches!(attr.split(|b| *b == 0).nth(2), Some(b"unspecified" | b"unset")) {
-        return Some(Seen::not("filter"));
+    out
+}
+/// Names that commits from elsewhere changed between the two heads of a run:
+/// a pull, a rebase, a merge of another branch. What the run committed itself
+/// is on no other branch while it runs. None: it cannot be told.
+fn inflow(top: &Path, from: &str, to: &str, branch: Option<&str>) -> Option<BTreeSet<String>> {
+    let range = format!("{from}..{to}");
+    let ids = |args: &[&str]| Some(line(top, args).ok()?.lines().map(str::to_owned).collect::<Vec<_>>());
+    let all = ids(&["rev-list", &range])?;
+    let own = format!("--exclude={}", branch.unwrap_or(""));
+    let own: HashSet<_> = ids(&["rev-list", &range, "--not", &own, "--branches", "--remotes"])?.into_iter().collect();
+    let came: Vec<_> = all.into_iter().filter(|id| !own.contains(id)).collect();
+    if came.is_empty() {
+        return Some(BTreeSet::new());
     }
-    let Some(size) = sizes.and_then(|s| s.size(name)) else { return Some(Seen::not("before")) };
-    for args in [vec!["cat-file", "blob", &at], vec!["cat-file", "--filters", &at]] {
-        if let Ok(bytes) = git(top, &args) {
-            if bytes.len() as u64 == size {
-                return Some(Seen::of(bytes));
-            }
-        }
-    }
-    Some(Seen::not("before"))
+    let out = super::history::git_with(top, &["diff-tree", "--stdin", "-r", "-m", "--root", "--no-commit-id", "--name-only", "--no-renames", "-z"],
+        1024 * 1024, &[], Some((came.join("\n") + "\n").into_bytes())).ok().filter(|o| !o.clipped)?;
+    let names: Option<BTreeSet<String>> = out.data.split(|b| *b == 0).filter(|n| !n.is_empty()).map(|n| String::from_utf8(n.to_vec()).ok()).collect();
+    names.filter(|n| n.len() <= MAX_FILES)
 }
 
 /// Who the change belongs to. The host fills this in, never the provider.
@@ -213,7 +305,7 @@ fn committed(top: &Path, head: &str, name: &str, sizes: Option<&Snapshot>) -> Op
 pub(crate) struct Source {
     pub session: String,
     pub run: String,
-    /// "turn", "prepare", "integration" or "apply".
+    /// "turn", "prepare", "integration", "apply" or "restore".
     pub kind: &'static str,
     pub project: Value,
     /// Work id and generation, a batch id, or null in the registered folder.
@@ -256,7 +348,51 @@ pub(crate) fn start(db: &Path, root: &Path, source: Source) -> Option<Capture> {
     let mark = before.as_ref().ok().map(|s| mark(&top, s));
     Some(Capture { db: db.to_owned(), top, own: source.own, seal, manifest: m, before: before.ok(), sizes, mark })
 }
+/// One file as a restore finds it and as it will leave it.
+pub(super) struct Held<'a> {
+    pub path: &'a str,
+    pub tracked: bool,
+    pub now: (Option<&'a [u8]>, Option<&'a str>),
+    pub then: (Option<&'a [u8]>, Option<&'a str>),
+}
 impl Capture {
+    /// Keeps both sides of what a restore is about to write. All of them or
+    /// none: without a copy no file may be touched. Rows and copies under one
+    /// lock, since another run that ends drops what no manifest names.
+    pub(super) fn hold(&mut self, files: &[Held]) -> Result<()> {
+        let _one = STORE.lock().map_err(|_| "복구 기록 잠금 오류")?;
+        let session = self.manifest["session"].as_str().unwrap_or("").to_owned();
+        let sides: Vec<Seen> = files.iter().flat_map(|f| [f.now.0, f.then.0]).flatten().map(|b| Seen::of(b.to_vec())).collect();
+        let need: u64 = sides.iter().map(|s| short(&self.db, &session, s)).sum();
+        if sides.iter().any(|s| s.bytes.as_ref().is_none_or(|b| b.len() as u64 > FILE_LIMIT)) || need > RUN_LIMIT
+            || need > HOST_LIMIT.saturating_sub(make_room(&self.db)) {
+            return Err("복구 사본을 남길 공간이 없습니다.".into());
+        }
+        let rows: Vec<Value> = files.iter().map(|f| {
+            let (old, new) = (f.now.0.map(hash), f.then.0.map(hash));
+            let kind = if old.is_none() { "added" } else if new.is_none() { "deleted" } else { "modified" };
+            let mut row = json!({"path":f.path,"kind":kind,"tracked":f.tracked,"before":old,"after":new,"copy":true,"why":null});
+            for (key, mode) in [("beforeMode", f.now.1), ("afterMode", f.then.1)] {
+                if let Some(mode) = mode { row[key] = json!(mode); }
+            }
+            row
+        }).collect();
+        let plain = std::mem::replace(&mut self.manifest["files"], json!(rows));
+        let kept = write(&self.db, &self.manifest).and_then(|_| sides.iter().try_for_each(|s| put(&self.db, &session, s)));
+        if kept.is_err() {
+            self.manifest["files"] = plain;
+            let _ = write(&self.db, &self.manifest);
+        }
+        kept
+    }
+    /// Somebody else had the folder as well, so its changes are not proven to
+    /// be those of the run.
+    pub(crate) fn shared(&mut self, by: &str) {
+        self.manifest["work"]["shared"] = json!(by);
+    }
+    pub(crate) fn seen(&self) -> &Value {
+        &self.manifest
+    }
     /// Records the state after the run really ended, whatever its outcome.
     pub(crate) fn finish(mut self, outcome: &str) -> Value {
         self.close(outcome);
@@ -264,15 +400,54 @@ impl Capture {
     }
     /// The same, and leaves the `mark` of what is there now.
     pub(crate) fn close(&mut self, outcome: &str) {
+        self.end(outcome, Self::compare);
+    }
+    /// The same for a restore. `done`: the files it wrote.
+    pub(super) fn wrote(mut self, outcome: &str, done: &[&str]) -> Value {
+        self.end(outcome, |c| c.written(done));
+        self.manifest
+    }
+    fn end(&mut self, outcome: &str, look: impl FnOnce(&mut Self) -> Result<()>) {
         self.mark = None;
         self.manifest["endedAt"] = json!(millis());
         self.manifest["outcome"] = json!(outcome);
-        if let Err(e) = self.compare() {
+        if let Err(e) = look(self) {
             self.manifest["evidence"]["reason"] = json!(e);
         }
         if write(&self.db, &self.manifest).is_err() {
             self.manifest["evidence"] = json!({"complete":false,"missing":["record"]});
         }
+    }
+    /// A restore changed what it meant to and nothing else, so its rows stay
+    /// as they were planned. What somebody saved meanwhile is no row, and the
+    /// folder is then no known result: `alone` is false.
+    fn written(&mut self, done: &[&str]) -> Result<()> {
+        let plan = self.manifest["files"].as_array().cloned().unwrap_or_default();
+        let ours = |name: &str| plan.iter().find(|r| r["path"] == name);
+        let did = |r: &Value| done.iter().any(|d| r["path"] == *d);
+        self.manifest["files"] = json!(plan.iter().filter(|r| did(r)).collect::<Vec<_>>());
+        let after = side(&self.top)?;
+        self.manifest["after"] = sealed(&self.db, &self.top, &after);
+        let Some(before) = self.before.take() else { return Ok(()) };
+        // Once more, now that the tree has its name.
+        let last = side(&self.top)?;
+        let others = |s: &Side| s.dirty.iter().filter(|(n, _)| ours(n).is_none())
+            .map(|(n, f)| (n.clone(), f.as_ref().map(|f| (f.hash.clone(), f.mode)))).collect::<Vec<_>>();
+        let same = |a: &Side, b: &Side| (&a.head, &a.branch, &a.index, a.withheld, &a.loose) == (&b.head, &b.branch, &b.index, b.withheld, &b.loose) && others(a) == others(b);
+        let fits = plan.iter().all(|r| {
+            let at = read(&self.top, r["path"].as_str().unwrap_or(""));
+            let mode = at.as_ref().and_then(|s| s.mode).is_none_or(|m| ["beforeMode", "afterMode"].iter().any(|k| r[*k].is_null() || r[*k] == m));
+            at.as_ref().is_none_or(|s| s.hash.is_some()) && mode && json!(at.and_then(|s| s.hash)) == r[if did(r) { "after" } else { "before" }]
+        });
+        self.manifest["alone"] = json!(fits && same(&before, &after) && same(&before, &last));
+        if before.head != after.head {
+            self.manifest["inflow"] = json!(inflow(&self.top, &before.head, &after.head, after.branch.as_deref()));
+        }
+        let withheld = before.withheld.max(after.withheld);
+        self.manifest["withheld"] = json!(withheld);
+        self.manifest["copies"] = json!({"complete":withheld == 0,"missing":0});
+        self.manifest["evidence"] = json!({"complete":true,"missing":[]});
+        Ok(())
     }
     fn compare(&mut self) -> Result<()> {
         let after = side(&self.top)?;
@@ -282,6 +457,7 @@ impl Capture {
         let mut names: BTreeSet<String> = before.dirty.keys().chain(after.dirty.keys()).cloned().collect();
         let mut withheld = before.withheld.max(after.withheld);
         if before.head != after.head {
+            self.manifest["inflow"] = json!(inflow(&self.top, &before.head, &after.head, after.branch.as_deref()));
             let out = git(&self.top, &["diff", "--name-only", "--no-renames", "-z", &before.head, &after.head])?;
             for name in out.split(|b| *b == 0).filter(|n| !n.is_empty()) {
                 match std::str::from_utf8(name) {
@@ -297,21 +473,31 @@ impl Capture {
         let session = self.manifest["session"].as_str().unwrap_or("").to_owned();
         let mut room = if self.own { HOST_LIMIT.saturating_sub(make_room(&self.db)) } else { 0 };
         let (mut left, mut files, mut lost) = (RUN_LIMIT, vec![], 0);
-        let started = std::time::Instant::now();
+        let (was, is) = if cfg!(unix) { Default::default() } else { (modes(&before.stage), modes(&after.stage)) };
+        let until = std::time::Instant::now() + TIME_LIMIT;
+        let clean: Vec<String> = names.iter().filter(|n| !before.dirty.contains_key(*n)).cloned().collect();
+        let (mut clean, mut known): (std::collections::VecDeque<&str>, _) = (clean.iter().map(String::as_str).collect(), HashMap::new());
         for name in names {
             let old = match before.dirty.get(&name) {
                 Some(seen) => seen.clone(),
-                None if started.elapsed() > TIME_LIMIT => Some(Seen::not("time")),
-                None => committed(&self.top, &before.head, &name, Some(&self.sizes)),
+                None => {
+                    if !known.contains_key(&name) && std::time::Instant::now() < until {
+                        known = committed(&self.top, &before.head, clean.make_contiguous(), &self.sizes, until);
+                    }
+                    clean.pop_front();
+                    known.remove(&name).unwrap_or(Some(Seen::not("time")))
+                }
             };
             let new = match after.dirty.get(&name) {
                 Some(seen) => seen.clone(),
                 // Committed by the run, so what is on disk is that commit's.
                 None => read(&self.top, &name),
             };
+            let mode = |s: &Option<Seen>, index: &std::collections::HashMap<&str, &'static str>| s.as_ref().and_then(|s| s.mode.or(index.get(name.as_str()).copied()));
+            let (m0, m1) = (mode(&old, &was), mode(&new, &is));
             let same = match (&old, &new) {
                 (None, None) => true,
-                (Some(a), Some(b)) => a.hash.is_some() && a.hash == b.hash,
+                (Some(a), Some(b)) => a.hash.is_some() && a.hash == b.hash && (m0 == m1 || m0.is_none() || m1.is_none()),
                 _ => false,
             };
             if same {
@@ -319,11 +505,15 @@ impl Capture {
             }
             let kind = if old.is_none() { "added" } else if new.is_none() { "deleted" } else { "modified" };
             let mut row = json!({"path":name,"kind":kind,"tracked":!after.untracked.contains(&name) && !before.untracked.contains(&name)});
-            let mut why = [&old, &new].iter().find_map(|s| s.as_ref().and_then(|s| s.why));
+            for (key, mode) in [("beforeMode", m0), ("afterMode", m1)] {
+                if let Some(mode) = mode { row[key] = json!(mode); }
+            }
+            // What is kept already is a copy, however it got there.
+            let mut why = [&old, &new].iter().find_map(|s| s.as_ref().and_then(|s| s.why.filter(|_| !kept(&self.db, &session, s))));
             if !self.own {
                 why = Some("shared");
             }
-            let need: u64 = [&old, &new].iter().filter_map(|s| s.as_ref()?.bytes.as_ref()).map(|b| b.len() as u64).sum();
+            let need: u64 = [&old, &new].iter().filter_map(|s| s.as_ref()).map(|s| short(&self.db, &session, s)).sum();
             if why.is_none() && need > left { why = Some("total") }
             if why.is_none() && need > room { why = Some("space") }
             if why.is_none() {
@@ -345,12 +535,20 @@ impl Capture {
         Ok(())
     }
 }
+fn kept(db: &Path, session: &str, seen: &Seen) -> bool {
+    seen.hash.as_ref().is_some_and(|h| copy(db, session, h).is_some())
+}
+/// The room a copy still needs. None for one that is there.
+fn short(db: &Path, session: &str, seen: &Seen) -> u64 {
+    if kept(db, session, seen) { 0 } else { seen.bytes.as_ref().map_or(0, |b| b.len() as u64) }
+}
 fn put(db: &Path, session: &str, seen: &Seen) -> Result<()> {
+    // The name alone does not prove what is in it.
+    if kept(db, session, seen) { return Ok(()) }
     let (Some(hash), Some(bytes)) = (&seen.hash, &seen.bytes) else { return Err("사본 없음".into()) };
     let dir = folder(db, session).join("blobs");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(hash);
-    if path.exists() { Ok(()) } else { replace(&path, bytes) }
+    replace(&dir.join(hash), bytes)
 }
 
 fn manifests(dir: &Path) -> Vec<(PathBuf, Value)> {
@@ -362,7 +560,12 @@ fn sessions(db: &Path) -> Vec<PathBuf> {
     fs::read_dir(home(db)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()
 }
 fn weight(dir: &Path) -> u64 {
-    fs::read_dir(dir.join("blobs")).into_iter().flatten().flatten().filter_map(|e| Some(e.metadata().ok()?.len())).sum()
+    let size = |dir: PathBuf| fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| Some(e.metadata().ok()?.len())).sum::<u64>();
+    size(dir.join("blobs")) + fs::read_dir(dir.join("held")).into_iter().flatten().flatten().map(|e| size(e.path())).sum::<u64>()
+}
+/// Where the files a restore displaces are kept, beside the copies.
+pub(super) fn aside(db: &Path, session: &str) -> PathBuf {
+    folder(db, session).join("held")
 }
 /// Drops the copies of one manifest and those nothing else of the
 /// conversation needs. The manifest itself stays as evidence.
@@ -410,7 +613,8 @@ fn make_room(db: &Path) -> u64 {
     used
 }
 /// At the start of the host: a run without an end was cut off, and what is in
-/// its folder now is not taken for its result.
+/// its folder now is not taken for its result. A restore is looked at with
+/// what it meant to write, see `settle`.
 pub(crate) fn recover(db: &Path) {
     let Ok(_one) = STORE.lock() else { return };
     // Left by a host that was cut off while it named a tree.
@@ -420,7 +624,7 @@ pub(crate) fn recover(db: &Path) {
     }
     for dir in sessions(db) {
         for (p, mut m) in manifests(&dir) {
-            if m["outcome"].is_null() {
+            if m["outcome"].is_null() && m["kind"] != "restore" {
                 m["outcome"] = json!("interrupted");
                 let _ = serde_json::to_vec(&m).map_err(|e| e.to_string()).and_then(|b| replace(&p, &b));
             }
@@ -463,8 +667,11 @@ pub(super) fn proven(db: &Path, project: &str, session: &str, work: &workspace::
         let path = manifest(db, session, run);
         let m: Value = fs::symlink_metadata(&path).ok().filter(|x| x.is_file() && !is_link(x))
             .and_then(|_| serde_json::from_slice(&fs::read(&path).ok()?).ok()).ok_or(UNPROVEN)?;
-        if !ours(&m) || m["run"] != json!(run) || m["kind"] != "turn" || m["own"] != true {
+        if !ours(&m) || m["run"] != json!(run) || !(m["kind"] == "turn" || m["kind"] == "restore") || m["own"] != true {
             return Err(UNPROVEN.into());
+        }
+        if m["alone"] == false {
+            return Err(OUTSIDE.into());
         }
         // A worker inside the turn of its main, in the same folder: one step,
         // up to the later end.
@@ -496,25 +703,123 @@ pub(super) fn proven(db: &Path, project: &str, session: &str, work: &workspace::
     }
     last.ok_or(UNPROVEN.into())
 }
-/// What the step that applies work asks first. `apply`: every run that was
-/// allowed to write has complete evidence, and each found the folder as the
-/// one before left it. `undo`: the copies are complete as well.
-// Used by the apply step (docs/44, stage 3 part B).
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn ready(db: &Path, session: &str, runs: &[String]) -> Value {
-    let (mut missing, mut undo, mut last) = (vec![], true, None::<Value>);
-    for run in runs {
-        let m: Value = fs::read(manifest(db, session, run)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        undo &= m["copies"]["complete"] == true;
-        if m["evidence"]["complete"] != true {
-            missing.push(json!({"run":run,"why":"evidence"}));
-        } else if last.as_ref().is_some_and(|l| *l != m["before"]) {
-            missing.push(json!({"run":run,"why":"outside"}));
+/// Closes the record of a restore that was cut off, once what it did in
+/// `files` is known. Whatever else changed since then is not explained by it:
+/// then the evidence stays incomplete. A record that was ended is left alone
+/// unless an older host called it interrupted.
+pub(super) fn settle(db: &Path, top: &Path, session: &str, run: &str, files: &[&str]) -> bool {
+    let Ok(_one) = STORE.lock() else { return false };
+    let Some(mut m) = record(db, session, run).filter(|m| m["kind"] == "restore" && (m["outcome"].is_null() || m["outcome"] == "interrupted")) else { return false };
+    let other = |s: &Value| {
+        let rows = s["dirty"].as_array()?.iter().filter(|r| !files.iter().any(|f| r["path"] == *f)).cloned().collect::<Vec<_>>();
+        // What was not read cannot be compared.
+        rows.iter().all(|r| r["gone"] == true || r["hash"].is_string()).then_some(rows)
+    };
+    let known = now(db, top).and_then(|after| {
+        let same = ["head", "branch", "index", "withheld"].iter().all(|k| m["before"][k] == after[k]) && other(&after).is_some() && other(&m["before"]) == other(&after);
+        let mut rows = m["files"].as_array().cloned().unwrap_or_default();
+        let mut sound = true;
+        rows.retain(|r| {
+            let at = bytes(top, r["path"].as_str().unwrap_or(""));
+            let at = at.map(|b| json!(b.map(|b| hash(&b))));
+            sound &= at.as_ref().is_ok_and(|h| *h == r["before"] || *h == r["after"]);
+            at.is_ok_and(|h| h == r["after"])
+        });
+        if same && sound { Ok((after, rows)) } else { Err(OUTSIDE.into()) }
+    });
+    m["endedAt"] = json!(millis());
+    let good = match known {
+        Ok((after, rows)) => {
+            m["copies"] = json!({"complete":rows.iter().all(|r| r["copy"] == true),"missing":0});
+            m["after"] = after;
+            m["files"] = json!(rows);
+            m["withheld"] = m["before"]["withheld"].clone();
+            m["outcome"] = json!("recovered");
+            m["evidence"] = json!({"complete":true,"missing":[]});
+            true
         }
-        last = Some(m["after"].clone()).filter(|a| !a.is_null());
-    }
-    json!({"apply":missing.is_empty() && !runs.is_empty(),"undo":undo && !runs.is_empty(),"missing":missing})
+        Err(e) => {
+            m["outcome"] = json!("interrupted");
+            m["evidence"]["reason"] = json!(e);
+            false
+        }
+    };
+    write(db, &m).is_ok() && good
+}
+fn record(db: &Path, session: &str, run: &str) -> Option<Value> {
+    let path = manifest(db, session, run);
+    fs::symlink_metadata(&path).ok().filter(|x| x.is_file() && !is_link(x))?;
+    let m: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    (m["v"] == 1 && m["session"] == session && m["run"] == run).then_some(m)
+}
+/// Every record kept with a conversation.
+pub(super) fn records(db: &Path, session: &str) -> Vec<Value> {
+    manifests(&folder(db, session)).into_iter().filter(|(p, _)| fs::symlink_metadata(p).is_ok_and(|x| x.is_file() && !is_link(&x)))
+        .map(|(_, m)| m).filter(|m| m["v"] == 1 && m["session"] == session).collect()
+}
+/// Where a worker last had a turn that could write, as its record names it.
+/// `owner` is the conversation the record is kept with. Views ask often, so
+/// only what decides is read of each, and only after there is a new one: every
+/// record is renamed into the folder, which changes the time of that.
+pub(super) fn worked(db: &Path, owner: &str, project: &str, session: &str) -> Option<Value> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Run { v: u8, session: String, kind: String, project: Value, started_at: i64, work: Value }
+    type Known = BTreeMap<(PathBuf, String, String), (std::time::SystemTime, Option<Value>)>;
+    static KNOWN: Mutex<Known> = Mutex::new(BTreeMap::new());
+    let dir = folder(db, owner);
+    let key = (dir.clone(), project.to_owned(), session.to_owned());
+    let Ok(time) = fs::metadata(&dir).and_then(|m| m.modified()) else {
+        KNOWN.lock().unwrap().remove(&key);
+        return None;
+    };
+    if let Some((_, work)) = KNOWN.lock().unwrap().get(&key).filter(|k| k.0 == time) { return work.clone(); }
+    let files = fs::read_dir(&dir);
+    // The next record may get the same time while that is now, and one that
+    // cannot be read for a moment is still there.
+    let mut sure = files.is_ok() && time.elapsed().is_ok_and(|d| d.as_secs() > 0);
+    let mut read = |p: PathBuf| fs::read(p).map_err(|_| sure = false).ok();
+    let work = files.into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter_map(|p| serde_json::from_slice::<Run>(&read(p)?).ok())
+        .filter(|r| r.v == 1 && r.session == owner && r.kind == "turn" && r.project == project && r.work["worker"].as_str() == (owner != session).then_some(session))
+        .max_by_key(|r| r.started_at).map(|r| r.work);
+    if sure { KNOWN.lock().unwrap().insert(key, (time, work.clone())); }
+    work
+}
+/// The last time a team took over the result of this worker, wherever its owner
+/// is.
+pub(super) fn integration(db: &Path, worker: &str) -> Option<Value> {
+    sessions(db).iter().flat_map(|d| manifests(d)).map(|(_, m)| m)
+        .filter(|m| m["v"] == 1 && m["kind"] == "integration" && m["evidence"]["complete"] == true && m["work"]["workers"].as_array().is_some_and(|w| w.iter().any(|w| w == worker)))
+        .max_by_key(|m| m["startedAt"].as_i64())
+}
+/// What one run left of a file.
+pub(crate) struct Past {
+    pub work: Value,
+    /// Heads of the folder before and after the run.
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub row: Option<Value>,
+}
+/// `session` is the conversation the record is kept with. None: no record of
+/// that run.
+pub(crate) fn past(db: &Path, project: &str, session: &str, run: &str, kind: &str, name: &str) -> Option<Past> {
+    let m = record(db, session, run).filter(|m| m["kind"] == kind && m["project"] == project)?;
+    let head = |k: &str| m[k]["head"].as_str().map(str::to_owned);
+    Some(Past {
+        work: m["work"].clone(),
+        before: head("before"),
+        after: head("after"),
+        row: m["files"].as_array().and_then(|f| f.iter().find(|r| r["path"] == name)).cloned(),
+    })
+}
+/// A kept copy, once its content is what its name says.
+pub(crate) fn copy(db: &Path, session: &str, hash: &str) -> Option<Vec<u8>> {
+    let valid = hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+    let path = valid.then(|| folder(db, session).join("blobs").join(hash))?;
+    fs::symlink_metadata(&path).ok().filter(|x| x.is_file() && !is_link(x) && x.len() <= FILE_LIMIT)?;
+    fs::read(path).ok().filter(|b| self::hash(b) == hash)
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

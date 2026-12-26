@@ -17,6 +17,28 @@ function dependencyGraph(rows){
  return edges
 }
 
+// Workers of one repository that build on each other, directly or through
+// workers of other repositories, share a folder and take turns in it: each also
+// waits for the one before. `trees` names the first of its folder for everyone.
+function sharedFolders(edges,repos){
+ const order=[],above=[],trees=edges.map((_,i)=>i),last=new Map();
+ while(order.length<edges.length){
+  const i=edges.findIndex((deps,i)=>!above[i]&&deps.every(j=>above[j]));
+  above[i]=new Set(edges[i].flatMap(j=>[j,...above[j]]));
+  const linked=new Set([i,...above[i]].filter(j=>repos[j]===repos[i]).map(j=>trees[j]));
+  order.push(i);
+  const first=order.find(j=>linked.has(trees[j]));
+  trees.forEach((t,j)=>{if(linked.has(t))trees[j]=first})
+ }
+ const turns=edges.map(deps=>[...deps]);
+ for(const i of order){
+  const before=last.get(trees[i]);
+  if(before!==undefined&&!turns[i].includes(before))turns[i].push(before);
+  last.set(trees[i],i)
+ }
+ return {trees,edges:turns}
+}
+
 // A host follow can bypass the window's lock only when the dependency
 // graph itself excludes overlap with every other writer of this checkout.
 function orderedWriter(t,workers){
@@ -79,4 +101,4 @@ async function scheduleWorkers(workers,edges,execute,blocked,cancelled,resuming=
 function integrationPassed(answer){
  return typeof answer==='string'&&answer.trim().split(/\r?\n/).at(-1)==='SKIFF_PASS'
 }
-if(typeof module!=='undefined'&&module.exports)module.exports={dependencyGraph,scheduleWorkers,integrationPassed,orderedWriter,confirmRegistration};
+if(typeof module!=='undefined'&&module.exports)module.exports={dependencyGraph,sharedFolders,scheduleWorkers,integrationPassed,orderedWriter,confirmRegistration};

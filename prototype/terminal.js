@@ -13,8 +13,11 @@ const terminalBuffer=n=>{
 const tabFor=server=>{
  const root=makeLeaf(server);return {root,focus:root.id}
 };
-function terminalState(p=toolProject()){
- return state.terminals[p]??={tabs:[tabFor(resources(p)['서버'][0])],index:0}
+// Main conversations share the tabs of their project. A shell of a worker is in
+// the folder of that worker, so its tabs are its own.
+const terminalKey=(s=cur())=>toolProject(s)+(s.localId&&s.parentUid?'|'+s.uid:'');
+function terminalState(){
+ return state.terminals[terminalKey()]??={tabs:[tabFor(resources()['서버'][0])],index:0}
 }
 function currentTab(){
  const t=terminalState();return t.tabs[t.index]
@@ -27,10 +30,10 @@ function newTerminalTab(server){
  if(server!=='local')ui.server=server
 }
 function pruneTerminals(p,id){
- const t=state.terminals[p];if(!t)return;
- for(const tab of t.tabs)for(const n of leaves(tab.root))if(n.server===id){
-  termBuffers.delete(n.id);n.server='local'
- }
+ for(const [key,t] of Object.entries(state.terminals))if(key===String(p)||key.startsWith(p+'|'))
+  for(const tab of t.tabs)for(const n of leaves(tab.root))if(n.server===id){
+   termBuffers.delete(n.id);n.server='local'
+  }
 }
 function openTerminalPicker(){
  if(liveTerm.available())return liveTerm.choose();
@@ -130,7 +133,7 @@ function saveOutput(n,cmd,result){
  b.log.push({cmd,result});if(b.log.length>150)b.log.shift()
 }
 function acceptTermResult(req,msg){
- const p=toolProject(state.sessions[req.sid]),t=state.terminals[p];
+ const t=state.terminals[terminalKey(state.sessions[req.sid])];
  const n=t?.tabs.flatMap(tab=>leaves(tab.root)).find(x=>x.id===req.termId&&x.server===req.target);
  if(n)saveOutput(n,req.title,msg)
 }

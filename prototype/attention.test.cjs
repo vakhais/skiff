@@ -45,6 +45,32 @@ test('stopping a run is quiet, an interrupted host is not',()=>{
  assert.equal(localResult({run:{id:'1',phase:'stopped',interrupted:true}}).quiet,false);
  assert.equal(localResult({}).quiet,true)
 });
+test('a run that is resumed after its limit has not failed yet',()=>{
+ const s={run:{id:'1',phase:'failed'}},p={id:'q',last:true,open:true,over:''},look=(marks,plans)=>{marks.observe([{key:'a',visible:false,...localResult(s,false,plans)}]);return marks.unread('a')};
+ const marks=readMarks();
+ look(marks,[]);
+ assert.equal(look(marks,[p]),false);
+ assert.equal(look(marks,[{...p,open:false,over:'expired'}]),true,'now the user has to decide');
+ assert.equal(look(marks,[p]),false,'reserved again');
+ s.run.id='1b';assert.equal(look(marks,[p]),false,'its own attempt met the limit once more');
+ // Another request went on meanwhile. The one that waits does not hide it.
+ const other=readMarks(),q={...p,last:false};
+ look(other,[q]);s.run={id:'2',phase:'failed'};
+ assert.equal(look(other,[q]),true)
+});
+test('an end of a reservation is unread once, whatever else is listed',()=>{
+ const s={run:{id:'2',phase:'failed'}},old=over=>({id:'q',last:false,open:!over,over:over||''}),last={id:'n',last:true,open:true,over:''};
+ const marks=readMarks(),look=(plans,phase='failed')=>{s.run.phase=phase;marks.observe([{key:'a',visible:false,...localResult(s,false,plans)}]);return marks.unread('a')};
+ const read=plans=>marks.observe([{key:'a',visible:true,...localResult(s,false,plans)}]);
+ look([old(),last]);
+ assert.equal(look([old('expired'),last]),true,'the one that waits does not hide it');
+ read([old('expired'),last]);
+ // The last one starts, is turned down once more and waits on.
+ assert.deepEqual([look([old('expired')],'running'),look([old('expired'),last])],[false,false]);
+ assert.equal(look([{...last}]),false,'the old one was dealt with');
+ assert.equal(look([{...last,open:false}]),false,'called off elsewhere');
+ assert.equal(look([{...last,open:false,over:'used'}]),true)
+});
 test('a team that ends unseen is unread, in a new conversation too',()=>{
  const end=team=>{
   const marks=readMarks(),s={run:{id:'1',phase:'idle'}},look=busy=>marks.observe([{key:'a',visible:false,...localResult(s,busy)}]);
@@ -65,7 +91,16 @@ test('remote catalog status decides between open, finished and quiet',()=>{
  for(const status of ['실행 중','승인 대기','질문 대기','연결 재시도 1/3','순서 대기'])assert.equal(remoteResult({status}).result,null);
  assert.deepEqual(plain(remoteResult({status:'완료',time:'11:24'})),{result:'완료/11:24',quiet:false});
  assert.equal(remoteResult({status:'중단'}).quiet,true);
- assert.equal(remoteResult({}).quiet,true)
+ assert.equal(remoteResult({}).quiet,true);
+ // A reservation that ended is news, one that still waits is none.
+ const limited=l=>remoteResult({status:'실패',time:'11:24',limits:[{id:'q',...l}]}).result;
+ assert.deepEqual([limited({open:true}),limited({open:false,over:'expired'})],['실패/11:24','실패/11:24 q/expired']);
+ // It is started, turned down once more and waits on.
+ const marks=readMarks(),look=(status,time,...limits)=>{marks.observe([{key:'a',visible:false,...remoteResult({status,time,limits})}]);return marks.unread('a')},wait={id:'q',last:true,open:true,over:null};
+ look('실패','11:24',wait);
+ assert.deepEqual([look('실행 중','11:30'),look('실패','11:31',wait),look('실패','11:31',{...wait,open:false,over:'used'})],[false,false,true]);
+ // One of an earlier request says nothing about the run that just failed.
+ look('실행 중','11:40');assert.equal(look('실패','11:41',{...wait,last:false}),true)
 });
 test('next conversation goes around the list and never reopens the same one',()=>{
  const rows=['a','b','c'].map(key=>({key}));

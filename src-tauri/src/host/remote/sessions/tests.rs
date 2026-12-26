@@ -2,9 +2,43 @@ use super::*;
 
 mod conversation;
 mod dock;
+mod files;
+
+#[test]
+fn saving_device_settings_keeps_explicit_and_concurrent_exclusions() {
+    let keys = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+    let result = merge_exclusions(
+        keys("p:explicit p:concurrent b:old"),
+        keys("p:inherited b:new"),
+        keys("p:explicit p:inherited b:old b:new"),
+        &keys("p:explicit p:inherited"),
+    );
+    assert_eq!(result, keys("p:explicit p:concurrent b:new"));
+    assert_eq!(merge_exclusions(result.clone(), vec![], vec![], &[]), result);
+}
 
 fn id() -> String {
     uuid::Uuid::new_v4().to_string()
+}
+
+#[test]
+fn only_a_live_main_publishes_a_known_crew_phase() {
+    let crew = id();
+    for phase in ["working", "integrating", "checking", "crosscheck", "finishing", "synthesis"] {
+        let mut row = json!({});
+        publish_crew(&mut row, &json!({"crewId":crew,"blocked":true,"crewPhase":phase,"goal":"private"}));
+        assert_eq!(row, json!({"crewId":crew,"crewPhase":phase}));
+    }
+    for item in [
+        json!({"crewId":crew,"blocked":false,"crewPhase":"checking"}),
+        json!({"crewId":crew,"parent":id(),"blocked":true,"crewPhase":"checking"}),
+        json!({"crewId":crew,"blocked":true,"crewPhase":"unknown"}),
+        json!({"crewId":"invalid","blocked":true,"crewPhase":"synthesis"}),
+    ] {
+        let mut row = json!({});
+        publish_crew(&mut row, &item);
+        assert!(row.get("crewPhase").is_none());
+    }
 }
 
 #[test]
@@ -110,6 +144,21 @@ fn registration_priority_survives_republish_privacy_and_restart() {
 }
 
 #[test]
+fn a_worker_that_waits_for_its_plan_is_listed_with_the_time() {
+    let (_tmp, h, mut c) = fixture();
+    c["items"][1]["status"] = json!("재개 대기");
+    c["items"][1]["waitsUntil"] = json!(1_790_007_200_000_i64);
+    let mut r = h.remote.lock().unwrap();
+    catalog(&h, &mut r, &c).unwrap();
+    let shown = || {
+        let v = list(&h, &r, &json!({}), "peer").unwrap();
+        let room = v["rooms"].as_array().unwrap().iter().find(|x| x["id"] == c["items"][1]["id"]).unwrap().clone();
+        (room["status"].clone(), room["waitsUntil"].clone())
+    };
+    assert_eq!(shown(), (json!("재개 대기"), json!(1_790_007_200_000_i64)));
+}
+
+#[test]
 fn tree_is_scoped_to_session_and_rechecked_on_return() {
     let (tmp, h, c) = fixture();
     let sid = text(&c["items"][0], "id").unwrap();
@@ -130,6 +179,88 @@ fn tree_is_scoped_to_session_and_rechecked_on_return() {
     r.private.insert(sid.into());
     drop(r);
     assert!(file_tree(&h, &req, "peer", scope).is_err());
+}
+#[test]
+fn a_file_is_read_only_under_the_grant_it_was_asked_with() {
+    let (tmp, h, c) = fixture();
+    let git = |args: &[&str]| {
+        let mut run = std::process::Command::new("git");
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut run, 0x08000000);
+        assert!(run.current_dir(tmp.path()).args(args).output().unwrap().status.success());
+    };
+    git(&["init", "-q", "-b", "main"]);
+    let put = |name: &str, text: &str| std::fs::write(tmp.path().join(name), text).unwrap();
+    put(".gitignore", "ignored.txt\n");
+    for name in ["a.txt", "ignored.txt", "loose.txt", ".env"] {
+        put(name, &format!("{name}\r\nsecret text\r\n"));
+    }
+    put("binary.dat", "a\0b");
+    git(&["add", "-f", ".gitignore", "a.txt", "binary.dat", ".env"]);
+
+    let [sid, worker, other] = [0, 1, 2].map(|n| text(&c["items"][n], "id").unwrap().to_owned());
+    let mut r = h.remote.lock().unwrap();
+    catalog(&h, &mut r, &c).unwrap();
+    let start = access(&r, &r.rooms[&sid], "peer");
+    drop(r);
+    let req = |session: &str, path: &str| {
+        let r = h.remote.lock().unwrap();
+        json!({"op":"fileText","session":session,"start":access(&r, &r.rooms[session], "peer"),"path":path})
+    };
+    let allow = |key: &str, on: bool| {
+        let mut a = json!({"op":"scope","device":"peer","excluded":[]});
+        a[key] = json!(on);
+        super::super::local(&h, a).unwrap();
+    };
+    let scope = |a: &Value| text_scope(&h, &h.remote.lock().unwrap(), a, "peer");
+    let read = |a: &Value| file_text(&h, a, "peer", scope(a)?);
+    let a = req(&sid, "a.txt");
+    // Each of the two alone is not enough.
+    assert_eq!(read(&a).unwrap_err(), DENY);
+    allow("fileRead", true);
+    allow("gitRead", false);
+    assert_eq!(read(&a).unwrap_err(), DENY);
+    allow("gitRead", true);
+    let v = read(&a).unwrap();
+    assert_eq!(v, json!({"text":"a.txt\r\nsecret text\r\n","version":cites::hash("a.txt\nsecret text\n")}));
+    // Taken back while it was read, and given again.
+    for key in ["fileRead", "gitRead"] {
+        let old = scope(&a).unwrap();
+        allow(key, false);
+        assert_eq!(file_text(&h, &a, "peer", old).unwrap_err(), DENY, "{key}");
+        let old = {
+            allow(key, true);
+            scope(&a).unwrap()
+        };
+        allow(key, false);
+        allow(key, true);
+        assert_eq!(file_text(&h, &a, "peer", old).unwrap_err(), DENY, "{key}");
+        read(&a).unwrap();
+    }
+    // One text for whatever is not shown, and it says nothing of the folder.
+    for name in ["loose.txt", "ignored.txt", ".env", "none.txt", "binary.dat", "other", "", "../a.txt", "a\\b", ":(top)a.txt"] {
+        assert_eq!(read(&req(&sid, name)).unwrap_err(), "이 파일은 표시할 수 없습니다.", "{name}");
+    }
+    let mut a = req(&sid, "a.txt");
+    a["path"] = Value::Null;
+    assert!(read(&a).is_err());
+    a["path"] = json!("a.txt");
+    a["start"] = json!(start - 1);
+    assert_eq!(read(&a).unwrap_err(), DENY);
+    // The registered folder of a worker has a file of that name, and is not
+    // the one it works in. Its worktree was never made.
+    std::fs::write(tmp.path().join("other/a.txt"), "registered").unwrap();
+    git(&["init", "-q", "other"]);
+    git(&["-C", "other", "add", "a.txt"]);
+    assert_eq!(read(&req(&worker, "a.txt")).unwrap_err(), "이 파일은 표시할 수 없습니다.");
+    // Another room of the same project goes on, one with chosen files does not.
+    read(&req(&other, "a.txt")).unwrap();
+    h.remote.lock().unwrap().rooms.get_mut(&other).unwrap()["limited"] = json!(true);
+    assert_eq!(read(&req(&other, "a.txt")).unwrap_err(), DENY);
+    // Lowered on this computer.
+    let old = scope(&req(&sid, "a.txt")).unwrap();
+    configure(&h, tmp.path(), 1);
+    assert_eq!(file_text(&h, &req(&sid, "a.txt"), "peer", old).unwrap_err(), DENY);
 }
 #[test]
 fn sessions_not_repositories_private_tree_and_old_permissions_survive_restart() {
@@ -209,6 +340,62 @@ fn local_file_scope_never_escalates_and_planning_is_preserved() {
     assert_eq!(r.rooms[&sid]["workspace"]["plan"], true);
     assert_eq!(r.rooms[&sid]["workspace"]["tier"], 2);
     assert_eq!(summary(&r, &sid, &r.rooms[&sid], "peer")["plan"], true);
+}
+
+#[test]
+fn an_older_window_does_not_undo_a_handoff() {
+    let (_tmp, h, mut c) = fixture();
+    let mut r = h.remote.lock().unwrap();
+    c["targets"][0]["choices"].as_array_mut().unwrap().push(json!({"provider":"claude"}));
+    catalog(&h, &mut r, &c).unwrap();
+    let ask = json!({"id":id(),"target":c["targets"][0]["id"],"provider":"codex"});
+    let sid = text(&create(&h, &mut r, &ask, "peer").unwrap(), "id").unwrap().to_owned();
+    r.rooms.get_mut(&sid).unwrap()["floor"] = json!(7);
+    let item = json!({"id":sid,"provider":"codex","target":ask["target"],"scope":"p:test","name":"대화","model":"old","prior":"old thread","context":{"used":24,"limit":100}});
+    c["items"].as_array_mut().unwrap().push(item);
+    let mine = c["items"].as_array().unwrap().len() - 1;
+    // Also one shared by itself, from the time before projects were.
+    let alone = json!({"id":id(),"scope":"b:one","name":"하나","provider":"codex","model":"old"});
+    c["items"].as_array_mut().unwrap().push(alone.clone());
+    catalog(&h, &mut r, &c).unwrap();
+    let ids = [sid.clone(), text(&alone, "id").unwrap().to_owned()];
+    let before = ids.clone().map(|id| r.rooms[&id].clone());
+    for (id, room) in ids.iter().zip(&before) {
+        r.rooms.insert(id.clone(), composer::hand_over(room, "codex", "claude", "new"));
+    }
+    for _ in 0..2 {
+        catalog(&h, &mut r, &c).unwrap();
+        for (id, old) in ids.iter().zip(&before) {
+            let room = &r.rooms[id];
+            assert_eq!((&room["provider"], &room["model"], &room["pendingProvider"], &room["providers"]),
+                (&json!("claude"), &json!("new"), &json!(true), &json!(["codex"])), "{room}");
+            for key in ["start", "floor", "createdBy", "createKey", "scope"] {
+                assert_eq!(room[key], old[key], "{key}");
+            }
+            assert!(room["prior"].is_null());
+        }
+        assert!(r.rooms[&sid]["composer"]["context"].is_null() && r.rooms[&sid]["composer"]["model"] == "new");
+    }
+    // The answer to the first message was lost, and it comes again.
+    assert_eq!(create(&h, &mut r, &ask, "peer").unwrap()["id"], sid);
+    let mut other = ask.clone();
+    other["provider"] = json!("antigravity");
+    assert!(create(&h, &mut r, &other, "peer").is_err());
+    // A window that knows of it says so. From then on it decides.
+    for at in [mine, mine + 1] {
+        c["items"][at]["provider"] = json!("claude");
+        c["items"][at]["model"] = json!("new");
+    }
+    catalog(&h, &mut r, &c).unwrap();
+    for (id, old) in ids.iter().zip(&before) {
+        let room = &r.rooms[id];
+        assert_eq!((&room["pendingProvider"], &room["providers"], &room["start"]), (&Value::Null, &json!(["codex"]), &old["start"]));
+    }
+    assert_eq!(create(&h, &mut r, &ask, "peer").unwrap()["id"], sid);
+    c["items"][mine]["provider"] = json!("codex");
+    catalog(&h, &mut r, &c).unwrap();
+    assert_eq!(r.rooms[&sid]["provider"], "codex");
+    assert_ne!(r.rooms[&sid]["start"], before[0]["start"], "a new choice is another conversation for others");
 }
 
 #[test]
@@ -606,4 +793,79 @@ fn old_ids_and_headless_turn_envelopes_survive_journal_retention() {
             .len(),
         2
     );
+}
+
+#[test]
+fn what_a_push_would_bring_is_shown_with_git_only() {
+    let ask = json!({"approval":{"id":"a","tool":"Skiff · Git 푸시","summary":"origin · main · 커밋 1개","connection":"c","commits":[["abc","제목"]]}});
+    assert_eq!(display_event(ask.clone(), true).unwrap()["approval"]["commits"][0][1], "제목");
+    assert_eq!(display_event(ask, false).unwrap(), json!({"approval":{"id":"a","tool":"Skiff · Git 푸시","summary":"origin · main · 커밋 1개"}}));
+    // A commit: also without what Git does not have, but not as if that were all.
+    let ask = json!({"approval":{"id":"a","summary":"main · 파일 3개\n제목","text":"본문","files":["a.js","new.js"],"own":["new.js"],"more":null,"protected":1,"hooks":["a.js"],"named":true}});
+    assert_eq!(display_event(ask.clone(), true).unwrap()["approval"], json!({"id":"a","summary":"main · 파일 3개\n제목","text":"본문","files":["a.js"],"more":1,"protected":1,"hooks":["a.js"]}));
+    // Not all of them are in Git: only how many.
+    let mut part = ask.clone();
+    part["approval"].as_object_mut().unwrap().remove("named");
+    assert_eq!(display_event(part, true).unwrap()["approval"]["hooks"], 1);
+    assert_eq!(display_event(ask, false).unwrap()["approval"], json!({"id":"a","summary":"main · 파일 3개\n제목","hooks":1}));
+    // A hook that Git has by its name. What to compare it with stays here.
+    let ask = json!({"approval":{"id":"a","summary":"main · 파일 1개\n제목","hooks":["a.js"],"named":true,"change":{"project":"p","from":"1","to":"2"}}});
+    assert_eq!(display_event(ask.clone(), true).unwrap()["approval"], json!({"id":"a","summary":"main · 파일 1개\n제목","hooks":["a.js"]}));
+    assert_eq!(display_event(ask, false).unwrap()["approval"], json!({"id":"a","summary":"main · 파일 1개\n제목","hooks":1}));
+}
+
+#[test]
+fn a_device_without_git_is_asked_without_what_is_in_the_files() {
+    let shown = |ask: &Value, git: bool, names: bool| display_event(json!({"approval":ask}), Sees { git, names }).unwrap()["approval"].clone();
+    // An edit of a provider.
+    let ask = json!({"id":"a","item":"i","kind":"fileChange","reason":"src/x.js 수정","grantRoot":"src/deep","lines":["쓰기 · src/x.js","쓰기 · src/y.js"],"extra":["읽기 · other"],
+        "changes":[{"path":"src/x.js","kind":"update","diff":"+geheim"}],"later":"geheim"});
+    assert_eq!(shown(&ask, true, true), ask);
+    let named = shown(&ask, false, true);
+    assert_eq!(named, json!({"id":"a","item":"i","kind":"fileChange","reason":"src/x.js 수정","grantRoot":"src/deep","lines":["쓰기 · src/x.js","쓰기 · src/y.js"],"extra":["읽기 · other"],
+        "changes":[{"path":"src/x.js","kind":"update","diff":""}],"unread":true}));
+    let bare = shown(&ask, false, false);
+    assert_eq!((&bare["changes"], &bare["grantRoot"], &bare["lines"], &bare["extra"]),
+        (&json!([{"path":"","kind":"update","diff":""}]), &json!(true), &json!(["쓰기"]), &json!(["읽기"])));
+    assert!(!bare.to_string().contains("src"), "{bare}");
+    // What a tool of another server is given.
+    let ask = json!({"id":"a","kind":"mcp","server":"s","tool":"write","description":"파일 쓰기","message":"geheim","params":[["text","geheim"]]});
+    assert_eq!(shown(&ask, true, true), ask);
+    assert_eq!(shown(&ask, false, true), json!({"id":"a","kind":"mcp","server":"s","tool":"write","description":"파일 쓰기","unread":true}));
+    let ask = json!({"id":"a","kind":"mcp","server":"s","tool":"list","params":[]});
+    assert_eq!(shown(&ask, false, true), json!({"id":"a","kind":"mcp","server":"s","tool":"list"}));
+    // A tool the provider has no title for, one that has, and one of the host.
+    for (summary, more, named, bare) in [("{\"text\":\"geheim\"}", json!({"outside":false}), false, false), ("src/x.js 읽기", json!({"outside":false}), true, false), ("[main] 파일 1개", json!({"expires":9}), true, true)] {
+        let mut ask = json!({"id":"a","kind":"tool","tool":"Look","summary":summary});
+        ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        assert_eq!(shown(&ask, true, true), ask);
+        for (names, whole) in [(true, named), (false, bare)] {
+            let v = shown(&ask, false, names);
+            assert_eq!((v["summary"].is_string(), v["unread"].is_null()), (whole, whole), "{v}");
+        }
+    }
+    // A command is what is asked, whoever sees it.
+    let ask = json!({"id":"a","kind":"command","command":"node a.js","reason":"확인","cwd":"sub","network":null,"outside":false,"extra":[]});
+    assert_eq!(shown(&ask, false, false), ask);
+    // Which hooks changed is read from Git. That some did is not.
+    let ask = json!({"id":"a","summary":"main","hooks":["pre-commit","pre-push"],"named":true,"change":{"from":"1"}});
+    assert_eq!(shown(&ask, false, true), json!({"id":"a","summary":"main","hooks":2}));
+    assert_eq!(shown(&ask, true, true), json!({"id":"a","summary":"main","hooks":["pre-commit","pre-push"]}));
+}
+
+#[test]
+fn one_of_the_first_shares_shows_no_more_than_the_others() {
+    let tmp = tempfile::tempdir().unwrap();
+    let h = host(tmp.path());
+    let sid = id();
+    let room = json!({"name":"옛 공유","provider":"codex","start":0,"workspace":{"session":sid,"project":"app","agent":true}});
+    let ask = json!({"approval":{"id":"a","kind":"fileChange","changes":[{"path":"src/x.js","kind":"update","diff":"+geheim"}]}});
+    h.store.lock().unwrap().append(&sid, "r", &ask).unwrap();
+    let mut r = h.remote.lock().unwrap();
+    r.devices.insert("peer".into(), json!({"fileRead":true,"gitRead":true}));
+    let store = h.store.lock().unwrap();
+    let get = |device: &str| sync(&store, &room, &sid, &json!({}), device, Sees::of(&r, &room, device)).unwrap()["events"].clone();
+    let far = get("peer").to_string();
+    assert!(far.contains("update") && !far.contains("geheim") && !far.contains("x.js"), "{far}");
+    assert_eq!(get("local")[0]["body"], ask);
 }

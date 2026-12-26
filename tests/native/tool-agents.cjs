@@ -9,6 +9,7 @@ const assert=require('node:assert/strict');
 const choices=['codex','claude','antigravity'];
 const requested=process.argv.slice(2);
 if(!requested.length||!requested.every(p=>choices.includes(p)))throw Error('Pass one or more provider names: '+choices.join(', '));
+process.env.SKIFF_REAL_PROVIDERS='1';
 // Reverse passes also test the role filter and the three non-DB check paths.
 const reverse=process.env.SKIFF_TEST_REVERSE==='1';
 const targets=process.platform==='win32'?['local','http','ssh']:['http','ssh','local'];

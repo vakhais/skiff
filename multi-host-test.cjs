@@ -5,6 +5,7 @@ const win=process.platform==='win32';
 const crash=process.argv.includes('--crash');
 const provider=process.argv[2]||'codex',fail=process.argv.includes('--fail');
 if(!['codex','claude','antigravity'].includes(provider))throw Error('unknown provider');
+process.env.SKIFF_REAL_PROVIDERS='1';
 const id=randomUUID(),base=path.join(os.tmpdir(),'skiff-restart-'+id);let dir;
 const exe=path.resolve(process.env.CARGO_TARGET_DIR||'src-tauri/target','debug',win?'skiff.exe':'skiff');
 const env={...process.env,SKIFF_CRASH_AT:crash?'advance':'',SKIFF_RESTART_TEST:id,SKIFF_TREE_TEST:id,SKIFF_MULTI_TEST:'1',SKIFF_DAEMON_TEST:'1',WEBVIEW2_USER_DATA_FOLDER:path.join(base,'webview')};

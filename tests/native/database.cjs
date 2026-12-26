@@ -5,6 +5,7 @@ const {pathToFileURL}=require('node:url'),{randomUUID}=require('node:crypto');
 const assert=require('node:assert/strict');
 const {fixture,sleep}=require('./fixture.cjs'),{connect}=require('./host-client.cjs');
 const sql="SELECT m.id, count(t.id) AS pending FROM skiff_lab.members m LEFT JOIN skiff_lab.tasks t ON t.owner_id=m.id AND t.state <> 'done' GROUP BY m.id ORDER BY pending DESC,m.id LIMIT 5";
+if(process.argv.slice(3).some(v=>v!=='ui'))process.env.SKIFF_REAL_PROVIDERS='1';
 async function main(){
  const lab=path.resolve(process.argv[2]),{config,openDatabase,dbStart,dbStop,dbRunning}=await import(pathToFileURL(path.join(lab,'lab.infra/environment.mjs')));
  const c=config(),started=!dbRunning(c),f=fixture(),base=f.base;

@@ -91,14 +91,9 @@ fn open(window: &WebviewWindow, req: &Request, permit: &Value) -> Result<Rc<Tab>
     let on_block = window.clone();
     let on_load = window.clone();
     let id = label.clone();
-    let mut context = wry::WebContext::new(Some(
-        window
-            .app_handle()
-            .path()
-            .app_local_data_dir()
-            .map_err(|_| "브라우저 저장소를 열 수 없습니다.")?
-            .join("preview"),
-    ));
+    // Beside the registry: a test build stays out of the installed app's data.
+    let registry = crate::project::registry_path(window.app_handle()).map_err(|_| "브라우저 저장소를 열 수 없습니다.")?;
+    let mut context = wry::WebContext::new(Some(registry.with_file_name("preview")));
     let builder = WebViewBuilder::new_with_web_context(&mut context);
     // InPrivate WebView2 pages with the same profile can see each other's
     // site state. Use bounded profile names rather than a new disk directory

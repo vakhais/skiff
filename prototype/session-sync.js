@@ -1,9 +1,28 @@
 'use strict';
+// A retry clears only the same command in the same working directory of
+// this one turn. Never send command strings, output, cwd or approval details.
+function commandResults(activity){
+ const commands=[],pending=new Map(),retried=new Map();
+ let passed=0;
+ for(const a of activity||[]){
+  if(a.kind||typeof a.command!=='string')continue;
+  commands.push(a);
+  const key=JSON.stringify([a.cwd??a.directory??null,a.command]);
+  if(a.status==='completed'&&!a.exitCode){
+   passed++;
+   if(pending.delete(key))retried.set(key,a)
+  }else{
+   retried.delete(key);pending.set(key,a)
+  }
+ }
+ return {commands,issues:[...pending.values()],rechecks:[...retried.values()],
+  counts:{passed,unresolved:pending.size,retested:retried.size}}
+}
 // File names follow the Git grant: the host drops them for other devices, and
 // only files Git tracks are handed over in the first place.
 function sharedFiles(changes){
  const rows=Array.isArray(changes?.rows)?changes.rows.filter(r=>r.tracked===true).map(({path,kind})=>({path,kind,tracked:true})):[];
- return rows.length?{rows,partial:!!changes.partial}:undefined
+ return rows.length?{rows,partial:!!changes.partial,...(changes.record?{record:true}:{})}:undefined
 }
 // Only messages that were sent belong in the peer transcript. Do not serialize
 // the workspace, queue, drafts, references, activity or provider resume handles.
@@ -12,9 +31,10 @@ function sessionHistory(messages,from=0,offset=0){
  for(let i=from;i<messages.length;i++){
   const m=messages[i];
   if(m.workerReport||m.workerUid||m.streaming||typeof m.text!=='string')continue;
+  if(m.crewId&&(m.mergeResult||m.testResult?.status==='passed'&&m.testResult.code===0))continue;
   const run=m.runId||'message-'+(offset+i);
   if(m.me){
-   const t={run,prompt:m.text,time:m.time,...(m.attempt?{attempt:m.attempt}:{}),...(m.revises?{revises:m.revises}:{}),...(m.shots||m.refs?.length?{shots:m.shots||m.refs.length}:{})};
+   const t={run,prompt:m.text,time:m.time,...(m.at?{at:m.at}:{}),...(m.attempt?{attempt:m.attempt}:{}),...(m.revises?{revises:m.revises}:{}),...(m.shots||m.refs?.length?{shots:m.shots||m.refs.length}:{})};
    if(m.runId)pending.set(run,t);
    rows.push(t)
   }else{
@@ -23,6 +43,13 @@ function sessionHistory(messages,from=0,offset=0){
     if(m.error)existing.error=m.text;
     else Object.assign(existing,{text:m.text,replyTime:m.time,outcome:m.outcome})
    }else rows.push({run,text:m.text,replyTime:m.time,outcome:m.outcome,error:m.error?m.text:undefined})
+   if(m.teamPlan&&m.crewId)(existing||rows.at(-1)).crewId=m.crewId;
+   // When it began, for what has to stand between two of them.
+   if(m.startedAt||m.at)(existing||rows.at(-1)).at=m.startedAt||m.at;
+   if(m.activity?.length){
+    const result=commandResults(m.activity);
+    if(result.commands.length)(existing||rows.at(-1)).commandCounts=result.counts
+   }
    const files=sharedFiles(m.workspaceChanges);
    if(files)(existing||rows.at(-1)).files=files;
    if(m.found)(existing||rows.at(-1)).found=true;
@@ -57,14 +84,19 @@ function projectSessionRows(room,history,events){
   turns.set(run,t);list.push(t);return t
  }
  for(const item of history){
-  const t=turns.get(item.run)||newRow(item.run,item.prompt,room.provider,null);
+  const t=turns.get(item.run)||newRow(item.run,item.prompt,item.provider||room.provider,null);
+  if(item.provider)t.provider=item.provider;
   t.archived=true;t.streaming=false;t.open.clear();
   if(item.prompt!==undefined)t.prompt=item.prompt;
   t.time=item.time;t.replyTime=item.replyTime;
+  if(Number.isSafeInteger(item.at)&&item.at>0)t.startedAt=item.at;
   if(Number.isSafeInteger(item.elapsedMs)&&item.elapsedMs>=0)t.elapsedMs=item.elapsedMs;
+  else delete t.elapsedMs;
   if(item.text!==undefined)t.text=item.text;
   if(item.files)t.workspaceChanges=item.files;
   if(item.found)t.found=true;
+  if(item.commandCounts)t.commandCounts=item.commandCounts;
+  if(item.crewId)t.crewId=item.crewId;
   for(const k of ['attempt','revises','shots'])if(item[k])t[k]=item[k];
   if(item.steers)t.steers=item.steers.map(x=>({text:'',time:'',...x}));
   t.error=item.error||(item.outcome==='stopped'?'작업 중단':item.outcome==='failed'?t.error||'실행 실패':null);
@@ -111,13 +143,13 @@ function projectSessionRows(room,history,events){
 // cannot consume part of a turn twice. A short page can also be byte-limited.
 async function syncSession(room,read){
  const events=[],history=[],version=room.version;
- let seq=room.seq||0,rev=room.historyAfter||0,before=room.historyBefore||0,browserWaiting=false;
+ let seq=room.seq||0,rev=room.historyAfter||0,before=room.historyBefore||0,browserWaiting=false,changes;
  for(let page=0;page<40;page++){
   const recent=room.session&&rev===0&&seq===0&&page===0;
   const data=await read({op:'sync',session:room.id,start:room.start,from:seq,...(room.session?{historyAfter:rev,recent}:{})});
   if(room.version!==version)throw Error('공유 권한을 다시 확인하세요.');
   if(data.start!==room.start)throw Error('공유 범위가 바뀌었어요. 다시 열어 주세요.');
-  browserWaiting=data.browserWaiting===true;
+  browserWaiting=data.browserWaiting===true;changes=data.changes;
   const prev=seq,old=rev;
   history.push(...(data.history||[]));
   if(recent)before=data.historyBefore||0;
@@ -130,6 +162,8 @@ async function syncSession(room,read){
  room.seq=seq;room.historyAfter=rev;
  if(room.historyBefore==null)room.historyBefore=before;
  if(room.browserAccess)room.browserWaiting=browserWaiting;
+ // Restores (restore.js) are read again when this differs.
+ room.changes=changes;
  return rows
 }
 
@@ -145,4 +179,4 @@ async function olderSession(room,read){
  room.rows.unshift(...prior);room.historyBefore=data.historyBefore;
  return true
 }
-if(typeof module!=='undefined'&&module.exports)module.exports={sessionHistory,sessionCursor,projectSessionRows,syncSession,olderSession};
+if(typeof module!=='undefined'&&module.exports)module.exports={sharedFiles,sessionHistory,sessionCursor,projectSessionRows,syncSession,olderSession};

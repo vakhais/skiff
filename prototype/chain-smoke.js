@@ -136,7 +136,8 @@
    assert(team,'five team missing');
    const worker=i=>state.sessions.find(t=>t.uid===team.members[i]);
    await until(()=>[0,1,2].every(i=>worker(i).status==='완료')&&worker(3).status==='실패'&&worker(4).status==='중단'&&!liveRuns.size,'five2 restore · '+[0,1,2,3,4].map(i=>worker(i).status).join('/'));
-   assert(canResumeTeam(s),'five2 not resumable · '+team.phase);
+   // The host says first that it holds the end of the team.
+   await until(()=>canResumeTeam(s),'five2 not resumable · '+team.phase,30000);
    const mOf=p=>p==='claude'?'haiku':p==='antigravity'?'gemini-4-neon-high':null;
    worker(3).agentModel=mOf(worker(3).provider);
    setMode(s,4);s.draft='이어서 진행해줘';
@@ -154,10 +155,9 @@
    const team=s?.team;
    assert(team,'five3 team missing');
    const ws=team.members.slice(0,5).map(id=>state.sessions.find(t=>t.uid===id));
-   await until(()=>ws.every(w=>w.status==='완료')&&!liveRuns.size,'five3 restore · '+ws.map(w=>w.status).join('/'));
-   assert(canResumeTeam(s),'five3 not resumable · '+team.phase);
-   setMode(s,4);s.draft='이어서 진행해줘';
-   await sendCodex(s);
+   await until(()=>ws.every(w=>w.status==='완료'),'five3 restore · '+ws.map(w=>w.status).join('/'));
+   // Nobody presses anything: the window follows the end in the host.
+   await until(()=>!teamBusy(s)&&!liveRuns.size,'five3 not followed · '+team.phase);
    assert(team.phase==='done',team.error||team.phase);
    assert(s.messages.filter(m=>m.mergeResult).length===1,'five3 merge report');
    assert(team.batches[0].cleanup?.removed?.length===6,'five3 cleanup '+JSON.stringify(team.batches[0].cleanup));
@@ -246,20 +246,19 @@
   assert(team,'team missing');
   const [w1,w2]=team.members.map(id=>state.sessions.find(t=>t.uid===id));
   // The window shows the run the daemon started, without starting another.
-  await until(()=>w1.status==='완료'&&w2.status==='완료'&&!w2.followRun&&!liveRuns.size,'restored · '+w1.status+'/'+w2.status);
+  await until(()=>w1.status==='완료'&&w2.status==='완료'&&!w2.followRun,'restored · '+w1.status+'/'+w2.status);
   assert(w2.messages.filter(m=>m.me).length===1,'w2 prompts '+w2.messages.filter(m=>m.me).length);
   assert(w1.assignmentReport?.status==='완료'&&w2.assignmentReport?.status==='완료','worker reports');
   const runs=[w1.run.id,w2.run.id];
-  assert(canResumeTeam(s),'not resumable · '+team.phase);
-  setMode(s,4);s.draft='이어서 진행해줘';
-  const resumed=sendCodex(s);
-  const batch=team.batches[0],run=batch.checkRun;
+  // Nobody presses anything: the window follows the end in the host.
+  const batch=team.batches[0];let run;
   const session=()=>state.sessions.find(t=>t.uid===batch.id);
   if(phase==='rejoin'){
-   await until(()=>liveRuns.get(batch.id)?.id===run&&!!run,'no live check attached',30000);
+   await until(()=>liveRuns.get(batch.id)?.id===batch.checkRun&&!!batch.checkRun,'no live check attached',30000);
+   run=batch.checkRun;
    assert((await localHost().command('finale',{id:batch.finale})).state==='checking','check already ended');
   }
-  await resumed;
+  await until(()=>!teamBusy(s)&&!liveRuns.size,'not followed · '+team.phase);
   if(phase==='rejoin'){
    const messages=session().messages.filter(m=>m.runId===run);
    assert(messages.filter(m=>m.me).length===1&&messages.filter(m=>!m.me&&!m.streaming&&m.text?.trim().endsWith('SKIFF_PASS')).length===1,'duplicate or missing check messages');

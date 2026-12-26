@@ -17,7 +17,12 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 pub(super) mod attempts;
+mod crew;
+pub(super) mod handoff;
+pub(super) mod leads;
 pub(super) mod links;
+pub(super) mod quota;
+pub(super) mod workers;
 
 type R<T> = Result<T, String>;
 
@@ -38,12 +43,21 @@ pub(super) const GONE: &str = "삭제된 대화입니다.";
 pub(super) const SAME_SESSION: &str = "같은 세션의 실행이 진행 중입니다.";
 pub(super) const SAME_FOLDER: &str = "같은 폴더에서 다른 에이전트가 실행 중입니다.";
 pub(super) const NO_SLOT: &str = "동시 실행은 최대 6개입니다.";
+/// Whether it is over by itself, once another run ends.
+pub(super) fn passes(e: &str) -> bool {
+    [SAME_FOLDER, NO_SLOT].contains(&e)
+}
 const ORDER: &str = "먼저 보낸 ‘중단 후 실행’이 있어요. 순서를 확인하고 보내세요.";
+const KNOWN: &str = "이미 접수된 요청입니다.";
 const UNSURE: &str = "실행 중이던 작업에 전달됐는지 확인하지 못했어요. 내용을 확인하고 다시 보내세요.";
-const FULL_ACCESS: &str = "실행 컴퓨터의 데몬이 다시 시작돼 전체 액세스가 끝났어요. 권한을 확인하고 다시 보내세요.";
+pub(super) const ARCHIVED: &str = "보관한 대화예요. 복원한 뒤 다시 시도하세요.";
+pub(super) const FULL_ACCESS: &str = "실행 컴퓨터의 데몬이 다시 시작돼 전체 액세스가 끝났어요. 권한을 확인하고 다시 보내세요.";
 const PICKED: &str = "파일 선택이 만료됐습니다. 초안으로 옮겨 다시 선택하세요.";
 pub(super) const REVOKED: &str = "공유 범위나 실행 권한이 바뀌었어요. 권한을 확인하고 다시 보내세요.";
 
+/// Makes a stored request run, now or once its plan allows it. Not in a
+/// conversation that was put away: only a new message brings that one back.
+const STARTS: [&str; 6] = ["again", "resume", "release", "reserve", "limit", "mode"];
 const OPEN: &str = "('waiting','retry','starting','running','window','steer','returned')";
 
 pub(super) fn tables(db: &Connection) -> rusqlite::Result<()> {
@@ -150,10 +164,14 @@ fn waiting(db: &Connection, session: &str) -> R<Vec<Row>> {
     rows(db, "session=?1 AND state='waiting' ORDER BY rank,seq", [session])
 }
 
+const LED: &str = "team";
 #[derive(Default)]
 struct Queue {
     version: i64,
     pause: Option<String>,
+    /// It is `failed` for a team a window led, kept as `LED`: over once that
+    /// team completes.
+    led: bool,
     held: bool,
     stop: Option<String>,
     note: Option<String>,
@@ -163,18 +181,21 @@ struct Queue {
 fn queue(db: &Connection, session: &str) -> R<Queue> {
     Ok(db
         .query_row("SELECT version,pause,held,stop,note,context FROM request_queues WHERE session=?1", [session], |r| {
-            Ok(Queue { version: r.get(0)?, pause: r.get(1)?, held: r.get(2)?, stop: r.get(3)?, note: r.get(4)?, context: r.get(5)? })
+            let pause: Option<String> = r.get(1)?;
+            let led = pause.as_deref() == Some(LED);
+            Ok(Queue { version: r.get(0)?, pause: if led { Some("failed".into()) } else { pause }, led, held: r.get(2)?, stop: r.get(3)?, note: r.get(4)?, context: r.get(5)? })
         })
         .optional()
         .map_err(err)?
         .unwrap_or_default())
 }
 fn save_queue(db: &Connection, session: &str, q: &Queue) -> R<()> {
+    let pause = q.pause.as_deref().map(|p| if q.led && p == "failed" { LED } else { p });
     db.execute(
         "INSERT INTO request_queues(session,version,pause,held,stop,note,context) VALUES(?1,?2,?3,?4,?5,?6,?7)
          ON CONFLICT(session) DO UPDATE SET version=excluded.version,pause=excluded.pause,held=excluded.held,
              stop=excluded.stop,note=excluded.note,context=excluded.context",
-        params![session, q.version + 1, q.pause, q.held, q.stop, q.note, q.context],
+        params![session, q.version + 1, pause, q.held, q.stop, q.note, q.context],
     )
     .map_err(err)?;
     Ok(())
@@ -205,12 +226,24 @@ impl<'a> Reader<'a> {
     pub(super) fn with(self, reads: links::Reads<'a>) -> Self {
         Reader { reads: Some(reads), ..self }
     }
+    pub(super) fn device(&self) -> &'a str {
+        self.device
+    }
+    /// This reader in another conversation. None: it is not shown there at all.
+    pub(super) fn within(self, session: &str) -> Option<Self> {
+        if self.device == "local" { return Some(self); }
+        self.reads.and_then(|r| r(session)).map(|floor| Reader { floor, ..self })
+    }
     /// Whether another conversation is shown to this reader at all.
     pub(super) fn reads_session(&self, session: &str) -> bool {
         self.device == "local" || self.reads.is_some_and(|r| r(session).is_some())
     }
+    /// Whether that place among the events is where this reader can see it.
+    pub(super) fn after(&self, head: i64) -> bool {
+        self.floor <= 0 || head > self.floor
+    }
     /// Whether the turn was asked where this reader can see it.
-    fn covers(&self, db: &Connection, session: &str, run: Option<&str>) -> R<bool> {
+    pub(super) fn covers(&self, db: &Connection, session: &str, run: Option<&str>) -> R<bool> {
         Ok(self.floor <= 0
             || match run {
                 Some(run) => attempts::asked(db, session, run, Some(self.floor))?,
@@ -408,6 +441,83 @@ pub(super) fn has_waiting(db: &Connection, session: &str) -> bool {
     db.query_row("SELECT EXISTS(SELECT 1 FROM requests WHERE session=?1 AND state IN ('waiting','retry'))", [session], |r| r.get(0))
         .unwrap_or(false)
 }
+/// Whether an older app sends another text under the id of this request. It
+/// keeps that text and asks again under a new id. What it said before waits no
+/// longer then, unless some of it ran or it was edited here as well.
+fn edited_there(db: &Connection, item: &Row, text: &str) -> R<bool> {
+    // What it said is gone from the request once that has ended.
+    let said: Option<String> = match item.body["text"].as_str() {
+        Some(t) => Some(t.to_owned()),
+        None => db
+            .query_row("SELECT json_extract(body,'$.prompt') FROM events WHERE run=?1 AND json_type(body,'$.prompt')='text' ORDER BY seq LIMIT 1", [&item.id], |r| r.get(0))
+            .optional()
+            .map_err(err)?,
+    };
+    if said.is_none_or(|s| s == text) {
+        return Ok(false);
+    }
+    if item.state == "waiting" && attempts::runs_of(db, &item.id)?.is_empty() && attempts::goal_now(db, &item.id)?.1 == 1 {
+        let tx = db.unchecked_transaction().map_err(err)?;
+        end(&tx, &item.id, "cancelled")?;
+        bump(&tx, &item.session)?;
+        tx.commit().map_err(err)?;
+    }
+    Ok(true)
+}
+/// Its first run is the next thing that happens to it, without the user.
+fn starts_by_itself(db: &Connection, item: &Row) -> R<bool> {
+    let q = queue(db, &item.session)?;
+    Ok(item.state == "waiting" && item.hold.is_none() && q.pause.is_none() && !q.held && attempts::runs_of(db, &item.id)?.is_empty())
+}
+/// An older window keeps its own copy of a message that was accepted here
+/// before it heard so, and sends that as a turn under the same id. It is told
+/// about the one request, which never starts a second time. `None`: not known
+/// here. Only a text changed there is refused: it stays in that window and
+/// goes on under an id of its own.
+pub(super) fn known_turn(db: &Connection, session: &str, run: &str, text: &str) -> R<Option<Value>> {
+    let Some(item) = find(db, run)?.filter(|x| x.session == session) else { return Ok(None) };
+    if edited_there(db, &item, text)? {
+        return Ok(Some(json!({"error":SAME_SESSION})));
+    }
+    let last = attempts::last_run(db, run)?;
+    let follows = match item.state.as_str() {
+        "starting" | "running" => last == run,
+        _ => starts_by_itself(db, &item)?,
+    };
+    let mut reply = json!({"accepted":true,"run":run});
+    // Otherwise its events carry this id, and the window hears them.
+    if !follows {
+        let done: Option<String> = db
+            .query_row("SELECT json_extract(body,'$.done') FROM events WHERE run=?1 AND json_type(body,'$.done')='object' ORDER BY seq DESC LIMIT 1", [&last], |r| r.get(0))
+            .optional()
+            .map_err(err)?;
+        reply["done"] = done
+            .filter(|_| matches!(item.state.as_str(), "done" | "failed"))
+            .and_then(|d| serde_json::from_str(&d).ok())
+            .unwrap_or_else(|| json!({"error":KNOWN}));
+    }
+    Ok(Some(reply))
+}
+/// The same for an older app of a paired device. It takes any refusal for a
+/// message that never ran and sends it under a new id, so it hears of the run
+/// as after a lost answer. Without one it only lets go of its copy.
+pub(super) fn known_remote(db: &Connection, session: &str, id: &str, by: Reader, text: &str) -> R<Option<Value>> {
+    let Some(item) = find(db, id)? else { return Ok(None) };
+    if item.device != by.device || item.session != session {
+        return Err(REUSED.into());
+    }
+    if edited_there(db, &item, text)? {
+        return Err(SAME_SESSION.into());
+    }
+    let run = if !by.sees(db, &item)? {
+        Value::Null
+    } else if starts_by_itself(db, &item)? {
+        json!(id)
+    } else {
+        state_of(db, &item)?["run"].clone()
+    };
+    Ok(Some(json!({"repeated":true,"run":run})))
+}
 /// Something is starting or was handed over, not just waiting.
 pub(super) fn busy(db: &Connection, session: &str) -> R<bool> {
     db.query_row(
@@ -419,13 +529,31 @@ pub(super) fn busy(db: &Connection, session: &str) -> R<bool> {
 }
 /// What waits stays, and showing the conversation again does not run it.
 pub(super) fn archived(db: &Connection, session: &str) -> R<()> {
-    if has_waiting(db, session) {
+    let waits = has_waiting(db, session);
+    if attempts::park(db, session)? || waits {
         let mut q = queue(db, session)?;
-        q.pause = Some("archived".into());
-        attempts::park(db, session)?;
+        if waits {
+            q.pause = Some("archived".into());
+        }
         save_queue(db, session, &q)?;
     }
     Ok(())
+}
+/// The user put this conversation away, or the main it works for.
+pub(super) fn stowed(db: &Connection, session: &str) -> R<bool> {
+    let any: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM session_lifecycle WHERE version>0)", [], |r| r.get(0)).map_err(err)?;
+    if !any {
+        return Ok(false);
+    }
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_lifecycle WHERE session=?1 AND version>0
+            UNION ALL SELECT 1 FROM docs d,json_each(d.value,'$.sessions') s,session_lifecycle l
+            WHERE d.key=?2 AND l.version>0 AND json_extract(s.value,'$.uid')=?1
+              AND l.session=coalesce(json_extract(s.value,'$.parentUid'),json_extract(d.value,'$.sessions['||json_extract(s.value,'$.parent')||'].uid')))",
+        [session, transcript::DOCUMENT],
+        |r| r.get(0),
+    )
+    .map_err(err)
 }
 /// Names a conversation whose first message has not run yet.
 pub(super) fn first_text(db: &Connection, session: &str, by: Reader) -> Option<String> {
@@ -512,6 +640,18 @@ pub(super) fn seen(db: &Connection, id: &str, session: &str, by: Reader, sent: &
     Ok(None)
 }
 
+/// Whether another request still waits or runs that was to end this run. The
+/// run may be over by now: how fast it ended does not decide what runs.
+fn instead(db: &Connection, session: &str, run: Option<&str>) -> R<bool> {
+    db.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM requests WHERE session=?1 AND state IN {OPEN}
+            AND json_extract(body,'$.way')='interrupt' AND json_extract(body,'$.target')=?2)"),
+        params![session, run],
+        |r| r.get(0),
+    )
+    .map_err(err)
+}
+
 /// Stores a request, or tells what became of the one with this id. `true`
 /// means it is new. `stop` in the reply names a run to end first.
 pub(super) fn accept(db: &Connection, id: &str, s: Submit) -> R<(bool, Value)> {
@@ -562,9 +702,10 @@ pub(super) fn accept(db: &Connection, id: &str, s: Submit) -> R<(bool, Value)> {
     }
     // A side question is not a turn anyone else can join or end.
     let side: bool = db
-        .query_row("SELECT EXISTS(SELECT 1 FROM events WHERE run=?1 AND json_extract(body,'$.side')=1)", [&active], |r| r.get(0))
+        .query_row("SELECT EXISTS(SELECT 1 FROM events WHERE run=?1 AND json_extract(body,'$.side')=1)", [&target], |r| r.get(0))
         .map_err(err)?;
-    let live = target.is_some() && target == active && !side && by.covers(db, s.session, active.as_deref())?;
+    let known = target.is_some() && !side && by.covers(db, s.session, target.as_deref())?;
+    let live = known && target == active;
     let mut stop = None;
     let mut hold = None;
     let mut state = "waiting";
@@ -577,13 +718,11 @@ pub(super) fn accept(db: &Connection, id: &str, s: Submit) -> R<(bool, Value)> {
             body["first"] = json!(true);
             rank = front(&list);
             // Only the first of several stops the run. None reaches a later run.
-            if way == "interrupt" && live {
-                if q.stop.is_none() {
-                    q.stop = target.clone();
-                    stop = target;
-                } else {
-                    hold = Some(ORDER);
-                }
+            if way == "interrupt" && live && q.stop.is_none() {
+                q.stop = target.clone();
+                stop = target;
+            } else if way == "interrupt" && known && (live || instead(db, s.session, target.as_deref())?) {
+                hold = Some(ORDER);
             }
         }
         _ => return Err(INVALID.into()),
@@ -625,26 +764,48 @@ pub(super) fn origin(db: &Connection, session: &str) -> R<(i64, i64)> {
     let known = db.query_row("SELECT seq,head FROM request_origins WHERE session=?1", [session], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(err)?;
     match known {
         Some(at) => Ok(at),
-        None => Ok((db.query_row("SELECT coalesce(MAX(seq),0) FROM requests WHERE session=?1", [session], |r| r.get(0)).map_err(err)?, head(db)?)),
+        None => here(db, session),
     }
 }
-/// Just before the first request that worked in one of these runs.
-pub(super) fn first_of(db: &Connection, session: &str, runs: &[String]) -> R<(i64, i64)> {
+/// The last request and event so far.
+pub(super) fn here(db: &Connection, session: &str) -> R<(i64, i64)> {
+    Ok((db.query_row("SELECT coalesce(MAX(seq),0) FROM requests WHERE session=?1", [session], |r| r.get(0)).map_err(err)?, head(db)?))
+}
+/// Just before the first request of these conversations that worked in one of
+/// these runs. Work that begins with a restore (`op#n`): where it stood then.
+pub(super) fn first_of(db: &Connection, sessions: &[String], runs: &[String]) -> R<(i64, i64)> {
+    let all = json!(sessions).to_string();
+    if let Some((op, _)) = runs.first().and_then(|r| r.split_once('#')) {
+        let at = db.query_row("SELECT seq,head FROM change_ops WHERE id=?1 AND session IN (SELECT value FROM json_each(?2))", params![op, all], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(err)?;
+        if let Some(at) = at { return Ok(at); }
+    }
     for run in runs {
-        if let Some(item) = attempts::owner(db, run)?.filter(|x| x.session == session) {
+        if let Some(item) = attempts::owner(db, run)?.filter(|x| sessions.contains(&x.session)) {
             return Ok((item.seq - 1, item.body["head"].as_i64().unwrap_or(0)));
         }
     }
-    let from: i64 = db.query_row("SELECT coalesce(MIN(seq)-1,0) FROM events WHERE session=?1 AND run=?2", params![session, runs.first()], |r| r.get(0)).map_err(err)?;
+    let from: i64 = db.query_row("SELECT coalesce(MIN(seq)-1,0) FROM events WHERE session IN (SELECT value FROM json_each(?1)) AND run=?2", params![all, runs.first()], |r| r.get(0)).map_err(err)?;
     Ok((0, from))
 }
 /// The request that carries on what the work of `run` was started for: the one
 /// that asked for it, or the correction that replaced it.
-pub(super) fn begun_by(db: &Connection, session: &str, run: &str) -> R<Option<String>> {
-    match attempts::owner(db, run)?.filter(|x| x.session == session) {
+pub(super) fn begun_by(db: &Connection, sessions: &[String], run: &str) -> R<Option<String>> {
+    match attempts::owner(db, run)?.filter(|x| sessions.contains(&x.session)) {
         Some(item) => Ok(Some(attempts::goal_now(db, &item.id)?.0)),
         None => Ok(None),
     }
+}
+/// What the request of this run runs with, for one that goes on from it. What
+/// was attached to it is not part of that, and full access ends with this host.
+pub(super) fn settings(db: &Connection, run: &str) -> R<Option<Value>> {
+    let of = |b: &Value| Some(if b["turn"].is_object() { b["turn"].clone() } else { b.clone() }).filter(|t| t["provider"].is_string() && t["workspace"].is_object());
+    Ok(attempts::owner(db, run)?.and_then(|x| {
+        let mut t = of(&x.body)?;
+        for key in ["token", "candidate"] {
+            t["workspace"].as_object_mut()?.remove(key);
+        }
+        Some(json!({"boot":x.body["boot"],"turn":{"provider":t["provider"],"model":t["model"],"workspace":t["workspace"]}}))
+    }))
 }
 /// Whether a text asks not to apply the result, or not yet. It only decides
 /// that the user is asked, so a doubtful one counts.
@@ -654,6 +815,8 @@ pub(super) fn forbids(text: &str) -> bool {
     // Said of a merge, these mean it as well. Of 반영 they describe a bug.
     const NOT: [&str; 14] = ["않", "없이", "안 ", "안해", "not ", "n't", "n’t", "never", "without", "no ", "avoid", "skip", "until", "before"];
     const DONT: [&str; 18] = ["지 마", "지마", "지 말", "지말", "지는 마", "지는 말", "말고", "말아", "금지", "보류", "나중", "전까지", "전에", "기다", "확인 후", "hold", "wait", "later"];
+    // Up to there, whatever it says about applying.
+    const ONLY: [&str; 6] = ["커밋만", "까지만", "commit only", "only commit", "only the commit", "just commit"];
     let text = text.to_lowercase();
     let mut rest = text.as_str();
     while !rest.is_empty() {
@@ -661,7 +824,7 @@ pub(super) fn forbids(text: &str) -> bool {
         let end = ["\n", ". ", "! ", "? "].iter().filter_map(|s| rest.find(s).map(|i| i + s.len())).min().unwrap_or(rest.len());
         let (one, more) = rest.split_at(end);
         let has = |list: &[&str]| list.iter().any(|w| one.contains(w));
-        if has(&MERGE) && (has(&NOT) || has(&DONT)) || has(&APPLY) && has(&DONT) {
+        if has(&ONLY) || has(&MERGE) && (has(&NOT) || has(&DONT)) || has(&APPLY) && has(&DONT) {
             return true;
         }
         rest = more;
@@ -795,6 +958,9 @@ pub(super) struct Access<'a> {
     place: &'a dyn Fn(&Value) -> Option<String>,
     /// The files there, see `attempts::Plan::mark`. Read before the lock.
     mark: Option<String>,
+    /// The highest mode its project allows now.
+    ceiling: &'a dyn Fn(&Value) -> Option<u8>,
+    boot: &'a str,
 }
 
 /// One change to a queue. The caller records the command id, so a repeated
@@ -805,6 +971,9 @@ pub(super) fn change(db: &Connection, session: &str, by: Reader, a: &Value, io: 
         return Err(GONE.into());
     }
     let action = a["action"].as_str().unwrap_or("");
+    if STARTS.contains(&action) && stowed(db, session)? {
+        return Err(ARCHIVED.into());
+    }
     let mut q = queue(db, session)?;
     match action {
         "cancel" => {
@@ -890,7 +1059,7 @@ pub(super) fn change(db: &Connection, session: &str, by: Reader, a: &Value, io: 
         }
         "resume" => {
             // It would start these as well.
-            for item in rows(db, "session=?1 AND state IN ('waiting','retry')", [session])? {
+            for item in rows(db, "session=?1 AND (state IN ('waiting','retry') OR state='failed' AND id IN (SELECT id FROM request_plans WHERE kind='limit'))", [session])? {
                 if !by.sees(db, &item)? {
                     return Err(RESUME_THERE.into());
                 }
@@ -968,7 +1137,7 @@ pub(super) fn change(db: &Connection, session: &str, by: Reader, a: &Value, io: 
             let text = a["text"].as_str().filter(|t| t.len() <= 64000).ok_or(INVALID)?;
             q.context = Some(text).filter(|t| !t.is_empty()).map(str::to_owned);
         }
-        "again" | "park" | "checked" => {
+        "again" | "park" | "checked" | "reserve" | "limit" | "mode" => {
             let item = current(db, session, a, by)?;
             if let Some(reply) = attempts::change(db, &mut q, device, a, item, io)? {
                 return Ok(reply);
@@ -989,7 +1158,7 @@ pub(super) fn stopped(db: &Connection, run: &str) -> R<Option<String>> {
         .map_err(err)?;
     let Some(session) = session else { return Ok(None) };
     let mut q = queue(db, &session)?;
-    if q.stop.as_deref() == Some(run) || !has_waiting(db, &session) {
+    if q.stop.as_deref() == Some(run) || !has_waiting(db, &session) && !quota::reserved(db, &session) {
         return Ok(None);
     }
     q.pause = Some("stopped".into());
@@ -1070,9 +1239,10 @@ pub(super) fn list(db: &Connection, session: &str, by: Reader) -> R<Value> {
     if by.floor > 0 && items.is_empty() && recovery.is_empty() {
         (q.pause, q.held) = (None, false);
     }
-    // `recover` tells that this host runs a request again itself.
+    // `recover` tells that this host runs a request again itself, `reserve`
+    // that it waits for a used-up plan.
     Ok(json!({"session":session,"version":q.version,"pause":q.pause,"held":q.held,"items":items,
-        "recover":1,"recovery":recovery}))
+        "recover":1,"reserve":1,"recovery":recovery}))
 }
 fn lists(db: &Connection) -> R<Value> {
     let sessions: Vec<String> = db
@@ -1080,9 +1250,20 @@ fn lists(db: &Connection) -> R<Value> {
         .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
         .map_err(err)?;
     let queues = sessions.iter().map(|s| list(db, s, Reader::LOCAL)).collect::<R<Vec<_>>>()?;
-    Ok(json!({"queues":queues,"recover":1,"limits":attempts::limits(db)}))
+    Ok(json!({"queues":queues,"recover":1,"reserve":1,"restore":1,"lead":1,"limits":attempts::limits(db),"resume":quota::unattended(db)}))
 }
 
+/// Why a queue does not go on, as the note of its first request.
+fn paused(why: &str) -> &'static str {
+    match why {
+        "stopped" => "stopped",
+        "interrupted" => "interrupted",
+        "check" => "check",
+        "archived" => "archived",
+        "retry" => "retry",
+        _ => "failed",
+    }
+}
 /// Why a request cannot start now. `Wait` passes by itself, `Hold` needs the
 /// user: it is written to the row.
 pub(super) enum Block {
@@ -1153,6 +1334,8 @@ fn local_turn(h: &Host, db: &Connection, item: &Row, b: &Value, run: &str, conte
     permitted(h, b, &args["workspace"])?;
     let text = b["text"].as_str().unwrap_or("");
     let rest = b["rest"].as_str();
+    // Its provider does not know this conversation, or only from before.
+    let fresh = b["fresh"] == true;
     // An attempt that never got out had taken the results of workers already.
     let context = match (b["told"].as_str(), context) {
         _ if rest.is_some() => None,
@@ -1164,7 +1347,9 @@ fn local_turn(h: &Host, db: &Connection, item: &Row, b: &Value, run: &str, conte
         return Err(Block::Hold("워커 결과와 요청이 64KB를 넘습니다. 요청을 줄여 주세요.".into()));
     }
     let provider = args["provider"].as_str().unwrap_or("").to_owned();
-    if let Some(sid) = thread(db, &item.session, &provider).map_err(hold)? {
+    if fresh {
+        args["prior"] = Value::Null;
+    } else if let Some(sid) = thread(db, &item.session, &provider).map_err(hold)? {
         args["prior"] = json!(sid);
     }
     args["session"] = json!(item.session);
@@ -1180,7 +1365,8 @@ fn local_turn(h: &Host, db: &Connection, item: &Row, b: &Value, run: &str, conte
     }
     if rest.is_some() {
         sent.remove("browserImages");
-    } else {
+    }
+    if rest.is_none() || fresh {
         args["cites"] = json!(cited(b));
     }
     args["prompt"] = json!(prompt);
@@ -1206,6 +1392,14 @@ impl Host {
             "status" => return status(&self.store.lock().unwrap().db, name(a, "session")?, Reader::LOCAL, &a["requests"]),
             "choices" => return links::choices(&self.store.lock().unwrap().db, name(a, "session")?, name(a, "project")?, Reader::LOCAL),
             "limits" => return Ok(json!({"limits":attempts::set_limits(&self.store.lock().unwrap().db, a)?})),
+            "resumeLimits" => return self.resume_limits(name(a, "project")?, a["on"].as_bool().ok_or(INVALID)?),
+            "worker" => return workers::of_window(self, a),
+            "lead" => return self.lead(a),
+            "handover" => {
+                let session = name(a, "session")?;
+                let agents = remote::agents(self, &self.remote.lock().unwrap(), session, "local");
+                return handoff::preview(&self.store.lock().unwrap().db, session, Reader::LOCAL, a, agents);
+            }
             "submit" | "revise" => {
                 let session = name(a, "session")?;
                 let request = &a["request"];
@@ -1263,9 +1457,18 @@ impl Host {
             _ => {}
         }
         let session = name(a, "session")?.to_owned();
+        if action == "handoff" {
+            self.fits_elsewhere(&session, "local", a)?;
+        }
         let reply = {
-            let remote = self.remote.lock().unwrap();
-            self.change_requests(id, &session, Reader::LOCAL, a,&|who| remote::grant(&remote, &session, who))?
+            let mut remote = self.remote.lock().unwrap();
+            if action == "handoff" {
+                remote::hand_over(self, &mut remote, id, &session, Reader::LOCAL, a)?
+            } else {
+                let reply = self.change_requests(id, &session, Reader::LOCAL, a,&|who| remote::grant(&remote, &session, who))?;
+                if quota::MOVES.contains(&action) { remote.relist(self); }
+                reply
+            }
         };
         self.advance_requests();
         Ok(reply)
@@ -1301,6 +1504,13 @@ impl Host {
     /// The change and the answer to its command are stored together. Sent
     /// again after a crash, it either never happened or answers as before.
     pub(super) fn change_requests(&self, id: &str, session: &str, by: Reader, a: &Value, grant: &dyn Fn(&str) -> Option<i64>) -> R<Value> {
+        self.recorded(id, session, by, a, |db, mark| {
+            let ceiling = |w: &Value| crate::project::agent_ceiling(&self.registry, w["project"].as_str()?).ok();
+            change(db, session, by, a, &Access { grant, place: &|body| self.place(body), mark, ceiling: &ceiling, boot: &self.boot })
+        })
+    }
+    /// `work` gets the files as they are for a change that depends on them.
+    pub(super) fn recorded(&self, id: &str, session: &str, by: Reader, a: &Value, work: impl FnOnce(&Connection, Option<String>) -> R<Value>) -> R<Value> {
         let device = by.device;
         // The kept answer names what it was made for. It is not repeated to a
         // paired device that asks about another conversation, or sees less of
@@ -1328,8 +1538,7 @@ impl Host {
                 Seen::Running => return Ok(json!({"accepted":true,"repeated":true})),
                 Seen::New => {}
             }
-            let io = Access { grant, place: &|body| self.place(body), mark };
-            let changed = change(&tx, session, by, a, &io).and_then(|mut reply| {
+            let changed = work(&tx, mark).and_then(|mut reply| {
                 reply["queue"] = list(&tx, session, by)?;
                 store.finish(id, &kept(&reply))?;
                 Ok(reply)
@@ -1430,7 +1639,7 @@ impl Host {
     /// its last attempt left something to compare them with. Starts Git, so
     /// the store is only locked to find the folder.
     fn mark(&self, session: &str, by: Reader, a: &Value) -> Option<String> {
-        if a["action"] != "again" {
+        if !matches!(a["action"].as_str(), Some("again" | "handoff")) {
             return None;
         }
         let body = {
@@ -1443,6 +1652,33 @@ impl Host {
         };
         let workspace = if body["workspace"].is_object() { &body["workspace"] } else { &body["turn"]["workspace"] };
         crate::project::checkpoint::mark_of(&crate::project::agent_root(&self.registry, workspace).ok()?.0)
+    }
+
+    /// Refuses to give a request to another provider when there is no room for
+    /// what was picked for it. That is read again, so no lock is held. Whatever
+    /// else is in the way is said by the change itself, or before it starts.
+    pub(super) fn fits_elsewhere(&self, session: &str, device: &str, a: &Value) -> R<()> {
+        let floor = if device == "local" { Some(0) } else { remote::reads_from(&self.remote.lock().unwrap(), session, device) };
+        let Some(floor) = floor else { return Ok(()) };
+        let by = if device == "local" { Reader::LOCAL } else { Reader::paired(device, floor) };
+        let item = {
+            let db = &self.store.lock().unwrap().db;
+            let Some(item) = a["request"].as_str().map(|id| find(db, id)).transpose()?.flatten() else { return Ok(()) };
+            if item.session != session || item.state != "failed" || !by.sees(db, &item)? || !attempts::known_as(db, &item, a)? {
+                return Ok(());
+            }
+            item
+        };
+        match self.given(&item) {
+            Ok(given) if given > 0 => handoff::fits(&self.store.lock().unwrap().db, &item, given),
+            _ => Ok(()),
+        }
+    }
+    /// The size of what was picked for a request, as it is now.
+    fn given(&self, x: &Row) -> R<usize> {
+        let place = if x.device == "local" { &x.body["turn"]["workspace"] } else { &x.body["workspace"] };
+        let list: Vec<String> = cited(&x.body).into_iter().map(str::to_owned).collect();
+        Ok(remote::cites::deliver(self, &list, &x.session, &x.device, place)?.len())
     }
 
     /// Starts what can start: per conversation only its first request, across
@@ -1500,7 +1736,13 @@ impl Host {
                     None => store.db.execute("UPDATE requests SET state='running' WHERE id=?1 AND state='starting'", [&id]).unwrap_or(0) > 0,
                     // Nothing was registered, so no provider was called.
                     Some(e) => {
-                        let passing = [SAME_SESSION, SAME_FOLDER, NO_SLOT].contains(&e.as_str());
+                        // Stopped, and there was no place where it could end.
+                        let stopped = e == "stopped";
+                        if let Some(mut q) = stopped.then(|| queue(&store.db, &session).ok()).flatten() {
+                            q.pause = Some("stopped".into());
+                            let _ = save_queue(&store.db, &session, &q);
+                        }
+                        let passing = stopped || [SAME_SESSION, SAME_FOLDER, NO_SLOT].contains(&e.as_str());
                         attempts::unclaim(&store.db, &id, &run, (!passing).then_some(e.as_str())).unwrap_or(false)
                     }
                 };
@@ -1520,7 +1762,7 @@ impl Host {
     /// Looks at the pointers of the requests that could start now. It reads
     /// files and may ask Git, so no lock is held. The provider is not called
     /// on this answer alone: the run looks once more.
-    fn check_cites(&self) -> HashMap<(String, i64), R<()>> {
+    fn check_cites(&self) -> HashMap<(String, i64), R<usize>> {
         let next: Vec<Row> = {
             let store = self.store.lock().unwrap();
             let mut seen = std::collections::HashSet::new();
@@ -1534,18 +1776,16 @@ impl Host {
         };
         next.into_iter()
             .map(|x| {
-                let place = if x.device == "local" { &x.body["turn"]["workspace"] } else { &x.body["workspace"] };
-                let list: Vec<String> = cited(&x.body).into_iter().map(str::to_owned).collect();
-                let out = remote::cites::deliver(self, &list, &x.session, &x.device, place).and_then(|given| {
-                    let size = given.len() + x.body["text"].as_str().map_or(0, str::len);
-                    if size > 64000 { Err(remote::cites::TOO_MUCH.into()) } else { Ok(()) }
+                let out = self.given(&x).and_then(|given| {
+                    let size = given + x.body["text"].as_str().map_or(0, str::len);
+                    if size > 64000 { Err(remote::cites::TOO_MUCH.into()) } else { Ok(given) }
                 });
                 ((x.id, x.version), out)
             })
             .collect()
     }
     #[allow(clippy::type_complexity)]
-    fn pick(self: &Arc<Self>, cites: &HashMap<(String, i64), R<()>>, notes: &mut Vec<String>) -> Option<(String, String, String, String, Start)> {
+    fn pick(self: &Arc<Self>, cites: &HashMap<(String, i64), R<usize>>, notes: &mut Vec<String>) -> Option<(String, String, String, String, Start)> {
         let remote = self.remote.lock().unwrap();
         let store = self.store.lock().unwrap();
         let running = self.running.lock().unwrap();
@@ -1569,23 +1809,18 @@ impl Host {
             let place = self.place(&item.body);
             let block = (|| -> Result<Start, Block> {
                 if again {
-                    if attempts::plan(db, &item.id).map_err(Block::Hold)?.due > approvals::millis() {
+                    let (p, clock) = (attempts::plan(db, &item.id).map_err(Block::Hold)?, quota::clock(db));
+                    quota::gate(db, &item, &p, q.pause.as_deref(), clock)?;
+                    if p.due > clock {
                         return Err(Block::Wait("retry"));
                     }
                 } else if let Some(why) = q.pause.as_deref() {
-                    return Err(Block::Wait(match why {
-                        "stopped" => "stopped",
-                        "interrupted" => "interrupted",
-                        "check" => "check",
-                        "archived" => "archived",
-                        "retry" => "retry",
-                        _ => "failed",
-                    }));
+                    return Err(Block::Wait(paused(why)));
                 }
                 if item.hold.is_some() {
                     return Err(Block::Wait("hold"));
                 }
-                if q.held || remote::team_live(db, &item.session) {
+                if q.held || self.led(db, &item.session) {
                     return Err(Block::Wait("team"));
                 }
                 let active: bool = db
@@ -1594,6 +1829,9 @@ impl Host {
                 if active {
                     return Err(Block::Wait("active"));
                 }
+                if let Some(why) = changes::waits(db, &item.session).map_err(Block::Hold)? {
+                    return Err(Block::Wait(why));
+                }
                 if used >= SLOTS {
                     return Err(Block::Wait("slots"));
                 }
@@ -1601,17 +1839,18 @@ impl Host {
                     attempts::stayed(db, &item.id, place.as_deref()).map_err(Block::Hold)?.map_err(|e| Block::Hold(e.into()))?;
                 }
                 let check = links::gate(db, &item, &|sid| remote::reads_from(&remote, sid, &item.device))?;
-                let mut body = attempts::body(db, &item).map_err(Block::Hold)?;
-                // The rest of a run has its material. A new one gets it again.
-                if !cited(&body).is_empty() && !body["rest"].is_string() {
-                    match cites.get(&(item.id.clone(), item.version)) {
-                        Some(found) => found.clone().map_err(Block::Hold)?,
-                        // Accepted or changed just now: the next look has it.
-                        None => return Err(Block::Wait("cites")),
-                    }
+                let found = cites.get(&(item.id.clone(), item.version));
+                let given = found.and_then(|v| v.as_ref().ok()).copied().unwrap_or(0);
+                let mut body = attempts::body(db, &item, given).map_err(Block::Hold)?;
+                // The rest of a run has its material. A new one gets it again,
+                // and so does another provider.
+                let has = body["rest"].is_string() && body["fresh"] != true;
+                if !cited(&body).is_empty() && !has {
+                    // Accepted or changed just now: the next look has it.
+                    found.ok_or(Block::Wait("cites"))?.clone().map_err(Block::Hold)?;
                 }
                 // The rest of a run that got them already does not repeat them.
-                let told = if body["rest"].is_string() { String::new() } else { links::told(db, &item).map_err(Block::Hold)? };
+                let told = if has { String::new() } else { links::told(db, &item).map_err(Block::Hold)? };
                 body["linked"] = json!(!told.is_empty());
                 let mut start = if item.device == "local" {
                     local_turn(self, db, &item, &body, &run, q.context.as_deref())?
@@ -1635,6 +1874,14 @@ impl Host {
                     match &mut start {
                         Start::Turn { args, .. } => args["prompt"] = json!(format!("{told}{prompt}")),
                         Start::Delegate { prompt: text, .. } => *text = format!("{told}{prompt}"),
+                    }
+                }
+                // A main that took a whole request over may lead workers.
+                if body["fresh"] == true && body["rest"].is_null() {
+                    let known = |used| handoff::known(db, &item, used).map(Value::from).map_err(Block::Hold);
+                    match &mut start {
+                        Start::Turn { args, .. } => args["known"] = known(given + args["prompt"].as_str().map_or(0, str::len))?,
+                        Start::Delegate { room, prompt, .. } => room["known"] = known(remote::to_split(&room["team"], "", prompt).len())?,
                     }
                 }
                 let workspace = match &start {
@@ -1712,13 +1959,34 @@ impl Host {
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_secs(3));
             let Some(host) = weak.upgrade() else { return };
-            let any = host.store.lock().unwrap().db
-                .query_row("SELECT EXISTS(SELECT 1 FROM requests WHERE state IN ('waiting','retry'))", [], |r| r.get::<_, bool>(0))
-                .unwrap_or(false);
-            if any {
+            host.leads.look();
+            let (starts, limits) = host.to_watch();
+            // Making a folder can take minutes.
+            if host.has_follows() {
+                let host = host.clone();
+                std::thread::spawn(move || host.advance_teams());
+            }
+            // A usage read takes up to a minute. Nothing else waits for it.
+            if limits {
+                let host = host.clone();
+                std::thread::spawn(move || host.limit_pass());
+            }
+            if starts {
                 host.advance_requests();
             }
         });
+    }
+    fn has_follows(&self) -> bool {
+        self.store.lock().unwrap().db.query_row("SELECT EXISTS(SELECT 1 FROM follows WHERE state='waiting')", [], |r| r.get(0)).unwrap_or(false)
+    }
+    /// Whether something may start, and whether a used-up plan is to be looked
+    /// at. The second alone is no reason to go through the queues.
+    fn to_watch(&self) -> (bool, bool) {
+        let db = &self.store.lock().unwrap().db;
+        let starts = db
+            .query_row("SELECT EXISTS(SELECT 1 FROM requests WHERE state IN ('waiting','retry'))", [], |r| r.get::<_, bool>(0))
+            .unwrap_or(false);
+        (starts, !self.looking.load(std::sync::atomic::Ordering::SeqCst) && quota::due(db, quota::clock(db)).is_ok_and(|l| l.iter().any(|d| !d.idle)))
     }
 }
 

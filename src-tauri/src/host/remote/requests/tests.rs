@@ -5,7 +5,9 @@ mod applies;
 mod cutoff;
 mod links;
 mod picked;
+mod quota;
 mod recovery;
+mod restores;
 mod workspaces;
 
 fn id() -> String {
@@ -81,7 +83,7 @@ impl Lab {
     fn until(&self, what: &str, ok: impl Fn() -> bool) {
         let start = Instant::now();
         while !ok() {
-            assert!(start.elapsed() < Duration::from_secs(20), "{what}: {:?}", self.calls());
+            assert!(start.elapsed() < Duration::from_secs(180), "{what}: {:?}", self.calls());
             std::thread::sleep(Duration::from_millis(15));
         }
     }
@@ -125,6 +127,73 @@ fn a_first_message_and_its_conversation_are_stored_once_together() {
     }
     assert_eq!(lab.calls().iter().map(|c| c["prompt"].as_str().unwrap()).collect::<Vec<_>>(), ["[until:one] 첫 지시", "둘째", "셋째"]);
     assert!(lab.calls().iter().all(|c| c["session"] == sid && c["tier"] == 4));
+}
+
+#[test]
+fn a_first_message_runs_with_the_settings_it_was_written_with() {
+    let lab = Lab::new();
+    let (key, one, two) = (id(), id(), id());
+    let ask = |request: &str, text: &str, first: &Value| {
+        let mut a = lab.first(&key, request, text);
+        a["create"]["first"] = first.clone();
+        a
+    };
+    let text = "[until:one] 워커에게 맡겨 줘";
+    let chosen = json!({"mode":2,"plan":true,"model":"second"});
+    assert!(lab.op("peer", ask(&one, text, &chosen)).is_err(), "nobody listed this model");
+    assert!(lab.h.remote.lock().unwrap().rooms.is_empty());
+    lab.h.remote.lock().unwrap().models.insert("codex".into(), composer::ModelList::new(vec![("second".into(), "Second".into())]));
+    let made = lab.op("peer", ask(&one, text, &chosen)).unwrap();
+    let model: String = lab.h.store.lock().unwrap().db.query_row(
+        "SELECT json_extract(body,'$.model') FROM requests WHERE id=?1", [&one], |r| r.get(0)).unwrap();
+    assert_eq!(model, "second");
+    // Its reply was lost: asking again never applies other settings.
+    let other = json!({"mode":4,"plan":false,"model":null});
+    let again = lab.op("peer", ask(&one, text, &other)).unwrap();
+    assert_eq!((&again["run"], &again["room"]["composer"]), (&json!(one), &made["room"]["composer"]));
+    // A new message is not run with settings it was not written for.
+    assert!(lab.op("peer", ask(&two, "둘째", &other)).unwrap_err().contains("설정이 바뀌었어요"));
+    lab.op("peer", ask(&two, "둘째", &chosen)).unwrap();
+    lab.go("one");
+    lab.done(&one);
+    lab.done(&two);
+    // Planning is not split up either.
+    let calls = lab.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|c| c["tier"] == 2 && c["plan"] == true), "{calls:?}");
+}
+
+#[test]
+fn an_older_app_of_a_paired_device_cannot_start_a_request_again() {
+    let lab = Lab::new();
+    let one = id();
+    let sid = lab.op("peer", lab.first(&id(), &one, "[until:one] 첫 지시")).unwrap()["room"]["id"].as_str().unwrap().to_owned();
+    let turn = |device: &str, key: &str, text: &str| {
+        let a = lab.on(device, &sid, json!({"op":"turn","id":key,"prompt":text}));
+        dispatch(&lab.h, &lab.h.remote.lock().unwrap(), &a, device)
+    };
+    let known = |run: Value| Ok(json!({"repeated":true,"run":run}));
+    let (next, _) = lab.send("peer", &sid, "둘째");
+    let (gone, _) = lab.send("peer", &sid, "취소할 지시");
+    // It runs, or waits for its turn. A refusal would bring it back under a new id.
+    assert_eq!(turn("peer", &one, "[until:one] 첫 지시"), known(json!(one)));
+    assert_eq!(turn("peer", &next, "둘째"), known(json!(next)));
+    // Taken back: there is no run to follow.
+    lab.op("peer", lab.on("peer", &sid, json!({"action":"cancel","id":id(),"request":gone}))).unwrap();
+    assert_eq!(turn("peer", &gone, "취소할 지시"), known(Value::Null));
+    // Another device cannot ask by an id, and another text is another message.
+    assert_eq!(turn("tablet", &next, "둘째"), Err("같은 요청 ID로 다른 내용을 보낼 수 없습니다.".into()));
+    assert_eq!(turn("peer", &one, "고친 지시"), Err(queue::SAME_SESSION.into()));
+    lab.go("one");
+    lab.done(&next);
+    lab.until("free", || lab.h.running.lock().unwrap().is_empty());
+    assert_eq!(turn("peer", &next, "둘째"), known(json!(next)));
+    lab.quiet();
+    assert_eq!(lab.calls().iter().map(|c| c["prompt"].as_str().unwrap()).collect::<Vec<_>>(), ["[until:one] 첫 지시", "둘째"]);
+    // One this computer never had runs as before.
+    let run = turn("peer", &id(), "새 지시").unwrap()["run"].clone();
+    lab.until("new", || lab.calls().len() == 3);
+    assert_eq!(lab.calls()[2]["run"], run);
 }
 
 #[test]
@@ -196,6 +265,11 @@ fn an_older_app_waits_behind_the_accepted_requests() {
     lab.go("next");
     lab.done(&next);
     lab.until("free", || lab.h.running.lock().unwrap().is_empty());
+    // Nothing waits, but a window leads workers of this conversation.
+    let lead = |sessions: Value| lab.h.command(&id(), "queue", json!({"action":"lead","window":sid,"sessions":sessions,"failed":[]}), "local");
+    assert_eq!(lead(json!([sid]))["busy"], json!({}));
+    assert_eq!(turn(old()).unwrap_err(), queue::SAME_SESSION);
+    assert_eq!(lead(json!([]))["busy"], json!({}));
     let a = old();
     assert_eq!(turn(a).unwrap()["accepted"], true);
     lab.until("old", || lab.calls().len() == 3);

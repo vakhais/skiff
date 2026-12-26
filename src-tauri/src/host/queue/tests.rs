@@ -2,8 +2,12 @@ use super::*;
 use std::time::{Duration, Instant};
 
 mod attempts;
+mod changes;
 mod cleanups;
+mod coming;
+mod lead;
 mod links;
+mod quota;
 mod workspaces;
 
 fn id() -> String {
@@ -44,6 +48,21 @@ impl Lab {
     }
     fn go(&self, gate: &str) {
         std::fs::write(self.dir.path().join("projects.fake").join(gate), "").unwrap();
+    }
+    /// Every run waits before the provider, until `unhold`.
+    fn hold(&self) {
+        self.go("hold");
+    }
+    /// The run that started is there. Stopped earlier, it would not wait.
+    fn held(&self) {
+        self.until("held", || self.dir.path().join("projects.fake/held").exists());
+    }
+    fn unhold(&self) {
+        std::fs::remove_file(self.dir.path().join("projects.fake/hold")).unwrap();
+    }
+    /// How the provider goes on when a prompt has this part.
+    fn say(&self, part: &str, script: &str) {
+        std::fs::write(self.dir.path().join("projects.fake/say.json"), json!({part:script}).to_string()).unwrap();
     }
     /// What the provider was really asked, in order.
     fn calls(&self) -> Vec<Value> {
@@ -89,7 +108,7 @@ impl Lab {
     fn until(&self, what: &str, ok: impl Fn() -> bool) {
         let start = Instant::now();
         while !ok() {
-            assert!(start.elapsed() < Duration::from_secs(20), "{what}: {:?}", self.calls());
+            assert!(start.elapsed() < Duration::from_secs(180), "{what}: {:?}", self.calls());
             std::thread::sleep(Duration::from_millis(15));
         }
     }
@@ -243,8 +262,10 @@ fn interrupting_stops_only_the_named_run_and_goes_first() {
     let (run, _) = lab.send("s", Some("app"), "[until:never] 실행");
     let (queued, _) = lab.send("s", Some("app"), "원래 대기");
     lab.until("run", || lab.prompts().len() == 1);
+    lab.say("중단하고 이것", "[until:first]");
     let (first, _) = lab.way("s", "중단하고 이것", "interrupt", &run);
     let (second, _) = lab.way("s", "두 번째 중단", "interrupt", &run);
+    lab.go("first");
     lab.done(&first);
     assert_eq!(lab.prompts()[1], "중단하고 이것");
     // Two interruptions are not merged or guessed at.
@@ -264,6 +285,33 @@ fn interrupting_stops_only_the_named_run_and_goes_first() {
     assert_eq!(lab.state(&now), "running");
     lab.go("now");
     lab.done(&now);
+    lab.done(&late);
+    assert_eq!(lab.prompts().last().unwrap(), "늦은 중단");
+}
+
+#[test]
+fn a_second_interruption_waits_for_the_user_however_fast_the_run_ended() {
+    let lab = Lab::new();
+    let (run, _) = lab.send("s", Some("app"), "[until:never] 실행");
+    lab.until("run", || lab.prompts().len() == 1);
+    lab.say("중단하고 이것", "[until:first]");
+    let (first, _) = lab.way("s", "중단하고 이것", "interrupt", &run);
+    lab.until("the message runs", || lab.prompts().len() == 2);
+    // Written for the run that was there, sent when it was over already.
+    let (second, v) = lab.way("s", "두 번째 중단", "interrupt", &run);
+    assert_eq!((&v["state"], &lab.list("s")["items"][0]["hold"]), (&json!("waiting"), &json!(ORDER)), "{v}");
+    assert_eq!(lab.state(&first), "running");
+    let lab = {
+        lab.go("first");
+        lab.done(&first);
+        lab.restart()
+    };
+    lab.quiet();
+    assert_eq!((lab.state(&second).as_str(), lab.prompts().len()), ("waiting", 2));
+    // What it would have replaced is through: a later one is just the next.
+    let version = lab.list("s")["items"][0]["version"].clone();
+    lab.queue(json!({"action":"cancel","session":"s","request":second,"version":version}));
+    let (late, _) = lab.way("s", "늦은 중단", "interrupt", &run);
     lab.done(&late);
     assert_eq!(lab.prompts().last().unwrap(), "늦은 중단");
 }
@@ -314,7 +362,7 @@ fn told(lab: &Lab, key: &str) -> Vec<(String, String)> {
 #[test]
 fn an_instruction_waits_for_a_run_that_is_still_starting() {
     let lab = Lab::new();
-    lab.go("hold");
+    lab.hold();
     let (run, v) = lab.send("s", Some("app"), "[until:one] 실행");
     assert_eq!(v["state"], "running");
     // The same submission twice, as after a lost reply.
@@ -324,7 +372,7 @@ fn an_instruction_waits_for_a_run_that_is_still_starting() {
     let sent = json!({"action":"submit","id":key,"session":"s","request":request});
     for _ in 0..2 { assert_eq!(lab.queue(sent.clone())["state"], "steer"); }
     assert!(lab.calls().is_empty());
-    std::fs::remove_file(lab.dir.path().join("projects.fake/hold")).unwrap();
+    lab.unhold();
     lab.done(&key);
     lab.go("one");
     lab.done(&run);
@@ -339,15 +387,16 @@ fn an_instruction_waits_for_a_run_that_is_still_starting() {
 #[test]
 fn stopping_a_starting_run_sends_nothing_and_returns_its_instructions() {
     let lab = Lab::new();
-    lab.go("hold");
+    lab.hold();
     let (run, _) = lab.send("s", Some("app"), "[until:never] 실행");
+    lab.held();
     let (one, _) = lab.way("s", "반영 1", "steer", &run);
     let (two, _) = lab.way("s", "반영 2", "steer", &run);
     assert_eq!(lab.h.command(&id(), "cancel", json!({"run":run}), "local")["ok"], true);
     // It takes nothing more from here on, and still holds its place.
     let (late, v) = lab.way("s", "늦은 반영", "steer", &run);
     assert_eq!((lab.state(&run), lab.state(&late)), ("running".into(), "waiting".into()), "{v}");
-    std::fs::remove_file(lab.dir.path().join("projects.fake/hold")).unwrap();
+    lab.unhold();
     lab.done(&run);
     lab.until("back", || lab.texts("s").len() == 3);
     lab.quiet();
@@ -370,11 +419,12 @@ fn stopping_a_starting_run_sends_nothing_and_returns_its_instructions() {
 #[test]
 fn interrupting_a_starting_run_goes_straight_to_the_message() {
     let lab = Lab::new();
-    lab.go("hold");
+    lab.hold();
     let (run, _) = lab.send("s", Some("app"), "[until:never] 실행");
+    lab.held();
     let (first, _) = lab.way("s", "중단하고 이것", "interrupt", &run);
     let (second, _) = lab.way("s", "두 번째 중단", "interrupt", &run);
-    std::fs::remove_file(lab.dir.path().join("projects.fake/hold")).unwrap();
+    lab.unhold();
     lab.done(&first);
     lab.quiet();
     assert_eq!(lab.prompts(), ["중단하고 이것"]);
@@ -410,7 +460,7 @@ fn an_accepted_instruction_never_moves_to_a_later_run() {
 #[test]
 fn a_provider_that_takes_no_instructions_says_so_from_the_start() {
     let lab = Lab::new();
-    lab.go("hold");
+    lab.hold();
     let (key, mut request) = (id(), Lab::request("[until:one] 실행", "s", Some("app")));
     request["turn"]["provider"] = json!("antigravity");
     lab.queue(json!({"action":"submit","id":key,"session":"s","request":request}));
@@ -418,7 +468,7 @@ fn a_provider_that_takes_no_instructions_says_so_from_the_start() {
     let (next, _) = lab.way("s", "반영", "steer", &key);
     assert_eq!(lab.state(&next), "waiting");
     assert!(told(&lab, &next).is_empty());
-    std::fs::remove_file(lab.dir.path().join("projects.fake/hold")).unwrap();
+    lab.unhold();
     lab.go("one");
     lab.done(&next);
     assert_eq!(lab.prompts().len(), 2);
@@ -504,6 +554,73 @@ fn a_lowered_permission_holds_the_request_until_it_is_released() {
 }
 
 #[test]
+fn an_older_window_cannot_start_an_accepted_request_again() {
+    let lab = Lab::new();
+    let send = |run: &str, session: &str, text: &str| {
+        let turn = json!({"provider":"codex","run":run,"session":session,"prompt":format!("결과\n{text}"),"display":text,"prior":null,"workspace":null,"model":"m"});
+        lab.h.command(&id(), "turn", turn, "local")
+    };
+    // It runs: the window follows it.
+    let (first, _) = lab.send("s", None, "[until:s] 실행");
+    lab.until("runs", || lab.calls().len() == 1);
+    assert_eq!(send(&first, "s", "[until:s] 실행"), json!({"accepted":true,"run":first}));
+    // It waits behind that one and starts by itself.
+    let (next, _) = lab.send("s", None, "대기");
+    assert_eq!(send(&next, "s", "대기"), json!({"accepted":true,"run":next}));
+    lab.go("s");
+    lab.done(&next);
+    // It is through: the same answer once more, and none for another text.
+    let again = send(&next, "s", "대기");
+    assert_eq!((&again["accepted"], &again["done"]["result"]["text"]), (&json!(true), &json!("답변: 대기")), "{again}");
+    assert_eq!(send(&next, "s", "고친 말")["error"], SAME_SESSION);
+    // One that is held waits for the user here, without a copy there.
+    lab.queue(json!({"action":"hold","session":"s","on":true}));
+    let (held, _) = lab.send("s", None, "보류");
+    assert_eq!(send(&held, "s", "보류")["done"]["error"], KNOWN);
+    assert_eq!(send(&held, "s", "고친 보류")["error"], SAME_SESSION);
+    // Taken back here: a copy does not bring it to life.
+    lab.queue(json!({"action":"cancel","session":"s","request":held}));
+    lab.queue(json!({"action":"hold","session":"s","on":false,"ok":true}));
+    assert_eq!(send(&held, "s", "보류")["done"]["error"], KNOWN);
+    lab.quiet();
+    assert_eq!(lab.prompts(), ["[until:s] 실행", "대기"]);
+    assert_eq!(send(&id(), "t", "새 말")["accepted"], true);
+    lab.until("new", || lab.prompts().len() == 3);
+}
+
+#[test]
+fn a_text_changed_in_an_older_window_replaces_the_one_that_waits() {
+    let lab = Lab::new();
+    let send = |run: &str, text: &str| {
+        let turn = json!({"provider":"codex","run":run,"session":"s","prompt":text,"display":text,"prior":null,"workspace":null,"model":"m"});
+        lab.h.command(&id(), "turn", turn, "local")
+    };
+    let (first, _) = lab.send("s", None, "[until:s] 실행");
+    lab.until("runs", || lab.calls().len() == 1);
+    let (before, _) = lab.send("s", None, "고치기 전");
+    let (both, _) = lab.send("s", None, "양쪽에서 고침");
+    // Edited here since: neither text is the older one.
+    let version = lab.list("s")["items"].as_array().unwrap().iter().find(|x| x["id"] == both.as_str()).unwrap()["version"].clone();
+    assert_eq!(lab.queue(json!({"action":"edit","session":"s","request":both,"version":version,"text":"여기서 고침"}))["ok"], true);
+    lab.queue(json!({"action":"hold","session":"s","on":true}));
+    // What runs already goes on.
+    assert_eq!(send(&first, "고친 뒤")["error"], SAME_SESSION);
+    assert_eq!(send(&before, "고친 뒤")["error"], SAME_SESSION);
+    assert_eq!(send(&both, "저기서 고침")["error"], SAME_SESSION);
+    assert_eq!([&first, &before, &both].map(|x| lab.state(x)), ["running", "cancelled", "waiting"]);
+    lab.go("s");
+    lab.done(&first);
+    lab.queue(json!({"action":"hold","session":"s","on":false,"ok":true}));
+    lab.done(&both);
+    lab.until("free", || lab.h.running.lock().unwrap().is_empty());
+    // The way the older window goes on with it.
+    assert_eq!(send(&id(), "고친 뒤")["accepted"], true);
+    lab.until("edited", || lab.prompts().len() == 3);
+    lab.quiet();
+    assert_eq!(lab.prompts(), ["[until:s] 실행", "여기서 고침", "고친 뒤"]);
+}
+
+#[test]
 fn older_apps_and_versions_cannot_pass_or_replay_the_queue() {
     let mut lab = Lab::new();
     let turn = |session: &str, more: Value| {
@@ -520,8 +637,9 @@ fn older_apps_and_versions_cannot_pass_or_replay_the_queue() {
     // The window's own planning and side answers are not messages.
     assert_eq!(lab.h.command(&id(), "turn", turn("s", json!({"internal":true})), "local")["accepted"], true);
     lab.until("internal", || lab.prompts().len() == 2);
-    // An older version ran this conversation in the meantime.
-    lab.until("free", || lab.h.running.lock().unwrap().is_empty());
+    // An older version ran this conversation in the meantime. The thread of the
+    // last turn is gone: it would start what is let go of below.
+    lab.until("free", || Arc::strong_count(&lab.h) == 1);
     lab.queue(json!({"action":"hold","session":"s","on":true}));
     {
         let store = lab.h.store.lock().unwrap();

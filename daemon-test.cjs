@@ -1,6 +1,7 @@
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),cp=require('node:child_process');
 const provider=process.argv[2]||'codex',offset=['codex','claude','antigravity'].indexOf(provider)*10;
 if(offset<0)throw Error('unknown provider');
+process.env.SKIFF_REAL_PROVIDERS='1';
 const force=process.platform==='darwin';
 console.log(process.platform,provider,'SIGKILL');
 const id=require('node:crypto').randomUUID(),base=path.join(os.tmpdir(),'skiff-restart-'+id);

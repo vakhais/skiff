@@ -27,4 +27,15 @@ assert.equal(run('resources().DB.join()'),'sample');
 state.current=0;
 assert.equal(run('terminalState()'),shell);
 assert.equal(run("dbView('test')"),query);
+// A shell of a worker is in its folder: neither its main nor another worker has
+// it among its tabs. A connection that goes away does so everywhere.
+state.sessions[0].uid='main';
+state.sessions.push(...['w1','w2'].map(uid=>({p:0,localId:'api',uid,parentUid:'main'})));
+const tabs=[4,5].map(i=>{state.current=i;assert.equal(run('toolProject()'),key);return run('terminalState()')});
+assert.equal(new Set([shell,...tabs]).size,3);
+state.current=4;
+assert.equal(run('terminalState()'),tabs[0]);
+assert.equal(tabs[0].tabs[0].root.server,'dev');
+run('pruneTerminals(toolProject(),"dev")');
+assert.deepEqual([shell,...tabs].map(t=>t.tabs[0].root.server),['local','local','local']);
 console.log('Tool scope checks passed');

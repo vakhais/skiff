@@ -3,13 +3,13 @@ use super::workspaces::{dirty, git};
 use super::*;
 
 impl Lab {
-    fn need(&self, session: &str, text: &str, needs: &[(&str, &str)]) -> (String, Value) {
+    pub(super) fn need(&self, session: &str, text: &str, needs: &[(&str, &str)]) -> (String, Value) {
         let (key, mut request) = (id(), Lab::request(text, session, Some("app")));
         request["needs"] = needs.iter().map(|(r, stage)| json!({"request":r,"stage":stage})).collect();
         let v = self.queue(json!({"action":"submit","id":key,"session":session,"request":request}));
         (key, v)
     }
-    fn waits(&self, session: &str, key: &str) -> Value {
+    pub(super) fn waits(&self, session: &str, key: &str) -> Value {
         self.list(session)["items"].as_array().unwrap().iter().find(|x| x["id"] == key).cloned().unwrap_or_default()
     }
     fn change_one(&self, session: &str, key: &str, action: &str, more: Value) -> Value {
@@ -60,6 +60,8 @@ fn writing_after_an_apply_waits_for_the_target_branch_over_a_restart() {
     let (a, _) = lab.send("a", Some("app"), "[write:api.txt] API");
     lab.done(&a);
     let (c, _) = lab.need("c", "[write:screen.txt] 화면", &[(&a, "applied")]);
+    // What `a` changed is recorded by Git beside it.
+    lab.until("recorded", || lab.waits("c", &c)["needs"][0]["state"] == "unapplied");
     lab.quiet();
     assert_eq!((lab.state(&c).as_str(), lab.waits("c", &c)["needs"][0]["state"].as_str()), ("waiting", Some("unapplied")));
     let lab = lab.restart();

@@ -69,6 +69,18 @@ function device(h,{disk=new Map(),key='p/a/1',provider='codex',wait,closed=false
  return d
 }
 
+test('rechecking reads the host even at equal version, ignores stale replies and never retries',async()=>{
+ const h=host(),d=device(h),list=version=>({version,items:[],recover:1,recovery:[{id:'x',act:'check'}]});
+ await d.queue.ready;d.queue.take(d.room.key,list(2));
+ const seen=[];
+ h.rpc=async(_,q)=>{seen.push([q.op,q.action]);return {...list(2),recovery:[]}};
+ const found=await d.queue.refresh(d.room);
+ assert.deepEqual(found.recovery,[]);
+ h.rpc=async(_,q)=>{seen.push([q.op,q.action]);return list(1)};
+ assert.equal(await d.queue.refresh(d.room),found);
+ assert.deepEqual(seen,[['queue','list'],['queue','list']]);
+ assert.deepEqual(h.ran,[])
+});
 test('queued messages follow one completed turn at a time and survive a restart',async()=>{
  const h=host(),a=device(h);h.begin('첫 요청');await a.poll();
  await a.add('둘');await a.add('셋');await a.poll();
@@ -104,6 +116,21 @@ test('only a host that names what did not complete is asked to correct it',async
  assert.deepEqual([a.queue.recovers(key),a.queue.recovery(key)],[false,[]]);
  a.queue.take(key,{...list,version:2,recover:1});
  assert.deepEqual([a.queue.recovers(key),a.queue.recovery(key)],[true,[{id:'x'}]])
+});
+
+test('a host that does not keep reservations is never asked about one',async()=>{
+ const h=host(),a=device(h),key='p/a/1',list={version:1,items:[],recover:1,recovery:[{id:'x',version:2}]},asked=[];
+ h.rpc=async(room,q)=>{asked.push(q.action);return {ok:true}};
+ a.queue.take(key,list);
+ assert.equal(a.queue.reserves(key),false);
+ for(const action of ['reserve','limit','mode','handover','handoff'])await assert.rejects(()=>a.queue.tell(a.room,{action,request:'x',version:2}),/업데이트/);
+ assert.deepEqual(asked,[]);
+ // What it knew before still works.
+ for(const action of ['again','park'])await a.queue.tell(a.room,{action,request:'x',version:2});
+ a.queue.take(key,{...list,version:2,reserve:1});
+ assert.equal(a.queue.reserves(key),true);
+ for(const action of ['reserve','handover'])await a.queue.tell(a.room,{action,request:'x',version:2});
+ assert.deepEqual(asked,['again','park','reserve','handover'])
 });
 
 test('a first message refused by a turn this device never saw still runs once',async()=>{
@@ -292,6 +319,10 @@ function keeper(){
  h.rpc=async(room,a)=>{
   await null;h.asked.push(structuredClone(a));
   if(h.lose==='request')throw OFF;
+  if(a.op==='queueFirst'){
+   if(h.older)throw '페어링과 공유 권한을 확인하세요.';
+   assert.ok(a.create?.first);a={...a,op:'queue'}
+  }
   // A host from before references knows neither the name nor the field.
   if(/Cited$/.test(a.action||'')){
    if(h.older)throw '페어링과 공유 권한을 확인하세요.';
@@ -335,6 +366,11 @@ function owner(h,options){
  return d
 }
 
+test('why a request waits names the computer it waits on',async()=>{
+ const h=keeper(),told=[],d=device(h,{wait:(list,host)=>{told.push(host);return waitFor(list)}});
+ Object.assign(d.room,{hosted:true,host:'맥북'});await d.poll();d.queue.take(d.room.key,structuredClone(h.list()));await settle();
+ d.queue.status(d.room);assert.equal(told.at(-1),'맥북')
+});
 test('a host that keeps requests gets each one at once, in order',async()=>{
  const h=keeper(),d=owner(h);await d.poll();
  for(const x of ['하나','둘','셋'])await d.say(x);
@@ -376,6 +412,22 @@ test('a host that would drop references gets nothing, and the message stays',asy
  assert.deepEqual(h.asked,[]);assert.deepEqual(h.ran,[]);
  const [item]=next.queue.items('p/new/0');
  assert.match(item.failed,/업데이트/);assert.deepEqual(item.cites,['c1'],'it can be taken back with them')
+});
+
+test('the first mode, model and plan survive offline storage and a lost reply without a second run',async()=>{
+ const first={mode:2,plan:true,model:'haiku'};
+ for(const legacy of [false,true]){
+  const h=keeper(),d=owner(h);h.older=legacy;d.room={...away,first};
+  await d.queue.begin(d.room,{text:'첫 요청'});
+  let next=later(h,d.disk);await next.queue.ready;
+  if(!legacy)h.lose='reply';
+  await next.queue.advance(next.room);await settle();
+  h.lose=null;next=later(h,next.disk);await next.queue.ready;
+  await next.queue.advance(next.room);await settle();
+  assert.ok(h.asked.length);
+  for(const a of h.asked){assert.equal(a.op,'queueFirst');assert.deepEqual(a.create.first,first)}
+  assert.deepEqual(h.ran,legacy?[]:['첫 요청'])
+ }
 });
 
 test('a first message with references is made once when its answer is lost',async()=>{
@@ -450,6 +502,42 @@ test('taken back while it is on its way, it never runs',async()=>{
  }
 });
 
+test('an older window finds no message that was taken back, and it is cancelled later',async()=>{
+ for(const older of ['reads','clears'])for(const key of ['p/a/1','p/a/0']){
+  const h=keeper(),d=owner(h,{key});await d.poll();h.lose='request';
+  await d.say('취소할 말');await d.say('남는 말');for(const f of d.shows)f();
+  const [gone,kept]=d.queue.items(key);
+  assert.equal(await d.queue.act(d.room,'delete',0),true);
+  // v0.4.2 sends the first of these that is marked as sent, whatever else it
+  // says. A name with a prefix is no conversation of its computers to it.
+  const seen=[...d.disk].filter(([name])=>name.startsWith('p/')).flatMap(([,row])=>row.items);
+  assert.deepEqual(seen.map(x=>[x.text,!!x.sending]),[['남는 말',false]]);
+  if(older==='clears')d.disk.delete(key);
+  const next=owner(h,{disk:d.disk,key});await next.queue.ready;
+  assert.deepEqual(next.list(),older==='reads'?['취소할 말','남는 말']:['취소할 말']);
+  h.lose=null;h.asked.length=0;await next.poll();await next.poll();
+  assert.deepEqual([h.asked[0].action,h.asked[0].request],['cancel',gone.id]);
+  assert.deepEqual(h.ran,older==='reads'?['남는 말']:[]);assert.equal(h.rows.has(kept.id),older==='reads');
+  assert.equal(next.disk.size,0)
+ }
+});
+
+test('an older window finds no message that it would send without its references or links',async()=>{
+ for(const extra of [{cites:['c1']},{needs:[{request:'r1',stage:'applied',goal:1}]}]){
+  const h=keeper(),d=owner(h);await d.poll();h.lose='request';
+  await d.say('먼저');await d.queue.send(d.room,{text:'딸린 말',...extra});await settle();await d.say('나중');for(const f of d.shows)f();
+  const seen=[...d.disk].filter(([name])=>name.startsWith('p/')).flatMap(([,row])=>row.items.map(x=>x.text));
+  assert.deepEqual(seen,['먼저']);
+  // It sent the first one, and wrote its list without it.
+  d.disk.delete('p/a/1');
+  const next=owner(h,{disk:d.disk});await next.queue.ready;
+  assert.deepEqual(next.list(),['딸린 말','나중']);
+  const [kept]=next.queue.items('p/a/1');assert.deepEqual({cites:kept.cites,needs:kept.needs},{cites:undefined,needs:undefined,...extra});
+  const both=owner(h,{disk:new Map([...d.disk,['p/a/1',{items:[{id:'old',text:'이전 창의 말',refs:[],shots:null,scope:{}}],steers:[],notes:[],after:null,stopped:null}]])});
+  await both.queue.ready;assert.deepEqual(both.list(),['이전 창의 말','딸린 말','나중'])
+ }
+});
+
 test('one that started before it was taken back is told, not stopped',async()=>{
  const h=keeper(),d=owner(h);await d.poll();h.lose='reply';await d.say('이미 시작');for(const f of d.shows)f();
  await d.queue.act(d.room,'delete',0);h.lose=null;await d.poll();await d.poll();
@@ -478,6 +566,44 @@ test('a refusal holds what follows and keeps its id',async()=>{
  const id=d.queue.items(d.room.key)[0].id;d.room.composer.rev='v2';
  await d.queue.advance(d.room,true);await settle();
  assert.equal(h.active,id);assert.deepEqual(h.ran,['첫째'])
+});
+
+for(const [key,value] of [['model','other'],['plan',true],['mode',2]])test('paired retry holds a changed '+key+' until restored',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();
+ h.refuse='접수 거절';await d.say('다음 작업');h.refuse=null;
+ const original=d.room.composer,[first]=h.asked;
+ h.rev='v2';d.room.composer={...original,rev:h.rev,[key]:value};
+ await d.queue.advance(d.room,true);await settle();
+ assert.equal(h.asked.length,1);
+ assert.deepEqual(h.ran,[]);
+ assert.deepEqual(d.list(),['다음 작업']);
+ assert.equal(d.disk.get(d.room.key).items[0].scope[key],original[key]);
+ h.rev='v3';d.room.composer={...original,rev:h.rev};
+ await d.queue.advance(d.room,true);await settle();
+ assert.equal(h.active,first.id);assert.deepEqual(h.ran,['다음 작업'])
+});
+for(const way of ['queue','steer','interrupt'])test('paired retry keeps '+way+' and its conditions',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();
+ if(way!=='queue')d.room.run='r0';
+ const needs=way==='queue'?[{request:'before',stage:'applied',goal:2}]:undefined;
+ h.refuse='접수 거절';await d.queue.send(d.room,{text:'다음 작업',needs},way);await settle();
+ h.refuse=null;await d.queue.advance(d.room,true);await settle();
+ assert.equal(h.asked.length,2);
+ const [a,b]=h.asked;
+ assert.deepEqual([a.needs,a.way,a.target],[needs,way,way==='queue'?undefined:'r0']);
+ assert.deepEqual(b,a);
+ assert.deepEqual(h.ran,['다음 작업'])
+});
+test('a refused paired request keeps its age and only explicit resending gets another id',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();
+ h.refuse='접수 거절';await d.say('확인 필요');h.refuse=null;
+ const first=h.asked[0];
+ d.at(1e12+7*86400e3);
+ await d.queue.advance(d.room,true);await settle();
+ assert.equal(h.asked[1].id,first.id);assert.deepEqual(h.ran,[]);
+ assert.equal(d.disk.get(d.room.key).items[0].unsure,true);
+ await d.queue.advance(d.room,true);await settle();
+ assert.notEqual(h.active,first.id);assert.deepEqual(h.ran,['확인 필요'])
 });
 
 test('what an older version left moves over once, or waits for the user',async()=>{

@@ -8,6 +8,8 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const read=f=>fs.readFileSync(path.join(__dirname,f+'.js'),'utf8');
 const wait=(ms=8)=>new Promise(r=>setTimeout(r,ms));
 const plain=v=>JSON.parse(JSON.stringify(v));
+// The daemon answers with the names of every object in order.
+const sorted=v=>Array.isArray(v)?v.map(sorted):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,sorted(v[k])])):v;
 
 function fakeHost(){
  const rows=new Map(),queues=new Map(),calls=[],started=[];
@@ -33,14 +35,15 @@ function fakeHost(){
   const reply=answer(a);
   if(h.gate&&a.action===h.gate.action)await h.gate.wait;
   if(['submit','revise'].includes(a.action)&&h.loseReply){h.loseReply--;throw 'connection reset'}
-  return plain(reply)
+  return sorted(plain(reply))
  };
  // As settle and attempts.rs do when a run ends without a result.
  h.fail=id=>{const x=rows.get(id);x.state='failed';x.version++;h.busy=false;if(waiting(x.session).length)q(x.session).pause='failed';bump(x.session)};
  function answer(a){
   const s=a.session,x=rows.get(a.request);
   switch(a.action){
-   case 'list':return s?list(s):{queues:[...queues.keys()].map(list),...(h.recover?{recover:1,limits:{main:3,worker:3}}:{})};
+   case 'list':return s?list(s):{queues:[...queues.keys()].map(list),...(h.restore?{restore:h.restore}:{}),...(h.lead?{lead:1}:{}),...(h.recover?{recover:1,limits:{main:3,worker:3}}:{})};
+   case 'lead':if(!h.lead)throw '요청을 확인해 주세요.';return {busy:h.lead};
    case 'limits':return {limits:{main:a.main??3,worker:a.worker??3}};
    case 'again':
     if(x.state!=='failed'||x.version!==a.version)return {conflict:true,request:{state:x.state},queue:list(s)};
@@ -138,6 +141,13 @@ function setup({host=fakeHost(),map=new Map(),files=null,main=false}={}){
 }
 const submits=h=>h.calls.filter(([k,a])=>k==='queue'&&a.action==='submit').map(x=>x[1]);
 
+test('a restore only the user can explain is named, not a folder in use',()=>{
+ const {env}=setup(),list=reason=>({pause:null,items:[{id:'a',state:'waiting',reason}]});
+ const wait=vm.runInContext('queueWait',env);
+ assert.deepEqual(plain(wait(list('restore'))),{reason:'복구 결과 확인 필요',go:false});
+ assert.deepEqual(plain(wait(list('restore'),'맥북')),{reason:'복구 결과 확인 필요 · 맥북에서 확인',go:false});
+ assert.equal(wait(list('folder'),'맥북').reason,'작업 폴더 사용 중')
+});
 test('a daemon that is still the older one runs nothing without its references',async()=>{
  const t=setup();await t.start();
  t.host.older=true;t.s.refs=[{cite:'c1',type:'file',session:'s1',label:'@파일 · a.txt'}];
@@ -164,6 +174,70 @@ test('a first message of the start screen keeps its id over a crash',async()=>{
  assert.deepEqual(host.texts(),['첫 지시','첫 지시']);
  two.s.first={...first};host.end('s1');await two.say('고친 지시');
  assert.deepEqual(host.texts().slice(-1),['고친 지시'])
+});
+
+test('what waits for a plan is known before its run counts as failed',async()=>{
+ const t=setup();t.host.recover=true;await t.start();
+ await t.say('배포');const [id]=t.host.started,row={id,run:id,runs:[id],state:'failed',version:2,class:'quota',act:'reserve',redo:'continue',done:0,open:0,auto:{used:0,limit:3},text:'배포'};
+ const limit=more=>({provider:'codex',reset:Date.now()+36e5,left:2,by:null,state:'known',over:null,handoff:true,...more});
+ let rows=[{...row,limit:limit()}];
+ const {command}=t.host;
+ t.host.command=async(kind,a)=>{
+  const reply=await command(kind,a);
+  return a.action==='list'&&a.session?{...reply,version:reply.version+100+rows.length+ ++n,recovery:rows}:reply
+ };
+ let n=0;
+ const s=t.s,seen=[];s.run={id,phase:'running'};
+ assert.deepEqual(plain(t.env.hq.plans(s)),[]);
+ // As trackHostTurn does when the provider refuses for its plan.
+ vm.runInContext('desktop.child=false',t.env);
+ t.env.remoteUI.repaintTree=()=>seen.push(plain(t.env.hq.plans(s)));
+ await t.env.hq.read(s);
+ assert.deepEqual(plain(t.env.hq.plans(s)),[{id,last:true,open:false,over:'',text:'사용 한도 도달'}]);
+ assert.equal(seen.length,1,'the marks look again');
+ rows=[{...row,limit:limit({by:'user',state:'reserved'})}];await t.env.hq.read(s);
+ assert.equal(t.env.hq.plans(s)[0].open,true);
+ // Its own attempt met the limit and it waits on.
+ s.messages.push({runId:id,attempt:{kind:'limit'}});
+ rows=[{...row,limit:limit({by:'user',state:'reserved',left:1})}];await t.env.hq.read(s);
+ assert.equal(t.env.hq.plans(s)[0].open,true);
+ rows=[{...row,limit:limit({state:'unknown',reset:null,over:'expired',ended:true})}];await t.env.hq.read(s);
+ assert.deepEqual(plain(t.env.hq.plans(s)),[{id,last:true,open:false,over:'expired',text:'예약이 만료됐어요'}]);
+ // The user looks again. That is no reservation, and neither is what it says.
+ for(const l of [{state:'checking'},{state:'unknown',over:'unknown'},{state:'unknown',over:'login'},{state:'open',over:'open'}]){
+  rows=[{...row,limit:limit({reset:null,...l})}];await t.env.hq.read(s);
+  assert.deepEqual(plain(t.env.hq.plans(s)),[{id,last:true,open:false,over:'',text:'사용 한도 도달'}],l.state)
+ }
+});
+
+test('a row in a pane beside the open conversation follows its host',async()=>{
+ const t=setup();t.host.recover=true;await t.start();
+ const w={...t.s,uid:'w',parent:0,parentUid:'s1',messages:[],queue:[],refs:[]},drawn=[];
+ let state='checking',n=0;
+ const {command}=t.host;
+ t.host.command=async(kind,a)=>a.action==='list'&&a.session==='w'?{session:'w',version:++n,pause:null,held:false,items:[],recover:1,recovery:[{id:'q',run:'r',state:'failed',version:n,limit:{state}}]}:command(kind,a);
+ t.env.state.sessions.push(w);t.env.refreshWorkers=()=>drawn.push(t.env.hq.recovery(w)[0].limit.state);
+ t.env.$=q=>q==='.peerPane[data-worker="1"]'?{}:null;
+ vm.runInContext('desktop.child=false',t.env);
+ await t.env.hq.read(w);
+ state='known';await t.env.hq.read(w);
+ state='reserved';await t.env.hq.read(w);
+ assert.deepEqual(drawn,['checking','known','reserved']);
+ // The clock asks for it as well. One that is not shown is left alone.
+ t.env.hq.redraw(w);t.env.$=()=>null;t.env.hq.redraw(w);
+ assert.equal(drawn.length,4)
+});
+
+test('the queue goes on as a whole, a request by its own version',async()=>{
+ const t=setup();t.host.recover=true;await t.start();
+ const r={id:'q',version:7},sent=()=>t.host.calls.filter(([k])=>k==='queue').at(-1)[1];
+ const {command}=t.host;t.host.command=async(kind,a)=>['resume','reserve','handoff','resumeLimits'].includes(a.action)?(t.host.calls.push([kind,plain(a)]),{ok:true,resume:['front']}):command(kind,a);
+ await t.env.hq.recover(t.s,'resume',r);assert.deepEqual(sent(),{action:'resume',session:'s1'});
+ await t.env.hq.recover(t.s,'reserve',r);assert.deepEqual(sent(),{action:'reserve',session:'s1',request:'q',version:7});
+ await t.env.hq.recover(t.s,'handoff',r,{provider:'claude',version:6});assert.deepEqual(sent(),{action:'handoff',session:'s1',request:'q',version:6,provider:'claude'});
+ assert.equal(t.env.hq.resumes('front'),false);
+ await t.env.hq.setResume('front',true);
+ assert.deepEqual([sent(),t.env.hq.resumes('front')],[{action:'resumeLimits',project:'front',on:true},true])
 });
 
 // A correction in the draft field of a local conversation (recovery.js).
@@ -307,6 +381,167 @@ test('a refused message stays with its reason and keeps its id',async()=>{
  assert.deepEqual(t.host.started,[item.requestId])
 });
 
+// A refusal before acceptance is different from a failed turn. The stored
+// envelope must still describe the original request when the user tries again.
+async function refuse(t,text='다음 작업'){
+ t.host.refuse='접수 거절';
+ await t.say(text);
+ t.host.refuse=null;
+ const [item]=t.out(),[first]=submits(t.host);
+ assert.equal(item.failed,'접수 거절');
+ const sent=plain(first.request);
+ if(sent.turn.workspace)delete sent.turn.workspace.token;
+ assert.deepEqual(item.out.request,sent);
+ assert.equal(t.host.rows.size,0);
+ return first
+}
+async function retryOnce(t,first){
+ await t.act('next');
+ const sent=submits(t.host);
+ assert.equal(sent.length,2);
+ assert.equal(sent[1].id,first.id);
+ assert.deepEqual(sent[1].request,first.request);
+ assert.deepEqual(t.host.started,[first.id]);
+ assert.deepEqual(t.out(),[])
+}
+function targetRun(t,way){
+ t.s.run={id:'r0',phase:'running'};t.s.messages=[{runId:'r0',streaming:true}];
+ vm.runInContext("liveRuns.set('s1',{})",t.env);t.env.setSendWay(t.s,way)
+}
+test('retry after refusal keeps the dependency, its stage and goal',async()=>{
+ const t=setup();await t.start();
+ vm.runInContext("needLinks.back('s1',[{request:'before',stage:'applied',goal:2,session:'other'}])",t.env);
+ const first=await refuse(t);
+ assert.deepEqual(first.request.needs,[{request:'before',stage:'applied',goal:2}]);
+ await retryOnce(t,first)
+});
+for(const way of ['Steer','Interrupt'])test('retry after refusal keeps '+way+' and its original run',async()=>{
+ const t=setup();await t.start();targetRun(t,way);
+ const first=await refuse(t);
+ assert.deepEqual([first.request.way,first.request.target],[way.toLowerCase(),'r0']);
+ await retryOnce(t,first)
+});
+for(const change of ['model','plan','plan after restart'])test('retry after refusal holds a changed '+change+' until restored',async()=>{
+ let t=setup();await t.start();
+ if(change!=='model')t.env.planSessions.add(t.s.uid);
+ const first=await refuse(t),before=t.out();
+ if(change==='model')t.s.agentModel='different-model';
+ else if(change==='plan')t.env.planSessions.delete(t.s.uid);
+ else{
+  t=setup({map:t.map,host:t.host});await t.start()
+ }
+ await t.act('next');
+ assert.equal(submits(t.host).length,1);
+ assert.deepEqual(t.host.started,[]);
+ assert.deepEqual(t.out(),before);
+ assert.ok(t.notes.length);
+ if(change==='model')delete t.s.agentModel;
+ else t.env.planSessions.add(t.s.uid);
+ await retryOnce(t,first)
+});
+
+test('retry rechecks scope under the storage lock and can return a draft',async()=>{
+ const t=setup();await t.start();
+ const refs=[{browserImage:'image',repo:t.s.localId,session:t.s.uid}];t.s.refs=refs;
+ await refuse(t);
+ const locked=t.env.exclusive;
+ t.env.exclusive=action=>{t.env.modeOf=()=>2;return action()};
+ await t.act('next');
+ assert.equal(submits(t.host).length,1);assert.equal(t.out().length,1);
+ t.env.exclusive=locked;
+ await t.act('restore',0);
+ assert.equal(t.s.draft,'다음 작업');assert.deepEqual(plain(t.s.refs),refs);assert.deepEqual(t.out(),[])
+});
+test('retry preserves the target even when another turn has started',async()=>{
+ const t=setup();await t.start();targetRun(t,'Interrupt');
+ const first=await refuse(t);
+ t.s.run={id:'r1',phase:'running',providerSessionId:'new-thread'};
+ await retryOnce(t,first)
+});
+test('a refused edit keeps its condition, including after two clicks and a lost answer',async()=>{
+ const t=setup();await t.start();
+ vm.runInContext("needLinks.back('s1',[{request:'before',stage:'result',goal:1}])",t.env);
+ const first=await refuse(t);
+ await t.act('edit',0,'수정 후');
+ t.host.loseReply=1;
+ await Promise.all([t.act('next'),t.act('next')]);
+ assert.deepEqual(submits(t.host).map(x=>x.id),[first.id,first.id]);
+ assert.deepEqual(submits(t.host)[1].request,{...first.request,text:'수정 후'});
+ assert.deepEqual(t.host.texts(),['수정 후']);assert.deepEqual(t.out(),[])
+});
+test('a delayed click cannot release a replacement or an edit in another window',async()=>{
+ const t=setup();await t.start();
+ await refuse(t);
+ const other=setup({map:t.map,host:t.host});await other.start();
+ await other.act('edit',0,'다른 창');
+ await t.act('next');
+ assert.equal(submits(t.host).length,1);
+ assert.equal(t.out()[0].text,'다른 창');
+ await other.act('next');
+ assert.deepEqual(t.host.texts(),['다른 창'])
+});
+test('a refused request keeps its first send time until a new request is explicit',async()=>{
+ const t=setup();await t.start();targetRun(t,'Steer');
+ const first=await refuse(t),[item]=t.out();
+ item.out.at=Date.now()-7*86400e3;t.env.writeItem(t.s,item);
+ await t.act('next');
+ assert.ok(t.out()[0]?.unsure);assert.deepEqual(t.host.started,[]);
+ assert.equal(submits(t.host)[1].id,first.id);
+ await t.act('next');
+ const last=submits(t.host)[2];
+ assert.notEqual(last.id,first.id);assert.deepEqual(last.request,first.request);
+ assert.deepEqual(t.host.started,[last.id])
+});
+test('retry cannot pick up a replacement file token, even for the same file name',async()=>{
+ const files={token:'one-use-token',files:['a.md']},t=setup({files});await t.start();
+ const first=await refuse(t);
+ t.env.pickedFiles.set(t.s.uid,{...files,token:'different-token'});
+ await t.act('next');
+ assert.equal(submits(t.host).length,1);assert.match(t.notes.at(-1),/만료/);
+ assert.ok(!JSON.stringify([...t.map.values()]).includes('one-use-token'));
+ t.env.pickedFiles.set(t.s.uid,files);
+ await retryOnce(t,first)
+});
+test('a retry that cannot be stored stays refused and sends nothing',async()=>{
+ const t=setup();await t.start();const first=await refuse(t),stored=t.out();
+ t.localStorage.full=true;await t.act('next');
+ assert.deepEqual(t.out(),stored);assert.equal(submits(t.host).length,1);
+ t.localStorage.full=false;await retryOnce(t,first)
+});
+test('a mixed turn left by an older retry is reconciled before being held',async()=>{
+ for(const accepted of [false,true]){
+  const t=setup();await t.start();
+  const first=await refuse(t),[item]=t.out();
+  // The previous version used the new setting for the turn but not live.
+  delete item.failed;item.out.request.turn.workspace.plan=true;
+  t.env.writeItem(t.s,item);
+  if(accepted)t.host.rows.set(first.id,{id:first.id,session:t.s.uid,state:'done'});
+  const x=setup({host:t.host,map:t.map});await x.start();await x.env.hq.pump(x.s);
+  assert.equal(submits(t.host).length,1);
+  if(accepted)assert.deepEqual(x.out(),[]);
+  else{
+   assert.match(x.out()[0].failed,/초안/);
+   await x.act('restore',0);
+   assert.equal(x.s.draft,first.request.text)
+  }
+ }
+});
+test('object key order in the store does not change a retry scope',async()=>{
+ const t=setup();await t.start();const first=await refuse(t);
+ t.env.writeItem(t.s,sorted(t.out()[0]));
+ await retryOnce(t,first)
+});
+test('a new request after unknown transfers only the original in-memory file selection',async()=>{
+ const files={token:'temporary-selection',files:['a.md']},t=setup({files});await t.start();
+ const first=await refuse(t),[item]=t.out();
+ item.out.at=Date.now()-7*86400e3;t.env.writeItem(t.s,item);
+ await t.act('next');assert.ok(t.out()[0].unsure);
+ await t.act('next');
+ const last=submits(t.host).at(-1);
+ assert.notEqual(last.id,first.id);assert.deepEqual(last.request,first.request);
+ assert.deepEqual(t.host.started,[last.id]);assert.equal(vm.runInContext('queuedPicks.size',t.env),0)
+});
+
 test('a refused message is not hidden behind those the host has',async()=>{
  const t=setup();await t.start();
  for(const x of ['하나','둘'])await t.say(x);
@@ -372,6 +607,32 @@ test('what is typed over an unconfirmed message is the only one that runs',async
  assert.deepEqual(t.host.texts(),['고친 뒤']);assert.notEqual(t.host.started[0],id)
 });
 
+// v0.4.2 shows an unconfirmed message as a row of its own queue, and changes
+// only the text it knows of.
+test('what was edited in an older window is what runs',async()=>{
+ const edited=async(sent,more)=>{
+  const t=setup();await t.start();t.host.down=true;await t.say('고치기 전');await wait(20);
+  const [item]=t.out();
+  if(!sent)delete item.out.at;
+  t.env.writeItem(t.s,{...item,text:'고친 뒤'});
+  t.host.down=false;more?.(t.host,item);
+  const again=setup({host:t.host,map:t.map});await again.start();await wait(20);
+  assert.equal(again.out().length,0);
+  return again
+ };
+ for(const sent of [true,false])assert.deepEqual((await edited(sent)).host.texts(),['고친 뒤']);
+ // The host has it, and it still waits: the text of before never runs.
+ const late=(state)=>(host,x)=>{
+  host.queue('s1').pause='failed';
+  host.rows.set(x.requestId,{id:x.requestId,session:'s1',state,version:1,rank:1,body:x.out.request,print:JSON.stringify(x.out.request)})
+ };
+ const waits=await edited(true,late('waiting'));
+ assert.deepEqual(waits.rows().map(x=>x.text),['고친 뒤']);assert.deepEqual(waits.host.texts(),[]);
+ // It ran already: what was written since is a draft.
+ const ran=await edited(true,late('done'));
+ assert.deepEqual([ran.host.texts(),ran.s.draft],[[],'고친 뒤'])
+});
+
 test('an edit another device was ahead of keeps both texts',async()=>{
  const t=setup();await t.start();await t.say('실행');await t.say('대기');await wait();
  const item=t.rows()[0],row=t.host.rows.get(item.id);
@@ -411,6 +672,15 @@ test('a file choice that expired is not sent without the file',async()=>{
  assert.equal(submits(t.host).length,1,'only the attempt before');assert.match(later.out()[0].failed,/만료/)
 });
 
+test('a multi-repo greeting, overview or explicit solo request never needs a planner',async()=>{
+ const t=setup({main:true});await t.start();
+ const direct=['고마워!','이 프로젝트는 어떤거야?', '워커 없이 메인만 답해줘','메인 세션만 @back 확인해줘','Do not delegate. Review both APIs'];
+ for(const line of direct)assert.equal(t.env.needsPlanner(t.s,line),false,line);
+ for(const line of ['응','진행해','다시','워커를 나눠서 @front @back 수정','고마워, 이제 API도 수정해줘','도메인만 워커에게 맡겨'])assert.equal(t.env.needsPlanner(t.s,line),true,line);
+ await t.say(direct[2]);await wait(20);
+ assert.deepEqual(t.host.texts(),[direct[2]]);
+ assert.equal(submits(t.host)[0].window,undefined)
+});
 test('a request to split is claimed once and its turn stays with the window',async()=>{
  const t=setup({main:true});await t.start();
  const taken=[];t.env.sendCodex=async(s,a,b,work)=>{taken.push(work.id);t.env.claimQueued(s,work);s.messages.push({me:true,runId:work.id});s.run={id:work.id,phase:'completed'}};
@@ -485,5 +755,146 @@ test('a change this window could not store did not happen',async()=>{
   t.localStorage.full=false;t.s.draft='';await t.act(action,at,'고침');
   assert.deepEqual(t.out().map(x=>[x.text,x.out.request.text]),action==='edit'?[['고침','고침'],['둘','둘']]:[['둘','둘'],['하나','하나']],action);
   t.host.down=false
+ }
+});
+
+test('a request for Git never joins the turn that runs',async()=>{
+ const t=setup();await t.start();
+ t.s.run={id:'r0',phase:'running'};t.s.messages=[{runId:'r0',streaming:true}];vm.runInContext("liveRuns.set('s1',{})",t.env);t.env.setSendWay(t.s,'Steer');
+ const last=()=>t.host.calls.filter(([k,a])=>k==='queue'&&/^submit/.test(a.action)).at(-1)[1].request;
+ await t.say('지금 끼어들기');await wait();assert.equal(last().way,'steer','what a message does here');
+ // Neither into it nor in place of it, with the selection or after it was taken out.
+ for(const [way,refs] of [['Steer',[]],['Interrupt',[{cite:'c1',type:'change',session:'s1',label:'@변경'}]]]){
+  t.env.setSendWay(t.s,way);t.env.fix.ask(t.s,'커밋 요청','선택한 변경을 커밋해 줘.',refs);
+  await t.env.submitLive(t.s);await wait();
+  assert.deepEqual([last().text,last().way,last().target],['선택한 변경을 커밋해 줘.',undefined,undefined],way)
+ }
+ assert.equal(t.host.calls.some(([k])=>k==='steer'),false)
+});
+test('restores are offered only by a daemon that knows them',async()=>{
+ for(const [restore,able] of [[undefined,false],[2,false],[1,true]]){
+  const t=setup();t.host.restore=restore;await t.start();assert.equal(t.env.hq.restores(),able)
+ }
+});
+test('the main of a team this window resumed is named to the host for as long as it goes on',async()=>{
+ const t=setup();t.host.lead={};
+ let beat=null;
+ t.env.setInterval=(f,ms)=>{assert.deepEqual([beat,ms],[null,15000]);beat=f;return 1};t.env.clearInterval=()=>{beat=null};
+ await t.start();
+ const told=()=>t.host.calls.filter(([,a])=>a.action==='lead').map(([,a])=>[a.sessions,a.failed]);
+ const windows=()=>new Set(t.host.calls.filter(([,a])=>a.action==='lead').map(([,a])=>a.window));
+ // Clicked twice: it ends with the last one.
+ const one=t.env.hq.lead(t.s),two=t.env.hq.lead(t.s);
+ assert.equal(await one.busy(),undefined);t.host.lead={s1:'r'};assert.equal(await two.busy(),'r');
+ two.over();two.over(false);beat();await wait();
+ assert.deepEqual(told(),Array(3).fill([['s1'],[]]));
+ // The end does not overtake a message that is still on its way.
+ let go;t.host.gate={action:'lead',wait:new Promise(r=>go=r)};
+ beat();await wait();one.over(false);await wait();
+ assert.equal(told().length,4);
+ go();delete t.host.gate;await wait();
+ assert.deepEqual([told().slice(3),beat],[[[['s1'],[]],[[],['s1']]],null]);
+ // Not heard: it is said again, and then nothing more.
+ const warn=console.warn;console.warn=()=>{};
+ const lost=t.env.hq.lead(t.s);t.host.down=true;await assert.rejects(()=>lost.busy());lost.over(false);await wait();
+ console.warn=warn;t.host.down=false;beat();await wait();
+ assert.deepEqual([told().at(-1),beat,windows().size],[[[],['s1']],null,1]);
+ // Completed: nothing is left to the user.
+ const done=t.env.hq.lead(t.s);await done.busy();done.over(true);await wait();
+ assert.deepEqual([told().at(-1),beat],[[[],[]],null]);
+ // That takes back what the same team left behind before, also when the host
+ // hears of both late.
+ const ends=()=>t.host.calls.filter(([,a])=>a.action==='lead').at(-1)[1];
+ assert.deepEqual([ends().failed,ends().done],[[],['s1']]);
+ const early=t.env.hq.lead(t.s);await early.busy();console.warn=()=>{};t.host.down=true;early.over(false);await wait();
+ const late=t.env.hq.lead(t.s);late.over(true);await wait();
+ console.warn=warn;t.host.down=false;beat();await wait();
+ assert.deepEqual([ends().failed,ends().done,beat],[[],['s1'],null])
+});
+test('a daemon that holds no main for a window is not asked to',async()=>{
+ const t=setup();t.env.setInterval=()=>assert.fail();await t.start();
+ const lead=t.env.hq.lead(t.s);
+ assert.equal(await lead.busy(),undefined);lead.over(false);await wait();
+ assert.ok(!t.host.calls.some(([,a])=>a.action==='lead'))
+});
+test('a message accepted while its team ends does not stay behind it',async()=>{
+ for(const [phase,runs,pause] of [['done',['다음 일'],null],['failed',[],'failed']]){
+  const t=setup();await t.start();
+  t.s.team={phase:'synthesis'};
+  let go;t.host.gate={action:'submit',wait:new Promise(r=>go=r)};
+  const changed=t.host.changed,late=[];t.host.changed=e=>late.push(e);
+  const sent=t.say('다음 일');await wait();
+  // The team is over before the window hears that the host holds it.
+  t.s.team.phase=phase;t.env.hq.settle();await wait();
+  t.host.changed=changed;go();delete t.host.gate;late.forEach(changed);
+  await sent;await wait(30);
+  assert.deepEqual([t.host.queue('s1').held,t.host.texts(),t.host.queue('s1').pause],[false,runs,pause]);
+  assert.equal(t.host.calls.filter(([,a])=>a.action==='hold').length,1)
+ }
+});
+test('the last results of the workers are with the host before the main may start',async()=>{
+ const t=setup();t.host.lead={};t.env.setInterval=()=>1;t.env.clearInterval=()=>{};await t.start();
+ t.s.team={phase:'synthesis'};await t.say('다음 일');await wait();
+ let go;const way=new Promise(r=>go=r),{command}=t.host,seen=[];
+ // The first of them is slow.
+ t.host.command=async(k,a)=>{if(a.action==='context'&&!seen.length){seen.push('slow');await way}else if(a.action!=='list')seen.push(a.action);return command(k,a)};
+ const lead=t.env.hq.lead(t.s);
+ t.s.workerInbox=[{worker:'W1',reply:'첫째'}];t.env.hq.context(t.s);
+ t.s.workerInbox.push({worker:'W2',reply:'둘째'});t.env.hq.context(t.s);
+ t.s.team.phase='done';t.env.hq.settle();lead.over(true);await wait(20);
+ assert.deepEqual(seen,['slow']);
+ go();await wait(20);
+ assert.deepEqual([seen.slice(0,2),seen.slice(2).sort()],[['slow','context'],['hold','lead']]);
+ assert.match(t.host.queue('s1').context,/첫째[^]*둘째/);
+ assert.deepEqual(t.host.texts(),['다음 일']);
+ // The button that goes on with a held one waits for them as well.
+ const u=setup();await u.start();u.s.team={phase:'synthesis'};await u.say('다음 일');await wait();
+ let on;const slow=new Promise(r=>on=r),base=u.host.command,order=[];
+ u.host.command=async(k,a)=>{order.push(a.action);if(a.action==='context')await slow;return base(k,a)};
+ u.s.workerInbox=[{worker:'W1',reply:'첫째'}];u.env.hq.context(u.s);
+ u.s.team.phase='interrupted';const next=u.act('next');await wait();
+ assert.deepEqual(order,['context']);
+ on();await next;assert.equal(order[1],'hold')
+});
+test('a request for Git goes as a new one and the draft before it comes back',async()=>{
+ const t=setup();t.host.recover=true;await t.start();
+ const ref={cite:'c1',type:'change',session:'s1',label:'@변경 · 커밋 요청'},mine={cite:'m1',type:'file',session:'s1',label:'@파일 · a'};
+ // Behind a turn that runs, where a message could also join it.
+ await t.say('먼저');t.s.draft='쓰던 글';t.s.refs=[mine];
+ t.env.fix.ask(t.s,'커밋 요청','선택한 변경을 커밋해 줘.',[ref]);
+ await t.env.submitLive(t.s);await wait();
+ const last=t.host.calls.filter(([k,a])=>k==='queue'&&/submit|revise/.test(a.action)).at(-1)[1];
+ assert.deepEqual([last.action,last.request.text,last.request.refs.map(r=>r.cite),last.request.way],['submitCited','선택한 변경을 커밋해 줘.',['c1'],undefined]);
+ assert.equal(revisions(t.host).length,0);
+ assert.deepEqual([t.s.draft,plain(t.s.refs),t.s.edit],['쓰던 글',[mine],undefined]);
+ // It could not be stored: the request stays in the field, the draft below it.
+ t.env.fix.ask(t.s,'푸시 요청','선택한 변경을 푸시해 줘.',[ref]);t.localStorage.full=true;
+ await t.env.submitLive(t.s);
+ assert.deepEqual([t.s.draft,t.s.edit.prior.draft],['선택한 변경을 푸시해 줘.','쓰던 글']);
+ t.localStorage.full=false;
+ // Without the daemon it is not run as something else.
+ const off=setup();off.s.draft='쓰던 글';off.env.fix.ask(off.s,'커밋 요청','선택한 변경을 커밋해 줘.',[ref]);
+ await off.env.submitLive(off.s);
+ assert.deepEqual([off.s.draft,off.s.edit.ask,off.host.started.length],['선택한 변경을 커밋해 줘.',true,0]);assert.match(off.notes.at(-1),/실행 데몬/)
+});
+
+// A request of its own or a correction has the field, also while it is empty.
+test('what comes back to a conversation never lands in the request that has its field',async()=>{
+ const ref={cite:'c1',type:'change',session:'s1',label:'@변경 · 커밋 요청'};
+ for(const open of [t=>t.env.fix.ask(t.s,'커밋 요청','선택한 변경을 커밋해 줘.',[ref]),t=>t.env.fix.edit(t.s,t.id)]){
+  // The host hands back what was left of a request the conversation outran.
+  const t=await broken();open(t);t.s.draft='';t.s.refs=[];
+  t.host.draft='남은 작업';await t.env.fix.action('again',t.id);
+  assert.deepEqual([t.s.draft,{...t.s.draftCopies}],['',{[t.id]:'남은 작업'}]);
+  // Copies are compared with the draft, so not before it has the field again.
+  const page=read('workspace'),at=page.indexOf('function draftCopiesButton');
+  t.env.btn=go=>go;vm.runInContext(page.slice(at,page.indexOf('\n}',at)+2),t.env);
+  assert.equal(t.env.draftCopiesButton(),'');t.env.fix.leave(t.s);assert.equal(t.env.draftCopiesButton(),'draftList');
+  // A waiting message is not taken back for it either.
+  const q=setup();await q.start();for(const x of ['실행','다음'])await q.say(x);
+  q.s.messages.push({me:true,runId:q.host.started[0],text:'실행'});q.id=q.host.started[0];q.host.recover=true;q.env.hq.start();await wait();
+  open(q);assert.ok(q.s.edit);q.s.draft='';q.s.refs=[];
+  await q.act('restore',0);await wait();
+  assert.deepEqual([q.s.draft,q.rows().map(x=>x.text)],['',['다음']]);assert.match(q.notes.at(-1),/초안을 먼저 비워/)
  }
 });

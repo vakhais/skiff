@@ -48,8 +48,12 @@ impl Lab {
             store.append(sid, run, &body).unwrap();
         }
     }
+    /// One that Git knows, which is what another device reads.
     fn file(&self, name: &str, body: &str) {
-        std::fs::write(self.dir.path().join("app").join(name), body).unwrap();
+        let app = self.dir.path().join("app");
+        std::fs::write(app.join(name), body).unwrap();
+        git(&app, &["init", "-q", "-b", "main"]);
+        git(&app, &["add", "-f", "--", name]);
     }
     fn workspace(sid: &str) -> Value {
         json!({"session":sid,"project":"app","agent":true,"tier":2,"toolRole":"main"})
@@ -75,6 +79,11 @@ impl Lab {
             );
         }
         r.private.insert(SECRET.into());
+    }
+    fn reads(&self, device: &str, files: bool, git: bool) {
+        let mut r = self.h.remote.lock().unwrap();
+        let d = r.devices.get_mut(device).unwrap();
+        (d["fileRead"], d["gitRead"]) = (json!(files), json!(git));
     }
     fn paired(&self, device: &str, sid: &str, kind: &str, source: Value) -> R<Value> {
         command(&self.h, &json!({"action":"pick","session":sid,"start":7,"kind":kind,"source":source}), device)
@@ -227,12 +236,64 @@ fn a_device_gets_nothing_of_what_it_may_not_open() {
     // Reading files is a grant of its own.
     lab.file("a.txt", "one");
     assert!(lab.paired("peer", A, "file", json!({"path":"a.txt"})).is_err());
-    lab.h.remote.lock().unwrap().devices.get_mut("peer").unwrap()["fileRead"] = json!(true);
+    lab.reads("peer", true, true);
     let file = lab.paired("peer", A, "file", json!({"path":"a.txt","from":1,"to":1})).unwrap();
     assert!(lab.given(&file, A, "peer").unwrap().contains("one"));
     assert_eq!(lab.given(&file, A, "tablet").unwrap_err(), LOST);
-    lab.h.remote.lock().unwrap().devices.get_mut("peer").unwrap()["fileRead"] = json!(false);
+    lab.reads("peer", false, true);
     assert_eq!(lab.given(&file, A, "peer").unwrap_err(), LOST);
+}
+
+#[test]
+fn a_name_needs_file_browsing_and_what_is_in_the_file_needs_git_as_well() {
+    let lab = Lab::new();
+    lab.share();
+    let app = lab.dir.path().join("app");
+    std::fs::create_dir(app.join("src")).unwrap();
+    lab.file("src/a.txt", "읽을 내용\n둘째 줄\n");
+    git(&app, &["init", "-q"]);
+    git(&app, &["add", "."]);
+    git(&app, &["commit", "-qm", "처음"]);
+    let rev = project::history::recent(&app).unwrap()[0].0.clone();
+    let whole = json!({"path":"src/a.txt"});
+    let mine = lab.local(A, "file", json!({"path":"src/a.txt","from":2,"to":2})).unwrap();
+    // Everything a reply said to the device, whatever it was.
+    let heard = std::cell::RefCell::new(String::new());
+    let say = |v: R<Value>| {
+        heard.borrow_mut().push_str(&format!("{v:?}"));
+        v
+    };
+    let ask = |action: &str, more: Value| {
+        let mut a = json!({"action":action,"session":A,"start":7,"query":"src/a"});
+        a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        say(command(&lab.h, &a, "peer"))
+    };
+    let file = |v: R<Value>| v.unwrap()["items"].as_array().unwrap().iter().find(|x| x["kind"] == "file").cloned();
+    assert!(file(ask("find", json!({}))).is_none());
+
+    lab.reads("peer", true, false);
+    let row = file(ask("find", json!({}))).unwrap();
+    assert_eq!((&row["source"]["path"], &row["locked"]), (&json!("src/a.txt"), &json!(true)), "{row}");
+    for source in [whole.clone(), json!({"path":"src/a.txt","from":1,"to":1}), json!({"path":"src/a.txt","rev":rev})] {
+        assert_eq!(say(lab.paired("peer", A, "file", source)).unwrap_err(), UNREAD);
+    }
+    // A folder is only named.
+    let folder = say(lab.paired("peer", A, "folder", json!({"path":"src"}))).unwrap();
+    assert!(lab.given(&folder, A, "peer").unwrap().contains("src"));
+
+    lab.reads("peer", true, true);
+    assert_eq!(file(command(&lab.h, &json!({"action":"find","session":A,"start":7,"query":"src/a"}), "peer")).unwrap()["locked"], Value::Null);
+    let cite = lab.paired("peer", A, "file", json!({"path":"src/a.txt","from":1,"to":1})).unwrap();
+    assert!(lab.given(&cite, A, "peer").unwrap().contains("읽을 내용"));
+
+    // Of what was picked before nothing is left, and it says what to do.
+    lab.reads("peer", true, false);
+    assert_eq!(ask("open", json!({"cites":[cite["cite"]]})).unwrap_err(), ENDED);
+    assert_eq!(ask("check", json!({"cites":[cite["cite"], folder["cite"]]})).unwrap()["lost"], json!([cite["cite"]]));
+    assert_eq!(say(lab.given(&cite, A, "peer").map(Value::from)).unwrap_err(), ENDED);
+    assert!(!heard.borrow().contains("읽을") && !heard.borrow().contains("둘째"), "{}", heard.borrow());
+    // The user of this computer reads what it always read.
+    assert!(lab.given(&mine, A, "local").unwrap().contains("둘째 줄"));
 }
 
 #[test]
@@ -262,6 +323,39 @@ fn a_device_cannot_name_a_commit_that_no_branch_has() {
 }
 
 #[test]
+fn a_device_names_changes_only_one_by_one_and_while_it_may_read_git() {
+    let lab = Lab::new();
+    lab.share();
+    lab.h.remote.lock().unwrap().devices.get_mut("peer").unwrap()["gitRead"] = json!(true);
+    let app = lab.dir.path().join("app");
+    lab.file("a.txt", "one\n");
+    lab.file(".env", "KEY=1\n");
+    git(&app, &["init", "-q"]);
+    git(&app, &["add", "-f", "."]);
+    git(&app, &["commit", "-qm", "first"]);
+    lab.file("a.txt", "two\n");
+    lab.file(".env", "KEY=2\n");
+    let blocks = |device: &str| {
+        let a = json!({"action":"blocks","session":A,"project":"app","of":{"scope":"work"}});
+        let v = lab.h.command("11111111-0000-4000-8000-000000000001", "restore", a, device);
+        v["files"].as_array().unwrap().iter().flat_map(|f| f["blocks"].as_array().unwrap()).map(|b| b["id"].clone()).collect::<Vec<_>>()
+    };
+    let list = blocks("local");
+    let ask = |pick: Value| json!({"project":"app","of":{"scope":"work"},"pick":pick,"want":"commit"});
+    let cite = lab.paired("peer", A, "change", ask(json!([list[0]]))).unwrap();
+    assert_eq!((&cite["label"], &cite["detail"]), (&json!("커밋 요청 · 파일 1개"), &json!("")));
+    let given = lab.given(&cite, A, "peer").unwrap();
+    assert!(given.contains("+two") && !given.contains("KEY"), "{given}");
+    // All of it could have something in it that the device was not shown.
+    assert!(lab.paired("peer", A, "change", ask(json!("all"))).is_err());
+    assert!(lab.paired("tablet", A, "change", ask(json!([list[0]]))).is_err());
+    assert!(lab.paired("peer", SECRET, "change", ask(json!([list[0]]))).is_err());
+    assert_eq!(lab.given(&cite, A, "tablet").unwrap_err(), LOST);
+    lab.h.remote.lock().unwrap().devices.get_mut("peer").unwrap()["gitRead"] = json!(false);
+    assert_eq!(lab.given(&cite, A, "peer").unwrap_err(), LOST);
+}
+
+#[test]
 fn a_file_of_a_commit_is_not_the_file_of_today() {
     let lab = Lab::new();
     lab.share();
@@ -288,7 +382,7 @@ fn a_file_of_a_commit_is_not_the_file_of_today() {
     assert!(lab.paired("peer", A, "file", json!({"path":".env","rev":rev})).is_err());
     assert!(lab.paired("peer", A, "file", json!({"path":"a.txt","rev":"HEAD"})).is_err());
     lab.h.remote.lock().unwrap().devices.get_mut("peer").unwrap()["gitRead"] = json!(false);
-    assert_eq!(lab.given(&cite, A, "peer").unwrap_err(), LOST);
+    assert_eq!(lab.given(&cite, A, "peer").unwrap_err(), ENDED);
 }
 
 #[test]
@@ -308,12 +402,34 @@ fn opening_shows_what_was_picked_and_only_while_it_may_be_read() {
     lab.h.remote.lock().unwrap().private.insert(B.into());
     assert_eq!(open(&cite, "peer").unwrap_err(), LOST);
     // A whole file, which the turn itself would read from its folder.
-    lab.h.remote.lock().unwrap().devices.get_mut("peer").unwrap()["fileRead"] = json!(true);
+    lab.reads("peer", true, true);
     lab.file("a.txt", "고른 내용");
     let cite = lab.paired("peer", A, "file", json!({"path":"a.txt"})).unwrap();
     assert_eq!(open(&cite, "peer").unwrap()["text"], "고른 내용");
     lab.file("a.txt", "바뀐 내용");
     assert_eq!(open(&cite, "peer").unwrap_err(), LOST);
+}
+
+#[test]
+fn only_this_computer_learns_which_file_it_opens() {
+    let lab = Lab::new();
+    lab.share();
+    lab.reads("peer", true, true);
+    lab.file("a.txt", "하나\r\n둘\r\n셋\r\n");
+    let open = |cite: &Value, device: &str| {
+        command(&lab.h, &json!({"action":"open","session":A,"start":7,"workspace":Lab::workspace(A),"cites":[cite["cite"]]}), device).unwrap()
+    };
+    // Lines are shown, the version is of the whole file.
+    let cite = lab.local(A, "file", json!({"project":"app","path":"a.txt","from":2,"to":3})).unwrap();
+    let v = open(&cite, "local");
+    assert_eq!((&v["text"], &v["path"], &v["project"], &v["place"], &v["version"], &v["from"]),
+        (&json!("둘\n셋"), &json!("a.txt"), &json!("app"), &Value::Null, &json!(hash("하나\n둘\n셋\n")), &json!(2)));
+    let cite = lab.paired("peer", A, "file", json!({"path":"a.txt","from":2,"to":3})).unwrap();
+    let v = open(&cite, "peer");
+    assert_eq!(v["text"], "둘\n셋");
+    assert!(["path", "project", "place", "version", "commit", "from"].iter().all(|k| v.get(k).is_none()), "{v}");
+    let cite = lab.local(A, "message", part(B, "text")).unwrap();
+    assert!(open(&cite, "local").get("project").is_none());
 }
 
 #[test]

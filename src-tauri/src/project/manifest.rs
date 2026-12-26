@@ -1,12 +1,72 @@
-//! A project file only describes direct sibling repositories. It cannot
+//! What a new project would register: the folders of a native picker, or a
+//! project file. The file only describes direct sibling repositories. It cannot
 //! grant access, change permissions, select a host or run a command.
 use super::*;
 
+/// By key, and whether it was registered before.
+type Choice = (String, Entry, bool);
+/// Of the previewed keys, those to register. A new one may start lower.
+pub(super) type Kept = std::collections::BTreeMap<String, Option<u8>>;
 struct Pending {
     token: String,
-    entries: Vec<(String, Entry, bool)>,
+    entries: Vec<Choice>,
 }
 static PREVIEW: Mutex<Option<Pending>> = Mutex::new(None);
+
+/// Folders are told apart by their path, never by their name.
+fn known(registered: &Roots, path: PathBuf) -> Choice {
+    match registered.iter().find(|(_, e)| e.path == path) {
+        Some((key, entry)) => (key.clone(), entry.clone(), true),
+        None => (uid(), Entry { path, level: 4 }, false),
+    }
+}
+fn row((key, entry, existed): &Choice, role: String) -> Value {
+    let mut info = describe(key, entry);
+    info["role"] = json!(role);
+    info["registered"] = json!(existed);
+    info
+}
+/// One folder names the project, several do by the folder they share.
+fn suggest(paths: &[PathBuf]) -> String {
+    let Some(first) = paths.first() else { return String::new() };
+    let shared = first.parent().filter(|p| paths.len() > 1 && paths.iter().all(|x| x.parent() == Some(*p)));
+    let name = shared.and_then(Path::file_name).or(first.file_name());
+    name.unwrap_or_default().to_string_lossy().into_owned()
+}
+/// Nothing is registered here. `token`: the preview these folders are added to.
+pub(super) fn select(db: &Path, token: Option<&str>, folders: &[PathBuf]) -> Result<Value> {
+    let _lock = STORE.lock().unwrap();
+    let mut slot = PREVIEW.lock().unwrap();
+    let mut entries = match token {
+        Some(token) => slot.as_ref().filter(|p| p.token == token).ok_or("폴더를 다시 선택하세요.")?.entries.clone(),
+        None => Vec::new(),
+    };
+    let registered = roots(db)?;
+    let (mut picked, mut paths) = (Vec::new(), Vec::new());
+    for folder in folders {
+        let path = folder.canonicalize().map_err(|e| e.to_string())?;
+        check_root(&path)?;
+        if paths.contains(&path) {
+            continue;
+        }
+        paths.push(path.clone());
+        let key = match entries.iter().find(|(_, e, _)| e.path == path) {
+            Some((key, ..)) => key.clone(),
+            None => {
+                let choice = known(&registered, path);
+                let key = choice.0.clone();
+                entries.push(choice);
+                key
+            }
+        };
+        picked.push(key);
+    }
+    let pending = Pending { token: uid(), entries };
+    let repos: Vec<Value> = pending.entries.iter().map(|c| row(c, String::new())).collect();
+    let preview = json!({"token":pending.token,"name":suggest(&paths),"repos":repos,"picked":picked,"testCommand":""});
+    *slot = Some(pending);
+    Ok(preview)
+}
 
 fn parse(db: &Path, file: &Path) -> Result<(Pending, Value)> {
     let path = file.canonicalize().map_err(|e| e.to_string())?;
@@ -65,21 +125,9 @@ fn parse(db: &Path, file: &Path) -> Result<(Pending, Value)> {
         {
             return Err("중복 경로나 연결된 폴더를 확인하세요.".into());
         }
-        let old = registered.iter().find(|(_, e)| e.path == child);
-        let (key, entry) = match old {
-            Some((key, entry)) => (key.clone(), entry.clone()),
-            None => (
-                uid(),
-                Entry {
-                    path: child,
-                    level: 4,
-                },
-            ),
-        };
-        let mut info = describe(&key, &entry);
-        info["role"] = json!(field(&repo["role"], 120)?);
-        result.push(info);
-        pending.entries.push((key, entry, old.is_some()));
+        let choice = known(&registered, child);
+        result.push(row(&choice, field(&repo["role"], 120)?));
+        pending.entries.push(choice);
     }
     let preview = json!({"token":pending.token,"name":name,"repos":result,"testCommand":field(&config["testCommand"],1200)?});
     Ok((pending, preview))
@@ -90,35 +138,114 @@ pub(super) fn prepare(db: &Path, file: &Path) -> Result<Value> {
     *PREVIEW.lock().unwrap() = Some(pending);
     Ok(preview)
 }
-pub(super) fn register(db: &Path, id: Option<&str>) -> Result<Value> {
+/// Registers all of the preview, or what is kept of it, at once or not at all.
+pub(super) fn register(db: &Path, id: Option<&str>, kept: Option<&Kept>) -> Result<Value> {
     let _lock = STORE.lock().unwrap();
-    let Pending { entries, .. } = PREVIEW
-        .lock()
-        .unwrap()
-        .take_if(|p| Some(p.token.as_str()) == id)
+    let mut slot = PREVIEW.lock().unwrap();
+    let pending = slot
+        .as_ref()
+        .filter(|p| Some(p.token.as_str()) == id)
         .ok_or("프로젝트 구성을 다시 선택하세요.")?;
+    if kept.is_some_and(|k| k.is_empty() || k.keys().any(|id| !pending.entries.iter().any(|(key, ..)| key == id))) {
+        return Err("선택한 레포를 확인하세요.".into());
+    }
     let mut list = roots(db)?;
-    for (key, e, existed) in entries {
+    for (key, e, existed) in &pending.entries {
+        let level = match kept {
+            Some(kept) => match kept.get(key) {
+                Some(level) => *level,
+                None => continue,
+            },
+            None => None,
+        };
         check_root(&e.path)?;
-        let same = if existed {
-            list.get(&key) == Some(&e)
+        let same = if *existed {
+            list.get(key) == Some(e)
         } else {
-            !list.contains_key(&key) && !list.values().any(|old| old.path == e.path)
+            !list.contains_key(key) && !list.values().any(|old| old.path == e.path)
         };
         if !same || e.path.canonicalize().map_err(|e| e.to_string())? != e.path {
-            return Err("경로나 권한이 변경됐습니다. 구성을 다시 불러오세요.".into());
+            return Err("경로나 권한이 변경됐습니다. 폴더를 다시 선택하세요.".into());
         }
-        list.insert(key, e);
+        // Raising is confirmed on its own, and a registered folder keeps its own.
+        if level.is_some_and(|l| *existed || l > e.level) {
+            return Err("새 레포의 권한을 확인하세요.".into());
+        }
+        list.insert(key.clone(), Entry { path: e.path.clone(), level: level.unwrap_or(e.level) });
     }
     save(db, &list)?;
+    *slot = None;
     Ok(Value::Null)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    // There is one preview in the app, so one test at a time.
+    static ALONE: Mutex<()> = Mutex::new(());
+    #[test]
+    fn picked_folders_register_only_when_saved_and_only_what_is_kept() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("registry.json");
+        let at = |name: &str| {
+            let path = tmp.path().join(name);
+            fs::create_dir_all(&path).unwrap();
+            path.canonicalize().unwrap()
+        };
+        let (a, b, web, old) = (at("one/api"), at("two/api"), at("one/web"), at("one/old"));
+        let before = Entry { path: old.clone(), level: 1 };
+        save(&db, &Roots::from([("previous".into(), before.clone())])).unwrap();
+        let bytes = fs::read(&db).unwrap();
+
+        let first = select(&db, None, &[a.clone(), web.clone(), a.clone(), old.clone()]).unwrap();
+        assert_eq!((first["name"].as_str(), first["repos"].as_array().unwrap().len()), (Some("one"), 3));
+        assert_eq!((&first["repos"][2]["id"], &first["repos"][2]["registered"], &first["repos"][2]["level"]), (&json!("previous"), &json!(true), &json!(1)));
+        assert_eq!((&first["repos"][0]["registered"], &first["repos"][0]["level"]), (&json!(false), &json!(4)));
+        // Another folder of the same name is another repository.
+        let next = select(&db, first["token"].as_str(), &[b.clone(), web.clone()]).unwrap();
+        assert_eq!(next["repos"].as_array().unwrap().len(), 4);
+        assert_eq!(next["repos"][0]["id"], first["repos"][0]["id"]);
+        assert_eq!(next["picked"], json!([next["repos"][3]["id"], next["repos"][1]["id"]]));
+        assert_eq!((&next["repos"][0]["name"], &next["repos"][3]["name"]), (&json!("api"), &json!("api")));
+        assert_ne!(next["repos"][0]["id"], next["repos"][3]["id"]);
+        assert_eq!(select(&db, None, &[]).unwrap()["name"], "");
+        assert!(select(&db, next["token"].as_str(), &[b.clone()]).is_err(), "a replaced preview");
+        assert_eq!(fs::read(&db).unwrap(), bytes);
+
+        let last = select(&db, None, &[a.clone(), b.clone(), web, old]).unwrap();
+        let (token, id) = (last["token"].as_str(), |i: usize| last["repos"][i]["id"].as_str().unwrap().to_owned());
+        for wrong in [Kept::new(), Kept::from([("other".into(), None)]), Kept::from([(id(0), Some(5))]), Kept::from([(id(0), None), ("previous".into(), Some(0))])] {
+            assert!(register(&db, token, Some(&wrong)).is_err());
+        }
+        assert_eq!(fs::read(&db).unwrap(), bytes, "a refused save registers nothing");
+        let kept = Kept::from([(id(0), Some(2)), (id(1), None), ("previous".into(), None)]);
+        register(&db, token, Some(&kept)).unwrap();
+        let list = roots(&db).unwrap();
+        assert_eq!(list.len(), 3, "the folder left out is not registered");
+        assert_eq!(list[&id(0)], Entry { path: a, level: 2 });
+        assert_eq!(list[&id(1)], Entry { path: b, level: 4 });
+        assert_eq!(list["previous"], before);
+        assert!(register(&db, token, Some(&kept)).is_err(), "one save");
+    }
+    #[test]
+    fn a_folder_changed_since_the_preview_is_not_registered() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("registry.json");
+        let path = tmp.path().join("app");
+        fs::create_dir(&path).unwrap();
+        let path = path.canonicalize().unwrap();
+        save(&db, &Roots::from([("app".into(), Entry { path: path.clone(), level: 4 })])).unwrap();
+        let preview = select(&db, None, &[path.clone()]).unwrap();
+        assert_eq!(preview["name"], "app");
+        save(&db, &Roots::from([("app".into(), Entry { path, level: 0 })])).unwrap();
+        assert!(register(&db, preview["token"].as_str(), None).is_err());
+        assert_eq!(roots(&db).unwrap()["app"].level, 0);
+    }
     #[test]
     fn project_selection_preserves_caps_and_never_registers_on_preview() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let db = dir.join("registry.json");
@@ -142,9 +269,9 @@ mod tests {
         let preview = prepare(&db, &file).unwrap();
         assert_eq!(preview["repos"][1]["level"], 0);
         assert_eq!(roots(&db).unwrap().len(), 1);
-        assert!(register(&db, Some("bad")).is_err());
-        register(&db, preview["token"].as_str()).unwrap();
-        assert!(register(&db, preview["token"].as_str()).is_err());
+        assert!(register(&db, Some("bad"), None).is_err());
+        register(&db, preview["token"].as_str(), None).unwrap();
+        assert!(register(&db, preview["token"].as_str(), None).is_err());
         assert_eq!(roots(&db).unwrap()["previous"], old);
         assert_eq!(roots(&db).unwrap().len(), 2);
     }

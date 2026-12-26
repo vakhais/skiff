@@ -15,14 +15,34 @@ function createPeerQueue(io){
  let unreadable=false,reading=null;
  // An older version deletes the lists of conversations its host does not
  // name. One that is not made yet has a name that version leaves alone.
- const UNMADE='new:';
- const rowsOf=(key,row)=>key.endsWith('/0')?[[UNMADE+key,row?.room?row:null],[key,row?.room?null:row]]:[[key,row]];
+ // It would also send what was taken back here and is not cancelled there yet,
+ // and a message without its references or the work it waits for. From the
+ // first such one on, a list has a name of its own as well.
+ const UNMADE='new:',LATER='later:';
+ const empty=q=>!q.items.length&&!q.steers.length&&!q.notes.length&&!q.edit;
+ const rowsOf=(key,row)=>{
+  const made=!key.endsWith('/0'),own=made||!row?.room?row:null;
+  const live=own?.items.filter(x=>!x.drop)||[],at=live.findIndex(x=>x.cites?.length||x.needs?.length);
+  const first=own&&{...own,items:at<0?live:live.slice(0,at)},rest=own?.items.filter(x=>!first.items.includes(x))||[];
+  return [...(made?[]:[[UNMADE+key,own?null:row]]),[key,first&&!empty(first)?first:null],
+   [LATER+key,rest.length?{items:rest,steers:[],notes:[],after:own.after,stopped:own.stopped,pair:own.pair}:null]]
+ };
+ // What was taken back is told first, the others go behind the rest again.
+ const joined=rows=>{
+  const all=new Map(rows);
+  for(const [name,row] of rows)if(name.startsWith(LATER)){
+   const key=name.slice(LATER.length),own=all.get(key)||{...row,items:[]};
+   all.delete(name);
+   all.set(key,{...own,items:[...row.items.filter(x=>x.drop),...own.items,...row.items.filter(x=>!x.drop)]})
+  }
+  return all
+ };
  // All lists come in at once, so that is done once, also when several of
  // them find that the storage did not open. A failed read can be repeated.
  const read=()=>reading??=Promise.resolve().then(io.store.load).then(rows=>{
   if(rows===null)throw Error('storage');
   unreadable=false;
-  for(const [name,row] of rows||[]){
+  for(const [name,row] of joined(rows||[])){
    const key=name.startsWith(UNMADE)?name.slice(UNMADE.length):name;
    // It was removed while the storage could not be reached.
    if(gone.has(key))continue;
@@ -73,7 +93,6 @@ function createPeerQueue(io){
   kept.delete(key);all.delete(key);shadows.delete(key);faults.delete(key);gone.add(key);stale.add(key)
  }
  const written=key=>{gone.delete(key);stale.delete(key)};
- const empty=q=>!q.items.length&&!q.steers.length&&!q.notes.length&&!q.edit;
  // All of these lists or none of them.
  async function write(changes){
   if(unreadable)return false;
@@ -143,11 +162,12 @@ function createPeerQueue(io){
  // A model the host had not named yet is not a changed one.
  const same=(a,b)=>['provider','mode','plan','model'].every(k=>a[k]===b[k]||k==='model'&&(a[k]==null||b[k]==null));
  const unsure='실행 여부를 확인하지 못했어요. 대화를 확인하고 다시 보내세요.';
+ const changedScope='수신자, 모델 또는 권한이 달라 대기 중입니다.';
  function reason(room,item=mine(room.key)[0]){
   if(!item||item.sending)return '';
   if(item.unsure)return unsure;
   if(item.lost)return '첨부한 화면의 브라우저 권한이 바뀌었습니다. 초안으로 옮겨 확인하세요.';
-  return same(item.scope,scope(room))?'':'수신자, 모델 또는 권한이 달라 대기 중입니다.'
+  return same(item.scope,scope(room))?'':changedScope
  }
  // Why the first message waits, and whether the user can send it on.
  function status(room){
@@ -155,7 +175,7 @@ function createPeerQueue(io){
    const why=reason(room);
    return {reason:why||(room.run?'이 기기에서 전송 대기':''),go:!room.run&&(!why||mine(room.key)[0]?.unsure)}
   }
-  const list=kept.get(room.key),told=list&&io.wait(list);
+  const list=kept.get(room.key),told=list&&io.wait(list,room.host);
   const rest=own(room.key),item=rest[0];
   if(item&&faults.has(room.key))return {reason:FULL,go:!room.offline};
   // What the host holds goes first. When that needs no word, a message here
@@ -240,9 +260,10 @@ function createPeerQueue(io){
  // The same way while it is there: stored first, so neither the message nor
  // what it refers to can get lost between the two.
  const begin=(room,message,saved)=>send(room,message,'queue',saved);
- const record=r=>Object.fromEntries(['key','peer','id','start','session','unmade','untitled','target','provider','scope','group','repoKey','repoCount','repo','name','status']
+ const record=r=>Object.fromEntries(['key','peer','id','start','session','unmade','untitled','target','provider','first','scope','group','repoKey','repoCount','repo','name','status']
   .filter(k=>r[k]!==undefined).map(k=>[k,r[k]]));
  // What it became since the app started.
+ const creation=({id,target,provider,first})=>({id,target,provider,composer:true,...(first?{first}:{})});
  const made=key=>moved.get(key);
  const unmade=peer=>[...all.values()].map(q=>q.room).filter(r=>r&&r.peer===peer);
  // The rest follows into the conversation that was made. It is stored there
@@ -282,7 +303,7 @@ function createPeerQueue(io){
     if(item.drop){
      // Before the message itself, which may still arrive.
      if(q.room){
-      const made=await io.rpc(room,{op:'create',id:q.room.id,target:q.room.target,provider:q.room.provider,composer:true});
+      const made=await io.rpc(room,{op:q.room.first?'createFirst':'create',...creation(q.room)});
       if(made?.error)throw made.error;
       const next=await become(room,made);
       return void(next&&hand(next))
@@ -314,7 +335,7 @@ function createPeerQueue(io){
     if(!request)return;
     if(!item.sending&&!item.unsure){
      // What is sent is what is stored, also when it was just edited or moved.
-     const marked=await change(item,(x,n)=>n.items[0]===x&&x.text===text&&!x.lost&&void Object.assign(x,{sending:true,sentAt:io.time(),rev:x.rev??request.composerRevision}));
+     const marked=await change(item,(x,n)=>n.items[0]===x&&x.text===text&&!x.lost&&void Object.assign(x,{sending:true,sentAt:x.sentAt??io.time(),rev:x.rev??request.composerRevision}));
      if(marked===false)return;
      if(!marked||item.drop)continue
     }
@@ -322,14 +343,14 @@ function createPeerQueue(io){
     let reply;
     try{
      // A name of its own: an older host refuses it instead of running the rest.
-     reply=await io.rpc(room,{...rest,op:'queue',action:cited?'submitCited':'submit',...(q.room?{create:{id:q.room.id,target:q.room.target,provider:q.room.provider,composer:true}}:{}),id:item.id,way:item.way,...(item.target?{target:item.target}:{}),...(item.needs?{needs:item.needs}:{}),
+     reply=await io.rpc(room,{...rest,op:q.room?.first?'queueFirst':'queue',action:cited?'submitCited':'submit',...(q.room?{create:creation(q.room)}:{}),id:item.id,way:item.way,...(item.target?{target:item.target}:{}),...(item.needs?{needs:item.needs}:{}),
       ...(item.rev?{composerRevision:item.rev}:{}),...(item.chat==null?{}:{chat:item.chat}),age:Math.max(0,Math.floor((io.time()-item.sentAt)/1000))});
      if(reply?.error)throw reply.error
     }catch(e){
      if(io.offline(e))throw e;
      // Asked before without an answer, and this host may be an older one now:
      // it can have run. Only the user can tell.
-     if(cited&&again){await change(item,x=>{Object.assign(x,{sending:false,unsure:true,asked:true})},final);io.failed(room,e);return}
+     if((cited||q.room?.first)&&again){await change(item,x=>{Object.assign(x,{sending:false,unsure:true,asked:true})},final);io.failed(room,e);return}
      await refuse(room,item,cited&&/페어링과 공유 권한/.test(String(e?.message??e))?'실행 컴퓨터가 참조가 있는 요청을 받지 않았어요. 공유 설정과 Skiff 버전을 확인하세요.':e);return
     }
     if(reply.state==='unknown'){await change(item,x=>{Object.assign(x,{sending:false,unsure:true,asked:true})},final);return}
@@ -367,7 +388,20 @@ function createPeerQueue(io){
   io.changed(key)
  }
  const version=key=>kept.get(key)?.version??-1;
+ // Explicit recheck is read-only. An older reply cannot rewind the queue.
+ async function refresh(room){
+  const list=await io.rpc(room,{op:'queue',action:'list',id:io.id()});
+  if(list?.error)throw list.error;
+  if(!Number.isSafeInteger(list?.version)||!Array.isArray(list.items))throw Error('실행 결과를 확인하지 못했어요.');
+  if(list.version===version(room.key)){
+   kept.set(room.key,list);io.changed(room.key)
+  }else take(room.key,list);
+  return kept.get(room.key)
+ }
+ // What a host without `reserve` does not know is never sent to it.
+ const later=new Set(['reserve','limit','mode','handover','handoff']);
  async function tell(room,args){
+  if(later.has(args.action)&&!reserves(room.key))throw Error('실행 컴퓨터의 Skiff를 업데이트해 주세요.');
   const r=await io.rpc(room,{op:'queue',id:io.id(),...args});
   if(r?.error)throw r.error;
   take(room.key,r.queue);
@@ -376,6 +410,7 @@ function createPeerQueue(io){
  // Requests that did not complete (recovery.js). An older host does not name
  // them and rejects a correction, so none is offered.
  const recovers=key=>kept.get(key)?.recover===1;
+ const reserves=key=>kept.get(key)?.reserve===1;
  const recovery=key=>recovers(key)&&kept.get(key).recovery||[];
  async function ask(room,args){
   const r=await tell(room,args);
@@ -422,13 +457,18 @@ function createPeerQueue(io){
   }
   const item=mine(key)[0];
   if(!item||item.lost)return;
+  const {id}=item;
   faults.delete(key);
   if(!item.sending&&!await commit(key,q=>{
    const x=q.items[0];
-   if(x?.id!==item.id||x.sending||x.lost)return false;
-   if(x.unsure)x.id=io.id();
-   for(const k of ['unsure','asked','failed','sentAt','rev'])delete x[k];
-   Object.assign(x,{way:x.way||'queue',scope:scope(room)})
+   if(x?.id!==id||x.sending||x.lost)return false;
+   // The host may issue a new revision for the same settings. Pin it here,
+   // without adopting another device's model, plan or execution mode.
+   if(!same(x.scope,scope(room))){io.notify(changedScope);return false}
+   if(x.unsure){x.id=io.id();delete x.sentAt}
+   for(const k of ['unsure','asked','failed'])delete x[k];
+   x.way ||= 'queue';
+   x.rev=room.composer?.rev
   }))return;
   io.changed(key);
   return hand(room)
@@ -641,6 +681,6 @@ function createPeerQueue(io){
    finally{room.reading=false}
   }
  }
- return {ready,sift,tell,recovers,recovery,edit,setEdit,pair:key=>all.get(key)?.pair,items,status,send,begin,made,unmade,act,take,version,notes,setNotes,add,interrupt,steer,advance,change,clear,prune,dropShots,tick,reason,busy}
+ return {ready,sift,tell,refresh,recovers,reserves,recovery,edit,setEdit,pair:key=>all.get(key)?.pair,items,status,send,begin,made,unmade,act,take,version,notes,setNotes,add,interrupt,steer,advance,change,clear,prune,dropShots,tick,reason,busy}
 }
 if(typeof module!=='undefined'&&module.exports)module.exports={createPeerQueue};

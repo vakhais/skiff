@@ -10,7 +10,7 @@ impl Lab {
         self.h.store.lock().unwrap().db.execute("UPDATE request_plans SET due=0", []).unwrap();
         self.h.advance_requests();
     }
-    fn act(&self, session: &str, action: &str, key: &str, more: Value) -> Value {
+    pub(super) fn act(&self, session: &str, action: &str, key: &str, more: Value) -> Value {
         let mut a = json!({"action":action,"session":session,"request":key,"version":self.item(session, key)["version"]});
         for (k, v) in more.as_object().unwrap() {
             a[k] = v.clone();
@@ -18,25 +18,25 @@ impl Lab {
         self.queue(a)
     }
     /// What the user is offered for a request that did not complete.
-    fn item(&self, session: &str, key: &str) -> Value {
+    pub(super) fn item(&self, session: &str, key: &str) -> Value {
         self.list(session)["recovery"].as_array().unwrap().iter().find(|v| v["id"] == key).cloned().unwrap_or(Value::Null)
     }
-    fn revise(&self, session: &str, of: &str, version: Value, text: &str) -> (String, Value) {
+    pub(super) fn revise(&self, session: &str, of: &str, version: Value, text: &str) -> (String, Value) {
         let key = id();
         let v = self.queue(json!({"action":"revise","id":key,"session":session,"of":of,"version":version,
             "request":Self::request(text, session, Some("app"))}));
         (key, v)
     }
-    fn is(&self, key: &str, state: &str) {
+    pub(super) fn is(&self, key: &str, state: &str) {
         self.until(state, || self.state(key) == state);
     }
-    fn kinds(&self, key: &str) -> Vec<String> {
+    pub(super) fn kinds(&self, key: &str) -> Vec<String> {
         let store = self.h.store.lock().unwrap();
         let mut q = store.db.prepare("SELECT kind FROM attempts WHERE request=?1 ORDER BY n").unwrap();
         let kinds = q.query_map([key], |r| r.get(0)).unwrap();
         kinds.map(Result::unwrap).collect()
     }
-    fn head(&self, project: &str, text: &str) {
+    pub(super) fn head(&self, project: &str, text: &str) {
         let git = self.dir.path().join(project).join(".git");
         std::fs::create_dir_all(&git).unwrap();
         std::fs::write(git.join("HEAD"), text).unwrap();
@@ -172,7 +172,7 @@ fn an_unknown_result_stops_every_way_to_run_it_again() {
     {
         let store = lab.h.store.lock().unwrap();
         assert_eq!(attempts::view(&store.db, "s", Reader::paired("peer", 0)).unwrap()[0]["doubts"], 1);
-        let io = Access { grant: &|_| None, place: &|_| None, mark: None };
+        let io = Access { grant: &|_| None, place: &|_| None, mark: None, ceiling: &|_| None, boot: "" };
         let word = json!({"action":"checked","request":key,"version":v["version"],"outcome":"absent"});
         assert_eq!(change(&store.db, "s", Reader::paired("peer", 0), &word, &io).unwrap_err(), attempts::CHECK_THERE);
     }
@@ -447,9 +447,10 @@ fn a_folder_that_moved_is_confirmed_first() {
     let (auto, _) = lab.send("t", Some("web"), "[down:x] 연결");
     lab.is(&auto, "retry");
     lab.head("web", "ref: refs/heads/other\n");
+    let before = lab.prompts().len();
     lab.due();
-    lab.quiet();
-    assert_eq!(lab.state(&auto), "retry", "a folder without Git has nothing to compare");
+    lab.until("a folder without Git has nothing to compare", || lab.prompts().len() > before);
+    lab.is(&auto, "retry");
     let (held, _) = lab.send("u", Some("web"), "[down:x] 연결");
     lab.is(&held, "retry");
     lab.head("web", "ref: refs/heads/third\n");
@@ -470,4 +471,39 @@ fn results_of_workers_are_not_lost_with_a_failed_start() {
     let (next, _) = lab.send("s", None, "다음");
     lab.done(&next);
     assert_eq!(lab.prompts(), ["워커 결과\n[down:x] 종합", "워커 결과\n[down:x] 종합", "다음"]);
+}
+
+/// Put away while it waited, by the main `m` it works for or by itself.
+#[test]
+fn nothing_starts_in_an_archived_conversation_until_it_is_restored() {
+    let lab = Lab::new();
+    let put = |v: i64| lab.sql(&format!("INSERT OR REPLACE INTO session_lifecycle(session,version) VALUES('m',{v})"));
+    lab.sql(&format!("INSERT INTO docs(key,value,rev,at,device) VALUES('{}','{}',1,1,'local')", transcript::DOCUMENT,
+        json!({"sessions":[{"uid":"m","provider":"codex","parent":null},{"uid":"w","provider":"codex","parent":0}]})));
+    for (n, session) in ["m", "w"].into_iter().enumerate() {
+        put(-2);
+        let (key, _) = lab.send(session, None, &format!("[until:{session}] [fail]"));
+        let (next, _) = lab.send(session, None, "후속");
+        lab.go(session);
+        lab.is(&key, "failed");
+        lab.sql(&format!("UPDATE requests SET hold='확인',version=version+1 WHERE id='{next}'"));
+        put(3);
+        archived(&lab.h.store.lock().unwrap().db, session).unwrap();
+        lab.quiet();
+        let before = lab.list(session);
+        for (action, on) in [("again", &key), ("release", &next), ("resume", &next)] {
+            assert_eq!(lab.act(session, action, on, json!({}))["error"], ARCHIVED, "{session} {action}");
+        }
+        lab.quiet();
+        assert_eq!((&lab.list(session), lab.prompts().len()), (&before, 2 * n + 1), "{session}");
+        // What starts nothing is still possible.
+        let v = lab.act(session, "edit", &next, json!({"text":"고친 후속","version":before["items"][0]["version"]}));
+        assert_eq!((&v["ok"], &v["queue"]["pause"]), (&json!(true), &json!("archived")), "{v}");
+        put(-4);
+        lab.quiet();
+        assert_eq!(lab.prompts().len(), 2 * n + 1, "{session}");
+        assert_eq!(lab.act(session, "resume", &next, json!({}))["ok"], true);
+        lab.done(&next);
+        assert_eq!(lab.prompts().last().unwrap(), "고친 후속");
+    }
 }

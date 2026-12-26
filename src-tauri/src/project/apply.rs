@@ -124,6 +124,8 @@ pub(crate) fn ready(db: &Path, project: &str, target: &str, base: &str) -> Resul
 pub(crate) fn advance(db: &Path, project: &str, target: &str, base: &str, commit: &str) -> Result<Value> {
     let root = ready(db, project, target, base)?;
     if base != commit {
+        // From here on no comparison with the branch shows a changed hook.
+        hooks::landed(db, project, &root, base, commit)?;
         // Refuses by itself to overwrite an untracked or ignored file.
         git(&root, &["merge", "--ff-only", "--no-overwrite-ignore", "--quiet", commit])?;
     }
@@ -142,6 +144,10 @@ pub(crate) fn landed(db: &Path, project: &str, target: &str, base: &str, commit:
     }
     Ok(if at == base { Landed::No } else { Landed::Moved })
 }
+/// The commits that applying this one would bring along.
+pub(crate) fn beyond(db: &Path, project: &str, target: &str, commit: &str) -> Result<Vec<String>> {
+    Ok(line(&root(db, project)?, &["rev-list", &format!("refs/heads/{target}..{commit}")])?.lines().map(str::to_owned).collect())
+}
 /// The managed worktree holds exactly the applied files: its branch follows,
 /// so the next request starts a new piece of work there. Left as it is when
 /// anybody changed it since.
@@ -151,11 +157,12 @@ pub(crate) fn follow_up(db: &Path, project: &str, session: &str, work: &str, can
     w.open(db)?;
     team::unlocked(&w.path)?;
     let end = checkpoint::proven(db, project, session, &w)?;
-    if !checkpoint::follows(&w.path, &end, &checkpoint::now(db, &w.path)?)
-        || end["tree"] != json!(line(&w.path, &["rev-parse", &format!("{candidate}^{{tree}}")])?)
-    {
-        return Ok(false);
-    }
+    let tree = line(&w.path, &["rev-parse", &format!("{candidate}^{{tree}}")])?;
+    let is = end["tree"].as_str().unwrap_or("");
+    let other = if is == tree { vec![] } else { match candidate::meant(db, &w, is) { Ok(m) if m.0 == tree => m.1, _ => return Ok(false) } };
+    if !checkpoint::follows(&w.path, &end, &checkpoint::now(db, &w.path)?) { return Ok(false); }
+    // Stopped after this, the folder does not pass for the old work any more.
+    if !other.is_empty() { candidate::fitted(db, &w.path, candidate, &other)?; }
     // Same files before and after: only the branch and the index move.
     git(&w.path, &["reset", "--quiet", "--mixed", candidate])?;
     Ok(true)
@@ -254,6 +261,70 @@ mod tests {
         assert_eq!(seen(r#"["node","--require=./tools/check.js","-e","0"]"#, &script), ["tools/check.js"]);
         assert_eq!(seen(r#"["sh","-c","cd tools && node check.js"]"#, &script), ["tools/check.js"]);
         assert_eq!(seen("node tools/../tools/check.js --flag value", &script), ["tools/check.js"]);
+    }
+
+    #[test]
+    fn a_hook_names_what_it_runs_by_any_way_to_its_folder() {
+        let l = lab(true);
+        let at = |script: &str| {
+            fs::create_dir_all(l.root.join("tools")).unwrap();
+            fs::write(l.root.join("package.json"), r#"{"scripts":{"test":"node tools/check.js"}}"#).unwrap();
+            fs::write(l.root.join("tools").join("check.js"), script).unwrap();
+            commit(&l.root, "step");
+            line(&l.root, &["rev-parse", "HEAD"]).unwrap()
+        };
+        let (first, then) = (at("0"), at("1"));
+        let seen = |text: &str| environment::hooked(&l.root, text, &first, &then).unwrap();
+        for text in ["#!/bin/sh\nnode tools/check.js", "$(git rev-parse --show-toplevel)/tools/check.js", "node \"$(git rev-parse --show-toplevel)/tools/check.js\"",
+            "\"$ROOT\"/tools/check.js", "node ${ROOT}/tools/check.js", "npm test", "[ -f x ] && . tools/check.js", "#!/usr/bin/env node\nrequire('../../tools/check')",
+            "node ./tools/check.js || exit 1", "x=`node tools/check.js`"] {
+            assert_eq!(seen(text), ["tools/check.js"], "{text}");
+        }
+        for text in ["# node tools/check.js", "echo tools/check.js", "git add tools/check.js", "[ -f tools/check.js ]", "node tools/other.js", ""] {
+            assert_eq!(seen(text), Vec::<String>::new(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_hook_names_what_it_runs_wherever_it_went_before() {
+        let l = lab(true);
+        let put = |name: &str, text: &str| {
+            let file = l.root.join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        };
+        let at = || {
+            commit(&l.root, "step");
+            line(&l.root, &["rev-parse", "HEAD"]).unwrap()
+        };
+        put("package.json", r#"{"scripts":{"lint":"eslint src","serve":"node src"}}"#);
+        let all = ["tools/x.sh", "tools/my x.sh", "src/index.js", "package-lock.json"];
+        for name in all { put(name, "0"); }
+        let mut from = at();
+        // Each step changes one file: the hooks that run it, and those that do not.
+        for (file, runs, not) in [
+            ("tools/x.sh", &[
+                "cd \"$(git rev-parse --show-toplevel)\" || exit 1\nsh tools/x.sh", "ROOT=$(git rev-parse --show-toplevel)\ncd \"$ROOT\"\n./tools/x.sh",
+                "cd \"$(dirname \"$0\")/..\"\nsh tools/x.sh", "cd \"$(dirname \"$0\")/../tools\" && sh x.sh", "cd -P -- \"$ROOT/tools\" && ./x.sh", "cd \"$ROOT\" && cd tools && sh x.sh",
+                "(cd client && npm test)\nsh tools/x.sh", "cd client && npm test && cd ..\nsh tools/x.sh", "cd client; cd -\nsh tools/x.sh", "(cd client && true)\n(cd tools && sh x.sh)",
+                "D=tools\ncd \"$D\" && sh x.sh", "D=tools\nsh \"$D/x.sh\"", "sh \"${0%/*}/../tools/x.sh\"", "sh \\\n  tools/x.sh", "sh tools/x.sh\r\nexit 0\r",
+                "for f in tools/*.sh; do sh $f; done", "for f in \"$ROOT\"/tools/*; do sh $f; done", "for d in tools; do sh $d/x.sh; done", "for n in x y; do sh tools/$n.sh; done", "run-parts tools",
+                "ls tools/*.sh | xargs -n1 sh", "find tools -name '*.sh' | xargs sh", "cat tools/x.sh | sh", "sh -c \"$(cat tools/x.sh)\"", "if [ -x tools/x.sh ]; then tools/x.sh; fi", "CI=1 tools/x.sh",
+                "bash -c \"tools/x.sh\"", "eval \"$(cat tools/x.sh)\"", "sh < tools/x.sh", "sh <tools/x.sh", "\"$ROOT\"/tools/x.sh", "if ! sh tools/x.sh; then exit 1; fi", "sh tools/x.sh | tee log", "timeout 60 sh tools/x.sh",
+                "OUT=$(sh tools/x.sh)", "OUT=`tools/x.sh`", "env -i sh tools/x.sh", "{ tools/x.sh; }", "test -x tools/x.sh && tools/x.sh", "S=tools/x.sh; sh $S", "S=\"$ROOT/tools/x.sh\"\n\"$S\"", "[ -f tools/x.sh ] && . tools/x.sh",
+            ][..], &["if ! grep -q x tools/x.sh; then exit 1; fi", "npx eslint tools", "npx eslint tools/*.sh", "node a.js tools", "sh client/x.sh", "for f in client/*.sh; do sh $f; done", "for f in *.sh; do sh $f; done", "npx x || echo \"see tools/x.sh\""][..]),
+            ("tools/my x.sh", &["sh \"tools/my x.sh\""], &["sh tools/x.sh"]),
+            // What only reads a folder does not run the file in it.
+            ("src/index.js", &["node src", "npx tsx src", "npm run serve", "cd \"$ROOT\"; node --test ./src", "node -r ./setup src", "require('../src')", "const x = await import(\"./src\")"], &["npx eslint src", "npx --no-install eslint src", "npm run lint", "npx lint-staged", "node lint.js src"]),
+            ("package-lock.json", &["node package-lock.json"], &["git diff --cached --name-only | grep -q package-lock.json && echo lock", "if git diff --quiet package-lock.json; then exit 0; fi"]),
+        ] {
+            put(file, "1");
+            let to = at();
+            let seen = |text: &str| environment::hooked(&l.root, &format!("#!/bin/sh\n{text}\n"), &from, &to).unwrap();
+            for text in runs { assert_eq!(seen(text), [file], "{text}"); }
+            for text in not { assert_eq!(seen(text), Vec::<String>::new(), "{text}"); }
+            from = to;
+        }
     }
 
     #[test]

@@ -22,9 +22,11 @@ function lateAnswer(e){
 }
 const lateText={settled:'다른 곳에서 처리됨',expired:decisionText.expired};
 const causeText={connection:'연결 설정에 따라 확인',environment:'환경 기본값에 따라 확인',mode:'실행 모드에 따라 확인'};
-const effectKinds={command:'명령',pane:'셸 입력',submit:'제출',browser:'브라우저 조작',query:'조회',check:'연결 확인'};
+const effectKinds={command:'명령',pane:'셸 입력',submit:'제출',browser:'브라우저 조작',query:'조회',check:'연결 확인',push:'푸시',pr:'PR 만들기'};
+// Skiff ran these itself and can look at the remote again.
+const effectGit=e=>['push','pr'].includes(e.kind);
 const effectWhy={interrupted:'실행하는 동안 Skiff가 종료됐습니다.',timeout:'제한 시간 안에 끝나지 않았습니다.',
- stopped:'중단한 뒤 끝났는지 확인하지 못했습니다.',unconfirmed:'실행한 컴퓨터에서 결과를 받지 못했습니다.'};
+ stopped:'중단한 뒤 끝났는지 확인하지 못했습니다.',unconfirmed:'실행한 컴퓨터에서 결과를 받지 못했습니다.',unanswered:'원격에서 결과를 받지 못했습니다.'};
 
 const asks=(()=>{
  // Which request of a group is on screen. It stays there until it is settled
@@ -117,12 +119,12 @@ const asks=(()=>{
   return {i,main}
  }
  function effectCard(e,who){
-  const same=['timeout','stopped'].includes(e.why);
+  const same=effectGit(e)||['timeout','stopped'].includes(e.why);
   return '<section class="ask" aria-label="실행 결과 확인">'+(who?'<small class="gold">'+esc(who)+'</small>':'')+
    '<h3>'+esc(effectKinds[e.kind]||'작업')+' 실행 여부를 확인하세요</h3><p>'+esc([e.label,e.at&&new Date(e.at*1000).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})].filter(Boolean).join(' · '))+'</p>'+
    (effectWhy[e.why]?'<p>'+effectWhy[e.why]+'</p>':'')+
    '<div class="row askFoot"><small class="grow">'+(same?'확인할 때까지 같은 작업 보류':'확인할 때까지 이 연결의 작업 보류')+'</small>'+
-   (e.remote?btn('effect:check:'+e.id,'다시 조회','softBtn'):'')+
+   (e.remote||effectGit(e)?btn('effect:check:'+e.id,'다시 조회','softBtn'):'')+
    btn('effect:absent:'+e.id,'실행 안 됨','softBtn','실행 안 됨 · 같은 작업을 다시 요청할 수 있음')+btn('effect:ran:'+e.id,'실행됨','softBtn')+'</div></section>'
  }
  const nameOf=i=>state.sessions[i].parent===null?'':tag(i)+' · '+state.sessions[i].name;
@@ -217,9 +219,15 @@ const asks=(()=>{
  async function settleEffect(op,id){
   if(answering.has(id))return;
   answering.add(id);
+  // Looking it up runs nothing. Who cannot tell from here can look there.
+  const there=op==='check'&&unsure.find(e=>e.id===id)?.remote?' 실행한 컴퓨터에서 확인하세요.':'';
   try{
    const {state:now}=await localHost().command('effects',op==='check'?{op,id}:{op:'settle',id,outcome:op});
-   if(op==='check'&&now==='unknown')toast('아직 결과를 확인할 수 없습니다.')
+   if(op==='check'&&now==='unknown')toast('아직 결과를 확인할 수 없습니다.'+there)
+  }catch(e){
+   const text=String(e?.message??e);
+   if(!there||text.includes('이미 확인했거나'))throw e;
+   toast((text.startsWith('remote_offline:')?'연결이 끊겨 결과를 조회하지 못했습니다.':text)+there)
   }finally{answering.delete(id);await load()}
  }
  // Conversations with an unresolved run, for '확인할 대화'.

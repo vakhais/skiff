@@ -15,6 +15,7 @@ const five=process.argv.includes('--five');
 const profile=process.argv.includes('--profile');
 const follow=profile&&process.argv.includes('--follow');
 if(!['codex','claude','antigravity'].includes(provider))throw Error('unknown provider');
+process.env.SKIFF_REAL_PROVIDERS='1';
 const run=fixture(),base=run.base,dir=path.join(base,'chain');
 const check=(ok,msg)=>{if(!ok)throw Error(msg)};
 const git=(...a)=>cp.execFileSync('git',['-C',dir,...a],{encoding:'utf8',windowsHide:true}).trim();
@@ -141,10 +142,15 @@ setTimeout(()=>{
    check(spans[0].e<spans[1].s&&spans[1].e<spans[2].s,'3-stage dependency order broken: '+JSON.stringify(spans));
    const ordered=[...spans].sort((a,b)=>a.s-b.s);
    for(let i=1;i<ordered.length;i++)check(ordered[i-1].e<ordered[i].s,'shared checkout writers overlapped: '+JSON.stringify(ordered));
-   check(fs.readFileSync(path.join(dir,'step1.txt'),'utf8').trim()==='s1','step1.txt');
-   check(fs.readFileSync(path.join(dir,'step2.txt'),'utf8').trim()==='s1+s2','step2.txt');
-   check(fs.readFileSync(path.join(dir,'step3.txt'),'utf8').trim()==='s1+s2+s3','step3.txt');
-   check(fs.readFileSync(path.join(dir,'indep.txt'),'utf8').trim()==='w4','indep.txt');
+   // All four worked in the folder of the main, not in the registered one.
+   const own=fs.realpathSync.native(dir),folders=git('worktree','list','--porcelain').split('\n').filter(l=>l.startsWith('worktree '))
+    .map(l=>fs.realpathSync.native(l.slice(9))).filter(f=>f!==own);
+   check(folders.length===1&&!git('status','--porcelain'),'folders '+folders.length+' '+git('status','--porcelain'));
+   const text=f=>fs.readFileSync(path.join(folders[0],f),'utf8').trim();
+   check(text('step1.txt')==='s1','step1.txt');
+   check(text('step2.txt')==='s1+s2','step2.txt');
+   check(text('step3.txt')==='s1+s2+s3','step3.txt');
+   check(text('indep.txt')==='w4','indep.txt');
    console.log('daemon finished 3-stage chain + unordered shared-checkout writer with zero overlap');
    db.close();db=null;
    const second=await phase('shared2');

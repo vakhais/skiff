@@ -31,9 +31,9 @@ fn slot(db: &Path, session: &str, dir: &Path) -> Result<PathBuf> {
     crate::agent::plain(dir).to_lowercase().hash(&mut h);
     Ok(store(db).join(format!("{session}.{:016x}", h.finish())))
 }
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 impl Scratch {
-    fn new(db: &Path) -> Result<Self> {
+    pub(super) fn new(db: &Path) -> Result<Self> {
         let dir = store(db).join(format!("tmp-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         Ok(Self(dir))
@@ -238,6 +238,17 @@ fn base(
         }
         _ => return Err("비교 범위를 확인하세요.".into()),
     })
+}
+
+/// A file as it was before the last reply. `tree`: the state a view named, a
+/// later reply has another one.
+pub(super) fn before(db: &Path, session: &str, dir: &Path, tree: &str, path: &str, cap: usize) -> Option<Vec<u8>> {
+    let base = base(db, dir, dir, &json!({"scope":"last","session":session})).ok()?.ok()?;
+    if base.tree != tree || base.skipped.iter().any(|p| p == path) {
+        return None;
+    }
+    let objects = std::env::join_paths([crate::agent::plain(&base.objects?)]).ok()?;
+    regular_with(dir, tree, path, cap, &[("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects.into())])
 }
 
 /// `review` lists files with line counts; `reviewPatch` reads some of them.

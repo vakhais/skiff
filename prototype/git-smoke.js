@@ -26,14 +26,115 @@
  const search=text=>{
   const field=$('[data-git-query]');field.value=text;field.dispatchEvent(new Event('input',{bubbles:true}));click('vcs:search')
  };
+ // tests/native/editor.cjs names the only editors there are, a script, and reads
+ // what it was started with. It answers `picture` when pictures were asked for.
+ async function inEditor(step,pictures){
+  const picture=async name=>{if(pictures){await emit('smoke-progress',{capture:name});await until(()=>window.captured===name,'picture '+name)}};
+  const item=label=>$$('[role^="menuitem"]').find(x=>x.innerText.trim()===label);
+  const choose=async(el,label)=>{
+   ensure(el,'target of '+label);
+   el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:200,clientY:200}));
+   await until(()=>item(label),label);item(label).click();await pause(60)
+  };
+  await workspaceReady;await refreshRoots();
+  await until(()=>editors.usable(),'editor list');
+  if(step==='open'){
+   newAgentChat('codex',localRoots.find(r=>r.name==='app'));
+   const s=cur(),box=()=>$('.liveComposer textarea'),key=encodeURIComponent('작업 목록 #1.md');
+   await until(box,'composer');setMode(s,4);render();
+   box().value='[write:made.txt] 하나';box().dispatchEvent(new Event('input',{bubbles:true}));click('send');
+   await until(()=>s.messages.some(m=>!m.me&&!m.streaming&&m.text.startsWith('답변: ')),'answer');
+   await until(()=>places.of(s)?.kind==='own','a work folder of its own');
+   localStorage.setItem('editor-smoke',s.uid);
+   click('tool:5');
+   const row=()=>$('[data-go="localPreview:'+key+'"]'),line=()=>$('.filePreview .srcLine[data-no="3"]');
+   await until(row,'file in the tree');
+   await choose(row(),'편집기로 열기');await until(()=>places.of(s)?.editor,'held after the file');
+   await choose(row(),'폴더에서 보기');
+   row().click();await until(line,'file text');
+   // Only the answer to an opening asks for the place again here.
+   let opened=false;const refresh=places.refresh;places.refresh=()=>{opened=true;return refresh()};
+   await choose(line(),'편집기로 열기');await until(()=>opened,'line opened');places.refresh=refresh;
+   await save();await hostStore.flush();return
+  }
+  if(step==='use'){
+   const box=()=>$('.liveComposer textarea'),index=s=>state.sessions.indexOf(s),answered=()=>b.messages.filter(m=>!m.me&&!m.streaming&&m.text.startsWith('답변: ')).length;
+   const chat=async()=>{newAgentChat('codex',localRoots.find(r=>r.name==='app'));await until(box,'composer');return cur()};
+   const say=text=>{box().value=text;box().dispatchEvent(new Event('input',{bubbles:true}));click('send')};
+   // The answer to an opening asks for the place again.
+   let opened=0,seen=0;const refresh=places.refresh;places.refresh=()=>{opened++;return refresh()};
+   const done=async label=>{await until(()=>opened>seen,label);await pause(150);seen=opened};
+   await picture('start');
+   const a=await chat();a.draft='초안';
+   const b=await chat();setMode(b,4);render();
+   say('[write:made.txt] 하나');openSession(index(a));
+   await until(()=>cur()===a&&answered()===1,'answer behind another conversation');await pause(300);seen=opened;
+   // Its folder was made meanwhile. Two editors: the user picks one.
+   await choose($('.tree [data-go="session:'+index(b)+'"]'),'편집기로 열기');
+   await until(()=>item('Second'),'two editors');await picture('pick');item('Second').click();await done('opened from the tree');
+   openSession(index(b));await until(()=>cur()===b,'back');
+   perform('settings:0');await until(()=>$('[data-select="editor"]'),'default editor');
+   const pick=$('[data-select="editor"]');
+   ensure(pick.options[pick.selectedIndex].label==='Second','the last choice is the default');
+   pick.selectedIndex=[...pick.options].findIndex(o=>o.label==='First');pick.dispatchEvent(new Event('change',{bubbles:true}));
+   ensure(localStorage.getItem('skiff.view.editor.'+storageKey)==='code','kept on this device');
+   await picture('settings');click('closeSettings');
+   click('viewMenu');await until(()=>item('폴더에서 보기'),'both in the menu');await picture('menu');
+   item('편집기로 열기').click();await done('opened from the menu');
+   const key=encodeURIComponent('작업 목록 #1.md');
+   click('tool:5');await until(()=>$('[data-go="localPreview:'+key+'"]'),'file in the tree');click('localPreview:'+key);
+   await until(()=>$('.filePreview .srcLine')&&$('[data-go="editor:file"]'),'button of a file');await picture('file');
+   click('editor:file');await done('opened by the button');
+   say('[write:작업 목록 #1.md] 다시');await until(()=>answered()===2,'answer that rewrote the file');
+   const kept=async()=>{
+    await until(()=>$('.rvLine.remove'),'removed line');
+    await choose($('.rvLine.remove'),'편집기로 열기');await until(()=>dialog.open,'version of then');
+    ensure($('.filePreview',dialog).textContent==='하나\n둘\n셋\n'&&dialog.innerText.includes('당시 버전'),'as it was before the answer');
+    seen=opened
+   };
+   click('mode:3');await kept();await picture('kept');
+   // A long one scrolls by itself, or the wheel would do nothing over it.
+   const then=$('.filePreview',dialog),was=then.textContent;then.textContent='줄 '.repeat(200)+'\n'.repeat(200);
+   ensure(then.scrollHeight>then.clientHeight&&dialog.scrollHeight<=dialog.clientHeight,'the dialog scrolls instead '+[then.scrollHeight,then.clientHeight,dialog.scrollHeight,dialog.clientHeight]);then.textContent=was;
+   click('editor:now');await done('the file of today');
+   // Whatever changes the conversation, the drawing that follows closes it.
+   await kept();state.current=index(a);render();ensure(!dialog.open,'closed with its conversation');
+   await localAction('localEdit',projectFor(a).id);$('[data-environments]').open=true;
+   const used=()=>$('[data-go^="environment:release:"]');
+   await until(used,'in use');ensure(!$('[data-env-pending]').checkVisibility(),'nothing was typed');used().scrollIntoView({block:'center'});await picture('used');return
+  }
+  const s=state.sessions.find(x=>x.uid===localStorage.getItem('editor-smoke')),id=s.localId;
+  await localAction('localEdit',projectFor(s).id);$('[data-environments]').open=true;
+  const at=()=>$('[data-environment="'+id+'"]'),free=()=>$('[data-go^="environment:release:'+id+':"]');
+  // Twice: the host skips one while it looks at the folders on its own.
+  const tidy=async()=>{for(let i=0;i<2;i++){const old=at().firstElementChild;click('environment:tidy:'+id);await until(()=>!old.isConnected,'tidied');await pause(500)}};
+  await until(()=>$('[data-go="environment:tidy:'+id+'"]'),'environment');
+  ensure(free()&&at().innerText.includes('편집기에서 사용 중'),'held over a restart');
+  if(step==='held'){
+   await tidy();ensure(free()&&at().innerText.includes('편집기에서 사용 중'),'kept by the tidying');return
+  }
+  free().click();await until(()=>!free(),'released');
+  await tidy();ensure(at().innerText.includes('정리됨'),'given back '+at().innerText.slice(-120))
+ }
  try{
   await until(()=>desktop.ready,'init');
   if(desktop.child){
    await until(()=>complete()&&$('.gitCommit')&&$('.gitPatch'),'detached git');
    search('다연');await until(()=>complete()&&$$('.gitCommit').length===2,'detached filtered list');
-   bus.postMessage('detached');await pause(250);click('dock');return
+   bus.postMessage('detached');await until(()=>shots.has('seen'),'seen by the main window');click('dock');return
   }
   const phase=await sourceApi('local_projects',{action:'restartPhase'});
+  if(phase.startsWith('editor-')){await inEditor(...phase.slice(7).split('+'));await emit('smoke-result','passed');return}
+  if(phase.startsWith('hooks-')){
+   await workspaceReady;await refreshRoots();await until(()=>hostQueue.on()&&!hostQueue.pending(),'the host keeps the queue');
+   await hooksSmoke(phase.slice(6),{emit,pause,until,ensure,click});
+   await emit('smoke-result','passed');return
+  }
+  if(phase.endsWith('changes')){
+   await workspaceReady;await refreshRoots();await until(()=>hostQueue.on()&&!hostQueue.pending(),'the host keeps the queue');
+   await changesSmoke({emit,pause,until,ensure,click,pictures:phase!=='changes'});
+   await emit('smoke-result','passed');return
+  }
   const shot=async name=>{
    await pause(350);
    await emit('smoke-progress',{stage:name,width:innerWidth,height:innerHeight});
@@ -148,7 +249,7 @@
   }
   click('showChat');click('tool:1');await until(()=>complete()&&$('.gitLive'),'history tab');
   click('vcs:log');await until(()=>complete()&&$$('.gitCommit').length===6,'history again');
-  perform('detach');await until(()=>detached&&desktop.out,'detachment');
+  perform('detach');await until(()=>detached&&desktop.out,'detachment');bus.postMessage('seen');
   await until(()=>!desktop.out&&complete()&&$$('.gitCommit').length===2,'redock');
   ensure($('#draft').value===s.draft&&cur()===s,'composer changed');
   if(phase==='git'){
@@ -169,6 +270,14 @@
      ensure(lay().mode===0,'worker source '+stage)
     }
     ensure(cur()===s&&s.draft===draft&&t.draft==='워커 전용 초안','worker review stole draft');
+    // Its files are its own: in the worktree, and then as its branch kept them.
+    const file=()=>$('.fileTree [data-go="localPreview:worker.sql"]'),main=state.current;
+    openSession(state.sessions.indexOf(t));click('tool:5');
+    await until(file,'worker files '+stage);file().click();
+    await until(()=>$('[data-read="file"] .filePreview')?.textContent.includes('lab_marker'),'worker file '+stage);
+    ensure($('.localFiles .toolLine .dimText').textContent.startsWith(active?'독립 작업':'보존된 결과')&&(active||!$('.readBar [data-go="editor:file"]')),'worker place '+stage);
+    openSession(main);
+    await until(()=>$('.fileTree .fileNode'),'main files '+stage);ensure(!file(),'worker file in the main '+stage);
     await until(()=>true,stage);
     if(active)await pause(650)
    }

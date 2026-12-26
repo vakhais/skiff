@@ -263,7 +263,7 @@ function mountWorkspace(){
  const html=workspace(frame);
  const inspector=()=>$('.work[data-active="0"] .liveInspector',root);
  const cacheable=frame?.tools&&html.length<128000;
- if(cacheable&&prev?.frame&&inspector()?.historyOwner===prev){
+ if(cacheable&&prev?.frame&&inspector()?.historyOwner===prev&&(!projectEdit||projectEdit.page?.isConnected)){
   if(prev.dataset.session!==cur().uid){
    if(switchConversation(prev,inspector(),frame))return 'switch'
   }else if(Object.keys(frame).every(k=>prev.frame[k]===frame[k])&&$('#draft')?.value===cur().draft){
@@ -272,6 +272,11 @@ function mountWorkspace(){
  }
  const shell=document.createElement('template');
  shell.innerHTML=html;
+ // Registration belongs to the centre column. Keep its inputs mounted on a
+ // conversation redraw, just as we do for the history and first-message draft.
+ const project=projectEdit?.page;
+ if(project)$('.chat',shell.content)?.insertAdjacentHTML('beforeend','<section data-keep="project" id="projectPage" class="scroll"></section>');
+ const slot=project&&$('#projectPage',shell.content);
  const next=$('#history>.historyInner[data-session]',shell.content);
  const start=$('#newChatText',shell.content),typing=$('#newChatText',root);
  if(prev)delete prev.frame;
@@ -284,6 +289,8 @@ function mountWorkspace(){
   // Both shells use the same ancestor chain, even for vertical and multi-dock.
   replaceAround(prev.parentElement,next.parentElement,root);
   updateHistory(cur(),prev)
+ }else if(slot&&project.isConnected&&!prev&&!next&&route(project)===route(slot)){
+  replaceAround(project,slot,root)
  }else if(start&&typing&&route(start)===route(typing)){
   const value=start.value;
   replaceAround(typing,start,root);
@@ -293,6 +300,7 @@ function mountWorkspace(){
   if(next&&prev&&cur().provider&&next.dataset.session!==prev.dataset.session)switchingHistory(next);
   if(next)updateHistory(cur(),next)
  }
+ if(slot&&!project.isConnected)$('#projectPage',root)?.replaceWith(project);
  if(frame?.tools)selectTreeSession();
  refreshInspector();
  if(cacheable&&next){
@@ -301,7 +309,7 @@ function mountWorkspace(){
  }
 }
 function render(end=false){
- drawWorkspace(end);placeSettings()
+ drawWorkspace(end);placeSettings();editors.check()
 }
 function drawWorkspace(end){
  // Older layouts kept a worker panel here. Only two workers side by side still use it.
@@ -444,6 +452,7 @@ document.addEventListener('pointerdown',e=>{
 },true);
 function openSession(i,travel=false){
  if(!state.sessions[i]||state.sessions[i].deleted)return toast('삭제된 대화입니다.');
+ closeProjectPage(false);
  // Keyboard navigation has no preceding pointerdown. Start the same
  // deduplicated read before closing tools and mounting the new shell.
  chatMemory.prepare(state.sessions[i]);
@@ -678,6 +687,12 @@ window.addEventListener('storage',e=>{
  }
 });
 function perform(go,locked=false){
+ if(projectEdit&&!ui.settingsPage){
+  if(go==='showChat'||go==='projects'){
+   closeProjectPage(false);render();return focusDraft()
+  }
+  if(/^(?:mode|bots|routines|closeSession|parent|newChat:leave|peer:back|localMention|peer:fileMention)(:|$)/.test(go)){closeProjectPage(false);render()}
+ }
  if(go==='closeSession')return closeSession();
  if(go==='noticeAsk')return notices.ask();
  if(go==='viewMenu')return viewMenu();
@@ -710,7 +725,7 @@ function perform(go,locked=false){
  if(go.startsWith('recoverTurn:')){
   const s=cur();
   if(!s.run?.interrupted||running(s)||go!=='recoverTurn:'+s.run.id)return;
-  if(s.draft||s.refs?.length)return toast('현재 초안과 참조를 먼저 확인해 주세요.');
+  if(s.draft||s.refs?.length||s.edit)return toast('현재 초안과 참조를 먼저 확인해 주세요.');
   const prompt=s.messages.findLast(m=>m.me&&m.runId===s.run.id)?.text;
   if(!prompt)return;
   s.draft='중단되기 전 결과부터 확인하고 이미 끝난 작업은 반복하지 마세요. 실행 여부가 불확실한 작업은 확인을 요청하세요. 남은 작업만 이어서 진행해 주세요.'+
@@ -720,7 +735,15 @@ function perform(go,locked=false){
  if(go.startsWith('recover:'))return recovery.action(...go.split(':').slice(1));
  if(go==='page:more')return markMore();
  if(go.startsWith('page:'))return liveBrowser.action(...go.split(':').slice(1));
+ if(go==='vcs:more'||go==='review:git:more'){
+  const anchor=$('.gitSections[data-go="'+go+'"]');
+  if(!anchor)return;
+  const items=$$('.gitTab',anchor.parentElement).slice(2);
+  return skiffMenus.list(anchor,items.map(b=>({go:b.dataset.go,label:b.firstChild.textContent,note:b.querySelector('small')?.textContent})),
+   {name:'Git 보기',choice:true,selected:items.findIndex(b=>b.getAttribute('aria-pressed')==='true')})
+ }
  if(go.startsWith('review:'))return reviewView.act(go.slice(7));
+ if(go.startsWith('restore:'))return restores.action(...go.split(':').slice(1));
  if(go.startsWith('vcs:'))return gitView.act(...go.split(':').slice(1));
  if(go.startsWith('pg:'))return pgPanel.action(...go.split(':').slice(1));
  if(go.startsWith('hostTools:'))return hostTools.action(...go.split(':').slice(1));
@@ -730,7 +753,7 @@ function perform(go,locked=false){
  if(go.startsWith('cite:'))return pickedRefs.act(go);
  if(go.startsWith('local'))return localAction(...go.split(':'));
  if(go.startsWith('codexModel'))return codexModelAction(...go.split(':'));
- if(go.startsWith('agentAuth')||go.startsWith('agentLogin')||go.startsWith('agentUsage'))return agentAuthAction(...go.split(':'));
+ if(go.startsWith('agentMore:')||go.startsWith('agentAuth')||go.startsWith('agentLogin')||go.startsWith('agentUsage'))return agentAuthAction(...go.split(':'));
  if(remoteUI.current()&&/^(?:term|db|tool:|links|editLink|useLink|addLink|linkToggle|detach|tear:)/.test(go))return toast('공유 대화의 도구는 해당 컴퓨터에서 열어 주세요.');
  if(desktop.route(go))return;
  const [a,v,b]=go.split(':'),i=Number(v),s=cur(),l=lay(),q=queueOf(s);
@@ -861,7 +884,8 @@ function perform(go,locked=false){
  case 'tree':if(ui.drawer)ui.drawer=false;else if(innerWidth<=1050)ui.drawer=true;else l.hidden=!l.hidden;break;
  case 'mobile':ui.mobileTool=!ui.mobileTool;l.closed=false;break;
  case 'tool':return tool(i);
- case 'environment':return projectEnvironments.act(v,b);
+ case 'environment':return projectEnvironments.act(v,b,go.split(':')[3]);
+ case 'editor':return editors.act(v);
  case 'links':return hostQueue.act(s,'links',i);
  case 'place':return places.open(cur(),document.querySelector('[data-go="place"]'));
  case 'toolList':return toolMenu();
@@ -976,7 +1000,8 @@ function perform(go,locked=false){
   return modal('model','에이전트 선택',agentChoices(null)+each(models,(m,j)=>menuItem('setModel:'+j,'Bot',m,'데모',s.model===j)));
  case 'setModel':s.model=i;break;
  case 'stop':
-  if(s.provider)return localHost().command('cancel',{run:s.run.id}).catch(e=>toast(String(e)));
+  // A main also answers beside its own run, and before it has one.
+  if(s.provider)return localHost().command('cancel',{run:liveRuns.get(s.uid)?.id??s.run?.id}).catch(e=>toast(String(e)));
   return modal('stop','작업 중단 범위',menuItem('halt:0','CircleStop','현재 세션만 중단','다른 세션은 계속 실행')+(s.parent===null?menuItem('halt:1','Layers','하위 워커도 중단',children().length+'개 워커 포함'):''));
  case 'stopRetry':{
   if(!children().includes(i)||flowState(i)!=='재시도 중')return;
@@ -1168,6 +1193,7 @@ document.addEventListener('change',e=>{
  if(k==='project'){ui.project=+el.value-1;ui.session=-1}else ui.session=+el.value;
  ui.checked=[];peerSearch.clear();return search(false)
  }
+ if(k==='editor')return editors.choose(el.selectedIndex);
  if(k==='font'||k==='density'){state.theme[k]=el.selectedOptions[0].textContent;paint();save()}
  if(k.startsWith('perm:')){
  const [,kind,id,j]=k.split(':');state.perms[kind][id][j]=permissionValues[el.selectedIndex];render()
@@ -1322,6 +1348,13 @@ document.addEventListener('keydown',e=>{
  }
  if(e.target.id==='sqlText'&&combo==='Ctrl+Enter'){e.preventDefault();if(!e.repeat)return e.target.dataset.pg?pgPanel.action('run'):requestSQL();return}
  if(ui.settingsPage&&(key==='Escape'||combo==='F2')){e.preventDefault();if(key==='Escape')leaveSettings();return}
+ if(projectEdit&&!ui.settingsPage){
+  if(key==='Escape'){e.preventDefault();return leaveProjectPage()}
+  if(e.target.id==='projectTitle'&&key==='Enter'&&!e.shiftKey){
+   e.preventDefault();if(!e.repeat)perform('localSave');return
+  }
+  if(e.target.closest?.('#projectPage')&&combo==='F2')return
+ }
  if(!projectHome()&&((key==='Escape'&&ui.expanded)||(combo===state.keys.expandTool&&$('.work')?.clientWidth))){
   e.preventDefault();if(!e.repeat)toggleTool();return
  }
@@ -1410,6 +1443,7 @@ document.addEventListener('toggle',({target:el})=>{
  // Only user changes should become preferences and trigger host writes.
  if(!key||!el.isConnected||(state.folds[key]??el.hasAttribute('data-auto-open'))===el.open)return;
  state.folds[key]=el.open;save();
+ if(el.open&&el.hasAttribute('data-lazy')&&el.closest('.liveInspector'))return refreshInspector();
  if(el.open&&el.hasAttribute('data-lazy')&&el.closest('.historyInner[data-session]')){
   const inner=el.closest('.historyInner');
   if(cur().uid!==inner.dataset.session)return;
@@ -1426,7 +1460,7 @@ const workspaceReady=(async()=>{
  desktop.start();
  if(main){
   const roots=refreshRoots().then(()=>{recoverMulti();if(localRoots.length)render()});
-  asks.load();
+  asks.load();editors.load();
   hostQueue.start(roots.catch(()=>{}));
   roots.then(()=>remoteUI.restore()).catch(e=>toast(String(e)));
   appUpdate.start().catch(e=>console.warn(String(e)));

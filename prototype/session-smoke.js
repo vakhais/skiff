@@ -23,6 +23,10 @@ async function catalogSmoke({s,root,provider,name,other,log,check,until}){
   setMode(t,2);t.name=title;t.awaitingTitle=false;t.draft='draft-'+name;
   t.messages.push({me:true,text:'Q '+title,time:'09:20',runId},
    {text:'**A** '+title,time:'09:21',runId,elapsedMs:23000,model:providerIndex(t.provider),outcome:'completed'})
+  const activity=t.messages.at(-1).activity=Array.from({length:6},(_,i)=>({
+   id:crypto.randomUUID(),command:'private-check-'+i,status:'completed',exitCode:i===0?1:0
+  }));
+  if(title.endsWith(' added'))activity.push({...activity[0],id:crypto.randomUUID(),exitCode:0})
  };
  const reveal=async(title,id)=>{
   check(row(title)?.querySelector('.mark-'+id),'explorer mark '+id);
@@ -35,6 +39,9 @@ async function catalogSmoke({s,root,provider,name,other,log,check,until}){
    line.querySelector('.copy')&&$('#peerLog .mine .stamp')?.textContent==='09:20','reply mark, time, copy '+id);
   check($('#peerLog .mine .utter').textContent==='Q '+title&&!$('#peerDraft').value,'wrong message or leaked draft');
   check($('#peerLog .utter').getBoundingClientRect().left>line.getBoundingClientRect().left,'right user bubble');
+  const expected=title.endsWith(' added')?'재검사 통과 1건':'미해결 명령 1건';
+  await found(()=>$('#peerTasks')?.textContent.includes(expected),'paired '+expected);
+  check(!$('#peerTasks').textContent.includes('private-check-'),'command text must stay at origin');
   for(const action of ['dockAdd','dockModes','dockModel','send'])
    check($('.compFoot [data-go="peer:'+action+'"]'),'paired composer '+action);
   $('.compFoot [data-go="peer:dockAdd"]').click();
@@ -54,19 +61,30 @@ async function catalogSmoke({s,root,provider,name,other,log,check,until}){
  await remoteUI.makePrivate(secret);newAgentChat(provider,root,secret);writeTurn(cur(),name+' private');
  await save();await hostStore.flush();
  openSession(state.sessions.indexOf(s));
- await remoteUI.action('enable');check($('#inviteCode')?.value,'sharing form');closeModal();
+ await remoteUI.action('enable');check($('#inviteCode')?.value,'sharing form');leaveSettings();
  await log('listening');
  const invitation=await receive();
  await remoteUI.action('add');
  const input=$('#peerCode');input.value=invitation;input.dispatchEvent(new Event('input'));
  await stamp('join');$('#peerConnect').click();
- await found(()=>$('#peerRooms')?.textContent.includes('개 대화'),'join form');
- await stamp('joined');await log('paired form');closeModal();
+ await found(()=>$('#peerRooms [data-peer-row]'),'join form');
+ await stamp('joined');await log('paired form');leaveSettings();
  await found(()=>project(old)&&row(existing)&&row(other+' archive','.conversationArchive'),'existing project, conversation and archive');
  await stamp('existing');
  check(!row(other+' archive')&&!remoteUI.rooms().some(t=>t.peer&&t.name===other+' private'),'archive/private isolation');
  await reveal(existing,provider);
  const peer=remoteUI.current().peer;
+ browserComputer.action('choose');
+ check(!$('[data-go="webComputer:device:browser:'+peer+'"]').closest('details').open,'advanced choices should be folded');
+ $('[data-go="webComputer:device:browser:"]').click();
+ browserComputer.action('choose');
+ $('[data-go="webComputer:keep:browser"]').click();
+ check(browserComputer.selected()?.peer===''&&!browserComputer.selected('shell')&&!browserComputer.selected('sql'),'keep browser alone');
+ check($('[data-go="webComputer:release:browser"]'),'saved browser choice');
+ $('[data-go="webComputer:release:browser"]').click();
+ $('[data-go="webComputer:default:browser"]').click();
+ check(!browserComputer.selected(),'restore conversation computer');
+ await log('command outcome, private details and independent browser selection verified');
  await barrier('history');
  const remote=remoteUI.current(),draftBox=$('#peerDraft'),originalModel=modelOf(s);
  const control=key=>$('.compFoot [data-go="peer:'+key+'"]');
@@ -134,7 +152,7 @@ async function catalogSmoke({s,root,provider,name,other,log,check,until}){
  check(draftBox===$('#peerDraft')&&draftBox.value===contents,'owner update lost peer text');
  await log('composer: execution host, file, IME, model, mode, plan, context and independent draft');
  await barrier('owner');
- await found(()=>remote.offline&&draftBox.readOnly&&!control('send'),'paired session offline');
+ await found(()=>remote.offline&&remote.hosted&&!draftBox.readOnly&&control('send')&&draftBox.value===contents,'offline queue preserves the draft');
  setMode(s,4);planSessions.add(s.uid);await save();await remoteUI.publish();
  await barrier('offline');
  await found(()=>!remote.offline&&!draftBox.readOnly&&control('send')&&remote.composer.mode===4&&remote.composer.plan&&
@@ -197,7 +215,7 @@ async function catalogSmoke({s,root,provider,name,other,log,check,until}){
   const suffix=id?':'+id:'';
   await remoteUI.action('alias'+suffix);
   $('#machineName').value=label;await stamp('labelchange');
-  await remoteUI.action('saveAlias'+suffix);if(!keepOpen)closeModal()
+  await remoteUI.action('saveAlias'+suffix);if(!keepOpen)leaveSettings()
  };
  const verify=async(label,keep=false)=>{
   await found(()=>row(fresh)?.querySelector('.sessionHost')?.textContent===label&&
@@ -231,20 +249,54 @@ async function catalogSmoke({s,root,provider,name,other,log,check,until}){
  await barrier('pinned');
  await alias('Updated '+name,null,true);
  await found(()=>remoteUI.peers()[peer]?.sharedName==='Updated '+other,'new owner name under override');
- await found(()=>$('[data-device-name]')?.textContent==='Updated '+other&&
-  $('[data-peer-name]')?.textContent==='My '+other,'connected devices and local label');
- closeModal();
+ await found(()=>$('#peerRooms [data-peer-row] strong')?.textContent==='My '+other,'pinned name in merged row');
+ await remoteUI.action('info:'+peer);
+ await found(()=>$('[data-device-name]')?.textContent==='Updated '+other,'shared name in device details');
+ leaveSettings();
  await verify('My '+other);await barrier('changed');
  await remoteUI.action('alias:'+peer);
  check(!!$('[data-go="peer:followAlias:'+peer+'"]'),'follow shared label');
- await remoteUI.action('followAlias:'+peer);closeModal();await verify('Updated '+other);
+ await remoteUI.action('followAlias:'+peer);leaveSettings();await verify('Updated '+other);
  await barrier('follow');
  await remoteUI.action('privacy:'+created.uid);
  await found(()=>!row(fresh)&&!!project('Renamed '+other)&&!remoteUI.current(),'private conversation withdrawn');
  await barrier('private');
  await remoteUI.action('privacy:'+created.uid);
  await found(()=>!!row(fresh)&&entries().length===2,'shared conversation returned once');
- await barrier('returned')
+ await barrier('returned');
+ const rootsBefore=localRoots.map(t=>[t.id,t.level]);
+ for(const cancel of [true,false]){
+  await localAction('localCreate');
+  addProjectFolders(projectEdit,await sourceApi('local_projects',{action:'fixtureFolders'}));
+  check($('#projectTitle')?.value==='four'&&$$('[data-repo-more]').length===4&&!$('[data-repo-more][open]'),'four folder preview');
+  await refreshRoots();
+  check(JSON.stringify(localRoots.map(t=>[t.id,t.level]))===JSON.stringify(rootsBefore),'preview or cancel registered a folder');
+  if(cancel){leaveProjectPage();continue}
+  const first=projectEdit.ids[1];
+  await localAction('localLead',first);
+  await localAction('localSave');
+  const group=projectCatalog().find(g=>g.name==='four');
+  check(group?.ids.length===4&&group.ids[0]===first&&newChat.active(),'save once and compose');
+  check(rootsBefore.every(([id,level])=>localRoots.some(t=>t.id===id&&t.level===level)),'existing permissions retained')
+ }
+ await log('four folder preview, cancel, default repository and save verified')
+ // Exercise the rendered recovery controls without starting an actual merge.
+ const example={...s,uid:crypto.randomUUID(),team:{phase:'interrupted',isolated:true,batches:[{}],members:[],tasks:[],error:'워커 작업이 중단됐습니다. 이어서 진행해줘'}};
+ setMode(example,4);planSessions.add(example.uid);
+ const panel=document.createElement('div');
+ panel.innerHTML=teamBar(example);
+ check(panel.querySelector('[data-go="localPlan"]')&&!panel.querySelector('[data-go="team:resume"]'),'blocked before resume');
+ planSessions.delete(example.uid);
+ panel.innerHTML=teamBar(example);
+ check(panel.querySelector('[data-go="team:resume"]')&&!panel.textContent.includes('이어서 진행해줘'),'resume without redundant prompt');
+ sessionModes.delete(example.uid);
+ const mixedExample={work:null,applies:[{id:'example',state:'held',policy:'auto',block:'instructions',reason:'확인하지 않은 지시 1개',
+  instructions:[{id:'r1',goal:2,text:'다음 요청',class:'next',included:true,ask:true}],
+  targets:[{target:'main',files:2,code:0,status:'passed',project:'p1',base:'b0',commit:'c0'}]}]};
+ await applyDialog.show({title:'Example',call:async()=>mixedExample});
+ check(dialog.querySelector('[data-apply="inside"]')&&dialog.querySelector('[data-apply="hold"]')&&dialog.textContent.includes('이번에 포함')&&!dialog.textContent.includes('확인하지 않은 지시'),'included in current result');
+ closeModal();
+ await log('resume gates and mixed instruction verified');
 }
 
 // Loaded only by the isolated remote smoke bundle. Both hosts execute the

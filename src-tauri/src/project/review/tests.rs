@@ -231,6 +231,10 @@ fn protected_large_and_foreign_paths_are_not_copied_or_shown() {
     assert!(review::remember(&r.db, "../x", &r.root).is_err());
 }
 
+fn chat(session: &str) -> workspace::Seat {
+    workspace::Seat { session: session.into(), ..Default::default() }
+}
+
 #[test]
 fn a_paired_reader_reviews_tracked_files_of_its_own_conversation_only() {
     let r = Repo::new();
@@ -249,7 +253,7 @@ fn a_paired_reader_reviews_tracked_files_of_its_own_conversation_only() {
     r.write("later.txt", "public now\n");
     fs::remove_file(r.root.join("gone.txt")).unwrap();
     r.git(&["add", "later.txt"]);
-    let ask = |v: Value| history::shared_read(&r.db, "test", "chat", false, &v);
+    let ask = |v: Value| history::shared_read(&r.db, "test", &chat("chat"), &v);
     for scope in ["last", "work"] {
         let v = ask(json!({"action":"review","scope":scope})).unwrap();
         let text = v.to_string();
@@ -279,7 +283,7 @@ fn a_paired_reader_reviews_tracked_files_of_its_own_conversation_only() {
     ] {
         assert!(ask(bad).is_err());
     }
-    let other = history::shared_read(&r.db, "test", "other", false,
+    let other = history::shared_read(&r.db, "test", &chat("other"),
         &json!({"action":"review","scope":"last"})).unwrap();
     assert!(other["note"].is_string());
     // A copy made by an older version does not say what was untracked.
@@ -305,7 +309,7 @@ fn shared_views_hide_protected_names_even_under_a_deleted_directory() {
     let id = r.commit();
     fs::remove_file(r.root.join("old/.env")).unwrap();
     fs::remove_dir(r.root.join("old")).unwrap();
-    let ask = |v: Value| history::shared_read(&r.db, "test", "chat", false, &v);
+    let ask = |v: Value| history::shared_read(&r.db, "test", &chat("chat"), &v);
     for request in [
         json!({"action":"status"}), json!({"action":"commit","id":id}),
         json!({"action":"compare","from":base,"to":id}),

@@ -6,6 +6,7 @@ mod browser;
 mod antigravity;
 mod claude;
 mod codex;
+mod editor;
 mod env_path;
 mod update;
 mod host;
@@ -127,7 +128,7 @@ fn main() {
             w.profile_identifier = Some(id);
             // WebKit pauses painting when the isolated foreground fixture is occluded.
             #[cfg(all(feature = "smoke", target_os = "macos"))]
-            if std::env::var("SKIFF_TEST_PHASE").is_ok_and(|p| p.contains("-backui-") || p=="git") {
+            if std::env::var("SKIFF_TEST_PHASE").is_ok_and(|p| p.contains("-backui-") || p=="git" || p.starts_with("editor-")) {
                 w.always_on_top = true;
                 w.visible_on_all_workspaces = true;
                 w.background_throttling = Some(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
@@ -174,7 +175,7 @@ fn main() {
             Ok(())
         });
     builder
-        .invoke_handler(tauri::generate_handler![update::desktop_update, notice::notice, open_tools, focus_workspace, dock_point, instance_id, agent::agent_providers, agent::agent_auth, agent::agent_usage, agent::agent_login, agent::agent_models, host::host_connect, host::host_command,
+        .invoke_handler(tauri::generate_handler![update::desktop_update, notice::notice, editor::editor, open_tools, focus_workspace, dock_point, instance_id, agent::agent_providers, agent::agent_auth, agent::agent_usage, agent::agent_login, agent::agent_models, host::host_connect, host::host_command,
             browser::browser_view, project::local_projects, project::history::git_history, project::pick_sources, project::list_tree, project::preview_text, project::select_sources, project::review_source])
         .on_window_event(|window, event| {
             // Tauri defers a close to the registered JS listener. A suspended

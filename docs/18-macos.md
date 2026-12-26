@@ -50,7 +50,7 @@ ssh skiff-mac 'cd ~/project/skiff/src-tauri && export PATH=/opt/homebrew/bin:$PA
 agy는 로그인 정보를 macOS 키체인에 둔다. SSH 세션은 로그인 키체인을 열 수 없어 agy가 `not signed in`으로 보인다. [mac-gui.sh](../mac-gui.sh)는 명령을 로그인한 사용자의 데스크톱 세션(launchd `gui/<uid>`)에서 실행하고 출력과 종료 코드를 그대로 돌려준다. 현재 폴더와 Homebrew·`~/.local/bin` PATH를 쓰며 SSH 환경 변수는 넘기지 않는다. 맥이 로그인 상태여야 한다.
 
 ```powershell
-ssh skiff-mac 'cd ~/project/skiff && ./mac-gui.sh "cargo test --locked --manifest-path src-tauri/Cargo.toml -- --ignored --test-threads=1 live_claude live_antigravity live_chat live_project"'
+ssh skiff-mac 'cd ~/project/skiff && ./mac-gui.sh "SKIFF_REAL_PROVIDERS=1 cargo test --locked --manifest-path src-tauri/Cargo.toml -- --ignored --test-threads=1 live_claude live_antigravity live_chat live_project"'
 ssh skiff-mac 'cd ~/project/skiff && ./mac-gui.sh "pwsh -NoProfile -File five-test.ps1"'
 ssh skiff-mac 'cd ~/project/skiff && ./mac-gui.sh "pwsh -NoProfile -File restart-test.ps1"'
 ```

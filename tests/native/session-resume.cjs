@@ -5,6 +5,7 @@ const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_pro
 const assert=require('node:assert/strict');
 const {DatabaseSync}=require('node:sqlite');
 const {fixture}=require('./fixture.cjs');
+process.env.SKIFF_REAL_PROVIDERS='1';
 const supported=['codex','claude','antigravity'];
 
 // Independent of the renderer: count actual turn commands, completed runs,
@@ -42,6 +43,7 @@ async function exercise(provider){
    console.log('starting',process.platform,provider,stage);
    const result=await run.phase(provider+'/'+stage,{extra,timeout:360000,expectWindowClose:true,onApp:app=>launches.add(app.pid)});
    assert.deepEqual(result.map(r=>r.stage),[...events,'close-requested']);
+   if(stage==='start')assert.equal(result.find(r=>r.stage==='reopened').retry,true,'Expected a rejected submission followed by one retry');
    assert.equal(result.at(-1).viewClosed,stage==='app');
    verifyJournal(run.base,provider,expected);
    assert.equal(git('status','--porcelain','--ignored').trim().length,0,'Unexpected file change in empty checkout')

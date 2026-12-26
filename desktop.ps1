@@ -36,6 +36,9 @@ if ($isolatedTest) {
 if ($Test -or $ExitTest) {
     $priorBench = $env:SKIFF_UI_BENCH
     $env:SKIFF_UI_BENCH = if ($MeasureUI) { '1' } else { '0' }
+    # Only these are for the signed-in CLIs. A smoke build starts none without it.
+    $priorReal = $env:SKIFF_REAL_PROVIDERS
+    if ($env:SKIFF_LIVE_TEST -or $env:SKIFF_AGENT_TEST -or $env:SKIFF_TEAM_TEST -or $env:SKIFF_TREE_TEST) { $env:SKIFF_REAL_PROVIDERS = '1' }
     $smokeLog = [System.IO.Path]::GetTempFileName()
     $proc = $null
     try {
@@ -110,6 +113,7 @@ if ($Test -or $ExitTest) {
     } finally {
         if ($MeasureUI -and $proc -and !$proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
         $env:SKIFF_UI_BENCH = $priorBench
+        $env:SKIFF_REAL_PROVIDERS = $priorReal
         if ($isolatedTest) {
             $env:SKIFF_ISOLATED_TEST = $previousIsolated
             $env:WEBVIEW2_USER_DATA_FOLDER = $previousProfile

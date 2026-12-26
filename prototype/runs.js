@@ -22,6 +22,8 @@ function beginRun(s,source='demo',providerSessionId=null,resume=false,id=null){
  s.status=runLabels.running;
  return s.run.id
 }
+// The provider's own conversation, which means nothing to another provider.
+const threadOf=(s,provider=s.provider)=>(s.run?.source??provider)===provider&&s.run?.providerSessionId||null;
 function applyRunEvent(s,e){
  const r=s.run;
  if(!r||!e||e.sessionId!==s.uid||e.runId!==r.id||e.seq!==r.seq+1||

@@ -3,8 +3,10 @@
 //! without touching its index or branch, and kept by a ref of its own. A check
 //! folder is a detached worktree of one combination of candidates: whatever
 //! runs there cannot reach the work it looks at.
+use super::hooks::{between, listed, Leaf};
 use super::workspace::{digest, git, git_with, line, Record, State, Work};
 use super::*;
+use std::collections::BTreeMap;
 
 /// What one request left behind.
 #[derive(Clone, Debug, PartialEq)]
@@ -14,13 +16,21 @@ pub(crate) enum Fixed {
     Commit { work: String, generation: u32, commit: String, base: String, target: Option<String>, files: Vec<String> },
 }
 
-fn author(dir: &Path, tree: &str, parents: &[&str], message: &str) -> Result<String> {
+pub(super) fn author(dir: &Path, tree: &str, parents: &[&str], message: &str) -> Result<String> {
     let mut args = vec!["-c", "user.name=Skiff", "-c", "user.email=skiff@localhost", "-c", "commit.gpgsign=false", "commit-tree", tree];
     for p in parents {
         args.extend(["-p", p]);
     }
     args.extend(["-m", message]);
     line(dir, &args)
+}
+/// The ref that keeps a commit for the application or the work `id`.
+pub(super) fn kept(id: &str, commit: &str) -> String {
+    format!("refs/skiff/candidate/{id}/{commit}")
+}
+/// The commit is still kept for `id`, and is what its name says.
+pub(crate) fn keeps(db: &Path, project: &str, id: &str, commit: &str) -> bool {
+    root(db, project).and_then(|r| line(&r, &["rev-parse", "--verify", "-q", &kept(id, commit)])).is_ok_and(|c| c == commit)
 }
 fn names(bytes: &[u8]) -> Vec<String> {
     bytes.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect()
@@ -61,7 +71,7 @@ pub(super) fn tree_of(db: &Path, top: &Path, keep: bool) -> Result<String> {
 }
 /// The files between two commits. Protected names, links and nested
 /// repositories are not passed on, wherever they are and however they changed.
-fn passed(dir: &Path, base: &str, commit: &str) -> Result<Vec<String>> {
+pub(super) fn passed(dir: &Path, base: &str, commit: &str) -> Result<Vec<String>> {
     let out = git(dir, &["diff-tree", "-r", "--raw", "--no-renames", "--no-abbrev", "-z", base, commit])?;
     let (mut files, mut rows) = (vec![], out.split(|b| *b == 0).filter(|s| !s.is_empty()));
     while let (Some(row), Some(name)) = (rows.next(), rows.next()) {
@@ -73,6 +83,46 @@ fn passed(dir: &Path, base: &str, commit: &str) -> Result<Vec<String>> {
         files.push(name.to_owned());
     }
     Ok(files)
+}
+
+/// The files the folder of a work stands for, seen as `tree`, and those of them
+/// it has in another form. A hook made something else of chosen files and the
+/// user took that commit: where the folder still has what was chosen, the
+/// commit counts, or the next result would take the hook's part back.
+pub(super) fn meant(db: &Path, work: &Work, tree: &str) -> Result<(String, Vec<(String, Leaf)>)> {
+    let top = &work.path;
+    let mut other: BTreeMap<String, Leaf> = BTreeMap::new();
+    if work.accepted.is_empty() { return Ok((tree.to_owned(), vec![])); }
+    let all = listed(top, tree)?;
+    let gone: Leaf = ("000000".into(), String::new());
+    for (chosen, commit) in &work.accepted {
+        for (path, old, new) in between(top, chosen, commit)? {
+            let now = other.get(&path).or_else(|| all.get(&path)).unwrap_or(&gone);
+            let same = if old.0 == gone.0 { now.0 == gone.0 } else { now.1 == old.1 };
+            if !same || [&old, &new].iter().any(|l| !matches!(&*l.0, "000000" | "100644" | "100755")) { continue; }
+            // A new mode was not chosen with it, and is still in the folder.
+            let mode = if now.0 == old.0 || new.0 == gone.0 { new.0 } else { now.0.clone() };
+            other.insert(path, (mode, new.1));
+        }
+    }
+    if other.is_empty() { return Ok((tree.to_owned(), vec![])); }
+    let own = review::Scratch::new(db)?;
+    let env = [("GIT_INDEX_FILE", own.0.join("index"))];
+    let ask = |args: &[&str], input| history::git_with(top, args, 64 * 1024, &env, input).map(|o| String::from_utf8_lossy(&o.data).trim().to_owned());
+    ask(&["read-tree", tree], None)?;
+    let list: Vec<u8> = other.iter().flat_map(|(path, (mode, id))| format!("{mode} {id}\t{path}\0").into_bytes()).collect();
+    ask(&["update-index", "-z", "--index-info"], Some(list))?;
+    Ok((ask(&["write-tree"], None)?, other.into_iter().collect()))
+}
+/// Puts those files into the folder as the commit has them.
+pub(super) fn fitted(db: &Path, top: &Path, commit: &str, files: &[(String, Leaf)]) -> Result<()> {
+    let own = review::Scratch::new(db)?;
+    let env = [("GIT_INDEX_FILE", own.0.join("index"))];
+    history::git_with(top, &["read-tree", commit], 1024, &env, None)?;
+    let there: Vec<u8> = files.iter().filter(|f| f.1.0 != "000000").flat_map(|f| f.0.bytes().chain([0])).collect();
+    if !there.is_empty() { history::git_with(top, &["checkout-index", "-f", "-z", "--stdin"], 64 * 1024, &env, Some(there))?; }
+    for (path, _) in files.iter().filter(|f| f.1.0 == "000000") { fs::remove_file(resolve(top, path)?).map_err(|e| e.to_string())?; }
+    Ok(())
 }
 
 const PROTECTED: &str = "변경된 파일에 보호 대상이 있어 결과를 고정하지 않았어요. 원래 대화에서 확인하세요.";
@@ -101,10 +151,16 @@ pub(crate) fn fix(db: &Path, project: &str, session: &str, runs: &[String]) -> R
     let done = |commit: String, files| Fixed::Commit {
         work: work.id.clone(), generation: work.generation, commit, base: work.base.clone(), target: work.target.clone(), files,
     };
-    let refs = format!("refs/skiff/candidate/{}/", work.id);
+    // Its objects are only there once the tree was written for good.
+    let goal = match meant(db, &work, tree) {
+        Ok(m) => m.0,
+        Err(_) if tree_of(db, top, true)? != tree => return Err(checkpoint::OUTSIDE.into()),
+        Err(_) => meant(db, &work, tree)?.0,
+    };
+    let refs = kept(&work.id, "");
     // Fixed before, for somebody else: a commit does not change with the folder.
     for c in line(top, &["for-each-ref", "--format=%(objectname)", &refs])?.lines() {
-        if line(top, &["rev-parse", &format!("{c}^{{tree}}")])? == tree
+        if line(top, &["rev-parse", &format!("{c}^{{tree}}")])? == goal
             && (c == head || line(top, &["rev-parse", &format!("{c}^@")])? == head)
         {
             return Ok(done(c.to_owned(), passed(top, &work.base, c)?));
@@ -119,7 +175,7 @@ pub(crate) fn fix(db: &Path, project: &str, session: &str, runs: &[String]) -> R
     if tree_of(db, top, true)? != tree {
         return Err(checkpoint::OUTSIDE.into());
     }
-    let commit = if tree == line(top, &["rev-parse", &format!("{head}^{{tree}}")])? { head.to_owned() } else { author(top, tree, &[head], "Skiff candidate")? };
+    let commit = if goal == line(top, &["rev-parse", &format!("{head}^{{tree}}")])? { head.to_owned() } else { author(top, &goal, &[head], "Skiff candidate")? };
     let files = passed(top, &work.base, &commit)?;
     // Asked again with only the ref left to write.
     if same()? != now {
@@ -144,7 +200,10 @@ pub(crate) fn unchanged(db: &Path, project: &str, session: &str, id: &str, gener
     work.open(db)?;
     let end = checkpoint::proven(db, project, session, &work)?;
     let now = checkpoint::now(db, &work.path)?;
-    if !checkpoint::follows(&work.path, &end, &now) || now["tree"] != json!(line(&work.path, &["rev-parse", &format!("{commit}^{{tree}}")])?) {
+    let tree = line(&work.path, &["rev-parse", &format!("{commit}^{{tree}}")])?;
+    // Fixed before the user took a commit, it is still the folder as it is.
+    let is = now["tree"].as_str().unwrap_or("");
+    if !checkpoint::follows(&work.path, &end, &now) || is != tree && !meant(db, &work, is).is_ok_and(|m| m.0 == tree) {
         return Err(checkpoint::OUTSIDE.into());
     }
     same()?.map(|_| ()).ok_or_else(|| LATER.into())
@@ -297,19 +356,23 @@ pub(crate) fn combine(db: &Path, project: &str, session: &str, target: &str, par
             .map_err(|_| "선행 결과를 합치는 중 충돌이 있어 확인을 보류했어요. 원래 대화에서 충돌을 해결하세요.")?;
         at = author(&root, tree.lines().next().unwrap_or(""), &[&at, part], "Skiff combined candidate")?;
     }
+    seat(db, &root, project, session, at, base, parts.to_vec())
+}
+/// A detached folder of its own at `commit`.
+pub(super) fn seat(db: &Path, root: &Path, project: &str, session: &str, commit: String, base: String, parts: Vec<String>) -> Result<Check> {
     let store = db.with_file_name("worktrees");
     fs::create_dir_all(&store).map_err(|e| e.to_string())?;
     let store = store.canonicalize().map_err(|e| e.to_string())?;
     environment::room(&store)?;
     let id = uid();
     let mut c = Check {
-        path: store.join(&id), session: session.to_owned(), project: project.to_owned(), commit: at, base, parts: parts.to_vec(),
-        prefix: line(&root, &["rev-parse", "--show-prefix"])?.trim_end_matches('/').to_owned(),
+        path: store.join(&id), session: session.to_owned(), project: project.to_owned(), commit, base, parts,
+        prefix: line(root, &["rev-parse", "--show-prefix"])?.trim_end_matches('/').to_owned(),
         gitdir: None, used: environment::now(), intact: None, env: None, left: None, busy: false, id,
     };
     // Written first: a folder without a record would never be looked at again.
     save(db, &c)?;
-    git(&root, &["worktree", "add", "--quiet", "--detach", &crate::agent::plain(&c.path), &c.commit])?;
+    workspace::alone(root, || git(root, &["worktree", "add", "--quiet", "--detach", &crate::agent::plain(&c.path), &c.commit]))?;
     c.path = c.path.canonicalize().map_err(|e| e.to_string())?;
     c.gitdir = workspace::linked(&c.path);
     save(db, &c)?;

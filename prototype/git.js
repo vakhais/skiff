@@ -25,18 +25,21 @@ const gitView=(()=>{
  function init(s){
   const room=shared(),uid=room?.key||s.uid;
   const repos=room?sharedRepos(room):roots(s).map(r=>({name:r.name,id:r.id,locked:r.level<2}));
-  const pref=choices.get(uid)||{},id=repos.some(r=>r.id===pref.id)?pref.id:room?.id||s.localId;
+  const pref=choices.get(uid)||{},held=repos.some(r=>r.id===pref.id),id=held?pref.id:room?.id||s.localId;
+  // `own`: the conversation whose folder is shown. The host finds it, and says
+  // where that is. '' for a folder that was picked, which `worker` names.
+  const own=room?'':held&&pref.own!=null?pref.own:id===s.localId?s.uid:'';
   const error=!desktop.enabled?'데스크톱 앱에서 사용할 수 있습니다.':room?'':!s.localId||!localRoot(s)?'등록된 프로젝트 대화를 선택하세요.':
    modeOf(s)<2?'선택 파일 모드에서는 전체 Git 내역을 열 수 없어요.':'';
-  return {key:scope(s),uid,repos,id,error,remote:!!room,host:room?.host||remoteUI.machine(),autoWorker:!room&&(pref.focus||(!pref.id&&places.tree(s)||null)),worker:pref.worker||'',choice:pref.choice||'log',
+  return {key:scope(s),uid,repos,id,error,remote:!!room,host:room?.host||remoteUI.machine(),own,worker:held&&pref.worker||'',tied:pref.tied||'',choice:pref.choice||'log',
    sought:pref.sought||'',from:pref.from,to:pref.to,starts:[],previous:[],
    query:pref.query||'',ref:pref.ref||'',refName:pref.refName||'',commits:[],offset:0,base:null,detail:null,selected:-1,file:-1,
    patch:null,loading:'',problem:'',page:'list',revision:++serial}
  }
  const files=v=>(v.choice==='changes'?v.base:v.detail)?.files||[];
  function saveChoice(v){
-  const {id,worker,choice,query,ref,refName,from,to}=v;
-  choices.set(v.uid,{id,worker,choice,query,ref,refName,from,to,sought:v.commits[v.selected]?.id})
+  const {id,own,worker,tied,choice,query,ref,refName,from,to}=v;
+  choices.set(v.uid,{id,own,worker,tied,choice,query,ref,refName,from,to,sought:v.commits[v.selected]?.id})
  }
  function currentView(v){return current===v&&enabled()&&v.key===scope(cur())}
  // The panel is a list. Its detail opens in the centre, except where the tool
@@ -47,6 +50,8 @@ const gitView=(()=>{
  }
  function publish(v){
   if(!currentView(v))return;
+  const s=cur();
+  v.home=!v.remote&&v.own!==s.uid&&v.id===s.localId&&!!(s.parentUid||places.tree(s));
   v.revision=++serial;
   saveChoice(v);draw();
   if(!v.remote&&desktop.gitOut)desktop.syncGit(v)
@@ -55,13 +60,35 @@ const gitView=(()=>{
   if(!currentView(v))throw Error('대화가 변경됐습니다.');
   return ask(v,action,fields)
  }
- function ask({id,worker},action,fields){
+ const chat=uid=>state.sessions.find(t=>t.uid===uid);
+ // What the host said of the folder. `apart`: the review of this conversation
+ // is of another one.
+ function locate(v,place){
+  const who=chat(v.own);
+  if(who){
+   const worker=place?reviewOf({place},who):places.tree(who);
+   v.apart=worker==null;
+   v.worker=place?.kind==='folder'?'':worker??v.own
+  }else v.apart=false;
+  // Of a folder that is gone the branch is left: begin with that one.
+  const branch=place?.kind==='kept'&&place.branch||'';
+  if(branch===v.tied)return;
+  if(v.refName===v.tied)v.ref=v.refName='';
+  if(branch&&!v.ref)v.refName=branch;
+  v.tied=branch
+ }
+ function ask({id,own,worker},action,fields){
   const request={action,...fields},room=shared();
   if(room){
    const root=sharedRepos(room).find(r=>r.id===id);
    return remoteUI.rpc(room.peer,{op:'gitRead',session:id,start:root.start,request})
   }
-  return sourceApi('git_history',{request:{project:id,worker:worker||null,...request}})
+  // Whose files a reference from here would be taken from.
+  const seat=action==='patch'&&id===cur().localId?seatOf(cur()):null;
+  if(!own)return sourceApi('git_history',{request:{project:id,worker:worker||null,seat,...request}});
+  const who=chat(own),at=who&&seatOf(who);
+  if(!at)throw Error('이 대화의 작업 폴더를 확인할 수 없습니다.');
+  return sourceApi('git_history',{request:{project:id,at,seat,...request}})
  }
  async function load(v,what='status',snapshot=null){
   if(!currentView(v)||v.error)return;
@@ -83,6 +110,7 @@ const gitView=(()=>{
     const base=snapshot||await api(v,'status');
     if(!valid())return;
     v.base=base;v.updated=new Date().toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit',hour12:false});
+    locate(v,base.place);
     if(v.refName){
      const branch=base.branches.find(b=>b.name===v.refName);
      v.ref=branch?.id||'';if(!branch)v.refName=''
@@ -91,18 +119,6 @@ const gitView=(()=>{
      const worker=state.sessions.find(w=>w.worktree&&w.localId===v.id&&w.uid===t.label&&t.branch==='skiff/'+w.uid)||
       state.sessions.find(w=>w.localId===v.id&&places.tree(w)===w.uid&&places.of(w)?.branch===t.branch);
      if(worker){t.uid=worker.uid;t.worker=tag(state.sessions.indexOf(worker))+' · '+worker.name}
-    }
-   }
-   if(v.autoWorker){
-    const uid=v.autoWorker,active=v.base?.trees.find(t=>t.uid===uid&&!t.stale);
-    v.autoWorker=null;
-    if(active&&!active.current){v.worker=active.uid;v.base=null;return load(v)}
-    if(!active){
-     // Auto-cleanup retires the directory, but keeps the worker branch for
-     // resuming. Read that branch without recreating a checkout just to view it.
-     const branch=v.base.branches.find(b=>b.name==='skiff/'+uid);
-     if(!branch)throw Error('이 워커의 워크트리와 브랜치를 찾을 수 없습니다.');
-     v.choice='log';v.ref=branch.id;v.refName=branch.name;v.input=v.query=''
     }
    }
    if(v.choice==='log'&&!v.base?.empty&&['status','filter','more','previous'].includes(what)){
@@ -162,9 +178,9 @@ const gitView=(()=>{
  }
  // Auto-cleanup retires a worker's folder but keeps its branch.
  function workerHistory(uid){
-  const worker=state.sessions.find(t=>t.uid===uid);
+  const worker=chat(uid);
   if(!worker)return;
-  choices.set(cur().uid,{id:worker.localId,focus:uid,choice:'log'});
+  choices.set(cur().uid,{id:worker.localId,own:uid,choice:'log'});
   ++generation;current=null;positions.clear();
   perform('mode:0');perform('tool:1')
  }
@@ -243,7 +259,7 @@ const gitView=(()=>{
  }
  function receive(v){
   if(!desktop.child||v&&v.uid!==cur().uid)return;
-  if(!v||v.uid!==current?.uid||v.id!==current.id||v.worker!==current.worker)positions.clear();
+  if(!v||v.uid!==current?.uid||v.id!==current.id||v.own!==current.own||v.worker!==current.worker)positions.clear();
   else if(v.query===current.query&&current.input!=null)v.input=current.input;
   current=v;draw()
  }
@@ -262,15 +278,17 @@ const gitView=(()=>{
  // Tabs shared by this panel and the review's side panel.
  function tabs(on,counts={},end=''){
   return '<div class="subTabs row">'+each([['changes','변경'],['log','기록'],['compare','비교'],...(shared()?[]:[['trees','워크트리']])],([id,name])=>
-   nav(id,name+(counts[id]?'<small>'+counts[id]+'</small>':''),on===id))+end+'</div>'
+   nav(id,name+(counts[id]?'<small>'+counts[id]+'</small>':''),on===id))+
+   ib('vcs:more','MoreHorizontal','비교·워크트리','flatIc gitSections',15)+end+'</div>'
  }
  function header(v){
   const b=v.base,log=v.choice==='log';
   const names=each(v.repos,(r,i)=>option(i,r.name+(r.locked?' · 제한':''),r.id===v.id));
   const branch=b?b.trees.find(t=>t.current)?.worker||b.branch:'';
   return '<div class="toolLine row"><select data-git-select="repo" aria-label="Git 저장소"'+(v.repos.length<2?' disabled':'')+'>'+names+'</select>'+
-   '<span class="cut dimText" title="'+esc(branch)+'">'+esc(branch)+'</span><span class="grow"></span>'+
-   (v.worker?btn('vcs:root','기본 폴더','flatBtn accent','기본 작업 폴더로 돌아가기'):'')+
+   (noFolder(b?.place)?placeLabel(b.place):'<span class="cut dimText" title="'+esc(branch)+'">'+esc(branch)+'</span>')+'<span class="grow"></span>'+
+   (v.worker||v.own&&v.problem?btn('vcs:root','기본 폴더','flatBtn accent','기본 작업 폴더로 돌아가기'):
+    v.home?btn('vcs:home','작업 폴더','flatBtn accent','이 대화의 작업 폴더로 돌아가기'):'')+
    (log?btn('vcs:find',ic('Search',14),'flatIc'+selected(finding||!!v.query),'커밋 검색','aria-expanded="'+(finding||!!v.query)+'"'):'')+
    icon('refresh','RefreshCw','새로고침'+(v.updated?' · 마지막 조회 '+v.updated:''))+'</div>'+
    tabs(v.choice,b?{changes:b.files.length?b.files.length+(b.clipped?'+':''):0,trees:v.remote?0:b.trees.length}:{},
@@ -337,7 +355,7 @@ const gitView=(()=>{
      (n?.added!=null?amounts([n]):f.change==='A'||f.change==='?'?'<small>'+word+'</small>':'')),
     'toolRow gitFile'+(on?' selected':''),f.locked?'보호 경로 · 미리보기 제한':label,f.locked?'disabled':'aria-pressed="'+on+'"')
   })+((v.choice==='changes'?v.base:v.detail)?.clipped?empty('처음 600개 파일까지 표시합니다.'):'')+
-    (!list.length&&!v.loading&&!v.problem?empty(v.choice==='log'?'이 커밋의 변경 파일이 없습니다.':v.choice==='compare'?'두 지점의 파일이 같습니다.':v.remote?'추적 중인 파일의 변경이 없습니다.':'작업 트리가 깨끗합니다.'):'')+'</div>'
+    (!list.length&&!v.loading&&!v.problem?empty(v.choice==='log'?'이 커밋의 변경 파일이 없습니다.':v.choice==='compare'?'두 지점의 파일이 같습니다.':noFolder(v.base?.place)?'작업 폴더가 정리돼 커밋한 내역만 볼 수 있습니다.':v.remote?'추적 중인 파일의 변경이 없습니다.':'작업 트리가 깨끗합니다.'):'')+'</div>'
  }
  function summary(v){
   const c=v.commits[v.selected];if(!c)return '';
@@ -354,7 +372,7 @@ const gitView=(()=>{
   const result=large?null:patchRows(raw,f.kind==='new');
   const totals=result?'<span class="good">+'+result.added+'</span><span class="red">−'+result.removed+'</span>':'';
   const head='<div class="gitPath row"><span class="cut grow" title="'+esc(f.path)+'">'+esc(f.path)+'</span>'+totals+
-   icon('mention:file','AtSign','파일을 대화에 참조')+icon('mention:diff','FileDiff','변경 내용을 대화에 참조')+citeBtn('cite:file','file',v,v.commits[v.selected],f,v.detail)+'</div>';
+   icon('mention:file','AtSign','파일을 대화에 참조')+icon('mention:diff','FileDiff','변경 내용을 대화에 참조')+citeBtn('cite:file','file',v,v.commits[v.selected],f,v.detail,p)+'</div>';
   if(p.binary||!raw)return head+empty(p.binary?'바이너리 파일입니다.':'내용 차이가 없습니다.');
   // Keep rename, mode and no-newline markers alongside the actual hunks.
   const rows=result?.rows.filter(row=>row.cls!=='meta'||!/^(diff --git |index [0-9a-f]+\.\.|--- |\+\+\+ )/.test(row.line));
@@ -425,13 +443,13 @@ const gitView=(()=>{
    }
   }
  }
- // Beside the text reference: the same choice, held by the host.
- const citeOf=(kind,v,commit,file,range)=>{
+ // Beside the text reference: the same choice, held by the host. With a patch
+ // of the folder it names the version, or null where this conversation has its
+ // files elsewhere. An older one names none, its references are of that folder.
+ const citeOf=(kind,v,commit,file,range,patch)=>{
   const room=shared();
   if(desktop.child||room&&(room.id!==v.id||!remoteUI.cites(room.peer)))return null;
-  // The host reads the folder this conversation works in, not another one.
-  const s=cur(),own=!room&&(s.worktree||placeOf(v.id))?s.uid:'';
-  return gitCite(kind,{id:v.id,worker:!room&&(v.worker||'')!==own,remote:!!room},commit,file,range)
+  return gitCite(kind,{id:v.id,worker:!patch||patch.version===null,remote:!!room,seen:patch?.version},commit,file,range)
  };
  const citeBtn=(go,...at)=>citeOf(...at)?icon(go,'Plus','대화에 추가'):'';
  const cite=(...at)=>{const item=citeOf(...at);if(item)return pickedRefs.add(item)};
@@ -462,13 +480,15 @@ const gitView=(()=>{
   return room?sharedRepos(room).some(x=>x.id===r.id&&x.start===r.start):modeOf(cur())>=2&&roots(cur()).some(x=>x.id===r.id&&x.level>=2)
  }
  function openRead(v,item){
-  const room=shared(),r={kind:'git',id:v.id,worker:v.worker,remote:!!room,start:room?sharedRepos(room).find(x=>x.id===v.id)?.start:0,
+  const room=shared(),r={kind:'git',id:v.id,own:v.own||'',worker:v.worker,remote:!!room,start:room?sharedRepos(room).find(x=>x.id===v.id)?.start:0,
    patches:new Map(),open:new Map(),...item};
-  r.key=[r.id,r.worker,r.type,r.commit?.id||r.range?.from+'-'+r.range?.to,r.fileKind||''].join('|');
+  r.key=[r.id,r.own,r.worker,r.type,r.commit?.id||r.range?.from+'-'+r.range?.to,r.fileKind||''].join('|');
   const old=centre.read();
   centre.open(old?.key===r.key&&!old.problem?Object.assign(old,{file:r.file}):r);
   if(r.file)aim(centre.read())
  }
+ // Two states of a repository from outside the panel.
+ const between=(id,range,title)=>openRead({id,worker:''},{type:'compare',range,title,hint:title+' · '+range.to.slice(0,8),icon:'GitCompareArrows'});
  const readCommit=(v,c,list)=>openRead(v,{type:'log',commit:c,list,title:c.subject||'제목 없음',icon:'GitCommitHorizontal',hint:c.subject+' · '+c.id.slice(0,8)});
  function showRead(box,r){
   if(box.owner!==r){box.owner=r;box.innerHTML='<div class="rvBar row readBar"></div><div class="rvFiles scroll" data-read-list><div class="readMessage"></div></div>'}
@@ -506,8 +526,8 @@ const gitView=(()=>{
     const f=r.files[i];
     try{
      const p=await ask(r,'patch',{kind:f.kind,id:r.commit?.id,path:f.path,from:r.detail?.from,to:r.detail?.to});
-     r.patches.set(i,reviewRows(p,f.kind==='new'))
-    }catch(e){r.patches.set(i,{rows:[],problem:String(e?.message??e)})}
+     r.patches.set(i,{...reviewRows(p,f.kind==='new'),version:p.version})
+    }catch(e){r.patches.set(i,{rows:[],problem:String(e?.message??e),version:null})}
     repaint(r)
    }
   })().finally(()=>{r.filling=null})
@@ -535,7 +555,7 @@ const gitView=(()=>{
    paint(el.firstChild,f.locked?'<span class="rvName row">'+ic('Lock',14)+reviewView.pathHtml(f.path)+'</span><small>표시 제한</small>':
     btn('vcs:readToggle:'+i,ic(open?'ChevronDown':'ChevronRight',14)+reviewView.pathHtml(f.path),'rvName',f.path,'aria-expanded="'+!!open+'"')+
     (flag[f.change]&&f.change!=='M'?'<small>'+flag[f.change]+'</small>':'')+amounts([f])+
-    '<span class="row rvActs end">'+icon('readRef:file:'+i,'AtSign','파일을 대화에 참조')+icon('readRef:diff:'+i,'FileDiff','변경 내용을 대화에 참조')+citeBtn('readCite:file:'+i,'file',r,r.commit,f,r.detail)+'</span>');
+    '<span class="row rvActs end">'+icon('readRef:file:'+i,'AtSign','파일을 대화에 참조')+icon('readRef:diff:'+i,'FileDiff','변경 내용을 대화에 참조')+citeBtn('readCite:file:'+i,'file',r,r.commit,f,r.detail,p)+'</span>');
    paint(el.lastChild,!open||f.locked?'':!p?'<div class="gitNote">변경 내용을 읽는 중…</div>':p.problem?'<div class="gitNote gold">'+esc(p.problem)+'</div>':
     p.binary?'<div class="gitNote">바이너리 파일입니다.</div>':!p.rows.length?'<div class="gitNote">내용 차이가 없습니다.</div>':
     '<div class="rvCode" tabindex="0" role="group" aria-label="'+esc(f.path)+' 변경 내용">'+reviewCode(p.rows,split)+'</div>'+(p.more?'<div class="gitNote">일부만 표시했습니다. 나머지는 파일에서 확인하세요.</div>':''))
@@ -554,7 +574,7 @@ const gitView=(()=>{
   if(op==='readSplit'){lay().diffStyle=lay().diffStyle===2?1:2;save();return repaint(r)}
   if(op==='readCopy')return skiffMenus.copy(r.commit.id,'커밋 해시를 복사했어요.');
   if(op==='readRef')return refer(a,r,r.commit,r.files?.[+b],r.detail);
-  if(op==='readCite')return cite(a,r,r.commit,r.files?.[+b],r.detail);
+  if(op==='readCite')return cite(a,r,r.commit,r.files?.[+b],r.detail,r.patches.get(+b));
   if(op==='readToggle'){r.open.set(i,!r.open.get(i));repaint(r);return fillRead(r)}
   if(op==='readStep'){
    const at=r.list.findIndex(c=>c.id===r.commit.id),next=r.list[at+i];
@@ -579,7 +599,7 @@ const gitView=(()=>{
   if(desktop.child)return desktop.gitAction({uid:v.uid,revision:v.revision,action,index,query});
   if(!currentView(v)||!open())return;
   remember();
-  if(v.loading&&action!=='repo'&&action!=='refresh'&&action!=='root')return;
+  if(v.loading&&action!=='repo'&&!['refresh','root','home'].includes(action))return;
   let n=Number(index);
   if(action==='step'){
    if(!v.base||!['log','changes'].includes(v.choice)||Math.abs(n)!==1)return;
@@ -587,16 +607,18 @@ const gitView=(()=>{
    action=v.choice==='log'?'commit':'file'
   }
   if(action==='repo'&&v.repos[n]){
-   v.id=v.repos[n].id;v.worker='';v.input=v.query=v.ref=v.refName=v.from=v.to='';v.autoWorker=null;v.base=null;positions.clear();return load(v)
+   v.id=v.repos[n].id;v.own=!v.remote&&v.id===cur().localId?cur().uid:'';
+   v.worker=v.input=v.query=v.ref=v.refName=v.tied=v.from=v.to='';v.base=null;positions.clear();return load(v)
   }
-  if(action==='tree'||action==='root'){
-   const tree=v.base?.trees[n];if(action==='tree'&&!tree?.uid)return;
-   v.worker=action==='root'?'':tree.uid;v.choice='changes';v.ref=v.refName='';v.autoWorker=null;v.base=null;positions.clear();return load(v)
+  if(['tree','root','home'].includes(action)){
+   const tree=v.base?.trees[n];if(action==='tree'&&!tree?.uid||action==='home'&&!v.home)return;
+   v.own=action==='home'?cur().uid:'';v.worker=action==='tree'?tree.uid:'';
+   v.choice='changes';v.ref=v.refName=v.tied='';v.base=null;positions.clear();return load(v)
   }
   if(action==='refresh')return load(v);
   if(!v.base)return;
   if(action==='mention')return mention(v,index);
-  if(action==='cite')return cite(index,v,v.commits[v.selected],files(v)[v.file],v.detail);
+  if(action==='cite')return cite(index,v,v.commits[v.selected],files(v)[v.file],v.detail,v.patch);
   if(['log','changes','trees','compare'].includes(action)){
    if(action==='trees'&&v.remote)return;
    v.choice=action;v.page='list';positions.clear();
@@ -625,8 +647,8 @@ const gitView=(()=>{
    const f=files(v)[n];
    if(!detailed(v)){
     if(v.choice==='compare')return openRead(v,{type:'compare',range:{from:v.detail.from,to:v.detail.to},title:v.from+' → '+v.to,icon:'GitCompareArrows',file:f.path,fileKind:f.kind});
-    if(reviewView.openFile({id:v.id,worker:v.worker,path:f.path}))return;
-    return openRead(v,{type:'changes',given:[f],title:f.path.split('/').at(-1),hint:f.path,icon:'FileDiff',file:f.path,fileKind:f.kind})
+    if(!v.apart&&reviewView.openFile({id:v.id,worker:v.worker,path:f.path}))return;
+    return openRead(v,{type:'changes',given:[f],head:v.base.trees.find(t=>t.current)?.id,title:f.path.split('/').at(-1),hint:f.path,icon:'FileDiff',file:f.path,fileKind:f.kind})
    }
    v.file=n;v.page='detail';return load(v,'patch')
   }
@@ -653,5 +675,5 @@ const gitView=(()=>{
   const key=e.target.dataset?.gitScroll;
   if(key)positions.set(key,[e.target.scrollTop,e.target.scrollLeft])
  },true);
- return {slot,enabled,remember,mount,receive,refresh,act,fromTool,reviewWorker,workerHistory,show,tabs,canRead,showRead,redraw:()=>current&&draw()}
+ return {slot,enabled,remember,mount,receive,refresh,act,fromTool,reviewWorker,workerHistory,show,tabs,canRead,showRead,between,redraw:()=>current&&draw()}
 })();

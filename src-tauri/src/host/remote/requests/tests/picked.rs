@@ -4,10 +4,17 @@ use super::*;
 
 impl Lab {
     fn reads(&self, device: &str, on: bool) {
-        self.h.remote.lock().unwrap().devices.get_mut(device).unwrap()["fileRead"] = json!(on);
+        let mut r = self.h.remote.lock().unwrap();
+        let d = r.devices.get_mut(device).unwrap();
+        (d["fileRead"], d["gitRead"]) = (json!(on), json!(on));
     }
+    /// One that Git knows, which is what another device reads.
     fn file(&self, body: &str) {
-        std::fs::write(self.dir.path().join("app/note.txt"), body).unwrap();
+        let app = self.dir.path().join("app");
+        std::fs::write(app.join("note.txt"), body).unwrap();
+        for args in [&["init", "-q", "-b", "main"][..], &["add", "note.txt"]] {
+            crate::host::testing::git(&app, args);
+        }
     }
     fn ask(&self, device: &str, key: &str, mut a: Value) -> R<Value> {
         a["create"] = json!({"id":key,"target":self.target,"provider":"codex","composer":true});
@@ -203,7 +210,7 @@ fn a_draft_of_no_conversation_yet_does_not_outlive_the_share() {
 fn a_request_with_a_pick_from_before_a_withdrawal_waits_although_it_is_allowed_again() {
     let lab = Lab::new();
     lab.file("one\ntwo\n");
-    let read = |on: bool| local(&lab.h, json!({"op":"scope","device":"peer","excluded":[],"fileRead":on})).unwrap();
+    let read = |on: bool| local(&lab.h, json!({"op":"scope","device":"peer","excluded":[],"fileRead":true,"gitRead":on})).unwrap();
     read(true);
     let (key, plain, one) = (id(), id(), id());
     lab.op("peer", lab.first(&key, &plain, "먼저")).unwrap();
@@ -239,4 +246,116 @@ fn a_pointer_of_a_first_request_serves_no_one_else() {
     }
     assert!(lab.lines("nobody", &key).is_err());
     assert!(lab.h.remote.lock().unwrap().rooms.is_empty() && lab.calls().is_empty());
+}
+
+#[test]
+fn another_provider_gets_what_was_picked_as_far_as_the_device_may_read_it() {
+    let lab = Lab::new();
+    lab.reads("peer", true);
+    lab.file("one\ntwo\nthree\n");
+    lab.go("x.claude");
+    lab.h.remote.lock().unwrap().targets.get_mut(&lab.target).unwrap()["choices"] = json!([{"provider":"codex"},{"provider":"claude"}]);
+    let (key, one) = (id(), id());
+    let cite = lab.lines("peer", &key).unwrap();
+    let sid = lab.op("peer", with(lab.first(&key, &one, "[work][limit:x] 이 줄 고치기"), json!([cite]))).unwrap()["room"]["id"].as_str().unwrap().to_owned();
+    lab.is(&one, "failed");
+    assert_eq!(lab.item("peer", &sid, &one)["class"], "quota");
+    lab.reads("peer", false);
+    assert_eq!(lab.act("peer", &sid, "handoff", &one, json!({"provider":"claude"})).unwrap()["ok"], true);
+    lab.is(&one, "failed");
+    assert!(lab.item("peer", &sid, &one)["hold"].is_string());
+    assert_eq!(lab.calls().len(), 1);
+    // Allowed again, it still goes to the other one, with the lines.
+    lab.reads("peer", true);
+    assert_eq!(lab.act("peer", &sid, "again", &one, json!({})).unwrap()["ok"], true);
+    lab.done(&one);
+    let last = lab.calls().last().unwrap().clone();
+    let prompt = last["prompt"].as_str().unwrap();
+    assert!(prompt.contains("two") && !prompt.contains("three") && prompt.contains("npm run build"), "{prompt}");
+    assert_eq!((&last["provider"], &last["prior"], lab.calls().len()), (&json!("claude"), &Value::Null, 2));
+}
+
+impl Lab {
+    /// `note.txt` as Git has it, for a device whose sharing is stored.
+    fn tracked(&self) {
+        self.file("one\ntwo\n");
+        let app = self.dir.path().join("app");
+        for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["commit", "-qm", "initial"]] {
+            crate::host::testing::git(&app, args);
+        }
+        self.git(true);
+    }
+    fn git(&self, on: bool) {
+        local(&self.h, json!({"op":"scope","device":"peer","excluded":[],"fileRead":true,"gitRead":on})).unwrap();
+    }
+    fn given(&self, text: &str) -> usize {
+        self.calls().iter().filter(|c| c["prompt"].as_str().unwrap().contains(text)).count()
+    }
+}
+
+#[test]
+fn a_waiting_request_with_a_file_is_held_once_git_is_withdrawn() {
+    let lab = Lab::new();
+    lab.tracked();
+    let (key, plain, one, two) = (id(), id(), id(), id());
+    let sid = lab.op("peer", lab.first(&key, &plain, "[until:one] 먼저")).unwrap()["room"]["id"].as_str().unwrap().to_owned();
+    let cite = lab.lines("peer", &key).unwrap();
+    lab.op("peer", with(lab.first(&key, &one, "이 줄 설명"), json!([cite]))).unwrap();
+    lab.git(false);
+    lab.go("one");
+    lab.done(&plain);
+    lab.until("held", || lab.hold(&one).is_string());
+    assert_eq!((lab.hold(&one), lab.state(&one).as_str(), lab.calls().len()), (json!(cites::ENDED), "waiting", 1));
+    // Given again it is another grant, so it has to be picked again.
+    lab.git(true);
+    let change = |action: &str| {
+        let list = lab.op("peer", lab.on("peer", &sid, json!({"action":"list"}))).unwrap();
+        lab.op("peer", lab.on("peer", &sid, json!({"action":action,"id":id(),"request":one,"version":list["items"][0]["version"]}))).unwrap()
+    };
+    assert_eq!(change("release")["ok"], true);
+    lab.quiet();
+    assert_eq!((lab.hold(&one), lab.calls().len()), (json!(cites::LOST), 1));
+    assert_eq!(change("cancel")["ok"], true);
+    let cite = lab.lines("peer", &key).unwrap();
+    lab.op("peer", with(lab.first(&key, &two, "이 줄 설명"), json!([cite]))).unwrap();
+    lab.done(&two);
+    assert_eq!((lab.calls().len(), lab.given("two")), (2, 1));
+}
+
+#[test]
+fn a_grant_that_ends_before_the_prompt_leaves_sends_nothing() {
+    let lab = Lab::new();
+    lab.tracked();
+    let (key, plain) = (id(), id());
+    let sid = lab.op("peer", lab.first(&key, &plain, "먼저")).unwrap()["room"]["id"].as_str().unwrap().to_owned();
+    lab.done(&plain);
+    let fake = lab.dir.path().join("projects.fake");
+    // Withdrawn, and withdrawn and given again.
+    for (again, why) in [(false, cites::ENDED), (true, cites::LOST)] {
+        let one = id();
+        let cite = lab.lines("peer", &key).unwrap();
+        lab.go("leave");
+        lab.op("peer", with(lab.first(&key, &one, "이 줄 설명"), json!([cite]))).unwrap();
+        lab.until("everything was read", || fake.join("leaving").exists());
+        lab.git(false);
+        if again { lab.git(true); }
+        std::fs::remove_file(fake.join("leave")).unwrap();
+        std::fs::remove_file(fake.join("leaving")).unwrap();
+        lab.is(&one, "failed");
+        let v = lab.item("peer", &sid, &one);
+        assert_eq!((&v["class"], &v["why"]), (&json!("refused"), &json!(why)), "{v}");
+        let calls = lab.calls().len();
+        lab.quiet();
+        assert_eq!((lab.state(&one).as_str(), lab.calls().len()), ("failed", calls));
+        let (n, sent): (i64, i64) = lab.h.store.lock().unwrap().db.query_row("SELECT count(*),sum(sent) FROM attempts WHERE request=?1", [&one], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((n, sent), (1, 0));
+        lab.git(true);
+    }
+    // One without a reference has nothing to lose by it.
+    lab.go("leave");
+    let (free, _) = lab.send("peer", &sid, "그냥");
+    lab.until("ready", || fake.join("leaving").exists());
+    lab.git(false);
+    std::fs::remove_file(fake.join("leave")).unwrap();
+    lab.done(&free);
 }

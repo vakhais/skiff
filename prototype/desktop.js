@@ -148,14 +148,14 @@ const desktop=(()=>{
  function syncFiles(force=false){
   const id=owner(5),s=cur();
   if(child||id==null||!s.localId||remoteUI.current()){sentFiles=null;return}
-  const root=localRoot(s),tree=treeOf(s.localId);
+  const root=localRoot(s),tree=treeOf(s);
   const version=[id,s.uid,root,tree,modeOf(s),pickedFiles.get(s.uid),...tree.open];
   if(!force&&sentFiles?.length===version.length&&version.every((v,i)=>sentFiles[i]===v))return;
   sentFiles=version;
   if(root){
    const visit=dir=>{
     const page=tree.dirs.get(dir);
-    if(!page){queueMicrotask(()=>loadDir(root.id,dir));return}
+    if(!page){queueMicrotask(()=>loadDir(s,dir));return}
     for(const entry of page.entries||[])if(entry.dir&&!entry.blocked&&tree.open.has(entry.path))visit(entry.path)
    };
    visit('')
@@ -242,7 +242,7 @@ const desktop=(()=>{
    }else if(m.type==='fileState'&&m.uid===cur().uid&&(slot===5||slot===6)){
     const s=cur();
     localRoots=m.root?[m.root]:[];
-    fileTrees.set(s.localId,m.tree);sessionModes.set(s.uid,m.mode);
+    fileTrees.set(treeKey(s),m.tree);sessionModes.set(s.uid,m.mode);
     pickedFiles.clear();if(m.files.length)pickedFiles.set(s.uid,{files:m.files});
     const pane=$('.work[data-active="5"] .workBody');
     if(pane){
@@ -275,7 +275,10 @@ const desktop=(()=>{
    // Reject stale items and mode changes, including a delayed click after a session switch.
    const tree=document.createElement('template');
    tree.innerHTML=fileTree(s);
-   if([...tree.content.querySelectorAll('button')].some(b=>b.dataset.go===m.action))perform(m.action);
+   // In the main tree, the path-only action now lives in the file menu.
+   // A child still sends it directly. Require that exact visible file.
+   const preview=m.action?.startsWith('localMention:')?m.action.replace('localMention:','localPreview:'):null;
+   if([...tree.content.querySelectorAll('button')].some(b=>b.dataset.go===m.action||preview&&b.dataset.go===preview))perform(m.action);
    return
   }
   if(m.type==='hello'){
@@ -306,14 +309,16 @@ const desktop=(()=>{
  }
  function menu(){
   const active=lay().tool;
-  modal('dockMenu',toolNames[active]+' 배치',
-   (child?menuItem('dock','PanelRight','원래 위치'):toolSurface.mainOnly(active)?
-    menuItem('expandTool',ui.expanded?'Minimize2':'Maximize2',ui.expanded?'작업 공간으로 돌아가기':'전체 화면으로 보기','이 연결은 메인 창에서만 사용할 수 있습니다.'):
-    menuItem('detach','ExternalLink','이 탭만 새 창으로')+
-    menuItem('expandTool',ui.expanded?'Minimize2':'Maximize2',ui.expanded?'작업 공간으로 돌아가기':'전체 화면으로 보기'))+
-   each(sides,s=>menuItem('dock:'+s,'PanelsTopLeft',sideNames[s]+' 도킹'))+
-   (child?'':menuItem('combine','LayoutGrid','도킹된 탭 한곳에 모으기')+
-    (open.size?menuItem('windowList','ExternalLink','분리된 창 관리'):menuItem('detachAll','ExternalLink','전체 도구를 한 창으로 분리',toolSurface.live()?'연결 설정은 메인 창에서 관리합니다.':''))))
+  const anchor=$('[data-go="dockMenu"]')||$('.work[data-active="'+active+'"] [data-go="toolMore"]')||$('.work [data-go="toolMore"]');
+  if(!anchor)return;
+  const items=child?[{go:'dock',icon:'PanelRight',label:'원래 위치'}]:[
+   ...(!toolSurface.mainOnly(active)?[{go:'detach',icon:'ExternalLink',label:'이 탭만 새 창으로'}]:[]),
+   {go:'expandTool',icon:ui.expanded?'Minimize2':'Maximize2',label:ui.expanded?'작업 공간으로 돌아가기':'전체 화면으로 보기'}];
+  items.push(...sides.map((s,i)=>({go:'dock:'+s,label:sideNames[s]+' 도킹',icon:'PanelsTopLeft',divider:!i})));
+  if(!child)items.push({go:'combine',icon:'LayoutGrid',label:'도킹된 탭 한곳에 모으기',divider:true},
+   open.size?{go:'windowList',icon:'ExternalLink',label:'분리된 창 관리'}:
+    {go:'detachAll',icon:'ExternalLink',label:'전체 도구를 한 창으로 분리',description:toolSurface.live()?'연결 설정은 메인 창에서 관리합니다.':''});
+  skiffMenus.list(anchor,items,{choice:true,name:toolNames[active]+' 배치',width:262,end:true})
  }
  let firstZoomAt=0,zooming=false,fullscreen=false;
  const zoomTitle=()=>fullscreen?'전체 화면 종료':maximized?'이전 크기로':'최대화';

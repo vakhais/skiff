@@ -155,6 +155,7 @@ async function exercise({page,resize,capture,widths}){
  await key('Escape');await key('Escape');await gone('dialog');
  assert.equal(await page.locator('#peerCode').count(),0);
  await get('.tree [data-go^="localEdit:"]').click();await has('#projectTitle');
+ await get('.repoEntry [data-repo-more]>summary').click();
  await get('.repoEntry select[data-cap]').click();await has(menu);await inside();
  await key('Escape');await key('Escape');await gone('dialog');
  await click('tool:5');await has('.fileNode');
@@ -166,7 +167,7 @@ async function exercise({page,resize,capture,widths}){
  await key('Escape');await click('toolList');await has(menu);await key('Escape');
  await key('Control+Shift+d');
  await has('#notice.visible');assert.ok(await get('#notice').innerText().then(t=>t.includes('메인 창')));
- await click('toolMore');await page.locator('.selectMenu button').filter({hasText:'탭 배치'}).click();await get('dialog [data-go="expandTool"]').click();
+ await click('toolMore');await page.locator('.selectMenu button').filter({hasText:'탭 배치'}).click();await get('.selectMenu [data-go="expandTool"]').click();
  await has('#app.toolFull');await key('Escape');await gone('#app.toolFull');
  await click('localModes');await has('.selectMenu');await inside();await capture('mode');
  await key('ArrowDown');await key('Escape');
@@ -230,7 +231,8 @@ async function catalog({page,click,get,key,has,gone,capture}){
  const edit=async name=>{
   await click('hostTools:list:database');
   if(name){
-   await page.locator('dialog .connLine').filter({hasText:name}).locator('[data-go^="hostTools:edit:"]').click()
+   await page.locator('#hostPage .connLine').filter({hasText:name}).locator('[data-go^="hostTools:more:"]').click();
+   await get('.selectMenu [data-go^="hostTools:edit:"]').click()
   }else await click('hostTools:new');
   await has('#hostConnection')
  };
@@ -242,6 +244,7 @@ async function catalog({page,click,get,key,has,gone,capture}){
   await edit();
   for(const [k,v] of Object.entries({name,login:'lab_reader',database:'demo',address:'127.0.0.1'}))await field(k).fill(v);
   if(schemaOnly){
+   await get('#hostAdvanced>summary').click();
    await get('#toolPolicies').evaluate(el=>el.closest('details').open=true);
    await field('policy_query').click();await key('End');await key('Enter');
    assert.equal(await field('policy_query').inputValue(),'deny')

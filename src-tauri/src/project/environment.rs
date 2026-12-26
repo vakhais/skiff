@@ -213,10 +213,34 @@ fn mentioned<'a>(folder: &str, mut before: &'a str, words: &'a [String]) -> Vec<
 /// one of them is looked at before it runs. What those files load themselves
 /// is not followed. `at`: a checkout of `commit`.
 pub(super) fn rewritten(at: &Path, command: &str, base: &str, commit: &str) -> Result<Vec<String>> {
+    let mut words: Vec<String> = argv(command).iter().map(|w| w.replace('\\', "/")).collect();
+    let first = words.first().map(|w| program(w).to_owned()).unwrap_or_default();
+    if matches!(first.as_str(), "sh" | "bash" | "zsh" | "dash" | "cmd" | "powershell" | "pwsh" | "env") {
+        words = words.iter().flat_map(|w| shell_words(w)).collect();
+    } else {
+        let values: Vec<String> = words.iter().filter(|w| w.starts_with('-')).filter_map(|w| w.split_once('=')).map(|(_, v)| v.to_owned()).collect();
+        words.extend(values);
+    }
+    follow(at, &words, &|folder, line, _| match line {
+        Some(line) => mentioned(folder, "", &shell_words(line)),
+        None => mentioned(folder, &first, &words[words.len().min(1)..]),
+    }, Some(base), commit, None, &mut Scripts::new())
+}
+/// The files that a command, or this script of the package in the folder,
+/// names by what is not the same any more, as (folder it is in then, word).
+type Names<'a> = &'a dyn Fn(&str, Option<&str>, &[String]) -> Vec<(String, String)>;
+/// The scripts that are run of each `package.json`. An empty name: there are
+/// too many packages to follow.
+pub(super) type Scripts = HashMap<String, HashSet<String>>;
+/// `among`: these files instead of those that differ from `base`.
+fn follow(at: &Path, words: &[String], named: Names, base: Option<&str>, commit: &str, among: Option<Vec<String>>, ran: &mut Scripts) -> Result<Vec<String>> {
     let list = |args: &[&str]| -> Result<Vec<String>> {
         Ok(String::from_utf8_lossy(&git(at, args)?).split('\0').filter(|n| !n.is_empty()).map(str::to_owned).collect())
     };
-    let changed = list(&["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--relative", base, commit])?;
+    let changed = match among {
+        Some(names) => names,
+        None => list(&["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--relative", base.unwrap_or(commit), commit])?,
+    };
     let show = |c: &str, name: &str| git(at, &["show", &format!("{c}:./{name}")]).ok();
     // Packages and links in it. (mode type id \t name)
     let (mut packages, mut links) = (vec![], vec![]);
@@ -229,17 +253,9 @@ pub(super) fn rewritten(at: &Path, command: &str, base: &str, commit: &str) -> R
         }
     }
 
-    let mut words: Vec<String> = argv(command).iter().map(|w| w.replace('\\', "/")).collect();
-    let first = words.first().map(|w| program(w).to_owned()).unwrap_or_default();
-    if matches!(first.as_str(), "sh" | "bash" | "zsh" | "dash" | "cmd" | "powershell" | "pwsh" | "env") {
-        words = words.iter().flat_map(|w| shell_words(w)).collect();
-    } else {
-        let values: Vec<String> = words.iter().filter(|w| w.starts_with('-')).filter_map(|w| w.split_once('=')).map(|(_, v)| v.to_owned()).collect();
-        words.extend(values);
-    }
-    let (mut found, mut names, mut lines) = (vec![], mentioned("", &first, &words[words.len().min(1)..]), vec![]);
+    let (mut found, mut names, mut lines) = (vec![], named("", None, &changed), vec![]);
     // Also what a script passes on to a package in another folder.
-    let mut all = words.clone();
+    let mut all = words.to_vec();
     if words.iter().any(|w| MANAGERS.contains(&program(w))) {
         let mut folders = vec![String::new()];
         let mut led = words.iter().any(|w| ELSEWHERE.contains(&w.split('=').next().unwrap_or("")));
@@ -249,7 +265,7 @@ pub(super) fn rewritten(at: &Path, command: &str, base: &str, commit: &str) -> R
             next += 1;
             let own = |name: &str| if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") };
             let file = own("package.json");
-            let (old, new) = (show(base, &file), show(commit, &file));
+            let (old, new) = (base.and_then(|b| show(b, &file)), show(commit, &file));
             let read = |b: &Option<Vec<u8>>| b.as_ref().map(|b| serde_json::from_slice::<Value>(b).ok());
             let (was, now) = (read(&old), read(&new));
             // One that cannot be read is not taken for the same.
@@ -257,7 +273,8 @@ pub(super) fn rewritten(at: &Path, command: &str, base: &str, commit: &str) -> R
                 (Some(Some(a)), Some(Some(b))) => ["scripts", "packageManager"].iter().all(|k| a[k] == b[k]),
                 _ => false,
             };
-            if !same { found.push(file); }
+            if !same { found.push(file.clone()); }
+            if new.is_some() { ran.entry(file.clone()).or_default(); }
             found.extend(CHOOSERS.iter().map(|n| own(n)).filter(|n| changed.contains(n)));
             let scripts = now.flatten().map_or(Value::Null, |v| v["scripts"].clone());
             let (mut open, mut seen) = (all.clone(), HashSet::new());
@@ -272,7 +289,8 @@ pub(super) fn rewritten(at: &Path, command: &str, base: &str, commit: &str) -> R
                 for name in runs.iter().flat_map(|n| [format!("pre{n}"), (*n).to_owned(), format!("post{n}")]) {
                     let Some(line) = scripts[&name].as_str().filter(|_| seen.insert(name.clone())) else { continue };
                     let inner = shell_words(line);
-                    names.extend(mentioned(&folder, "", &inner));
+                    ran.entry(file.clone()).or_default().insert(name.clone());
+                    names.extend(named(&folder, Some(line), &changed));
                     lines.push((folder.clone(), line.replace('\\', "/").to_lowercase()));
                     led |= inner.iter().any(|w| ELSEWHERE.contains(&w.as_str()));
                     // A script that runs others of the package.
@@ -285,7 +303,10 @@ pub(super) fn rewritten(at: &Path, command: &str, base: &str, commit: &str) -> R
             if led && folders.len() == 1 {
                 // Only a package with a change in it can have changed.
                 folders.extend(packages.iter().filter(|p| changed.iter().any(|c| c.strip_prefix(p.as_str()).is_some_and(|r| r.starts_with('/')))).cloned());
-                if folders.len() > FOLLOWED { return Ok(vec!["package.json".into()]); }
+                if folders.len() > FOLLOWED {
+                    ran.insert(String::new(), HashSet::new());
+                    return Ok(vec!["package.json".into()]);
+                }
             }
         }
     }
@@ -298,16 +319,16 @@ pub(super) fn rewritten(at: &Path, command: &str, base: &str, commit: &str) -> R
         }
         // Above the project: the same only if Git has it, unchanged.
         let id = |c: &str| git(at, &["rev-parse", "--verify", "--quiet", &format!("{c}:./{folder}{}{word}", if folder.is_empty() { "" } else { "/" })]).ok();
-        if under(&under(at, &folder), &word).is_file() && (id(commit).is_none() || id(base) != id(commit)) {
+        if under(&under(at, &folder), &word).is_file() && (id(commit).is_none() || base.and_then(id) != id(commit)) {
             found.push(word);
         }
     }
     // A name that is a link, or is below one, stands for what it leads to.
-    let mut next = 0;
+    let (mut next, most) = (0, files.len() + FOLLOWED);
     while next < files.len() && !links.is_empty() && !changed.is_empty() {
         let file = files[next].clone();
         next += 1;
-        if next > FOLLOWED {
+        if next > most {
             found.push(file);
             break;
         }
@@ -342,6 +363,157 @@ pub(super) fn rewritten(at: &Path, command: &str, base: &str, commit: &str) -> R
     found.sort();
     found.dedup();
     Ok(found)
+}
+// What a hook runs, told from its text. It is no shell: where a text can be
+// meant in several ways, each of them counts.
+
+/// Programs that run the file or the folder they are given.
+const RUNNERS: [&str; 21] = ["sh", "bash", "zsh", "dash", "ksh", "node", "bun", "deno", "tsx", "ts-node", "python", "python3", "ruby", "perl", "php",
+    "pwsh", "powershell", "run-parts", "import", "from", "require"];
+/// What stands in front of a program.
+const LEADS: [&str; 19] = ["if", "then", "elif", "else", "while", "until", "do", "!", "{", "time", "exec", "command", "env", "nohup", "sudo", "npx", "run",
+    ".", "source"];
+/// Programs that run nothing of what they are given.
+const READERS: [&str; 17] = ["echo", "printf", "test", "[", "[[", "grep", "egrep", "fgrep", "rg", "diff", "cmp", "wc", "ls", "rm", "mkdir", "touch", "chmod"];
+const GIT_READS: [&str; 16] = ["add", "rm", "diff", "diff-index", "diff-files", "diff-tree", "show", "log", "status", "ls-files", "grep", "check-ignore",
+    "checkout", "restore", "reset", "stash"];
+
+fn runner(word: &str) -> bool {
+    RUNNERS.contains(&program(word))
+}
+/// Every command in a text, with those it is piped into behind a `|`, but not
+/// what only reads or names files. What a substitution runs is a command of
+/// its own and leaves `$_`, which leads anywhere.
+fn commands(text: &str) -> Vec<Vec<String>> {
+    let text = text.replace('\r', "").replace("\\\n", " ").replace("require(", "require ").replace("import(", "import ");
+    let plain: String = text.lines().filter(|l| l.starts_with("#!") || !l.trim_start().starts_with('#')).flat_map(|l| [l, "\n"]).collect();
+    let (mut done, mut open, mut chars) = (vec![], vec![(String::new(), '\0')], plain.chars().peekable());
+    while let Some(c) = chars.next() {
+        let (out, end) = open.last_mut().unwrap();
+        if c == *end {
+            done.extend(open.pop());
+        } else if c == '`' || c == '$' && chars.next_if_eq(&'(').is_some() {
+            out.push_str("$_");
+            open.push((String::new(), if c == '`' { c } else { ')' }));
+        } else if c == '$' && chars.next_if_eq(&'{').is_some() {
+            out.push_str("$_");
+            chars.by_ref().find(|c| *c == '}');
+        } else {
+            out.push(c);
+        }
+    }
+    done.extend(open);
+    let quiet = |part: &str| {
+        let mut words = part.split_whitespace().skip_while(|w| LEADS.contains(w) || w.contains('='));
+        let first = words.next().unwrap_or("");
+        READERS.contains(&first) || first == "git" && words.next().is_some_and(|w| GIT_READS.contains(&w)) || first.starts_with('#') && !first.starts_with("#!")
+    };
+    let mut all = vec![];
+    for (text, _) in done {
+        for line in text.replace("||", ";").split(['\n', ';', '&', '(', ')']) {
+            // What reads a file can hand it to a shell.
+            let fed = shell_words(line).iter().any(|w| runner(w));
+            let parts: Vec<Vec<String>> = line.split('|').filter(|p| fed || !quiet(p)).map(shell_words).filter(|w| !w.is_empty()).collect();
+            if !parts.is_empty() { all.push(parts.join(&"|".to_owned())); }
+        }
+    }
+    all
+}
+/// A path without what leads to the top of the checkout, like `$root/`.
+fn bare(word: &str) -> &str {
+    let mut rest = if word.starts_with(['/', '$']) { word.split_once('/').map_or("", |w| w.1) } else { word };
+    while let Some(r) = ["/", "./", "../"].iter().find_map(|p| rest.strip_prefix(p)) { rest = r; }
+    if matches!(rest, "." | "..") { "" } else { rest }
+}
+/// Whether a name fits `*` and `?`, where `**` goes on into folders.
+fn fits(pattern: &str, name: &str) -> bool {
+    let (pattern, name) = (pattern.replace("**/", "**").into_bytes(), name.as_bytes());
+    let mut row: Vec<bool> = (0..=name.len()).map(|n| n == 0).collect();
+    for (i, p) in pattern.iter().enumerate() {
+        let deep = pattern.get(i + 1) == Some(&b'*');
+        let mut next = vec![*p == b'*' && row[0]];
+        for (n, c) in name.iter().enumerate() {
+            next.push(if *p == b'*' { row[n + 1] || next[n] && (deep || *c != b'/') } else { row[n] && (p == c || *p == b'?' && *c != b'/') });
+        }
+        row = next;
+    }
+    row[name.len()]
+}
+fn below<'a>(folder: &'a str, all: &'a [String]) -> impl Iterator<Item = &'a String> {
+    all.iter().filter(move |n| n.strip_prefix(folder).is_some_and(|r| r.starts_with('/')))
+}
+/// The files a hook or a script of a package names, as (folder it is in, word).
+fn called(folder: &str, text: &str, changed: &[String]) -> Vec<(String, String)> {
+    let all = commands(text);
+    // Where a variable leads is not known: to any folder the text names.
+    let named: Vec<String> = all.iter().flatten().filter_map(|w| inside(folder, bare(w))).filter(|d| below(d, changed).next().is_some()).collect();
+    // Which folder a subshell or a way back leaves it in is not told either,
+    // so all of them stay.
+    let (mut here, mut lost, mut folders) = (folder.to_owned(), false, vec![folder.to_owned()]);
+    let mut out: Vec<(String, String)> = changed.iter().filter(|c| c.contains(' ') && text.contains(c.as_str())).map(|c| (String::new(), c.clone())).collect();
+    for words in &all {
+        let fed = words[0] == "for" || words.iter().any(|w| runner(w));
+        // 1: the next word is a program, 2: it is what a program runs.
+        let (mut before, mut run) = ("", 1);
+        for word in words {
+            let last = std::mem::replace(&mut before, word);
+            if matches!(last, "cd" | "pushd") {
+                if word.starts_with('-') && word != "-" { before = last; continue; }
+                let odd = word == "-" || word.starts_with('$') || absolute(word);
+                lost |= odd;
+                let straight = inside(folder, bare(word)).unwrap_or_default();
+                here = if odd { straight.clone() } else { inside(&here, word).unwrap_or(folder.to_owned()) };
+                folders.extend([here.clone(), straight]);
+                continue;
+            }
+            if word == "|" { run = 1; continue; }
+            // `npm run unit` names a script, not a file.
+            if word.starts_with('-') || matches!(program(last), "npm" | "pnpm" | "yarn" | "run" | "run-script") && !word.contains(['.', '/']) { continue; }
+            let runs = run;
+            run = if runner(word) || run == 2 && last.starts_with('-') { 2 } else if run == 1 && LEADS.contains(&word.as_str()) { 1 } else { 0 };
+            let mut ways = vec![bare(word)];
+            if !word.starts_with('$') && !absolute(word) && ways[0] != word { ways.push(word); }
+            // `python -m tests.run`
+            let module = word.replace('.', "/");
+            let modules = [format!("{module}.py"), format!("{module}/__main__.py")];
+            if last == "-m" { ways.extend(modules.iter().map(String::as_str)); }
+            let away: &[String] = if lost || word.starts_with('$') { &named } else { &[] };
+            for (at, way) in folders.iter().chain(away).flat_map(|f| ways.iter().map(move |w| (f, *w))).filter(|(_, w)| !w.is_empty()) {
+                let name = inside(at, way).unwrap_or_default();
+                if way.contains(['*', '?', '$']) {
+                    // A name made of a variable is any name.
+                    let mut any = String::new();
+                    for (n, part) in name.split('$').enumerate() {
+                        if n > 0 { any.push('*'); }
+                        any += if n > 0 { part.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_') } else { part };
+                    }
+                    if (fed || runs > 0 && way.contains('/')) && any.contains(|c: char| !"*?/.".contains(c)) {
+                        out.extend(changed.iter().filter(|c| fits(&any, c)).map(|c| (String::new(), c.clone())));
+                    }
+                } else if below(&name, changed).next().is_none() || runs == 2 {
+                    out.push((at.clone(), way.to_owned()));
+                }
+                // All that is in it, one after the other.
+                if last == "run-parts" || last == "find" && fed { out.extend(below(&name, changed).map(|c| (String::new(), c.clone()))); }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+/// The same for hooks, from their text.
+#[cfg(test)]
+pub(super) fn hooked(at: &Path, text: &str, base: &str, commit: &str) -> Result<Vec<String>> {
+    follow(at, &commands(text).concat(), &|folder, line, changed| called(folder, line.unwrap_or(text), changed), Some(base), commit, None, &mut Scripts::new())
+}
+/// Which of these files the hooks with this text run as `commit` has them.
+pub(super) fn reached(at: &Path, text: &str, commit: &str, among: Vec<String>) -> Result<(Vec<String>, Scripts)> {
+    let mut ran = Scripts::new();
+    let mut found = follow(at, &commands(text).concat(), &|folder, line, changed| called(folder, line.unwrap_or(text), changed), None, commit, Some(among.clone()), &mut ran)?;
+    if ran.remove("").is_some() { return Ok((among, Scripts::new())); }
+    found.retain(|f| among.contains(f));
+    Ok((found, ran))
 }
 
 /// Changed check files the user let run: the exact scope, and what it is for.
@@ -813,6 +985,8 @@ pub(crate) enum Keep {
     Unapplied,
     Changed,
     Files,
+    /// Nothing else is wrong with it.
+    Editor,
 }
 impl Keep {
     pub(crate) fn text(self) -> &'static str {
@@ -822,6 +996,7 @@ impl Keep {
             Keep::Unapplied => "반영되지 않은 변경",
             Keep::Changed => "커밋하지 않은 변경",
             Keep::Files => "보존할 파일 있음",
+            Keep::Editor => "편집기에서 사용 중",
         }
     }
 }
@@ -859,7 +1034,9 @@ pub(crate) fn judge(db: &Path, work: &Work) -> std::result::Result<(), Keep> {
         return Err(Keep::Unknown);
     }
     work.open(db).map_err(|_| Keep::Unknown)?;
-    settled(work)
+    settled(work)?;
+    // Not in `settled`: the next work may take over what an editor has open.
+    if workspace::in_editor(&work.path) { Err(Keep::Editor) } else { Ok(()) }
 }
 /// The same for a folder its caller has opened already.
 pub(super) fn settled(work: &Work) -> std::result::Result<(), Keep> {
@@ -983,7 +1160,7 @@ fn named_in(list: &str, own: u32, path: &Path) -> Option<bool> {
 /// Git's own removal, never forced. The branch stays. Only right after
 /// `unused` and a last look at what the folder holds.
 pub(crate) fn remove(common: &Path, path: &Path) -> Result<()> {
-    git(common, &["worktree", "remove", &crate::agent::plain(path)])?;
+    super::workspace::alone(common, || git(common, &["worktree", "remove", &crate::agent::plain(path)]))?;
     if path.exists() {
         return Err("일부 파일이 남았습니다.".into());
     }

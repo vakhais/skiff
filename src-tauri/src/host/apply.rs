@@ -7,10 +7,11 @@
 //! `applies.state`: open, checking, ready (waits for a decision), held,
 //! applying (the intent is recorded), applied.
 use super::{queue::Reader, *};
-use crate::project::{apply as git, candidate, workspace};
+use crate::project::{apply as git, candidate, checkpoint, workspace};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) mod joint;
+mod line;
 
 type R<T> = Result<T, String>;
 const RESTART: &str = "호스트가 다시 시작돼 검사 결과를 확인하지 못했습니다. 다시 확인하세요.";
@@ -18,12 +19,24 @@ const RESTART: &str = "호스트가 다시 시작돼 검사 결과를 확인하�
 const RETRY: i64 = 30 * 60;
 const GONE: &str = "반영 기록이 없습니다.";
 const BEGUN: &str = "이미 반영을 시작했습니다. 새 지시로 이어서 진행하세요.";
+const HOLD: &str = "사용자가 반영을 보류했습니다.";
+const AWAY: &str = "실행 컴퓨터에서 팀을 재개해야 이어집니다.";
+const ENDED: &str = "중단한 작업입니다. 대화에서 재개한 뒤 확인하세요.";
+const LOST: &str = "반영할 커밋을 확인하지 못했습니다.";
+const OTHERS: &str = "선택하지 않은 커밋이 함께 있어 반영을 보류했습니다.";
+const CHANGED: &str = "선택한 변경을 되돌렸습니다. 다시 확인하세요.";
+/// When what an applied row has came to its branch, as far as it says so.
+const LANDED: &str = "coalesce(json_extract(result,'$.intent.at'),landed_at,at)";
 
-fn err(e: impl std::fmt::Display) -> String {
+pub(super) fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
+/// A text that says something and is no document.
+pub(super) fn field<'a>(a: &'a Value, key: &str) -> Option<&'a str> {
+    a[key].as_str().filter(|s| !s.is_empty() && s.len() <= 4096)
+}
 fn text<'a>(a: &'a Value, key: &str) -> R<&'a str> {
-    a[key].as_str().filter(|s| !s.is_empty() && s.len() <= 4096).ok_or_else(|| "반영 요청을 확인하세요.".into())
+    field(a, key).ok_or_else(|| "반영 요청을 확인하세요.".into())
 }
 
 pub(super) fn tables(db: &Connection) -> rusqlite::Result<()> {
@@ -49,6 +62,10 @@ pub(super) fn tables(db: &Connection) -> rusqlite::Result<()> {
             db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN authority TEXT"))?;
         }
     }
+    // Stays when an applied row is opened again. Rows from before have none.
+    if !db.prepare("SELECT 1 FROM pragma_table_info('applies') WHERE name='landed_at'")?.exists([])? {
+        db.execute_batch("ALTER TABLE applies ADD COLUMN landed_at INTEGER")?;
+    }
     Ok(())
 }
 
@@ -65,7 +82,8 @@ struct Effort {
     head: i64,
     state: String,
     hold: Option<String>,
-    /// {"lanes":[…],"runs":[…]}
+    /// {"lanes":[…],"runs":[…]}. A pick also has {"op","n","from","by","run",
+    /// "strict","pick":{"target","base","commit","files"}}.
     proof: Value,
     approved: Option<String>,
     /// Who approved exactly that, see `Decisions`.
@@ -100,7 +118,88 @@ pub(super) fn register_team(db: &Connection, id: &str, git: &[&Value]) -> R<()> 
     for g in git {
         sessions.extend(g["workers"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
     }
-    register(db, id, "team", owner, first["project"].as_str().unwrap_or(""), &sessions, None)
+    register(db, id, "team", owner, first["project"].as_str().unwrap_or(""), &sessions, None)?;
+    widen(db, id, &sessions)
+}
+/// The plan of a team over several repositories. What a window registered for
+/// each of them when it made the folders becomes the one row of the team.
+pub(super) fn enter_team(db: &Connection, id: &str, lanes: &[Value]) -> R<()> {
+    register_team(db, id, &lanes.iter().map(|l| &l["git"]).collect::<Vec<_>>())?;
+    for l in lanes {
+        fold(db, id, text(l, "batch")?)?;
+    }
+    Ok(())
+}
+/// Everything said about `other` since it began counts for `id`, which is made
+/// from it where it is new. A hold stays one.
+fn fold(db: &Connection, id: &str, other: &str) -> R<()> {
+    let Some(e) = load(db, other)?.filter(|e| e.id != id && e.kind == "team" && matches!(e.state.as_str(), "open" | "held" | "ready")) else { return Ok(()) };
+    db.execute("INSERT OR IGNORE INTO applies(id,kind,session,project,sessions,seen,head,state,at) SELECT ?1,kind,session,project,sessions,seen,head,'open',at FROM applies WHERE id=?2", params![id, other]).map_err(err)?;
+    db.execute("UPDATE applies SET seen=min(seen,?2),head=min(head,?3) WHERE id=?1", params![id, e.seen, e.head]).map_err(err)?;
+    if e.hold.is_some() {
+        db.execute("UPDATE applies SET hold=?2,state='held',result=?3 WHERE id=?1 AND hold IS NULL", params![id, e.hold, e.result.to_string()]).map_err(err)?;
+    }
+    widen(db, id, &e.sessions)?;
+    db.execute("UPDATE OR IGNORE apply_calls SET apply=?1 WHERE apply=?2", params![id, other]).map_err(err)?;
+    for table in ["apply_calls", "apply_turns"] {
+        db.execute(&format!("DELETE FROM {table} WHERE apply=?1"), [other]).map_err(err)?;
+    }
+    db.execute("DELETE FROM applies WHERE id=?1", [other]).map_err(err)?;
+    Ok(())
+}
+/// An instruction to any of these counts, whoever of them was known before.
+fn widen(db: &Connection, id: &str, sessions: &[String]) -> R<()> {
+    let Some(e) = load(db, id)?.filter(|e| !matches!(e.state.as_str(), "applying" | "applied")) else { return Ok(()) };
+    let mut all = e.sessions.clone();
+    all.extend(sessions.iter().filter(|s| !e.sessions.contains(s)).cloned());
+    if all.len() > e.sessions.len() {
+        db.execute("UPDATE applies SET sessions=?2 WHERE id=?1", params![id, json!(all).to_string()]).map_err(err)?;
+    }
+    Ok(())
+}
+
+/// One fixed commit of a conversation that is not its whole work (docs/41):
+/// what takes chosen changes back, or brings them to the branch.
+pub(super) struct Pick<'a> {
+    pub op: &'a str,
+    pub n: usize,
+    /// The operation has parts in several repositories.
+    pub several: bool,
+    pub session: &'a str,
+    pub project: &'a str,
+    pub target: &'a str,
+    pub base: &'a str,
+    pub commit: &'a str,
+    pub files: usize,
+    /// Where the conversation stood when it was decided.
+    pub from: (i64, i64),
+    pub run: Option<&'a str>,
+    pub by: &'a str,
+    /// Only on the very commit the user saw it on.
+    pub strict: bool,
+    pub hold: Option<&'a str>,
+}
+impl Pick<'_> {
+    pub(super) fn id(op: &str, n: usize, several: bool) -> String {
+        if several { format!("{op}#{n}") } else { op.to_owned() }
+    }
+    /// Taken for its check already, or on hold. `seen`: another version of the
+    /// host must not take it for an answer to anything said before.
+    pub(super) fn enter(&self, db: &Connection) -> R<String> {
+        let id = Self::id(self.op, self.n, self.several);
+        let proof = json!({"op":self.op,"n":self.n,"from":[self.from.0, self.from.1],"by":self.by,"run":self.run,"strict":self.strict,
+            "pick":{"target":self.target,"base":self.base,"commit":self.commit,"files":self.files},"lanes":[],"runs":[]});
+        let (state, result) = if self.hold.is_some() { ("held", json!({"kind":"hold","reason":HOLD})) } else { ("checking", json!({})) };
+        db.execute("INSERT OR IGNORE INTO applies(id,kind,session,project,sessions,seen,head,state,hold,proof,result,at) VALUES(?1,'pick',?2,?3,?4,?5,0,?6,?7,?8,?9,?10)",
+            params![id, self.session, self.project, json!([self.session]).to_string(), i64::MAX, state, self.hold, proof.to_string(), result.to_string(), now()]).map_err(err)?;
+        Ok(id)
+    }
+}
+/// All picks of one operation, in the order of their parts.
+fn siblings(db: &Connection, e: &Effort) -> R<Vec<Effort>> {
+    let mut q = db.prepare_cached("SELECT id FROM applies WHERE kind='pick' AND session=?1 AND json_extract(proof,'$.op')=?2 ORDER BY json_extract(proof,'$.n')").map_err(err)?;
+    let ids = q.query_map(params![e.session, e.proof["op"].as_str()], |r| r.get::<_, String>(0)).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+    ids.iter().filter_map(|id| load(db, id).transpose()).collect()
 }
 
 #[derive(Clone, Default)]
@@ -143,12 +242,13 @@ fn fresh(runs: &[String], landed: &Value) -> Vec<String> {
 }
 /// What was said before the work began and still stands in its way. An answer
 /// given for an earlier application, or its result, settled it.
-fn before(db: &Connection, e: &Effort, by: Reader) -> R<Vec<Value>> {
-    let after: i64 = db.query_row("SELECT coalesce(MAX(seen),0) FROM applies WHERE session=?1 AND state='applied' AND id<>?2 AND seen<=?3",
-        params![e.session, e.id, e.seen], |r| r.get(0)).map_err(err)?;
+/// Chosen changes that were applied settled nothing for the rest.
+fn before(db: &Connection, e: &Effort, session: &str, seen: i64, by: Reader) -> R<Vec<Value>> {
+    let after: i64 = db.query_row("SELECT coalesce(MAX(seen),0) FROM applies WHERE session=?1 AND state='applied' AND kind<>'pick' AND id<>?2 AND seen<=?3",
+        params![e.session, e.id, seen], |r| r.get(0)).map_err(err)?;
     let mut out = vec![];
-    for v in queue::forbidden_before(db, &e.session, after, e.seen, by)? {
-        let settled: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM applies a WHERE a.session=?1 AND a.state='applied' AND a.id<>?2 AND (
+    for v in queue::forbidden_before(db, session, after, seen, by)? {
+        let settled: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM applies a WHERE a.session=?1 AND a.state='applied' AND a.kind<>'pick' AND a.id<>?2 AND (
                 EXISTS(SELECT 1 FROM apply_calls c WHERE c.apply=a.id AND c.request=?3)
                 OR EXISTS(SELECT 1 FROM json_each(a.proof,'$.runs') r WHERE r.value IN (SELECT value FROM json_each(?4)))))",
             params![e.session, e.id, v["id"].as_str(), v["runs"].to_string()], |r| r.get(0)).map_err(err)?;
@@ -161,24 +261,33 @@ fn before(db: &Connection, e: &Effort, by: Reader) -> R<Vec<Value>> {
 /// it has to be answered before anything is applied. The request the work was
 /// started for is listed too, but it is no later one.
 fn instructions(db: &Connection, e: &Effort, by: Reader, auto: bool) -> R<Vec<Value>> {
-    let included: Vec<&str> = e.proof["runs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    // A pick has no runs of its own, only the one that asked for it.
+    let (pick, from) = (e.kind == "pick", |n: usize| e.proof["from"][n].as_i64().unwrap_or(0));
+    let (seen, head) = if pick { (from(0), from(1)) } else { (e.seen, e.head) };
+    let included: Vec<&str> = if pick { e.proof["run"].as_str().into_iter().collect() } else { e.proof["runs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect() };
     let own: Vec<String> = included.iter().map(|r| (*r).to_owned()).collect();
-    let origin = match fresh(&own, &e.proof["landed"]).first() {
+    // A restore in between (`op#n`) is nobody's request.
+    let origin = match fresh(&own, &e.proof["landed"]).iter().find(|r| !r.contains('#')) {
         // A turn without a request is listed under its own id.
-        Some(run) if e.kind == "work" => queue::begun_by(db, &e.session, run)?.or_else(|| Some(run.clone())),
+        Some(run) if e.kind != "team" => queue::begun_by(db, &e.sessions, run)?.or_else(|| Some(run.clone())),
         _ => None,
     };
     let (decisions, scope) = (remote::Decisions::new(db), joint::scope(db, e)?);
     let mut out = vec![];
     for session in &e.sessions {
-        let mut all = queue::later(db, session, e.seen, e.head, by)?;
-        if *session == e.session {
-            for mut v in before(db, e, by)? {
+        // Another worker in this folder is not shown to everybody who sees this one.
+        let there = if e.kind == "work" && *session != e.session { by.within(session) } else { Some(by) };
+        let by = there.unwrap_or(by);
+        let mut all = queue::later(db, session, seen, head, by)?;
+        // The user's own choice of changes is newer than what was said before.
+        if (*session == e.session || e.kind == "work") && !(pick && e.proof["by"] == "user") {
+            for mut v in before(db, e, session, seen, by)? {
                 v["before"] = json!(true);
                 all.push(v);
             }
         }
         for mut v in all {
+            if there.is_none() { (v["hidden"], v["text"]) = (json!(true), Value::Null); }
             v["included"] = json!(v["runs"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|r| included.contains(&r)));
             let said = db.query_row("SELECT class,by,authority FROM apply_calls WHERE apply=?1 AND request=?2 AND goal=?3",
                 params![e.id, v["id"].as_str(), v["goal"].as_i64()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))).optional().map_err(err)?;
@@ -186,8 +295,10 @@ fn instructions(db: &Connection, e: &Effort, by: Reader, auto: bool) -> R<Vec<Va
             // that stops it stays.
             v["class"] = json!(said.filter(|(class, by, given)| class == "hold" || by == "local" || decisions.stands(given.as_deref(), "", &scope)).map(|s| s.0));
             let (inside, stop) = (v["included"] == true, v["stop"] == true);
-            // It ran to its end, is what is applied, and asks for no less.
-            let begun = origin.is_some() && v["id"] == json!(origin) && inside && v["state"] == "done" && v["stop"] == false;
+            // It ran to its end, is what is applied, and asks for no less. A
+            // commit is made while its request still runs, and waits for it.
+            let ran = v["state"] == "done" || pick && matches!(v["state"].as_str(), Some("starting" | "running"));
+            let begun = origin.is_some() && v["id"] == json!(origin) && inside && ran && v["stop"] == false;
             v["ask"] = json!(match v["class"].as_str() {
                 None => !begun && (!inside || auto || stop),
                 // Called the next task, but its changes are in this result.
@@ -209,6 +320,54 @@ fn key(e: &Effort, rules: &[Rule], said: &[Value]) -> String {
     let rules: Vec<Value> = rules.iter().map(|r| json!([r.policy, r.version])).collect();
     let goals: Vec<Value> = said.iter().filter(|v| v["included"] == true || v["class"] == "goal").map(|v| json!([v["id"], v["goal"]])).collect();
     candidate::print(&[e.id.clone(), json!(lanes).to_string(), json!(rules).to_string(), json!(goals).to_string(), e.proof["test"].to_string()])
+}
+/// A team that waits for the user before or after a hook, not for its result.
+fn hooked(l: &Value) -> bool {
+    matches!(l["status"].as_str(), Some("hooks" | "altered"))
+}
+/// What the check of a lane does not show yet.
+fn unproven(kind: &str, policy: &str, l: &Value, r: &Rule) -> Option<Value> {
+    let no = |kind: &str, reason: String| Some(json!({"kind":kind,"reason":reason}));
+    // Not integrated yet, also once it was answered.
+    if hooked(l) {
+        return no(l["status"].as_str().unwrap(), l["reason"].as_str().unwrap_or("").into());
+    }
+    // It waits to run, or ran before anybody was asked about it.
+    if l["status"] == "script" || r.command.is_some() && l["edited"].is_array() && !l["accepted"].is_string() {
+        return no("script", git::EDITED.into());
+    }
+    // A check that has to pass for several is one that was run.
+    if l["joint"].is_string() && r.command.is_none() {
+        return Some(json!({"kind":"check","setup":true,"reason":"함께 통과해야 하는 필수 검사 명령이 없어 반영을 보류했습니다."}));
+    }
+    if let Some(command) = &r.command {
+        if l["command"] != json!(command) {
+            return no("check", "필수 검사 명령이 바뀌어 다시 확인해야 합니다.".into());
+        }
+        if l["status"] == "changed" {
+            return no("check", "검사가 입력 파일을 바꿔 통과로 인정하지 않았습니다.".into());
+        }
+        if l["code"] != 0 || l["status"] != "passed" {
+            let code = l["code"].as_i64().map_or("종료 상태 없음".into(), |c| format!("종료 코드 {c}"));
+            return no("check", format!("필수 검사를 통과하지 못했습니다 · {code}"));
+        }
+    } else if kind != "team" && policy == "auto" {
+        return Some(json!({"kind":"check","setup":true,"reason":"필수 검사 명령이 없어 자동으로 반영하지 않았습니다."}));
+    }
+    None
+}
+/// What one answer changed in several repositories passes everywhere before
+/// any of it is applied.
+fn awaits(db: &Connection, e: &Effort) -> R<bool> {
+    let all = siblings(db, e)?;
+    for o in all.iter().filter(|o| o.id != e.id && o.state != "applied") {
+        let rules = rules_of(db, o)?;
+        let policy = policy(&o.kind, rules.iter());
+        if lanes(o).is_empty() || lanes(o).iter().zip(&rules).any(|(l, r)| unproven(&o.kind, policy, l, r).is_some()) { return Ok(true); }
+    }
+    // Each part has its row, or the rest of it is not known.
+    let parts: i64 = db.query_row("SELECT count(*) FROM change_parts WHERE op=?1 AND json_extract(result,'$.apply') IS NOT NULL", [e.proof["op"].as_str()], |r| r.get(0)).map_err(err)?;
+    Ok(parts > all.len() as i64)
 }
 struct Verdict {
     policy: &'static str,
@@ -241,7 +400,7 @@ fn judge(db: &Connection, e: &Effort, by: Reader) -> R<Verdict> {
     let no = |kind: &str, reason: String| Some(json!({"kind":kind,"reason":reason}));
     let block = (|| -> R<Option<Value>> {
         if e.hold.is_some() {
-            return Ok(no("hold", "사용자가 반영을 보류했습니다.".into()));
+            return Ok(no("hold", HOLD.into()));
         }
         if said.iter().any(|v| v["class"] == "hold") {
             return Ok(no("hold", "반영하지 말라는 지시가 있어 보류했습니다.".into()));
@@ -250,7 +409,13 @@ fn judge(db: &Connection, e: &Effort, by: Reader) -> R<Verdict> {
         // later one has to be known to belong to it.
         let open = said.iter().filter(|v| v["ask"] == true).count();
         if open > 0 {
-            return Ok(no("instructions", format!("확인하지 않은 지시 {open}개가 있어 반영을 보류했습니다.")));
+            let mixed = said.iter().filter(|v| v["ask"] == true && v["class"] == "next" && v["included"] == true).count();
+            let reason = if mixed > 0 {
+                format!("다음 작업으로 지정한 지시 {mixed}개가 이미 포함돼 반영을 보류했습니다.")
+            } else {
+                format!("확인하지 않은 지시 {open}개가 있어 반영을 보류했습니다.")
+            };
+            return Ok(no("instructions", reason));
         }
         if said.iter().any(|v| v["class"] == "goal" && v["included"] != true && v["before"] != true) {
             return Ok(no("goal", "이 작업에 추가된 지시가 아직 결과에 포함되지 않았습니다.".into()));
@@ -267,33 +432,15 @@ fn judge(db: &Connection, e: &Effort, by: Reader) -> R<Verdict> {
             return Ok(no("check", "검증한 결과가 없습니다.".into()));
         }
         for (l, r) in lanes(e).iter().zip(&rules) {
-            // It waits to run, or ran before anybody was asked about it.
-            if l["status"] == "script" || r.command.is_some() && l["edited"].is_array() && !l["accepted"].is_string() {
-                return Ok(no("script", git::EDITED.into()));
-            }
-            // A check that has to pass for several is one that was run.
-            if l["joint"].is_string() && r.command.is_none() {
-                return Ok(Some(json!({"kind":"check","setup":true,"reason":"함께 통과해야 하는 필수 검사 명령이 없어 반영을 보류했습니다."})));
-            }
-            if let Some(command) = &r.command {
-                if l["command"] != json!(command) {
-                    return Ok(no("check", "필수 검사 명령이 바뀌어 다시 확인해야 합니다.".into()));
-                }
-                if l["status"] == "changed" {
-                    return Ok(no("check", "검사가 입력 파일을 바꿔 통과로 인정하지 않았습니다.".into()));
-                }
-                if l["code"] != 0 || l["status"] != "passed" {
-                    let code = l["code"].as_i64().map_or("종료 상태 없음".into(), |c| format!("종료 코드 {c}"));
-                    return Ok(no("check", format!("필수 검사를 통과하지 못했습니다 · {code}")));
-                }
-            } else if e.kind == "work" && policy == "auto" {
-                return Ok(Some(json!({"kind":"check","setup":true,"reason":"필수 검사 명령이 없어 자동으로 반영하지 않았습니다."})));
-            }
+            if let Some(why) = unproven(&e.kind, policy, l, r) { return Ok(Some(why)); }
             let other: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM apply_turns WHERE project=?1 AND branch=?2 AND apply<>?3 AND until>?4)",
                 params![l["project"].as_str(), l["target"].as_str(), e.id, now()], |r| r.get(0)).map_err(err)?;
             if other {
                 return Ok(no("order", "같은 브랜치에서 먼저 기다린 작업의 반영을 기다립니다.".into()));
             }
+        }
+        if e.kind == "pick" && awaits(db, e)? {
+            return Ok(no("joint", joint::OTHER.into()));
         }
         Ok(match policy {
             "manual" => no("manual", "직접 반영하도록 설정된 브랜치입니다.".into()),
@@ -312,6 +459,46 @@ fn judge(db: &Connection, e: &Effort, by: Reader) -> R<Verdict> {
 fn withdrawn(e: &Effort) {
     for of in std::iter::once(e.id.as_str()).chain(lanes(e).iter().filter_map(|l| l["joint"].as_str())) { git::withdraw(of); }
 }
+/// The user, or the request of the user, keeps it off its branch.
+fn hold(db: &Connection, e: &Effort, by: &str) -> R<()> {
+    withdrawn(e);
+    let result = if cut_off(e) { e.result.clone() } else { json!({"kind":"hold","reason":HOLD}) };
+    db.execute("UPDATE applies SET hold=?2,approved=NULL,state=CASE state WHEN 'checking' THEN state ELSE 'held' END,result=?3 WHERE id=?1",
+        params![e.id, by, result.to_string()]).map_err(err)?;
+    db.execute("DELETE FROM apply_turns WHERE apply=?1", [&e.id]).map_err(err)?;
+    Ok(())
+}
+/// The same for a pick, unless it is on its branch or on the way there.
+pub(super) fn kept_off(db: &Connection, id: &str, by: &str) -> R<bool> {
+    let Some(e) = load(db, id)? else { return Ok(true) };
+    if matches!(e.state.as_str(), "applying" | "applied") { return Ok(false); }
+    if e.hold.is_none() { hold(db, &e, by)?; }
+    Ok(true)
+}
+/// Answers that are taken back once what voided them is on disk.
+pub(super) struct Void(Option<Effort>);
+impl Void {
+    pub(super) fn end(self) {
+        if let Some(e) = &self.0 { withdrawn(e); }
+    }
+}
+/// The files of a work are about to be replaced: as in `outside`, an approval
+/// of them is void, and so is one of a combination they are in. None: a check
+/// or an application is on, and it goes first. Part of the caller's
+/// transaction.
+pub(super) fn voided(db: &Connection, id: &str, session: &str) -> R<Option<Void>> {
+    let e = load(db, id)?;
+    match e.as_ref().map(|e| e.state.as_str()) {
+        // What was applied stays applied; the next check starts a new round.
+        None | Some("applied") => return Ok(Some(Void(None))),
+        Some("checking" | "applying") => return Ok(None),
+        _ => {}
+    }
+    if let Some(joined) = joint::of(db, session, Some(id))? { joint::parted(db, &joined)?; }
+    db.execute("UPDATE applies SET approved=NULL,authority=NULL,state='held',result=CASE WHEN hold IS NULL THEN ?2 ELSE result END WHERE id=?1",
+        params![id, json!({"kind":"changed","reason":CHANGED}).to_string()]).map_err(err)?;
+    Ok(Some(Void(e)))
+}
 /// Refused once, it does not count again when the permission comes back.
 fn lapse(db: &Connection, id: &str) -> R<()> {
     db.execute("UPDATE applies SET approved=NULL,authority=NULL WHERE id=?1", [id]).map_err(err)?;
@@ -321,11 +508,32 @@ fn set(db: &Connection, id: &str, state: &str, result: &Value) -> R<()> {
     db.execute("UPDATE applies SET state=?2,result=?3 WHERE id=?1", params![id, state, result.to_string()]).map_err(err)?;
     Ok(())
 }
-/// The same without a new attempt. A team that is held says it as well.
-fn refused(db: &Connection, id: &str, block: &Value) -> R<()> {
+/// Refused by the gate. A pick that waits for a turn has a word of its own:
+/// another version would go on with the whole work instead.
+fn blocked(db: &Connection, e: &Effort, block: &Value) -> R<()> {
     let waits = matches!(block["kind"].as_str(), Some("approval" | "manual"));
+    let mut block = block.clone();
+    if e.kind == "pick" && block["kind"] == "running" { block["kind"] = json!("turn"); }
+    set(db, &e.id, if waits { "ready" } else { "held" }, &block)
+}
+/// Its team was stopped while it was held. No answer brings that one back: the
+/// user resumes the team, and the gate is asked again.
+pub(super) fn team_stopped(db: &Connection, id: &str) -> R<()> {
+    db.execute("UPDATE applies SET state='held',approved=NULL,authority=NULL,result=?2 WHERE id=?1 AND kind='team' AND state IN ('held','ready')",
+        params![id, json!({"kind":"stopped","reason":STOPPED}).to_string()]).map_err(err)?;
+    Ok(())
+}
+fn cut_off(e: &Effort) -> bool {
+    e.result["kind"] == "stopped"
+}
+fn waits(e: &Effort) -> bool {
+    e.result["kind"] == "running" || e.kind == "pick" && e.result["kind"] == "turn"
+}
+/// The same without a new attempt. A team that is held says it as well.
+fn refused(db: &Connection, e: &Effort, block: &Value) -> R<()> {
+    let id = &e.id;
     let tx = db.unchecked_transaction().map_err(err)?;
-    set(&tx, id, if waits { "ready" } else { "held" }, block)?;
+    blocked(&tx, e, block)?;
     tx.execute("UPDATE finales SET result=json_set(result,'$.reason',?2,'$.block',?3) WHERE state='held' AND json_extract(result,'$.apply')=?1",
         params![id, block["reason"].as_str(), block["kind"].as_str()]).map_err(err)?;
     tx.commit().map_err(err)
@@ -349,8 +557,7 @@ fn begin(db: &Connection, id: &str) -> R<Result<Effort, Value>> {
     let v = judge(&tx, &e, Reader::LOCAL)?;
     if v.lapsed { lapse(&tx, id)?; }
     let out = if let Some(block) = v.block {
-        let waits = matches!(block["kind"].as_str(), Some("approval" | "manual"));
-        set(&tx, id, if waits { "ready" } else { "held" }, &block)?;
+        blocked(&tx, &e, &block)?;
         Err(block)
     } else {
         let intent = json!({"intent":{"key":v.key,"policy":v.policy,"at":now()}});
@@ -359,6 +566,12 @@ fn begin(db: &Connection, id: &str) -> R<Result<Effort, Value>> {
     };
     tx.commit().map_err(err)?;
     Ok(out)
+}
+/// Takes a pick for its check. `only`: if that is what it waits for.
+fn claim(db: &Connection, id: &str, only: Option<&str>) -> R<bool> {
+    let n = db.execute("UPDATE applies SET state='checking' WHERE id=?1 AND kind='pick' AND hold IS NULL
+        AND (?2 IS NULL AND state IN ('open','held','ready') OR state='held' AND json_extract(result,'$.kind')=?2)", params![id, only]).map_err(err)?;
+    Ok(n == 1)
 }
 enum Claim {
     Mine,
@@ -370,19 +583,24 @@ enum Claim {
 /// Registers the work of a conversation and takes it for one check. Part of
 /// the caller's transaction or the lock it holds.
 fn claimed(db: &Connection, work: &workspace::Work, session: &str, project: &str) -> R<Claim> {
+    // Its files are being replaced.
+    if changes::taken(db, session)? { return Ok(Claim::Busy); }
     let old = load(db, &work.id)?;
     let over = old.as_ref().filter(|e| e.state == "applied");
     if over.is_some_and(|e| e.proof["runs"] == json!(work.runs)) {
         return Ok(Claim::Over);
     }
     let landed = old.as_ref().map_or(Value::Null, |e| e.proof[if over.is_some() { "runs" } else { "landed" }].clone());
-    let first = queue::first_of(db, session, &fresh(&work.runs, &landed))?;
-    register(db, &work.id, "work", session, project, &[session.to_owned()], Some(first))?;
+    // What any of those who take turns in its folder was told counts.
+    let members = line::members(db, session)?;
+    let first = queue::first_of(db, &members, &fresh(&work.runs, &landed))?;
+    register(db, &work.id, "work", session, project, &members, Some(first))?;
     // Later edits kept its folder in use: the runs since are new work.
     if over.is_some() {
-        db.execute("UPDATE applies SET state='open',seen=?2,head=?3,proof=?4,approved=NULL,result='{}' WHERE id=?1 AND state='applied'",
+        db.execute(&format!("UPDATE applies SET landed_at={LANDED},state='open',seen=?2,head=?3,proof=?4,approved=NULL,result='{{}}' WHERE id=?1 AND state='applied'"),
             params![work.id, first.0, first.1, json!({"landed":landed}).to_string()]).map_err(err)?;
     }
+    widen(db, &work.id, &members)?;
     let free = db.execute("UPDATE applies SET state='checking' WHERE id=?1 AND state NOT IN ('checking','applying') AND hold IS NULL", [&work.id]).map_err(err)?;
     Ok(if free == 0 { Claim::Busy } else { Claim::Mine })
 }
@@ -422,7 +640,8 @@ impl Host {
         // of the others it is for or the end of what binds them.
         let stop = || {
             if !held.load(Ordering::SeqCst) {
-                let on = self.store.lock().unwrap().db.query_row("SELECT hold IS NOT NULL OR (?2 IS NOT NULL AND (
+                let db = &self.store.lock().unwrap().db;
+                let on = multi::stopping(db, &id) || db.query_row("SELECT hold IS NOT NULL OR (?2 IS NOT NULL AND (
                         NOT EXISTS(SELECT 1 FROM apply_joints WHERE id=?2 AND state='checking')
                         OR EXISTS(SELECT 1 FROM apply_joint_parts p JOIN applies a ON a.id=p.work WHERE p.joint=?2 AND p.done=0 AND a.hold IS NOT NULL)))
                     FROM applies WHERE id=?1", params![id, joint], |r| r.get(0)).unwrap_or(true);
@@ -455,6 +674,58 @@ impl Host {
         Ok(())
     }
 
+    /// Whether one batch of a team, `plan`, stopped for a hook. The question is
+    /// written down on the row of the team; one that is over is taken away.
+    /// Gives what it is held for.
+    pub(super) fn hooked_team(&self, id: &str, plans: &[Value], plan: &Value, stat: &Value) -> R<Option<Value>> {
+        let (kind, at, reason) = if stat["hooks"].is_object() {
+            ("hooks", &stat["hooks"], "작업이 바꾼 훅의 실행을 확인하세요.")
+        } else if stat["altered"].is_object() {
+            // What it left is in no commit, and going on does not add it.
+            let at = &stat["altered"];
+            ("altered", at, if at["from"].is_null() { "훅이 커밋에 없는 변경을 남겼습니다." } else { "훅이 바꾼 커밋을 확인하세요." })
+        } else {
+            let over = self.store.lock().unwrap().db.execute("UPDATE applies SET proof=json_set(proof,'$.lanes',json('[]')),state='open',result='{}'
+                WHERE id=?1 AND state IN ('open','held','ready') AND json_extract(proof,'$.lanes[0].batch')=?2 AND json_extract(proof,'$.lanes[0].status') IN ('hooks','altered')",
+                params![id, plan["batch"].as_str()]).map_err(err)?;
+            if over > 0 { self.publish("", "", json!({"applyChanged":true})); }
+            return Ok(None);
+        };
+        let gits: Vec<&Value> = plans.iter().map(|p| &p["git"]).collect();
+        register_team(&self.store.lock().unwrap().db, id, &gits)?;
+        let mut lane = json!({"name":plan["name"],"batch":plan["batch"],"project":plan["git"]["project"],"status":kind,"reason":reason});
+        for k in ["target", "files", "names", "scope", "commit", "from", "to", "rest"] { lane[k] = at[k].clone(); }
+        lane["hooks"] = lane.as_object_mut().and_then(|l| l.remove("files")).unwrap_or_default();
+        self.store.lock().unwrap().db.execute("UPDATE applies SET proof=?2,state='held',result=?3 WHERE id=?1 AND state NOT IN ('applying','applied')",
+            params![id, json!({"lanes":[lane],"runs":[]}).to_string(), json!({"kind":kind,"reason":reason}).to_string()]).map_err(err)?;
+        self.publish("", "", json!({"applyChanged":true}));
+        Ok(Some(json!({"kind":kind,"reason":reason})))
+    }
+    /// The answer to that: exactly the hooks on screen may run, or the work goes
+    /// on with exactly that commit. Only here, as for a changed check.
+    fn allow_hooks(&self, id: &str, a: &Value, device: &str) -> R<()> {
+        const OTHER: &str = "확인한 내용이 바뀌었습니다. 새 내용을 확인하고 다시 결정하세요.";
+        if device != "local" { return Err("훅이 바꾼 내용은 실행 컴퓨터에서만 결정할 수 있습니다.".into()); }
+        let scope = text(a, "scope")?;
+        let (session, lane) = {
+            let db = &self.store.lock().unwrap().db;
+            let e = load(db, id)?.ok_or(GONE)?;
+            let asks = e.state == "held" && judge(db, &e, Reader::LOCAL)?.block.is_some_and(|b| matches!(b["kind"].as_str(), Some("hooks" | "altered")));
+            let lane = lanes(&e).iter().find(|l| asks && hooked(l) && l["scope"] == scope).cloned().ok_or(OTHER)?;
+            (e.session, lane)
+        };
+        // Not under the lock of the store: Git can be busy with another team.
+        if lane["status"] == "hooks" {
+            let need = |h: &Value| Some(crate::project::hooks::Need { path: h["path"].as_str()?.into(), hash: h["hash"].as_str()?.into() });
+            let needs = lane["hooks"].as_array().into_iter().flatten().map(need).collect::<Option<Vec<_>>>().ok_or(OTHER)?;
+            crate::project::hooks::approve(&self.registry, text(&lane, "project")?, &needs, device)?;
+        } else {
+            crate::project::team::keep(&self.registry, text(&lane, "project")?, &session, text(&lane, "batch")?, scope)?;
+        }
+        self.store.lock().unwrap().db.execute("UPDATE applies SET proof=json_set(proof,'$.lanes[0].accepted',json('true')) WHERE id=?1 AND state='held' AND json_extract(proof,'$.lanes[0].scope')=?2",
+            params![id, scope]).map(|_| ()).map_err(err)
+    }
+
     /// Asked by a team with its result ready and nothing applied yet, or again
     /// after a restart. Err: why every target stays as it is.
     pub(super) fn open_team(&self, id: &str, plans: &[Value], test: &Value) -> Result<(), Value> {
@@ -483,16 +754,26 @@ impl Host {
         // A team that an earlier version started is registered here.
         register_team(&self.store.lock().unwrap().db, id, &gits).map_err(fail)?;
         let mut e = self.effort(id).map_err(fail)?;
-        let (mut found, mut scopes) = (vec![], vec![]);
+        let own = test.is_null();
+        let (mut found, mut scopes, mut test) = (vec![], vec![], test.clone());
         for p in plans {
             let scope = self.git_step(p, "scope").map_err(fail)?;
             let same = |l: &&Value| l["project"] == scope["project"] && l["target"] == scope["target"] && l["commit"] == scope["commit"] && l["base"] == scope["base"];
-            // The intent covers this very commit: the rest of it goes on.
+            // The intent covers this very commit: the rest of it goes on. It
+            // does not name what had nothing to apply.
             if e.state == "applying" {
-                if !lanes(&e).iter().any(|l| same(&l)) {
+                if scope["commit"] != scope["base"] && scope["advanced"] != true && !lanes(&e).iter().any(|l| same(&l)) {
                     return Err(fail("반영을 시작한 결과와 달라 다시 확인해야 합니다.".into()));
                 }
                 continue;
+            }
+            // The branch gets hooks that work changed: they are asked about first.
+            if let Some(b) = self.hooked_team(id, plans, p, &json!({"hooks":scope["hooks"]})).map_err(fail)? { return Err(b); }
+            // A window names no test: the batch knows it. Letting a changed one
+            // run was no approval of what it checked.
+            if own {
+                if scope["untested"] == true { return Err(fail(crate::project::team::UNTESTED.into())); }
+                if test.is_null() { test = scope["review"].clone(); }
             }
             // Unchanged, or on its branch since before this was written down.
             if scope["commit"] == scope["base"] || scope["advanced"] == true {
@@ -540,6 +821,7 @@ impl Host {
         // Kept also when it is refused now: the checks need not run again.
         store.db.execute("UPDATE applies SET proof=?2 WHERE id=?1", params![id, e.proof.to_string()]).map_err(|x| fail(err(x)))?;
         if multi.is_some() { multi::going(&store.db, id).map_err(fail)?; }
+        else if multi::stopping(&store.db, id) { return Err(fail(STOPPED.into())); }
         if let Some((plan, r)) = &shared {
             self.origin_stands(r, plan).map_err(|reason| json!({"kind":"share","reason":reason}))?;
         }
@@ -576,30 +858,120 @@ impl Host {
         let step = || crate::project::team::step(&self.registry, request);
         if action == "start" {
             let v = step()?;
+            // From here on the user may say something about it. Several become
+            // one with the plan of the team, or once the window goes on alone.
             if let Some(id) = v["id"].as_str() {
                 register_team(&self.store.lock().unwrap().db, id, &[request])?;
             }
             return Ok(v);
         }
-        if !matches!(action, "advance" | "finish") {
+        // Its folders are gone, and nothing of it was asked about.
+        if action == "discardUnstarted" {
+            let v = step()?;
+            if v["retained"].as_array().is_some_and(Vec::is_empty) {
+                self.store.lock().unwrap().db.execute("DELETE FROM applies WHERE id=?1 AND kind='team' AND state='open'", [request["id"].as_str()]).map_err(err)?;
+            }
+            return Ok(v);
+        }
+        if action == "test" {
+            return self.window_test(request);
+        }
+        // A window that lost its host for a moment lets go of what this one
+        // still brings to its end.
+        if action == "release" && self.store.lock().unwrap().db.query_row("SELECT EXISTS(SELECT 1 FROM finales WHERE batch=?1 AND json_type(plan,'$.lanes') IS NULL
+                AND state IN ('integrating','checking','merging','recovering','stopping'))", [request["id"].as_str()], |r| r.get::<_, bool>(0)).map_err(err)? {
+            return Ok(Value::Null);
+        }
+        if !matches!(action, "integrate" | "advance" | "finish") {
             return step();
         }
         // Several repositories are decided about together, before the first.
         let own = [json!({"batch":text(request, "id")?,"git":request})];
         let plans = request["group"].as_array().map_or(&own[..], Vec::as_slice);
-        if !plans.iter().any(|p| p["batch"] == request["id"] && p["git"]["project"] == request["project"])
+        if action == "integrate" {
+            let v = step()?;
+            let id = match v["hooks"].is_object() || v["altered"].is_object() {
+                true => self.window_team(request, plans, request)?.0,
+                false => text(&plans[0], "batch")?.to_owned(),
+            };
+            let plan = plans.iter().find(|p| p["batch"] == request["id"]).unwrap_or(&own[0]);
+            return Ok(self.hooked_team(&id, plans, plan, &v)?.map_or(v, |b| json!({"block":b["kind"],"reason":b["reason"]})));
+        }
+        let (id, begun) = self.window_team(request, plans, request)?;
+        self.open_team(&id, if begun { &own[..] } else { plans }, &Value::Null).map_err(|b| b["reason"].as_str().unwrap_or("").to_owned())?;
+        let v = step().inspect_err(|e| if self.team_intent(&id).unwrap_or(false) { self.stuck_team(&id, e, &Value::Null) })?;
+        if action == "finish" && plans.last().is_some_and(|p| p["batch"] == request["id"]) {
+            self.close_team(&id, &v);
+        }
+        Ok(v)
+    }
+
+    /// The combined test of a team that the window goes on with. A changed one
+    /// waits for the user on the row of that team, and so does its result.
+    fn window_test(&self, request: &Value) -> R<Value> {
+        let mut request = request.clone();
+        // Only this host knows whether a part is applied already.
+        request["begun"] = json!(false);
+        let first = request["targets"][0].clone();
+        let Some(mut plans) = request["group"].as_array().cloned() else { return crate::project::team::step(&self.registry, &request) };
+        let (id, begun) = self.window_team(&request, &plans, &first)?;
+        request["begun"] = json!(begun);
+        // Allowed, it runs now: nobody is asked for the same once more.
+        let asked = !begun && self.store.lock().unwrap().db.execute("UPDATE applies SET state='checking',result='{}'
+            WHERE id=?1 AND state='held' AND hold IS NULL AND json_extract(proof,'$.lanes[0].status')='script'", [&id]).map_err(err)? == 1;
+        if asked { self.publish("", "", json!({"applyChanged":true})); }
+        let test = crate::project::team::step(&self.registry, &request);
+        if test.as_ref().is_ok_and(|v| v["status"] == "script") {
+            plans.sort_by_key(|p| p["batch"] != first["id"]);
+            self.unreviewed_team(&id, &plans, test.as_ref().unwrap(), &Value::Null)?;
+        } else if asked {
+            let (state, result) = match &test {
+                Ok(v) if v["status"] == "passed" && v["code"] == 0 => ("open", json!({})),
+                Ok(_) => ("held", json!({"kind":"check","reason":"통합 테스트 미통과"})),
+                Err(e) => ("held", json!({"kind":"error","reason":e})),
+            };
+            if let Ok(v) = &test {
+                self.store.lock().unwrap().db.execute("UPDATE applies SET proof=json_set(proof,'$.lanes[0].status',?2,'$.lanes[0].code',?3) WHERE id=?1 AND state='checking'",
+                    params![id, v["status"].as_str(), v["code"].as_i64()]).map_err(err)?;
+            }
+            self.apply_state(&id, state, &result);
+        }
+        test
+    }
+
+    /// The row of a team that the window goes on with, and whether it began to
+    /// apply. `of` is the repository the request is about.
+    fn window_team(&self, request: &Value, plans: &[Value], of: &Value) -> R<(String, bool)> {
+        if !plans.iter().any(|p| p["batch"] == of["id"] && p["git"]["project"] == of["project"])
             || plans.iter().any(|p| p["git"]["session"] != request["session"]) {
             return Err("반영 요청을 확인하세요.".into());
         }
         let id = text(&plans[0], "batch")?.to_owned();
         // Once begun, only this repository is compared: others may be over.
         let begun = self.effort(&id).is_ok_and(|e| e.state == "applying");
-        self.open_team(&id, if begun { &own[..] } else { plans }, &Value::Null).map_err(|b| b["reason"].as_str().unwrap_or("").to_owned())?;
-        let v = step()?;
-        if action == "finish" && plans.last().is_some_and(|p| p["batch"] == request["id"]) {
-            self.close_team(&id, &v);
+        if !begun {
+            // From here on the user is asked about it by one row. What the host
+            // had for the same team, or for each repository of one whose plan
+            // it never got, becomes that row.
+            let store = self.store.lock().unwrap();
+            let tx = store.db.unchecked_transaction().map_err(err)?;
+            let batches = json!(plans.iter().map(|p| &p["batch"]).collect::<Vec<_>>()).to_string();
+            let old = "kind='team' AND state IN ('open','held','ready') AND id<>?1 AND (id IN (SELECT value FROM json_each(?2)) OR id IN (
+                SELECT f.id FROM finales f,json_each(f.plan,'$.lanes') l WHERE f.state='held' AND json_extract(l.value,'$.batch')=?1))";
+            if tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM applies WHERE hold IS NOT NULL AND {old})"), params![id, batches], |r| r.get(0)).map_err(err)? {
+                return Err(HOLD.into());
+            }
+            let rows: Vec<String> = {
+                let mut q = tx.prepare(&format!("SELECT id FROM applies WHERE {old} ORDER BY at,rowid")).map_err(err)?;
+                let rows = q.query_map(params![id, batches], |r| r.get(0)).map_err(err)?;
+                rows.collect::<rusqlite::Result<_>>().map_err(err)?
+            };
+            for other in rows {
+                fold(&tx, &id, &other)?;
+            }
+            tx.commit().map_err(err)?;
         }
-        Ok(v)
+        Ok((id, begun))
     }
 
     /// Fixes the result of a conversation's work, checks it on the target as
@@ -629,13 +1001,7 @@ impl Host {
                 let done = host.check_work(&id, &session, &project, &target, &work.runs).and_then(|go| if go { host.apply_work(&id) } else { Ok(()) });
                 match done {
                     Err(e) if (e == git::MOVED || e == git::STALE) && !again => continue,
-                    Err(e) if e == git::MOVED => {
-                        let until = now() + RETRY;
-                        let _ = host.store.lock().unwrap().db.execute(
-                            "INSERT INTO apply_turns(project,branch,apply,until) VALUES(?1,?2,?3,?4) ON CONFLICT(project,branch) DO UPDATE SET apply=excluded.apply,until=excluded.until WHERE until<?5",
-                            params![project, target, id, until, now()]);
-                        host.apply_state(&id, "held", &json!({"kind":"moved","reason":"대상 브랜치가 두 번 바뀌었습니다. 다음 반영 순서를 예약했으니 다시 확인하세요."}));
-                    }
+                    Err(e) if e == git::MOVED => host.outrun(&id, &project, &target),
                     Err(e) => host.apply_state(&id, "held", &json!({"kind":"error","reason":e})),
                     Ok(()) => {}
                 }
@@ -646,6 +1012,131 @@ impl Host {
             }
         });
         Ok(work.id)
+    }
+    /// The target moved twice: this one is next.
+    fn outrun(&self, id: &str, project: &str, target: &str) {
+        let until = now() + RETRY;
+        let _ = self.store.lock().unwrap().db.execute(
+            "INSERT INTO apply_turns(project,branch,apply,until) VALUES(?1,?2,?3,?4) ON CONFLICT(project,branch) DO UPDATE SET apply=excluded.apply,until=excluded.until WHERE until<?5",
+            params![project, target, id, until, now()]);
+        self.apply_state(id, "held", &json!({"kind":"moved","reason":"대상 브랜치가 두 번 바뀌었습니다. 다음 반영 순서를 예약했으니 다시 확인하세요."}));
+    }
+    /// Asks for one fixed commit again, on its own thread.
+    fn prepare_pick(self: &Arc<Self>, id: &str) -> R<()> {
+        {
+            let store = self.store.lock().unwrap();
+            if !claim(&store.db, id, None)? { return Ok(()); }
+        }
+        self.publish("", "", json!({"applyChanged":true}));
+        let (host, id) = (self.clone(), id.to_owned());
+        std::thread::spawn(move || host.land_pick(&id));
+        Ok(())
+    }
+    /// The check of a pick that is taken for it, and then the gate for every
+    /// part of its operation, in their order.
+    pub(super) fn land_pick(self: &Arc<Self>, id: &str) {
+        for again in [false, true] {
+            // Begun, and the branch went on without it: nothing was applied.
+            if again { let _ = self.store.lock().unwrap().db.execute("UPDATE applies SET state='checking' WHERE id=?1 AND state='applying'", [id]); }
+            let go = match self.check_pick(id) { Ok(false) => return, Ok(true) => self.ask_picks(id), Err(e) => Err(e) };
+            let Err(e) = go else { return };
+            let strict = self.effort(id).is_ok_and(|e| e.proof["strict"] == true);
+            if again || !(e == git::STALE || e == git::MOVED && !strict) { return self.stopped(id, &e); }
+        }
+    }
+    fn ask_picks(self: &Arc<Self>, id: &str) -> R<()> {
+        let all = {
+            let db = &self.store.lock().unwrap().db;
+            siblings(db, &load(db, id)?.ok_or(GONE)?)?
+        };
+        // Seen before the first of them lands, not after.
+        for o in all.iter().filter(|o| o.id != id && !lanes(o).is_empty() && matches!(o.state.as_str(), "held" | "ready") && o.proof["strict"] == true) {
+            let p = &o.proof["pick"];
+            if git::tip(&self.registry, &o.project, text(p, "target")?).is_ok_and(|t| p["base"] != t) { self.stopped(&o.id, git::MOVED); }
+        }
+        let mut out = Ok(());
+        for o in &all {
+            if o.id == id {
+                out = self.apply_work(id);
+            } else if claim(&self.store.lock().unwrap().db, &o.id, Some("joint"))? {
+                if let Err(e) = self.apply_work(&o.id) { self.stopped(&o.id, &e); }
+            }
+        }
+        out
+    }
+    /// `false`: there is nothing left to decide, and it is written down.
+    fn check_pick(&self, id: &str) -> R<bool> {
+        let e = self.effort(id)?;
+        self.enroll(&self.store.lock().unwrap().db, &e.project)?;
+        let (p, strict) = (&e.proof["pick"], e.proof["strict"] == true);
+        let (target, base, commit) = (text(p, "target")?, text(p, "base")?, text(p, "commit")?);
+        // Merged by hand meanwhile.
+        if let git::Landed::Yes(at) = git::landed(&self.registry, &e.project, target, base, commit)? {
+            self.picked(&e, &json!({"applied":{"project":e.project,"target":target,"after":at},"manual":true}))?;
+            return Ok(false);
+        }
+        let tip = git::tip(&self.registry, &e.project, target)?;
+        if strict && tip != base { return Err(git::MOVED.into()); }
+        if !candidate::keeps(&self.registry, &e.project, id, commit) { return Err(LOST.into()); }
+        let along = git::beyond(&self.registry, &e.project, target, commit)?;
+        let own = changes::commits(&self.store.lock().unwrap().db, &e.session)?;
+        if along.iter().any(|c| !own.contains(c)) {
+            self.apply_state(id, "held", &json!({"kind":"extra","reason":OTHERS}));
+            return Ok(false);
+        }
+        let mut lane = self.proved(&e, &json!({"project":e.project,"target":target,"base":tip}), &[commit.to_owned()])?;
+        if strict && (lane["base"] != base || git::tip(&self.registry, &e.project, target)? != base) { return Err(git::MOVED.into()); }
+        lane["candidate"] = json!(commit);
+        lane["files"] = p["files"].clone();
+        self.store.lock().unwrap().db.execute("UPDATE applies SET proof=json_set(proof,'$.lanes',json(?2)) WHERE id=?1 AND state='checking'",
+            params![id, json!([lane]).to_string()]).map_err(err)?;
+        Ok(true)
+    }
+    /// Why a pick does not go on. One that is bound to a commit the branch left
+    /// is over, and with it what had to pass together: the user looks again.
+    fn stopped(&self, id: &str, why: &str) {
+        let Ok(e) = self.effort(id) else { return };
+        if why != git::MOVED {
+            return self.apply_state(id, "held", &json!({"kind":"error","reason":why}));
+        }
+        if e.proof["strict"] != true {
+            return self.outrun(id, &e.project, e.proof["pick"]["target"].as_str().unwrap_or(""));
+        }
+        let _ = (|| {
+            let store = self.store.lock().unwrap();
+            let tx = store.db.unchecked_transaction().map_err(err)?;
+            tx.execute("UPDATE applies SET state='held',approved=NULL,authority=NULL,proof=json_set(proof,'$.lanes',json('[]')),result=?2 WHERE id=?1",
+                params![id, json!({"kind":"moved","reason":why}).to_string()]).map_err(err)?;
+            for o in siblings(&tx, &e)?.iter().filter(|o| o.id != e.id && matches!(o.state.as_str(), "held" | "ready")) {
+                tx.execute("UPDATE applies SET approved=NULL,authority=NULL,state='held',result=CASE WHEN hold IS NULL THEN ?2 ELSE result END WHERE id=?1",
+                    params![o.id, json!({"kind":"joint","reason":joint::OTHER}).to_string()]).map_err(err)?;
+            }
+            changes::lost(&tx, &e.proof)?;
+            tx.commit().map_err(err)
+        })();
+        self.pick_changed(&e);
+    }
+    fn pick_changed(&self, e: &Effort) {
+        self.publish("", "", json!({"applyChanged":true}));
+        self.publish("", "", json!({"changeOps":e.session}));
+    }
+    /// A pick is on its branch: the end of its row and of its operation in one
+    /// step. What was said about it is no answer for the work, also for a host
+    /// that does not know picks.
+    fn picked(&self, e: &Effort, result: &Value) -> R<()> {
+        {
+            let store = self.store.lock().unwrap();
+            let tx = store.db.unchecked_transaction().map_err(err)?;
+            set(&tx, &e.id, "applied", result)?;
+            tx.execute("UPDATE applies SET approved=NULL WHERE id=?1", [&e.id]).map_err(err)?;
+            for table in ["apply_calls", "apply_turns"] {
+                tx.execute(&format!("DELETE FROM {table} WHERE apply=?1"), [&e.id]).map_err(err)?;
+            }
+            changes::landed(&tx, &e.proof)?;
+            tx.commit().map_err(err)?;
+        }
+        self.pick_changed(e);
+        Ok(())
     }
     /// None: the files are not what the work left, or the branch has them
     /// already. Either is written down.
@@ -675,8 +1166,8 @@ impl Host {
                 let kept = load(&tx, id)?.ok_or(GONE)?.proof["landed"].clone();
                 let proof = json!({"lanes":[{"project":project,"target":target,"commit":commit,"files":files.len()}],"runs":runs,"generation":generation,"landed":kept});
                 let result = json!({"applied":{"project":project,"target":target,"after":tip},"manual":true});
-                tx.execute("UPDATE applies SET state='applied',approved=NULL,proof=?2,result=?3 WHERE id=?1 AND state='checking'",
-                    params![id, proof.to_string(), result.to_string()]).map_err(err)?;
+                tx.execute("UPDATE applies SET state='applied',approved=NULL,proof=?2,result=?3,landed_at=?4 WHERE id=?1 AND state='checking'",
+                    params![id, proof.to_string(), result.to_string(), now()]).map_err(err)?;
                 joint::landed(&tx, id)?;
                 tx.execute("DELETE FROM apply_turns WHERE apply=?1", [id]).map_err(err)?;
                 tx.commit().map_err(err)?;
@@ -710,7 +1201,11 @@ impl Host {
     /// The files, the work and the check are still what the proof names.
     fn compared(&self, e: &Effort, lane: &Value) -> R<()> {
         let candidate = text(lane, "candidate")?;
-        candidate::unchanged(&self.registry, &e.project, &e.session, &e.id, &e.proof["generation"], &e.proof["runs"], candidate)?;
+        if e.kind == "pick" {
+            if !candidate::keeps(&self.registry, &e.project, &e.id, candidate) { return Err(LOST.into()); }
+        } else {
+            candidate::unchanged(&self.registry, &e.project, &e.session, &e.id, &e.proof["generation"], &e.proof["runs"], candidate)?;
+        }
         if lane["status"] == "passed" && !git::stands(&self.registry, lane) {
             return Err(git::STALE.into());
         }
@@ -726,14 +1221,14 @@ impl Host {
             if why == git::MOVED {
                 return Err(why);
             }
-            let block = { let store = self.store.lock().unwrap(); judge(&store.db, &e, Reader::LOCAL)?.block };
             let until = e.result["until"].as_i64().unwrap_or(now() + RETRY);
-            let (state, result) = match block {
-                Some(b) if matches!(b["kind"].as_str(), Some("approval" | "manual")) => ("ready", b),
-                Some(b) => ("held", b),
-                None => ("held", json!({"kind":"source","reason":why,"until":until})),
-            };
-            self.apply_state(id, state, &result);
+            {
+                // One lock: another part of the same operation asks meanwhile.
+                let store = self.store.lock().unwrap();
+                let block = judge(&store.db, &e, Reader::LOCAL)?.block;
+                blocked(&store.db, &e, &block.unwrap_or_else(|| json!({"kind":"source","reason":why,"until":until})))?;
+            }
+            self.publish("", "", json!({"applyChanged":true}));
             return Ok(());
         }
         // Last before the verdict: a check or an answer can take long, and an
@@ -760,10 +1255,11 @@ impl Host {
             git::Landed::Yes(at) => json!({"project":e.project,"target":target,"before":base,"after":at}),
             git::Landed::No => {
                 if resumed { self.compared(e, &lane)?; }
-                git::advance(&self.registry, &e.project, target, base, commit)?
+                self.advanced(&[e], &lane)?
             }
             git::Landed::Moved => return Err(git::MOVED.into()),
         };
+        if e.kind == "pick" { return self.picked(e, &json!({"applied":done,"intent":e.result["intent"]})); }
         let folder = git::follow_up(&self.registry, &e.project, &e.session, &e.id, lane["candidate"].as_str().unwrap_or(commit)).unwrap_or(false);
         let mut result = json!({"applied":done,"intent":e.result["intent"]});
         // Later edits in its folder: they stay there, and it is said so.
@@ -775,6 +1271,20 @@ impl Host {
         }
         self.apply_state(&e.id, "applied", &result);
         Ok(())
+    }
+    /// Moves the target, with a record of the folder before and after. Without
+    /// the record it goes on: the commits say what happened.
+    fn advanced(&self, all: &[&Effort], lane: &Value) -> R<Value> {
+        let e = all.first().ok_or(GONE)?;
+        let (target, base, commit) = (text(lane, "target")?, text(lane, "base")?, text(lane, "commit")?);
+        let root = git::ready(&self.registry, &e.project, target, base)?;
+        let note = checkpoint::start(&self.registry, &root, checkpoint::Source {
+            session: e.session.clone(), run: format!("{}:{}", e.id, e.result["intent"]["at"]), kind: "apply", project: json!(e.project), own: false,
+            work: json!({"id":e.id,"target":target,"base":base,"commit":commit,"applies":all.iter().map(|e| &e.id).collect::<Vec<_>>()}),
+        });
+        let done = git::advance(&self.registry, &e.project, target, base, commit);
+        if let Some(note) = note { note.finish(if done.is_ok() { "done" } else { "failed" }); }
+        done
     }
     /// A writing turn of a conversation ended well. Only an explicit setting
     /// starts anything by itself.
@@ -813,16 +1323,28 @@ impl Host {
         }
         Ok(())
     }
+    /// Before anyone asks: v0.4.2 writes the list of projects without the
+    /// default, and one that lost it would count as an old project.
+    fn enroll_all(&self) {
+        let list = crate::project::enrolled_all(&self.registry);
+        let store = self.store.lock().unwrap();
+        for project in list {
+            let _ = store.db.execute("INSERT OR IGNORE INTO apply_rules(project,branch,policy,command,version) VALUES(?1,'','auto',NULL,1)", [project]);
+        }
+    }
     /// The user's folder was in the way: looked at again for a while.
     pub(super) fn retry_applies(self: &Arc<Self>) {
+        self.enroll_all();
         let ids: Vec<String> = {
             let store = self.store.lock().unwrap();
-            let Ok(mut q) = store.db.prepare("SELECT id FROM applies WHERE kind='work' AND state='held' AND json_extract(result,'$.until')>?1") else { return };
+            let Ok(mut q) = store.db.prepare("SELECT id FROM applies WHERE kind IN ('work','pick') AND state='held' AND json_extract(result,'$.until')>?1") else { return };
             q.query_map([now()], |r| r.get(0)).map(|r| r.flatten().collect()).unwrap_or_default()
         };
         self.retry_joints();
         for id in ids {
-            let joined = self.effort(&id).and_then(|e| joint::of(&self.store.lock().unwrap().db, &e.session, Some(&id))).ok().flatten();
+            let Ok(e) = self.effort(&id) else { continue };
+            let pick = e.kind == "pick";
+            let joined = if pick { None } else { joint::of(&self.store.lock().unwrap().db, &e.session, Some(&id)).ok().flatten() };
             if let Some(joined) = joined {
                 let _ = self.prepare_joint(&joined);
                 continue;
@@ -830,24 +1352,28 @@ impl Host {
             // Not while somebody else decides about it or checks it.
             let mine = self.store.lock().unwrap().db.execute("UPDATE applies SET state='checking' WHERE id=?1 AND state='held' AND hold IS NULL", [&id]).unwrap_or(0) == 1;
             if !mine { continue; }
-            if let Err(e) = self.apply_work(&id) {
-                self.apply_state(&id, "held", &json!({"kind":"moved","reason":e}));
+            match self.apply_work(&id) {
+                Err(e) if pick => self.stopped(&id, &e),
+                Err(e) => self.apply_state(&id, "held", &json!({"kind":"moved","reason":e})),
+                Ok(()) => {}
             }
         }
     }
     /// At the start of the host. A check that was cut off is not repeated by
     /// itself; an application that was begun is compared with the repository.
     pub(super) fn recover_applies(&self) {
+        self.enroll_all();
         self.recover_joints();
-        let rows: Vec<(String, String)> = {
+        let rows: Vec<(String, String, bool)> = {
             let store = self.store.lock().unwrap();
-            let Ok(mut q) = store.db.prepare("SELECT id,state FROM applies WHERE kind='work' AND state IN ('checking','applying')") else { return };
-            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect()).unwrap_or_default()
+            let Ok(mut q) = store.db.prepare("SELECT id,state,kind='pick' FROM applies WHERE state='checking' OR kind IN ('work','pick') AND state='applying'") else { return };
+            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|r| r.flatten().collect()).unwrap_or_default()
         };
-        for (id, state) in rows {
+        for (id, state, pick) in rows {
             if state == "checking" {
                 self.apply_state(&id, "held", &json!({"kind":"restart","reason":RESTART}));
             } else if let Err(e) = self.effort(&id).and_then(|e| self.land(&e, true)) {
+                if pick { self.stopped(&id, &e); continue; }
                 self.apply_state(&id, "held", &json!({"kind":if e == git::MOVED { "moved" } else { "changed" },"reason":e}));
             }
         }
@@ -876,7 +1402,7 @@ impl Host {
             match action {
                 "join" => self.join(session, text(a, "project")?, a, by, device, decides)?,
                 "leave" => self.leave(session, a, decides)?,
-                _ => self.settle_apply(action, session, a, device, decides)?,
+                _ => self.settle_apply(action, session, a, by, device, decides)?,
             }
         }
         let mut out = self.applies(session, a["project"].as_str(), by, local)?;
@@ -930,11 +1456,19 @@ impl Host {
             params![project, branch, policy, command, at + 1]).map_err(err)?;
         Ok(())
     }
-    fn settle_apply(self: &Arc<Self>, action: &str, session: &str, a: &Value, device: &str, decides: &dyn Fn(&str) -> bool) -> R<()> {
+    fn settle_apply(self: &Arc<Self>, action: &str, session: &str, a: &Value, by: Reader, device: &str, decides: &dyn Fn(&str) -> bool) -> R<()> {
+        // A pick is never one of a combination. A paired device decides about
+        // it only if it sees all that it is a part of.
+        let pick = {
+            let db = &self.store.lock().unwrap().db;
+            let e = a["id"].as_str().map(|id| load(db, id)).transpose()?.flatten().filter(|e| e.kind == "pick");
+            if device != "local" && e.as_ref().map(|e| changes::open_to(db, session, a["project"].as_str(), by, &e.proof)).transpose()? == Some(false) { return Err(GONE.into()); }
+            e.is_some()
+        };
         // What lets one of a combination go on moves all of it. To stop it
         // takes no more than its own conversation.
         let stops = action == "hold" || action == "classify" && a["as"] == "hold";
-        if !stops && !joint::pending(&self.store.lock().unwrap().db, session, a["id"].as_str())?.iter().all(|s| decides(s)) {
+        if !stops && !pick && !joint::pending(&self.store.lock().unwrap().db, session, a["id"].as_str())?.iter().all(|s| decides(s)) {
             return Err(joint::SHARED.into());
         }
         if action == "prepare" {
@@ -950,6 +1484,8 @@ impl Host {
         if action == "resume" && e.kind == "team" && e.state == "applying" && e.result["reason"].is_string() {
             return self.resume_team(id);
         }
+        let hooks = action == "accept" && e.kind == "team" && lanes(&e).iter().any(hooked);
+        if hooks { self.allow_hooks(id, a, device)?; }
         {
             let store = self.store.lock().unwrap();
             let db = &store.db;
@@ -958,6 +1494,9 @@ impl Host {
             let e = load(db, id)?.ok_or(GONE)?;
             if matches!(e.state.as_str(), "applying" | "applied") {
                 return Err(BEGUN.into());
+            }
+            if cut_off(&e) && !matches!(action, "hold" | "release" | "classify") {
+                return Err(ENDED.into());
             }
             match action {
                 // Asked for the exact proof on screen, and used once.
@@ -975,6 +1514,7 @@ impl Host {
                 // Lets the changed check run once, as it is on screen. What it
                 // finds is approved on its own. Only here: a paired computer
                 // does not see the command or the files.
+                "accept" if hooks => {}
                 "accept" => {
                     if device != "local" { return Err("바뀐 검사는 실행 컴퓨터에서만 허용할 수 있습니다.".into()); }
                     let scope = text(a, "scope")?;
@@ -985,14 +1525,10 @@ impl Host {
                     };
                     git::accept(scope, lane["joint"].as_str().unwrap_or(id));
                 }
-                "hold" => {
-                    withdrawn(&e);
-                    db.execute("UPDATE applies SET hold=?2,approved=NULL,state=CASE state WHEN 'checking' THEN state ELSE 'held' END,result=?3 WHERE id=?1",
-                        params![id, device, json!({"kind":"hold","reason":"사용자가 반영을 보류했습니다."}).to_string()]).map_err(err)?;
-                    db.execute("DELETE FROM apply_turns WHERE apply=?1", [id]).map_err(err)?;
-                }
+                "hold" => hold(db, &e, device)?,
                 "release" => {
                     db.execute("UPDATE applies SET hold=NULL WHERE id=?1", [id]).map_err(err)?;
+                    if pick { changes::released(db, &e.proof)?; }
                 }
                 "classify" => {
                     let (request, class) = (text(a, "request")?, text(a, "as")?);
@@ -1009,36 +1545,46 @@ impl Host {
                 "recheck" if e.state == "checking" => return Err("검사가 끝난 뒤 다시 요청하세요.".into()),
                 "recheck" => {
                     withdrawn(&e);
-                    if let Some(joined) = joint::of(db, session, Some(id))? { Self::clear_joint(db, &joined)?; }
-                    db.execute("UPDATE applies SET proof=?2,approved=NULL WHERE id=?1", params![id, json!({"landed":e.proof["landed"]}).to_string()]).map_err(err)?;
+                    // What a pick is does not change with another check.
+                    let kept = if pick { let mut p = e.proof.clone(); p["lanes"] = json!([]); p } else { json!({"landed":e.proof["landed"]}) };
+                    if let Some(joined) = if pick { None } else { joint::of(db, session, Some(id))? } { Self::clear_joint(db, &joined)?; }
+                    db.execute("UPDATE applies SET proof=?2,approved=NULL WHERE id=?1", params![id, kept.to_string()]).map_err(err)?;
                 }
                 "resume" => {}
                 _ => return Err("반영 요청을 확인하세요.".into()),
             }
         }
         self.publish("", "", json!({"applyChanged":true}));
+        if pick && action == "release" { self.changed(session); }
         // A decision that leaves nothing open goes on from the kept result.
         if matches!(action, "hold" | "release") { return Ok(()); }
         if action == "classify" {
             let store = self.store.lock().unwrap();
             let now = load(&store.db, id)?.ok_or(GONE)?;
             // Another answer may have started it meanwhile.
-            if matches!(now.state.as_str(), "applying" | "applied") { return Ok(()); }
+            if matches!(now.state.as_str(), "applying" | "applied") || cut_off(&now) { return Ok(()); }
             let blocked = judge(&store.db, &now, Reader::LOCAL)?.block;
             if let Some(b) = blocked.filter(|b| b["kind"] != "approval" && b["kind"] != "joint") {
                 // Written under the lock a turn ends with: `resume_waiting`
                 // either finds it or the turn was over already. Any other
                 // obstacle takes that back.
-                if matches!(now.state.as_str(), "held" | "ready") && (b["kind"] == "running" || now.result["kind"] == "running") {
-                    refused(&store.db, id, &b)?;
+                if matches!(now.state.as_str(), "held" | "ready") && (b["kind"] == "running" || waits(&now)) {
+                    refused(&store.db, &now, &b)?;
                 }
                 return Ok(());
             }
         }
-        let begun = if e.kind == "team" { self.resume_team(id) } else { self.prepare_work(session, &e.project).map(|_| ()) };
+        let begun = self.go_on(&e);
         // Not left for somebody else to use later.
         if begun.is_err() && action == "accept" { withdrawn(&e); }
         begun
+    }
+    fn go_on(self: &Arc<Self>, e: &Effort) -> R<()> {
+        match e.kind.as_str() {
+            "team" => self.resume_team(&e.id),
+            "pick" => self.prepare_pick(&e.id),
+            _ => self.prepare_work(&e.session, &e.project).map(|_| ()),
+        }
     }
     /// Every instruction was answered and only a turn that still ran was in
     /// the way. Its end, or the next start of the host, asks once more; the
@@ -1049,15 +1595,14 @@ impl Host {
         let _one = ASKING.lock().unwrap_or_else(|e| e.into_inner());
         let ids: Vec<String> = {
             let store = self.store.lock().unwrap();
-            let Ok(mut q) = store.db.prepare("SELECT id FROM applies WHERE state='held' AND hold IS NULL AND json_extract(result,'$.kind')='running' ORDER BY at,rowid") else { return };
+            let Ok(mut q) = store.db.prepare("SELECT id FROM applies WHERE state='held' AND hold IS NULL AND (json_extract(result,'$.kind')='running' OR kind='pick' AND json_extract(result,'$.kind')='turn') ORDER BY at,rowid") else { return };
             q.query_map([], |r| r.get(0)).map(|r| r.flatten().collect()).unwrap_or_default()
         };
         for id in ids {
             let Ok((changed, go)) = self.waited(&id) else { continue };
             if changed { self.publish("", "", json!({"applyChanged":true})); }
             let Some(e) = go else { continue };
-            let went = if e.kind == "team" { self.resume_team(&id) } else { self.prepare_work(&e.session, &e.project).map(|_| ()) };
-            if let Err(e) = went { self.apply_state(&id, "held", &json!({"kind":"error","reason":e})); }
+            if let Err(e) = self.go_on(&e) { self.apply_state(&id, "held", &json!({"kind":"error","reason":e})); }
         }
     }
     /// (what is written down changed, the one that goes on).
@@ -1066,11 +1611,11 @@ impl Host {
         let db = &store.db;
         let e = load(db, id)?.ok_or(GONE)?;
         // Held, answered or started by somebody since it was listed.
-        if e.state != "held" || e.hold.is_some() || e.result["kind"] != "running" { return Ok((false, None)); }
+        if e.state != "held" || e.hold.is_some() || !waits(&e) { return Ok((false, None)); }
         let block = judge(db, &e, Reader::LOCAL)?.block;
         if block.as_ref().is_some_and(|b| b["kind"] == "running") { return Ok((false, None)); }
         if let Some(b) = block.as_ref().filter(|b| b["kind"] != "approval" && b["kind"] != "joint") {
-            refused(db, id, b)?;
+            refused(db, &e, b)?;
             return Ok((true, None));
         }
         if e.kind == "team" {
@@ -1084,13 +1629,13 @@ impl Host {
             if busy { return Ok((false, None)); }
             // The window holds the batch and asks again itself.
             match &block {
-                Some(b) => refused(db, id, b)?,
+                Some(b) => refused(db, &e, b)?,
                 None => set(db, id, "open", &json!({}))?,
             }
             return Ok((true, None));
         }
         // The combination decides from here on, and is asked once.
-        if joint::of(db, &e.session, Some(id))?.is_some() {
+        if e.kind == "work" && joint::of(db, &e.session, Some(id))?.is_some() {
             set(db, id, "held", &block.unwrap_or_else(|| json!({"kind":"joint","reason":"함께 반영할 작업과 다시 확인해야 합니다."})))?;
             return Ok((true, Some(e)));
         }
@@ -1103,22 +1648,50 @@ impl Host {
         let store = self.store.lock().unwrap();
         if let Some(p) = project { self.enroll(&store.db, p)?; }
         let ids: Vec<String> = {
-            let mut q = store.db.prepare("SELECT id FROM applies WHERE session=?1 AND (state<>'applied' OR at>?2) ORDER BY at DESC,rowid DESC LIMIT 12").map_err(err)?;
+            // One that a new preview has to replace cannot be applied any more.
+            let mut q = store.db.prepare("SELECT id FROM applies a WHERE session=?1 AND (at>?2 OR state<>'applied') AND NOT (kind='pick' AND state='held'
+                AND EXISTS(SELECT 1 FROM change_ops o WHERE o.id=json_extract(a.proof,'$.op') AND o.kind='restore' AND o.state IN ('held','partial'))) ORDER BY at DESC,rowid DESC LIMIT 12").map_err(err)?;
             let rows = q.query_map(params![session, now() - 86400], |r| r.get(0)).map_err(err)?;
             rows.collect::<rusqlite::Result<_>>().map_err(err)?
         };
         let mut out = vec![];
         for id in &ids {
             let e = load(&store.db, id)?.ok_or(GONE)?;
+            let pick = e.kind == "pick";
+            if pick && !local && !changes::open_to(&store.db, session, project, by, &e.proof)? { continue; }
             let v = judge(&store.db, &e, by)?;
             let over = matches!(e.state.as_str(), "applied" | "applying" | "checking" | "open");
-            let reason = if e.state == "applying" { e.result.clone() } else if over { Value::Null } else { v.block.clone().filter(|b| b["kind"] != "approval" || e.state == "ready"
+            // The share ended before anything was checked: that is why.
+            let ended = lanes(&e).is_empty() && e.result["kind"] == "share";
+            // Why a pick was not checked says more than that it was not.
+            let unchecked = pick && lanes(&e).is_empty();
+            // The attempt that uses an answer to the team of a window is the
+            // window's: `go` says that nothing else is in its way.
+            let open = e.kind == "team" && matches!(e.state.as_str(), "held" | "ready") && !cut_off(&e);
+            // That answer about a hook is kept with the row, for a restart.
+            let granted = |l: &Value| l["status"] == "script" && git::granted(l["scope"].as_str().unwrap_or("")) || hooked(l) && l["accepted"] == true;
+            let go = open && v.block.as_ref().is_none_or(|b| matches!(b["kind"].as_str(), Some("script" | "hooks" | "altered"))
+                && self::lanes(&e).iter().all(|l| l["status"] != "script" && !hooked(l) || granted(l)));
+            // Answered: what it was refused for is over.
+            let clear = go && v.block.is_none() && matches!(e.result["kind"].as_str(), Some("approval" | "instructions" | "goal" | "running"));
+            let approved = clear && e.approved.is_some();
+            let reason = if approved && !local { json!({"kind":"resume","reason":AWAY}) } else if clear { Value::Null } else if e.state == "applying" || cut_off(&e) { e.result.clone() } else if over { Value::Null } else { v.block.clone().filter(|b| !((ended || unchecked) && b["kind"] == "check")).filter(|b| b["kind"] != "approval" || e.state == "ready"
                 // What it was held for is over; only the approval is left.
                 // Or its approval ended while it waited for the others.
-                || v.lapsed || matches!(e.result["kind"].as_str(), Some("instructions" | "goal" | "running"))).unwrap_or_else(|| e.result.clone()) };
-            let targets: Vec<Value> = lanes(&e).iter().map(|l| {
+                || v.lapsed || matches!(e.result["kind"].as_str(), Some("instructions" | "goal" | "running" | "turn"))).unwrap_or_else(|| e.result.clone()) };
+            let label = if !pick { Value::Null } else if changes::reverses(&store.db, &e.proof)? { json!("복구 커밋") } else { json!("선택 커밋") };
+            // Before its check a pick says what it is about, and how it will go on.
+            let lanes = if unchecked { std::slice::from_ref(&e.proof["pick"]) } else { lanes(&e) };
+            let way = if unchecked { policy(&e.kind, std::iter::once(&rule(&store.db, &e.project, e.proof["pick"]["target"].as_str().unwrap_or(""))?)) } else { v.policy };
+            let targets: Vec<Value> = lanes.iter().map(|l| {
                 let mut t = json!({"name":l["name"],"target":l["target"],"files":l["files"],"code":l["code"],"status":l["status"]});
-                if local { for k in ["project", "base", "commit", "command", "edited", "scope"] { t[k] = l[k].clone(); } }
+                if pick { t["label"] = label.clone(); }
+                if local {
+                    for k in ["project", "base", "commit", "command", "edited", "scope", "from", "to", "rest"] { t[k] = l[k].clone(); }
+                    t["granted"] = json!(granted(l));
+                }
+                // Elsewhere only how many there are.
+                if let Some(names) = l["names"].as_array() { t["hooks"] = if local { json!(names) } else { json!(names.len()) }; }
                 t
             }).collect();
             let mut v = v;
@@ -1126,8 +1699,8 @@ impl Host {
                 // Counted, but only its own computer can say what it means.
                 *i = json!({"hidden":true,"state":i["state"],"class":i["class"],"included":i["included"],"ask":i["ask"]});
             }
-            out.push(json!({"id":id,"kind":e.kind,"state":e.state,"policy":v.policy,"key":v.key,"held":e.hold.is_some(),
-                "block":reason["kind"],"reason":reason["reason"],"setup":reason["setup"] == true,"instructions":if over { json!([]) } else { json!(v.said) },"targets":targets,"left":e.result["left"]}));
+            out.push(json!({"id":id,"kind":e.kind,"state":e.state,"policy":way,"key":v.key,"held":e.hold.is_some(),
+                "go":local && go,"approved":approved,"block":reason["kind"],"reason":reason["reason"],"setup":reason["setup"] == true,"instructions":if over { json!([]) } else { json!(v.said) },"targets":targets,"left":e.result["left"],"op":e.proof["op"]}));
         }
         // Work that nobody asked to apply yet.
         let open = active.filter(|w| !w.runs.is_empty() && !ids.contains(&w.id));

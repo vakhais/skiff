@@ -5,7 +5,7 @@ param([ValidateSet('advance','finish')][string]$Point='advance')
 $ErrorActionPreference='Stop'
 if($env:SKIFF_INTERRUPT_TEST -or $env:SKIFF_EXIT_TEST -or $env:SKIFF_AGENT_TEST -or $env:SKIFF_TEAM_TEST -or $env:SKIFF_LIVE_TEST){throw 'Use a fresh PowerShell without other test flags'}
 $previous=@{}
-foreach($key in 'SKIFF_RESTART_TEST','SKIFF_TREE_TEST','SKIFF_PARTIAL_TEST','SKIFF_PARTIAL_POINT','SKIFF_MULTI_TEST','SKIFF_TEST_PHASE','WEBVIEW2_USER_DATA_FOLDER','CARGO_HOME','RUSTUP_HOME','CARGO_TARGET_DIR','Path'){
+foreach($key in 'SKIFF_RESTART_TEST','SKIFF_TREE_TEST','SKIFF_REAL_PROVIDERS','SKIFF_PARTIAL_TEST','SKIFF_PARTIAL_POINT','SKIFF_MULTI_TEST','SKIFF_TEST_PHASE','WEBVIEW2_USER_DATA_FOLDER','CARGO_HOME','RUSTUP_HOME','CARGO_TARGET_DIR','Path'){
     $previous[$key]=[Environment]::GetEnvironmentVariable($key)
 }
 Push-Location $PSScriptRoot
@@ -20,6 +20,7 @@ $target=if($env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR}else{"$PSScriptRoot\src-
 $env:SKIFF_RESTART_TEST=[guid]::NewGuid().ToString()
 $env:SKIFF_TREE_TEST=$env:SKIFF_RESTART_TEST
 $env:SKIFF_PARTIAL_TEST='1'
+$env:SKIFF_REAL_PROVIDERS='1'
 $env:SKIFF_PARTIAL_POINT=$Point
 $env:SKIFF_MULTI_TEST='1'
 $temp=Get-Item -LiteralPath ([IO.Path]::GetTempPath())

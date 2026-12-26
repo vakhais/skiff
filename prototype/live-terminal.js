@@ -6,31 +6,34 @@ const liveTerm=(()=>{
  const viewers=new Map();
  let choices=[],busy=false;
  async function choose(){
-  const root=localRoot(cur());
+  const root=localRoot(cur()),session=cur()?.uid;
   if(!available())return toast('메인 창에서 실행 레포를 선택하세요.');
   try{
    const {owner,profiles}=await localHost().command('tools',{op:'catalog'});
-   if(!available()||localRoot(cur())?.id!==root.id)return;
+   if(!available()||cur()?.uid!==session||localRoot(cur())?.id!==root.id)return;
    choices=profiles.filter(({profile:p})=>p.enabled&&p.repos.includes(root.id)&&['local','ssh'].includes(p.driver)&&p.overrides?.command!=='deny')
     .map(({id,revision,profile:p})=>({id,owner,revision,repo:root.id,name:p.name,driver:p.driver,env:p.environment}));
-   modal('termPicker','터미널 연결 · '+esc(root.name),
-    (!choices.some(p=>p.driver==='local')?btn('termLocal',ic('SquareTerminal',14)+'로컬 셸 등록 후 열기','primary act wide'):'')+
-    pane(esc(remoteUI.machine())+' · 직접 제어',each(choices,(p,i)=>menuItem('termLaunch:'+i,p.driver==='ssh'?'Server':'SquareTerminal',p.name,
-     (p.driver==='ssh'?'SSH':navigator.platform.includes('Win')?'PowerShell':'zsh')+' · '+env(p)))||'<p class="small">등록한 셸이 없습니다. 이 레포에 로컬 터미널이나 SSH 연결을 등록하세요.</p>')+
-    btn('hostTools:list:terminal','로컬 터미널 관리','softBtn wide')+btn('hostTools:list:ssh','SSH 연결 관리','softBtn wide')+
-    '<p class="small">SSH는 '+esc(remoteUI.machine())+'의 OpenSSH 설정과 신뢰한 호스트 키를 사용합니다. 대화형 암호 입력은 지원하지 않습니다.</p>')
+   const anchor=$('[data-go="termPlus"]')||$('[data-go="termLive"]');
+   if(!anchor||ui.settingsPage||dialog.open)return;
+   const items=choices.map((p,i)=>({go:'termLaunch:'+i,icon:p.driver==='ssh'?'Server':'SquareTerminal',label:p.name,
+    description:[remoteUI.machine(),p.driver==='ssh'?'SSH':mac?'zsh':'PowerShell',env(p)].join(' · ')}));
+   if(!choices.some(p=>p.driver==='local'))items.unshift({go:'termLocal',label:'로컬 셸 등록 후 열기',icon:'SquareTerminal'});
+   items.push({go:'hostTools:list:all',icon:'Cable',label:'도구 연결 관리',divider:true});
+   skiffMenus.list(anchor,items,{choice:true,name:'터미널 연결 · '+root.name,width:256})
   }catch(e){toast(String(e))}
  }
  async function local(){
   if(busy||!available())return;
-  const repo=localRoot(cur()).id,id=crypto.randomUUID();
+  const repo=localRoot(cur()).id,id=crypto.randomUUID(),session=cur().uid;
+  const here=()=>available()&&cur().uid===session&&localRoot(cur()).id===repo;
   busy=true;
   try{
    const {owner}=await localHost().command('tools',{op:'catalog'});
-   if(!available()||localRoot(cur()).id!==repo)return;
+   if(!here())return;
    const profile={name:'로컬 터미널',driver:'local',environment:'development',repos:[repo],enabled:true};
    const {revision}=await localHost().command('tools',{op:'save',id,owner,revision:0,profile});
    toolSurface.invalidate();
+   if(!here())return;
    busy=false;
    return start({repo,id,revision,owner,name:profile.name,driver:'local',env:'development'})
   }catch(e){toast(String(e))}finally{busy=false}
@@ -53,8 +56,9 @@ const liveTerm=(()=>{
   const tab=currentTab(),t=terminalState(),n={...makeLeaf(),live:{...profile,repoName:localRoot(cur()).name,epoch:undefined}};
   busy=true;
   try{
-   // A new shell starts where the conversation works. An open one stays.
-   const result=await send(n,'open',{session:places.tree(cur())||null});n.live.epoch=result.epoch;
+   // A new shell starts where the conversation works, which the host looks up.
+   // An open one stays. An older host only knows `session`.
+   const result=await send(n,'open',{session:places.tree(cur())||null,seat:seatOf(cur())});n.live.epoch=result.epoch;
    if(!available()||localRoot(cur()).id!==profile.repo||t!==terminalState()||tab!==currentTab()||!leaves(tab.root).some(x=>x.id===(prior||activeLeaf(tab)).id)){close(n);return}
    if(prior){
     const change=x=>x===prior?(axis?{axis,panes:[prior,n]}:n):x.panes?{...x,panes:x.panes.map(change)}:x;

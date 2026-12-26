@@ -4,10 +4,10 @@ const {randomUUID}=require('node:crypto');
 const source=fs.readFileSync(__dirname+'/live-queue.js','utf8');
 const timers=[],sent=[];
 const s={uid:'w',localId:'r',provider:'claude',model:'a',parentUid:'p',worktree:true,parent:0,h:0,mode:4,refs:[],queue:[]};
-let busy=false,fail=false;
+let busy=false,fail=false,slots=0;
 const scope={
  state:{sessions:[{},s]},desktop:{enabled:true},navigator:{},dialog:{open:false},ui:{},planSessions:new Set(),
- liveRuns:new Map(),pickedFiles:new Map(),mainReplies:new Map(),pendingItems:t=>t.queue,
+ usedSlots:()=>slots,pickedFiles:new Map(),mainReplies:new Map(),pendingItems:t=>t.queue,
  cur:()=>s,agentOn:t=>t.mode>=2,localRoot:()=>true,routingRoots:()=>[{id:'r',level:4}],modeOf:t=>t.mode,modelOf:t=>t.model,
  places:{folder:t=>t.uid,main:()=>null},teamBusy:()=>false,canAskMain:()=>false,choosesWay:()=>false,queueGoesOn:t=>t.run?.phase==='completed',projectBusy:()=>busy,running:t=>t.run?.phase==='running',
  crypto:{randomUUID},TextEncoder,setTimeout:fn=>timers.push(fn),exclusive:fn=>fn(),save(){},render(){},toast:assert.fail,
@@ -36,7 +36,8 @@ async function enqueue(text){
 (async()=>{
  await enqueue('one');await enqueue('two');
  busy=true;scope.afterLiveTurn(s);await tick();assert.equal(sent.length,0);
- busy=false;scope.dialog.open=true;scope.ui.modal='edit';
+ busy=false;slots=6;scope.retryReadyQueues();await tick();assert.equal(sent.length,0);slots=0;
+ scope.dialog.open=true;scope.ui.modal='edit';
  scope.retryReadyQueues();await tick();assert.equal(sent.length,0);
  s.queue[1].text='edited';s.queue.reverse();scope.closeModal();scope.retryReadyQueues();await tick();
  assert.deepEqual(sent,['edited','one']);assert.equal(s.draft,'separate');

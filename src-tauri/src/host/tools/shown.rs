@@ -190,7 +190,7 @@ fn ragged(src: &Value, names: &[Value], all: &[Value], guarded: impl Fn(&usize) 
 
 /// The copy a new reference keeps. It comes from what this host has shown to
 /// this very viewer. `seen` only says which part of a live terminal is meant.
-pub(in crate::host) fn held(h: &Host, device: &str, repo: &str, kind: &str, src: &Value, seen: Option<&str>) -> Result<Value> {
+pub(in crate::host) fn held(h: &Host, device: &str, repo: &str, worker: Option<&str>, kind: &str, src: &Value, seen: Option<&str>) -> Result<Value> {
     match kind {
         "rows" => h.tools.results.with(device, repo, src, Kind::Rows, |v| {
             let (names, all) = (v["columns"].as_array().ok_or(GONE)?, v["rows"].as_array().ok_or(GONE)?);
@@ -235,7 +235,7 @@ pub(in crate::host) fn held(h: &Host, device: &str, repo: &str, kind: &str, src:
                 if seen.len() > SELECTED {
                     return Err(TOO_LONG.into());
                 }
-                h.tools.sessions.quote(repo, src, seen)?.ok_or(ECHO)?
+                h.tools.sessions.quote(repo, worker, src, seen)?.ok_or(ECHO)?
             };
             if text.trim().is_empty() {
                 return Err(RANGE.into());

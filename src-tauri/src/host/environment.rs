@@ -65,11 +65,16 @@ impl Host {
         }
         let store = self.store.lock().unwrap();
         let ask = |sql: &str| store.db.query_row(sql, [&s.session], |r| r.get::<_, bool>(0)).unwrap_or(true);
-        if ask("SELECT EXISTS(SELECT 1 FROM active_turns WHERE session=?1)") || ask("SELECT EXISTS(SELECT 1 FROM follows WHERE session=?1 AND state='waiting')") {
+        // Also a worker that is to go on in it.
+        if ask("SELECT EXISTS(SELECT 1 FROM active_turns WHERE session=?1)")
+            || ask("SELECT EXISTS(SELECT 1 FROM follows WHERE state='waiting' AND (session=?1 OR json_extract(args,'$.workspace.shareWith')=?1))") {
             return Some("실행 중");
         }
         if queue::links::needed(&store.db, &s.id) {
             return Some("다른 작업이 결과를 기다리는 중");
+        }
+        if s.check.is_none() && changes::taken(&store.db, &s.session).unwrap_or(true) {
+            return Some("복구 확인 필요");
         }
         // A check folder is one request's, whatever else its conversation does.
         if s.check.is_none() && (ask("SELECT EXISTS(SELECT 1 FROM requests WHERE session=?1 AND state='failed')") || queue::open(&store.db, &s.session).unwrap_or(true)) {
@@ -217,12 +222,24 @@ impl Host {
             _ => return Err("개발 환경 요청을 확인하세요.".into()),
         }
         let mut v = rules::view(&self.registry, project)?;
+        let uses = workspace::editor::held(&self.registry, project);
         let store = self.store.lock().unwrap();
         let mut q = store.db.prepare("SELECT id,session,state,why,at FROM cleanups WHERE project=?1 AND (state<>'removed' OR at>?2) ORDER BY at DESC LIMIT 60").map_err(|e| e.to_string())?;
         let rows = q.query_map(params![project, rules::now() - 7 * 86400], |r| {
             Ok(json!({"id":r.get::<_, String>(0)?,"session":r.get::<_, String>(1)?,"state":r.get::<_, String>(2)?,"why":r.get::<_, Option<String>>(3)?,"at":r.get::<_, i64>(4)?}))
         }).map_err(|e| e.to_string())?;
-        v["folders"] = json!(rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?);
+        let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+        // Also one nobody decided about yet: only here can the user give it back.
+        for u in uses {
+            match rows.iter_mut().find(|r| r["id"] == json!(u.work) && r["state"] != "removed") {
+                Some(row) => {
+                    row["folder"] = json!(u.folder);
+                    row["editor"] = json!(u.editor);
+                }
+                None => rows.push(json!({"id":u.work,"session":u.session,"state":"kept","why":rules::Keep::Editor.text(),"at":u.at,"folder":u.folder,"editor":u.editor})),
+            }
+        }
+        v["folders"] = json!(rows);
         Ok(v)
     }
     /// Once the host has recovered, when a turn ended and every hour.
@@ -247,9 +264,10 @@ impl Host {
     /// Prepares the folder of a turn on its own thread, before the provider.
     pub(super) fn prepared(&self, w: &Value, run: &str) -> Result<(), String> {
         self.preparing.lock().unwrap().insert(run.to_owned(), false);
-        let stopped = || self.preparing.lock().unwrap().get(run).copied().unwrap_or(false);
+        // Also one that was stopped before it got here.
+        let stopped = || crate::agent::stopping(run) || self.preparing.lock().unwrap().get(run).copied().unwrap_or(false);
         let done = rules::prepare(&self.registry, w, &stopped);
-        let late = self.preparing.lock().unwrap().remove(run) == Some(true);
+        let late = self.preparing.lock().unwrap().remove(run) == Some(true) || crate::agent::stopping(run);
         if late { Err("stopped".into()) } else { done.map(|_| ()) }
     }
 }

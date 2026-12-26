@@ -1,15 +1,24 @@
 use serde_json::{json, Value};
-use crate::agent::{clip, inside, plain, send, spawn_lines, valid_model, Mode, Process};
+use crate::agent::{blocked, clip, inside, plain, send, spawn_lines, unread, valid_model, Mode, Process, Quota};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc,
-    time::{Duration, Instant},
+    sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex, TryLockError},
+    time::{Duration, Instant, SystemTime},
 };
 
+const NOT_FOUND: &str = "Codex CLI 실행 파일을 찾지 못했습니다.";
+const NOT_ANSWERING: &str = "설치된 Codex CLI가 응답하지 않습니다. Codex CLI를 업데이트하거나 다시 설치해 주세요.";
+/// The CLI inside the ChatGPT desktop app, for a Mac whose own does not start.
+const CHATGPT_APP: &str = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
+/// How long one CLI's App Server may take to initialize.
+const PROBE_LIMIT: Duration = Duration::from_secs(4);
+/// How long to wait before asking the ones again that did not answer.
+const PROBE_AGAIN: Duration = Duration::from_secs(60);
 
-pub(crate) fn executable() -> Result<PathBuf, String> {
+/// Where Codex may be, the preferred place first.
+fn candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(tools) = crate::agent::tools_dir() {
         let modules = tools.join("node_modules");
@@ -32,10 +41,170 @@ pub(crate) fn executable() -> Result<PathBuf, String> {
                 .map(|d| d.join(if cfg!(windows) { "codex.exe" } else { "codex" })),
         );
     }
+    if cfg!(target_os = "macos") {
+        candidates.push(CHATGPT_APP.into());
+    }
     candidates
-        .into_iter()
-        .find(|p| p.is_file())
-        .ok_or("Codex CLI 실행 파일을 찾지 못했습니다.".into())
+}
+/// Whether there is a Codex at all. Only looks for files and starts nothing.
+pub(crate) fn installed() -> bool {
+    candidates().iter().any(|p| p.is_file())
+}
+/// The Codex that every use in this process starts. On macOS the first call
+/// may start the CLIs to see which one answers, so keep it off the UI thread.
+pub(crate) fn executable() -> Result<PathBuf, String> {
+    executable_unless(&|| false)
+}
+fn executable_unless(cancelled: &dyn Fn() -> bool) -> Result<PathBuf, String> {
+    if !cfg!(target_os = "macos") {
+        return candidates().into_iter().find(|p| p.is_file()).ok_or_else(|| NOT_FOUND.into());
+    }
+    static CHOICE: Mutex<Option<Choice>> = Mutex::new(None);
+    let found = choose(&CHOICE, &|| files(candidates()), cancelled, &|p| initializes(p, PROBE_LIMIT, cancelled))?;
+    // Nobody waits for this: a preferred CLI that is back serves the next call.
+    if let Some(ahead) = overdue(&CHOICE) {
+        std::thread::spawn(move || recover(&CHOICE, &ahead, &|p| initializes(p, PROBE_LIMIT, &|| false)));
+    }
+    Ok(found)
+}
+
+/// One installed CLI. An update changes what is behind the path.
+#[derive(Clone, Debug, PartialEq)]
+struct Installed { path: PathBuf, real: PathBuf, changed: Option<SystemTime>, size: u64 }
+/// Which of the CLIs answered. It holds until one of them changes, or a
+/// preferred one answers again.
+struct Choice {
+    among: Vec<Installed>,
+    found: Option<PathBuf>,
+    /// Those that did not answer are not asked again before this.
+    again: Instant,
+}
+/// The candidates that exist, each program once.
+fn files(paths: Vec<PathBuf>) -> Vec<Installed> {
+    let mut list: Vec<Installed> = vec![];
+    for path in paths {
+        let Ok(meta) = std::fs::metadata(&path) else { continue };
+        let real = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if meta.is_file() && !list.iter().any(|x| x.real == real) {
+            list.push(Installed { path, real, changed: meta.modified().ok(), size: meta.len() });
+        }
+    }
+    list
+}
+/// The first CLI that answers. Callers that come meanwhile wait for the same
+/// answer, and each of them can still be cancelled.
+fn choose(slot: &Mutex<Option<Choice>>, among: &dyn Fn() -> Vec<Installed>, cancelled: &dyn Fn() -> bool, answers: &dyn Fn(&Path) -> bool) -> Result<PathBuf, String> {
+    let mut slot = loop {
+        if cancelled() {
+            return Err("stopped".into());
+        }
+        match slot.try_lock() {
+            Ok(guard) => break guard,
+            // The value is only ever replaced as a whole.
+            Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    let among = among();
+    if among.is_empty() {
+        return Err(NOT_FOUND.into());
+    }
+    let known = slot.as_ref().filter(|c| c.among == among && (c.found.is_some() || Instant::now() < c.again));
+    let found = match known {
+        Some(choice) => choice.found.clone(),
+        None => {
+            let mut found = None;
+            for x in &among {
+                if answers(&x.path) {
+                    found = Some(x.path.clone());
+                    break;
+                }
+                // A cancelled probe says nothing about the CLI.
+                if cancelled() {
+                    return Err("stopped".into());
+                }
+            }
+            *slot = Some(Choice { among, found: found.clone(), again: Instant::now() + PROBE_AGAIN });
+            found
+        }
+    };
+    found.ok_or_else(|| NOT_ANSWERING.into())
+}
+/// The CLIs preferred to the one in use, when it is time to ask them again.
+/// Only one caller gets them each time.
+fn overdue(slot: &Mutex<Option<Choice>>) -> Option<Vec<Installed>> {
+    let mut slot = slot.try_lock().ok()?;
+    let choice = slot.as_mut().filter(|c| Instant::now() >= c.again)?;
+    let at = choice.among.iter().position(|x| Some(&x.path) == choice.found.as_ref()).filter(|n| *n > 0)?;
+    choice.again = Instant::now() + PROBE_AGAIN;
+    Some(choice.among[..at].to_vec())
+}
+/// Goes back to the first of `ahead` that answers. The choice is not locked
+/// meanwhile, so others go on with the one in use.
+fn recover(slot: &Mutex<Option<Choice>>, ahead: &[Installed], answers: &dyn Fn(&Path) -> bool) {
+    let Some(back) = ahead.iter().find(|x| answers(&x.path)) else { return };
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(choice) = slot.as_mut().filter(|c| c.among.starts_with(ahead)) {
+        choice.found = Some(back.path.clone());
+    }
+}
+/// Whether the CLI's App Server initializes in time. A CLI can print its
+/// version and still hang there. Nothing else is asked of it.
+fn initializes(path: &Path, limit: Duration, cancelled: &dyn Fn() -> bool) -> bool {
+    let cmd = app_server(path);
+    let over = Arc::new(AtomicBool::new(false));
+    let (tx, answer) = mpsc::channel();
+    let stop = over.clone();
+    // Starting or reaping a broken program can block too, so the thread owns
+    // the process and ends it, however late, while the caller goes on.
+    std::thread::spawn(move || {
+        let Ok((_child, mut input, lines)) = spawn_lines(cmd, &std::env::temp_dir()) else { return };
+        if stop.load(Ordering::Relaxed) || send(&mut input, initialize()).is_err() {
+            return;
+        }
+        while !stop.load(Ordering::Relaxed) {
+            match lines.recv_timeout(Duration::from_millis(50)) {
+                Ok(line) => if let Some(ok) = initialized(&line) {
+                    let _ = tx.send(ok);
+                    break;
+                },
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    });
+    let start = Instant::now();
+    let answered = loop {
+        match answer.recv_timeout(Duration::from_millis(50)) {
+            Ok(ok) => break ok,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break false,
+            Err(mpsc::RecvTimeoutError::Timeout) if cancelled() || start.elapsed() >= limit => break false,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    };
+    over.store(true, Ordering::Relaxed);
+    answered
+}
+/// Whether `initialize()` was accepted or refused; None for any other line.
+/// App Server leaves out the `jsonrpc` member.
+fn initialized(line: &str) -> Option<bool> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    if v["id"] != 1 || v.get("method").is_some() {
+        return None;
+    }
+    if v["error"].is_object() { Some(false) } else { v["result"].is_object().then_some(true) }
+}
+fn initialize() -> Value {
+    json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"skiff","version":"0.1.0"},"capabilities":{"experimentalApi":false}}})
+}
+fn app_server(path: &Path) -> Command {
+    let mut cmd = Command::new(path);
+    // The standalone CLI owns its own runtime. A parent Codex desktop
+    // registration can report updateRequired for an unrelated binary.
+    #[cfg(windows)]
+    cmd.env_remove("CODEX_WINDOWS_REGISTERED_CORE");
+    cmd.args(["app-server", "--listen", "stdio://"]);
+    cmd
 }
 
 /// What a request waiting on the user is, which decides the answer's shape.
@@ -317,13 +486,10 @@ pub(crate) fn exchange(
     exchange_with(DEFAULT_MODEL, prompt, &[], mode, prior, 0, cancelled, event, decide, || None)
 }
 /// Starts Codex App Server over stdio in `dir`, reading its lines on a thread.
-fn server(dir: &Path, extra: &[&str]) -> Result<(Process, std::process::ChildStdin, mpsc::Receiver<String>), String> {
-    let mut cmd = Command::new(executable()?);
-    // The standalone CLI owns its own runtime. A parent Codex desktop
-    // registration can report updateRequired for an unrelated binary.
-    #[cfg(windows)]
-    cmd.env_remove("CODEX_WINDOWS_REGISTERED_CORE");
-    cmd.args(["app-server", "--listen", "stdio://"]).args(extra).args(test_args());
+fn server(dir: &Path, extra: &[&str], cancelled: &dyn Fn() -> bool) -> Result<(Process, std::process::ChildStdin, mpsc::Receiver<String>), String> {
+    crate::agent::real()?;
+    let mut cmd = app_server(&executable_unless(cancelled)?);
+    cmd.args(extra).args(test_args());
     spawn_lines(cmd, dir).map_err(|_| "Codex App Server 시작 실패".into())
 }
 pub(crate) fn exchange_with(
@@ -361,7 +527,7 @@ pub(crate) fn exchange_with(
     } else {
         &[]
     };
-    let (_child, mut input, rx) = crate::agent::start_provider(startup_retries, &cancelled, &mut event, || server(&dir, extra))?;
+    let (_child, mut input, rx) = crate::agent::start_provider(startup_retries, &cancelled, &mut event, || server(&dir, extra, &cancelled))?;
     send(
         &mut input,
         // Plan mode is part of Codex's experimental API.
@@ -574,9 +740,7 @@ pub(crate) fn exchange_with(
                 send(&mut input, json!({"id":2,"method":"account/read","params":{"refreshToken":false}}))?;
             }
             Some(2) => {
-                if r["account"]["type"] != "chatgpt" {
-                    return Err("Codex CLI에서 ChatGPT로 로그인해 주세요.".into());
-                }
+                signed_in(r)?;
                 send(
                     &mut input,
                     json!({"id":3,"method":"config/read","params":{}}),
@@ -791,8 +955,8 @@ pub(crate) fn exchange_with(
 pub(crate) fn list_models() -> Result<Value, String> {
     let dir = std::env::temp_dir().join("skiff-codex-chat");
     std::fs::create_dir_all(&dir).map_err(|_| "작업 폴더 생성 실패")?;
-    let (_child, mut input, rx) = server(&dir, &[])?;
-    send(&mut input, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"skiff","version":"0.1.0"},"capabilities":{"experimentalApi":false}}}))?;
+    let (_child, mut input, rx) = server(&dir, &[], &|| false)?;
+    send(&mut input, initialize())?;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(30) {
         let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) else { continue };
@@ -811,15 +975,37 @@ pub(crate) fn list_models() -> Result<Value, String> {
     }
     Err("Codex 모델 목록 시간 초과".into())
 }
+/// The reply to `account/read`: only a ChatGPT plan takes turns.
+fn signed_in(r: &Value) -> Result<(), String> {
+    (r["account"]["type"] == "chatgpt").then_some(()).ok_or_else(|| "Codex CLI에서 ChatGPT로 로그인해 주세요.".into())
+}
 /// The plan's rate-limit windows. Starts no model turn.
 pub(crate) fn usage() -> Result<Value, String> {
+    limits(false).map(|(_, r)| usage_view(&r))
+}
+pub(crate) fn quota(_model: &str, now: i64) -> (Quota, Option<String>) {
+    match limits(true) {
+        Ok((account, r)) => (quota_view(&r, now), account["email"].as_str().map(str::to_owned)),
+        Err(e) => (unread(&e), None),
+    }
+}
+/// The answer as it came, behind the account when that is asked first.
+fn limits(account: bool) -> Result<(Value, Value), String> {
     let dir = std::env::temp_dir().join("skiff-codex-chat");
     std::fs::create_dir_all(&dir).map_err(|_| "작업 폴더 생성 실패")?;
-    let (_child, mut input, rx) = server(&dir, &[])?;
-    send(&mut input, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"skiff","version":"0.1.0"},"capabilities":{"experimentalApi":false}}}))?;
+    ask_limits(server(&dir, &[], &|| false)?, account, Duration::from_secs(30))
+}
+fn ask_limits((_child, mut input, rx): (Process, std::process::ChildStdin, mpsc::Receiver<String>), account: bool, most: Duration) -> Result<(Value, Value), String> {
+    send(&mut input, initialize())?;
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(30) {
-        let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) else { continue };
+    let mut who = Value::Null;
+    let read = json!({"id":2,"method":"account/rateLimits/read","params":null});
+    while start.elapsed() < most {
+        let line = match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => return Err("Codex 사용량 확인 실패".into()),
+        };
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         if v.get("error").is_some() {
             return Err("Codex 사용량을 읽지 못했습니다. 로그인을 확인하세요.".into());
@@ -827,13 +1013,38 @@ pub(crate) fn usage() -> Result<Value, String> {
         match v["id"].as_u64() {
             Some(1) => {
                 send(&mut input, json!({"method":"initialized"}))?;
-                send(&mut input, json!({"id":2,"method":"account/rateLimits/read","params":null}))?;
+                send(&mut input, if account { json!({"id":3,"method":"account/read","params":{"refreshToken":false}}) } else { read.clone() })?;
             }
-            Some(2) => return Ok(usage_view(&v["result"])),
+            // A refused usage read does not say that nobody is signed in.
+            Some(3) => {
+                signed_in(&v["result"])?;
+                who = v["result"]["account"].clone();
+                send(&mut input, read.clone())?;
+            }
+            Some(2) => return Ok((who, v["result"].clone())),
             _ => {}
         }
     }
     Err("Codex 사용량 시간 초과".into())
+}
+/// Every turn counts against the `codex` limit, or the only one there is. Which
+/// models another one is for is not said.
+pub(crate) fn quota_view(r: &Value, now: i64) -> Quota {
+    let by_id = r["rateLimitsByLimitId"].as_object().filter(|m| !m.is_empty());
+    let (own, other): (Vec<&Value>, Vec<&Value>) = match by_id {
+        Some(m) if m.len() > 1 => (m.get("codex").into_iter().collect(), m.iter().filter(|(k, _)| *k != "codex").map(|(_, v)| v).collect()),
+        Some(m) => (m.values().collect(), vec![]),
+        None => (vec![&r["rateLimits"]], vec![]),
+    };
+    let windows = |list: Vec<&'_ Value>| -> Vec<(bool, Value)> {
+        list.iter().flat_map(|l| [&l["primary"], &l["secondary"]])
+            .filter_map(|w| Some((w["usedPercent"].as_f64()? >= 100.0, w["resetsAt"].clone()))).collect()
+    };
+    let (own, other) = (windows(own), windows(other));
+    match blocked(own.iter().map(|w| (w.0, &w.1)), now) {
+        Quota::Open if other.iter().any(|w| w.0) => Quota::Vague,
+        answer => answer,
+    }
 }
 fn usage_view(r: &Value) -> Value {
     let window = |w: &Value| -> Option<Value> {
@@ -864,6 +1075,33 @@ fn usage_view(r: &Value) -> Value {
         }
     }
     json!({"plan":r["rateLimits"]["planType"],"windows":windows})
+}
+#[test]
+fn quota_counts_the_windows_of_its_own_limit() {
+    let now = 1_790_000_000_000;
+    let (soon, week) = (1_790_003_600i64, 1_790_300_000i64);
+    let w = |used: f64, at: Value| json!({"usedPercent":used,"windowDurationMins":300,"resetsAt":at});
+    let one = |a: Value, b: Value| quota_view(&json!({"rateLimits":{"primary":a,"secondary":b}}), now);
+    assert_eq!(one(w(99.9, json!(soon)), w(99.0, json!(week))), Quota::Open);
+    assert_eq!(one(w(100.0, json!(soon)), w(40.0, json!(week))), Quota::Full(soon * 1000));
+    // Both are used up: the later one still blocks after the first.
+    assert_eq!(one(w(100.0, json!(soon)), w(100.0, json!(week))), Quota::Full(week * 1000));
+    assert_eq!(one(w(100.0, json!(soon)), w(100.0, Value::Null)), Quota::Vague);
+    assert_eq!(one(w(100.0, json!(1)), Value::Null), Quota::Vague);
+    assert_eq!(one(Value::Null, Value::Null), Quota::Vague);
+    assert_eq!(quota_view(&json!({}), now), Quota::Vague);
+    let two = |own: f64, other: f64| quota_view(&json!({"rateLimits":{"primary":w(own, json!(soon))},"rateLimitsByLimitId":{
+        "codex":{"limitId":"codex","primary":w(own, json!(soon))},"codex_other":{"limitName":"Other","primary":w(other, json!(week))}}}), now);
+    assert_eq!((two(5.0, 5.0), two(5.0, 100.0), two(100.0, 5.0)), (Quota::Open, Quota::Vague, Quota::Full(soon * 1000)));
+    let named = json!({"rateLimitsByLimitId":{"a":{"primary":w(5.0, json!(soon))},"b":{"primary":w(5.0, json!(soon))}}});
+    assert_eq!(quota_view(&named, now), Quota::Vague, "neither is known to be the one that counts");
+}
+#[test]
+fn only_a_chatgpt_account_is_signed_in() {
+    assert!(signed_in(&json!({"account":{"type":"chatgpt","email":"a@example.invalid"}})).is_ok());
+    for r in [json!({"account":null}), json!({"account":{"type":"apiKey"}}), json!({})] {
+        assert_eq!(unread(&signed_in(&r).unwrap_err()), Quota::Login);
+    }
 }
 #[test]
 fn usage_windows() {
@@ -942,6 +1180,232 @@ fn live_chat() {
 mod tests {
     use super::*;
     use crate::agent::os_path;
+    use std::cell::{Cell, RefCell};
+
+    fn some(names: &[&str]) -> Vec<Installed> {
+        names.iter().map(|n| Installed { path: n.into(), real: n.into(), changed: None, size: 1 }).collect()
+    }
+    #[test]
+    fn the_first_codex_that_answers_is_kept() {
+        let asked = RefCell::new(vec![]);
+        let pick = |slot: &Mutex<Option<Choice>>, among: &[Installed], good: &[&str]| {
+            asked.borrow_mut().clear();
+            let r = choose(slot, &|| among.to_vec(), &|| false, &|p| {
+                asked.borrow_mut().push(p.to_owned());
+                good.iter().any(|g| Path::new(g) == p)
+            });
+            (r, asked.borrow().len())
+        };
+        let all = some(&["own", "path", "app"]);
+        // The user's own comes first and the others are not started.
+        assert_eq!(pick(&Mutex::new(None), &all, &["own", "app"]), (Ok("own".into()), 1));
+        let slot = Mutex::new(None);
+        assert_eq!(pick(&slot, &all, &["app"]), (Ok("app".into()), 3));
+        // It stays, and no caller waits for another one to be asked.
+        assert_eq!(pick(&slot, &all, &["own"]), (Ok("app".into()), 0));
+        // An update of one, or its removal, asks again.
+        let mut updated = all.clone();
+        updated[1].size = 2;
+        assert_eq!(pick(&slot, &updated, &["path", "app"]), (Ok("path".into()), 2));
+        assert_eq!(pick(&slot, &some(&["app"]), &["app"]), (Ok("app".into()), 1));
+    }
+    #[test]
+    fn a_preferred_codex_that_answers_again_is_used_again() {
+        let slot = Mutex::new(None);
+        let all = some(&["own", "path", "app"]);
+        let pick = |good: &str| choose(&slot, &|| all.clone(), &|| false, &|p| p == Path::new(good));
+        let wait = || slot.lock().unwrap().as_mut().unwrap().again = Instant::now();
+        assert_eq!(pick("app"), Ok("app".into()));
+        assert!(overdue(&slot).is_none(), "not at once");
+        wait();
+        let ahead = overdue(&slot).unwrap();
+        assert_eq!(ahead, all[..2]);
+        assert!(overdue(&slot).is_none(), "one check at a time");
+        recover(&slot, &ahead, &|_| false);
+        assert_eq!(pick("own"), Ok("app".into()));
+        recover(&slot, &ahead, &|p| {
+            assert_eq!(pick("none"), Ok("app".into()), "others go on meanwhile");
+            p == Path::new("path")
+        });
+        assert_eq!(pick("none"), Ok("path".into()));
+        wait();
+        let ahead = overdue(&slot).unwrap();
+        assert_eq!(ahead, all[..1]);
+        recover(&slot, &ahead, &|_| true);
+        assert_eq!(pick("none"), Ok("own".into()));
+        // The first choice is settled.
+        wait();
+        assert!(overdue(&slot).is_none());
+        // A late answer does not count for a CLI that was replaced meanwhile.
+        let mut updated = all.clone();
+        updated[0].size = 2;
+        assert_eq!(choose(&slot, &|| updated.clone(), &|| false, &|p| p == Path::new("app")), Ok("app".into()));
+        recover(&slot, &ahead, &|_| true);
+        assert_eq!(slot.lock().unwrap().as_ref().unwrap().found, Some("app".into()));
+    }
+    #[test]
+    fn only_the_reply_to_initialize_counts() {
+        for (line, is) in [
+            (r#"{"id":1,"result":{"userAgent":"codex"}}"#, Some(true)),
+            (r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, Some(true)),
+            (r#"{"id":1,"error":{"code":-32600,"message":"no"}}"#, Some(false)),
+            (r#"{"id":2,"result":{}}"#, None),
+            (r#"{"id":"1","result":{}}"#, None),
+            (r#"{"id":1}"#, None),
+            (r#"{"id":1,"result":"ok"}"#, None),
+            (r#"{"id":1,"method":"ask","result":{}}"#, None),
+            (r#"{"method":"note","params":{}}"#, None),
+            (r#"{"id":1,"result":{"#, None),
+            ("codex-cli 0.180.0", None),
+            ("[1]", None),
+        ] {
+            assert_eq!(initialized(line), is, "{line}");
+        }
+        // One that only repeats its input is no App Server.
+        assert_eq!(initialized(&initialize().to_string()), None);
+    }
+    #[test]
+    fn no_codex_and_none_that_answers_are_told_apart() {
+        let (slot, count) = (Mutex::new(None), Cell::new(0));
+        let ask = |among: &[&str], good: bool| choose(&slot, &|| some(among), &|| false, &|_| {
+            count.set(count.get() + 1);
+            good
+        });
+        assert_eq!(ask(&[], true), Err(NOT_FOUND.into()));
+        assert_eq!((count.get(), slot.lock().unwrap().is_none()), (0, true));
+        assert_eq!(ask(&["own", "app"], false), Err(NOT_ANSWERING.into()));
+        assert_eq!(ask(&["own", "app"], true), Err(NOT_ANSWERING.into()));
+        assert_eq!(count.get(), 2, "not asked again at once");
+        slot.lock().unwrap().as_mut().unwrap().again = Instant::now();
+        assert_eq!(ask(&["own", "app"], true), Ok("own".into()));
+        for e in [NOT_FOUND, NOT_ANSWERING] {
+            assert_eq!(crate::agent::failure(e), crate::agent::Failure::Other);
+        }
+    }
+    #[test]
+    fn a_cancelled_choice_is_not_remembered() {
+        let (slot, stop) = (Mutex::new(None), Cell::new(false));
+        let r = choose(&slot, &|| some(&["own", "app"]), &|| stop.get(), &|p| {
+            assert_eq!(p, Path::new("own"), "nothing starts after a stop");
+            stop.set(true);
+            false
+        });
+        assert_eq!((r, slot.lock().unwrap().is_none()), (Err("stopped".into()), true));
+        // One that waits for another's answer can be stopped as well.
+        let held = slot.lock().unwrap();
+        let polls = Cell::new(0);
+        let r = choose(&slot, &|| some(&["own"]), &|| polls.replace(polls.get() + 1) > 1, &|_| true);
+        assert_eq!(r, Err("stopped".into()));
+        drop(held);
+    }
+    #[test]
+    fn callers_at_the_same_time_share_one_probe() {
+        let (slot, count) = (Mutex::new(None), std::sync::atomic::AtomicUsize::new(0));
+        let gate = std::sync::Barrier::new(6);
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(|| {
+                    gate.wait();
+                    let r = choose(&slot, &|| some(&["own", "app"]), &|| false, &|p| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(60));
+                        p == Path::new("app")
+                    });
+                    assert_eq!(r, Ok("app".into()));
+                });
+            }
+        });
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+    #[test]
+    fn only_existing_files_are_candidates_and_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("codex");
+        std::fs::write(&file, "x").unwrap();
+        let list = files(vec![dir.path().join("none"), dir.path().to_owned(), file.clone(), file.clone()]);
+        assert_eq!(list.iter().map(|x| &x.path).collect::<Vec<_>>(), [&file]);
+        std::fs::write(&file, "longer").unwrap();
+        assert_ne!(files(vec![file]), list);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_codex_is_ended_in_time() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let long = Duration::from_secs(20);
+        let good = script("good", r#"[ "$*" = 'app-server --listen stdio://' ] || exit 1
+read -r line
+case "$line" in *'"method":"initialize"'*) ;; *) exit 1 ;; esac
+echo 'not json'; echo '{"method":"note","params":{}}'; echo '{"id":7,"result":{}}'
+echo '{"id":1,"result":{"userAgent":"codex"}}'
+sleep 60"#);
+        let start = Instant::now();
+        assert!(initializes(&good, long, &|| false));
+        assert!(!initializes(&script("refusing", "read -r line; echo '{\"id\":1,\"error\":{}}'; sleep 60"), long, &|| false));
+        assert!(!initializes(&script("broken", "echo codex-cli 1; exit 1"), long, &|| false));
+        assert!(!initializes(&dir.path().join("none"), long, &|| false));
+        assert!(start.elapsed() < long, "an answer or an exit is not waited out");
+        // Neither silence nor endless output holds the caller, and its own
+        // child must go with it.
+        let pids = dir.path().join("pids");
+        let hanging = |name: &str, then: &str| script(name, &format!(
+            "[ \"$*\" = --version ] && echo codex-cli 0.166.0 && exit\nsleep 60 &\necho $$ $! > '{0}.new'; mv '{0}.new' '{0}'\n{then}", pids.display()));
+        let hung = hanging("hung", "wait");
+        let flood = hanging("flood", "while :; do echo '{\"method\":\"note\"}'; done");
+        let alive = |pid: &str| Command::new("/bin/kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().unwrap().success();
+        for path in [&hung, &flood] {
+            let _ = std::fs::remove_file(&pids);
+            let start = Instant::now();
+            assert!(!initializes(path, Duration::from_secs(3), &|| false));
+            assert!(start.elapsed() < Duration::from_secs(10));
+            let text = std::fs::read_to_string(&pids).unwrap();
+            while text.split_whitespace().any(alive) {
+                assert!(start.elapsed() < Duration::from_secs(15), "left running: {text}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        let start = Instant::now();
+        assert!(!initializes(&hung, long, &|| start.elapsed() > Duration::from_millis(200)));
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Answers like the App Server, as far as a usage read asks it.
+    fn stand_in(way: &str) -> (Process, std::process::ChildStdin, mpsc::Receiver<String>) {
+        let mut cmd = Command::new("node");
+        cmd.args(["-e", r#"
+            const way = process.argv[1], say = (id, result) => console.log(JSON.stringify({id, result}));
+            if (way === 'gone') process.exit(1);
+            require('readline').createInterface({input: process.stdin}).on('line', line => {
+                const {id, method} = JSON.parse(line);
+                if (method === 'initialize') { console.log('not json'); say(id, {}); }
+                if (method === 'account/read') say(id, {account: way === 'out' ? null : {type: 'chatgpt', email: 'a@example.invalid'}});
+                if (method === 'account/rateLimits/read' && way !== 'silent')
+                    console.log(JSON.stringify(way === 'refused' ? {id, error: {}} : {id, result: {rateLimits: {primary: {usedPercent: 100}}}}));
+            });
+        "#, way]);
+        spawn_lines(cmd, &std::env::temp_dir()).unwrap()
+    }
+    #[test]
+    fn a_usage_read_ends_with_an_answer_or_in_time() {
+        let read = |way: &str, account| ask_limits(stand_in(way), account, Duration::from_secs(20));
+        let (who, r) = read("ok", true).unwrap();
+        assert_eq!((who["email"].as_str(), &r["rateLimits"]["primary"]["usedPercent"]), (Some("a@example.invalid"), &json!(100)));
+        // Whose it is is only asked where it counts.
+        assert!(read("out", false).unwrap().0.is_null());
+        assert_eq!(crate::agent::unread(&read("out", true).unwrap_err()), Quota::Login);
+        assert_eq!(crate::agent::unread(&read("refused", true).unwrap_err()), Quota::Failed);
+        let start = Instant::now();
+        assert_eq!(crate::agent::unread(&ask_limits(stand_in("silent"), true, Duration::from_millis(600)).unwrap_err()), Quota::Failed);
+        // One that has gone is not waited for.
+        assert!(read("gone", true).is_err());
+        assert!(start.elapsed() < Duration::from_secs(15));
+    }
     fn root() -> PathBuf {
         PathBuf::from(os_path(r"\\?\C:\Work\프로젝트"))
     }

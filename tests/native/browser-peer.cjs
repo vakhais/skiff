@@ -12,6 +12,7 @@ const win=process.platform==='win32';
 const [arg,...cases]=process.argv.slice(2);
 const mark=cases[0]==='--mark';if(mark)cases.shift();
 const reuse=cases[0]==='--reuse';if(reuse)cases.shift();
+if(cases.some(c=>c in models))process.env.SKIFF_REAL_PROVIDERS='1';
 let gate;
 const reverse=process.env.SKIFF_QA_MAC_HOST==='1',hosting=win!==reverse;
 const port=Number(win?arg:process.env.SKIFF_QA_LAB_PORT);

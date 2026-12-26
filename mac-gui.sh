@@ -4,7 +4,7 @@
 # Keychain, where agy keeps its sign-in, so agy looks signed out there.
 # The job starts in the current folder with Homebrew and ~/.local/bin on PATH.
 # SSH environment variables are not passed on; set them in the command.
-#   ./mac-gui.sh 'cargo test --manifest-path src-tauri/Cargo.toml -- --ignored live_antigravity'
+#   ./mac-gui.sh 'SKIFF_REAL_PROVIDERS=1 cargo test --manifest-path src-tauri/Cargo.toml -- --ignored live_antigravity'
 set -eu
 [ $# -eq 1 ] || { echo "usage: mac-gui.sh 'command'" >&2; exit 2; }
 uid=$(id -u)

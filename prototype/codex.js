@@ -13,6 +13,8 @@ function updateProgress(live,update){
  return true
 }
 const running=s=>liveRuns.has(s.uid);
+// What waits in the host for its folder or a slot has none yet.
+const usedSlots=()=>[...liveRuns.values()].filter(r=>!r.waits).length;
 const projectBusy=id=>id&&[...liveRuns.values()].some(r=>r.root===id);
 // Providers the native side knows; only ready ones start conversations.
 let agentProviders=[{id:'codex',name:'Codex',model:'gpt-5.6-sol',ready:true,note:null}];
@@ -24,8 +26,10 @@ const providerIndex=id=>Math.max(0,providerOrder.indexOf(id));
 function providerMark(id){
  return providerOrder.includes(id)?'<span class="providerMark mark-'+id+'" aria-hidden="true" title="'+providerNames[id]+'"></span>':''
 }
-const agentMark=(s,m)=>providerMark(s.provider||providerOrder[m?.model??s.model]);
-const agentLabel=(s,m)=>s.provider?providerOf(s).name:models[m?.model??s.model];
+// Who answered, where the conversation has changed hands.
+const spoke=(s,m)=>s.handed&&providerOrder[m?.model]||s.provider;
+const agentMark=(s,m)=>providerMark(spoke(s,m)||providerOrder[m?.model??s.model]);
+const agentLabel=(s,m)=>s.provider?providerOf({provider:spoke(s,m)}).name:models[m?.model??s.model];
 const providerOf=s=>agentProviders.find(p=>p.id===s?.provider)||{id:s?.provider,name:providerNames[s?.provider]||s?.provider||'',model:'',ready:false};
 function loadProviders(){
  if(!desktop.enabled||desktop.child)return;
@@ -89,7 +93,9 @@ compactUsage?.addEventListener('change',()=>{
 });
 function usageBar(){
  if(!desktop.enabled||desktop.child)return '<span id="usageBar" hidden></span>';
- const chips=agentProviders.filter(p=>p.ready&&agentUsage[p.id]?.windows?.length).map(p=>{
+ const current=remoteUI.current()?.provider||cur()?.provider;
+ const chips=agentProviders.filter(p=>p.ready&&agentUsage[p.id]?.windows?.length&&
+  (p.id===current||agentUsage[p.id].windows.some(w=>w.used>=90))).map(p=>{
   const u=agentUsage[p.id],parts=['5시간','주간'].map(k=>windowOf(u,k)).filter(Boolean);
   const shown=parts.length?parts:u.windows.slice(0,2);
   const text=shown.map(w=>Math.round(w.used)+'%'+(timeLeft(w.resetsAt)?' '+timeLeft(w.resetsAt):'')).join(' · ');
@@ -124,12 +130,16 @@ function agentSettings(){
   const status=absent?p.note:!a||a==='loading'?'확인 중…':a.error?a.error:a.signedIn?'로그인됨'+(a.method?' · '+a.method:''):'로그인 필요';
   const ask=a&&a!=='loading'&&!a.error&&!a.signedIn,busy=usageLoading.has(p.id);
   return '<div class="setLine agentLine row">'+providerMark(p.id)+'<span class="grow">'+esc(p.name)+'<small'+(ask||a?.error?' class="gold"':'')+'>'+esc(status)+(p.note&&!absent&&p.note!==status?' · '+esc(p.note):'')+'</small>'+usageRows(p.id)+'</span>'+
-   (absent?'':(p.ready&&a?.signedIn?ib('agentUsage:'+p.id,'Gauge',p.name+' 사용량 '+(busy?'확인 중':'확인'),'setIcon'+(busy?' busy':''),15):'')+ib('agentAuth:'+p.id,'RefreshCw',p.name+' 상태 새로 고침','setIcon',15)+btn('agentLogin:'+p.id,a?.signedIn?'다시 로그인':'로그인','setPick'+(ask?' primary':''),p.name+(a?.signedIn?' 다시 로그인':' 로그인')))+'</div>'
+   (absent?'':(p.ready&&a?.signedIn?ib('agentUsage:'+p.id,'Gauge',p.name+' 사용량 '+(busy?'확인 중':'확인'),'setIcon'+(busy?' busy':''),15):'')+
+    (ask?btn('agentLogin:'+p.id,'로그인','flatBtn',p.name+' 로그인'):'')+
+    ib('agentMore:'+p.id,'MoreHorizontal',p.name+' 관리','setIcon',16))+'</div>'
  }))+setGroup('워커',setLine('기본 모델',btn('team:settings',esc(worker)+ic('ChevronDown',13),'setPick','워커 기본 모델 · '+worker)))
 }
 // After a plan limit stops a turn: start the same work with another agent
 // in the same folder. The draft is filled, not sent, so the user decides.
+// Only where the host cannot hand over the request itself (recovery.js).
 function handoffButtons(s,j){
+ if(hostQueue.reserves())return '';
  const others=agentProviders.filter(p=>p.ready&&p.id!==s.provider);
  if(!others.length||!desktop.enabled||desktop.child)return '';
  return '<div class="row wrap">'+each(others,p=>btn('agentHandoff:'+p.id+':'+j,providerMark(p.id)+esc(p.name)+'로 이어서','bevelBtn'))+'</div>'
@@ -144,8 +154,19 @@ function handoff(s,id,j){
  t.draft=from+'가 사용 한도로 멈춘 작업을 이어서 해 주세요.\n\n요청: '+ask.text+(done?'\n\n지금까지의 응답: '+done:'')+(s.localId?'\n\n프로젝트 폴더의 현재 파일 상태를 먼저 확인하세요.':'');
  save();render();focusDraft()
 }
+// Another agent goes on with the conversation. What was said so far stays with
+// the one that said it.
+function takeOver(s,provider,model){
+ Object.assign(s,{handed:true,provider,model:providerIndex(provider)});
+ if(model)s.agentModel=model;else delete s.agentModel;
+ delete s.codexModel;delete s.context
+}
 async function agentAuthAction(action,id){
  if(!desktop.enabled||desktop.child||!agentProviders.some(p=>p.id===id))return;
+ if(action==='agentMore')return skiffMenus.list($('[data-go="agentMore:'+id+'"]'),[
+  {go:'agentAuth:'+id,label:'상태 새로 고침',icon:'RefreshCw'},
+  ...(agentAuth[id]?.signedIn||agentAuth[id]?.error?[{go:'agentLogin:'+id,label:agentAuth[id].signedIn?'다시 로그인':'로그인',icon:'LogIn'}]:[])
+ ],{name:'에이전트 관리',choice:true,end:true});
  if(action==='agentAuth')return checkAuth(id);
  if(action==='agentUsage')return checkUsage(id);
  try{await window.__TAURI__.core.invoke('agent_login',{provider:id})}catch(e){return toast(String(e))}
@@ -199,7 +220,7 @@ function liveComposer(s){
  const actions=(busy?ib('stop','Square','응답 중단','cIc',15):'')+
   (!hostQueue.on()&&(asking&&running(s)||s.team?.phase==='planning')?'':liveSend('send',target,worker,way?way==='Queue':waiting,way||'','sendWays',reviewView.sending(s)));
  return liveDock({id:'draft',target,placeholder:worker?tag(state.current):provider,draft:s.draft,
-  before:teamBar(s)+asks.dock(s),queue:'<div id="pendingQueue">'+pendingQueue(queueOf(s))+'</div><div id="draftCopies">'+draftCopiesButton()+'</div>'+recovery.bar(s),
+  before:(s.team?.crewId&&!testDecisions.has(s.team)?'':teamBar(s))+asks.dock(s),queue:'<div id="pendingQueue">'+pendingQueue(queueOf(s))+'</div><div id="draftCopies">'+draftCopiesButton()+'</div>'+recovery.bar(s),
   attachments:reviewView.chips(s)+(s.localId?sourceBar(s):'')+(s.refs.length?'<div class="refList">'+each(s.refs,refHtml)+'</div>':''),
   bar:liveDockBar({tools:s.localId?localTools(s):'',model:modelName(s),modelGo:'codexModel',actions}),
   context:{delivery,worker:worker&&workerTo(s)}})
@@ -208,7 +229,7 @@ function liveComposer(s){
 // Codex choice in codexModel.
 const agentModels={};
 const modelOf=s=>s.agentModel||(s.provider==='codex'&&s.codexModel)||state.agentModels?.[s.provider]||(s.provider==='codex'&&state.codexModel)||providerOf(s).model;
-const modelName=s=>(Array.isArray(agentModels[s.provider])&&agentModels[s.provider].find(m=>m.id===modelOf(s))?.name)||modelOf(s);
+const modelName=s=>dockModelLabel(modelOf(s));
 function modelMenu(s,anchor,select){
  const id=s.provider,now=modelOf(s),models=agentModels[id];
  if(Array.isArray(models))return showModelList(anchor,models,now,providerOf(s).name,select);
@@ -238,7 +259,7 @@ function turnWorkspace(s){
  if(!agentOn(s))return {session:s.uid,project:s.localId,token:files?.token,edit:modeOf(s)===1};
  const workspace={session:s.uid,project:s.localId,agent:true,toolRole:s.parent===null?'main':'worker',worktree:!!s.worktree,tier:modeOf(s),plan:planSessions.has(s.uid),startupRetries:s.parent===null?0:workerRetries()};
  const main=places.main(s);
- if(main)workspace.shareWith=main.uid;
+ if(main)Object.assign(workspace,{shareWith:main.uid},main.uid===s.lead&&{lead:true});
  if(workspace.toolRole==='main'&&!workspace.plan){
   const group=explorerModel().forLocal(projectFor(s)?.id);
   const seen=new Set();
@@ -261,7 +282,9 @@ async function sendCodex(s,assignment=null,planned=false,queued=null){
  if(queued&&!queuedHead(s,queued))return;
  if(assignment===null&&canAskMain(s))return queued?undefined:askMain(s);
  if(running(s)||s.workerWaiting||teamBusy(s))return toast('이 대화의 실행이 끝난 뒤 보내세요.');
- if(liveRuns.size>=6)return toast('동시 실행 6개를 모두 사용 중이에요. 한 작업이 끝나면 다시 보내세요.');
+ // The host has this one already. It waits there for its folder and a slot.
+ const handed=assignment!==null&&!!s.followRun;
+ if(!handed&&usedSlots()>=6)return toast('동시 실행 6개를 모두 사용 중이에요. 한 작업이 끝나면 다시 보내세요.');
  if(s.worktree&&assignment===null&&teamBusy(state.sessions[s.parent]))return toast('통합 작업이 끝나면 워커에 직접 지시할 수 있습니다.');
  if(s.worktree&&modeOf(s)<4)return toast('워크트리 대화는 기존 프로젝트의 자동 승인 또는 전체 액세스 모드를 선택하세요.');
  const refs=assignment===null?turnRefs(s,queued):[];
@@ -277,16 +300,16 @@ async function sendCodex(s,assignment=null,planned=false,queued=null){
  if(new TextEncoder().encode(prompt).length>64000)return toast('메시지는 64KB까지 보낼 수 있어요.');
  const files=pickedFiles.get(s.uid),agent=agentOn(s);
  if(s.localId&&(!localRoot(s)||(!files&&!agent)))return toast("이 요청에 포함할 파일을 선택하세요.");
- if(!planned&&assignment===null&&s.parent===null&&!planSessions.has(s.uid)&&(delegationIntent(prompt)||routingRoots(s).length>1))return dispatchMain(s,prompt,queued);
- if(agentOn(s)&&projectBusy(places.folder(s)))return toast('같은 폴더에서 다른 에이전트가 실행 중입니다.');
+ if(!planned&&assignment===null&&s.parent===null&&!planSessions.has(s.uid)&&needsPlanner(s,prompt))return dispatchMain(s,prompt,queued);
+ if(!handed&&agentOn(s)&&projectBusy(places.folder(s)))return toast('같은 폴더에서 다른 에이전트가 실행 중입니다.');
  const workspace=turnWorkspace(s);
  const inbox=workerContext(s);
  const request=inbox+prompt;
  if(new TextEncoder().encode(request).length>64000)return toast('워커 결과와 요청이 64KB를 넘습니다. 요청을 줄여 주세요.');
  const delivered=s.workerInbox;
- const prior=s.run?.providerSessionId||null;
+ const prior=threadOf(s);
  // A worker the host may already have started after its predecessors.
- const follow=assignment!==null&&s.followRun?s.followAfter:null;
+ const follow=handed?s.followAfter:null;
  if(queued&&!claimQueued(s,queued))return;
  initRun(s);const before=s.run;
  const run=beginRun(s,s.provider,prior,!!prior,queued?.requestId||(follow&&s.followRun));
@@ -298,7 +321,7 @@ async function sendCodex(s,assignment=null,planned=false,queued=null){
  const pending={text:'',startedAt:Date.now(),model:providerIndex(s.provider),time:now(),runId:run,streaming:true};
  s.run.hostTurn=true;s.run.requestModel=modelOf(s);
  s.messages.push(pending);
- if(cur()===s&&assignment===null&&!queued){update(true);focusDraft()}else{save();if(!dialog.open)render()}
+ if(cur()===s&&assignment===null&&!queued){update(true);focusDraft()}else{save();if(dialog.open)asks.missed();else render()}
  save();
  return trackHostTurn(s,pending,{provider:s.provider,session:s.uid,run,prompt:request,display:prompt,prior,workspace,model:modelOf(s),follow,...imagePayload(refs)},prompt,delivered,agent,before)
 }
@@ -310,14 +333,25 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
  const run=s.run.id;
  let partial='',paintTimer,keepTimer,queuedAgain=false;
  try{
+  const repaint=()=>{
+   save();
+   const here=cur()===s&&!ui.botPage&&!remoteUI.current();
+   if(here&&!dialog.open)return render();
+   if(here)asks.missed();
+   if(besideCurrent(s)){refreshWorkerStrip();refreshInspector()}
+  };
   const onEvent=(e,replay)=>{
    if(liveRuns.get(s.uid)?.id!==run||s.run.id!==run)return;
+   if(!args&&Number.isSafeInteger(e.elapsedMs)){pending.elapsedMs=e.elapsedMs;return}
+   if(e.waits!==undefined){
+    liveRuns.get(s.uid).waits=e.waits;
+    // The wait is not counted as work.
+    pending.startedAt=Date.now();
+    return repaint()
+   }
    if(e.startupRetry){
     pending.startupRetry=s.run.startupRetry=e.startupRetry;
-    save();
-    if(cur()===s&&!ui.botPage&&!dialog.open&&!remoteUI.current())render();
-    else if(besideCurrent(s)){refreshWorkerStrip();refreshInspector()}
-    return
+    return repaint()
    }
    // It looked something up. The group appears with the finished answer.
    if(e.found){pending.found=true;return save()}
@@ -371,6 +405,8 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
   queuedAgain=!!args&&!args.follow&&!s.batchRunning&&!partial&&String(err)===sessionBusy&&
    await requeueRefused(s,pending,before);
   if(queuedAgain)return;
+  // Whether the host goes on by itself is known before this counts as failed.
+  if(pending.limit)await hostQueue.read(s);
   const interrupted=String(err)==='host_interrupted';
   if(interrupted)s.run.interrupted=true;
   const stopped=interrupted||String(err)==='stopped';
@@ -383,13 +419,13 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
   if(s.run.startupRetry)pending.startupRetry=s.run.startupRetry={...s.run.startupRetry,waiting:false};
   pending.outcome=s.run.phase;
   // A replay may finish long after the real turn. Don't count offline time as work.
-  if(args)pending.elapsedMs=Math.max(0,Date.now()-pending.startedAt);
+  if(args&&!liveRuns.get(s.uid)?.waits)pending.elapsedMs=Math.max(0,Date.now()-pending.startedAt);
   delete pending.streaming;delete pending.streamed;liveRuns.delete(s.uid);places.refresh();endApprovals(pending);
   settleSteers(s,pending);
   if(s.followRun===run){delete s.followRun;delete s.followAfter;delete s.followTask}
   if(s.parent!==null)reportWorker(s,pending,prompt);
   save();
-  requestUsage(s.provider);
+  requestUsage(s.run.source||s.provider);
   if(dialog.open)asks.missed();
   if(!remoteUI.current()&&!ui.botPage&&!dialog.open)render();
   else remoteUI.repaintTree();
@@ -405,7 +441,7 @@ async function attachFollow(t){
  const ok=await attachRun(t,run,t.followTask||t.assignment,()=>t.followRun);
  if(!ok&&t.followRun===run&&t.workerWaiting){
   delete t.workerWaiting;delete t.followRun;delete t.followAfter;delete t.followTask;
-  t.status='중단';save();if(!ui.botPage&&!dialog.open)render()
+  t.status='중단';save();if(dialog.open)asks.missed();else if(!ui.botPage)render()
  }
 }
 // Shows a run the host started (or queued) for this conversation in the window.
@@ -413,7 +449,7 @@ async function attachRun(t,run,prompt,still=()=>run){
  const {events=[],running:live=false,waiting=false}=await localHost().command('resume',{session:t.uid,run}).catch(()=>({}));
  if((!events.length&&!live&&!waiting)||still()!==run||running(t)||t.run?.id===run)return false;
  delete t.workerWaiting;
- const prior=t.run?.providerSessionId||null;
+ const prior=threadOf(t);
  beginRun(t,t.provider,prior,!!prior,run);
  t.messages.push({text:prompt,sources:t.branch,me:true,runId:run,time:now()});
  const pending={text:'',startedAt:Date.now(),model:providerIndex(t.provider),time:now(),runId:run,streaming:true};
@@ -436,7 +472,9 @@ function recoverCodex(){
   if(observing&&s.workerWaiting)continue;
   if(s.workerWaiting&&s.followRun){attachFollow(s);continue}
   if(s.workerWaiting){delete s.workerWaiting;s.status='중단'}
-  if(!observing&&teamBusy(s)){s.team.phase='interrupted';s.team.error=canResumeTeam(s)?'워커 작업이 중단됐습니다. 메인에서 4단계 이상을 선택하고 “이어서 진행해줘”라고 보내세요.':'앱 종료로 분배가 중단됐습니다. 자동으로 다시 실행하지 않습니다.'}
+  // Stored by a version whose modes had numbers.
+  if(s.team?.phase==='interrupted'&&s.team.error?.includes('4단계 이상'))cutOff(s);
+  if(!observing&&s.team&&!recoverFinale(s)&&teamBusy(s))cutOff(s);
   if(!s.provider||!s.run||!['running','retrying','waiting'].includes(s.run.phase))continue;
   const m=s.messages.findLast(m=>m.streaming&&m.runId===s.run?.id);
   if(m&&s.run.hostTurn){

@@ -7,6 +7,8 @@ use super::*;
 const CHANGED: &str = "공유 범위나 실행 권한이 바뀌어 여러 레포 작업을 보류했습니다.";
 const DECLINED: &str = "통합 테스트 명령을 허용하지 않아 시작하지 않았습니다.";
 const BASE: &str = "통합 테스트에 필요한 기본 레포를 작업 대상에 포함하세요.";
+/// As the window says it (`prototype/team.js`).
+const GOES_ON: &str = "\n앞선 작업의 변경이 이 폴더에 커밋되지 않은 상태로 있습니다. 되돌리지 말고 이어서 작업하세요.";
 const LIVE: &str = "'asking','multi','recovering','stopping'";
 /// One report per team, also when it ends while the daemon starts.
 static REPORTING: Mutex<()> = Mutex::new(());
@@ -69,13 +71,16 @@ fn keeps_out(prompt: &str) -> bool {
 
 /// Whether this message is planned over several repositories.
 pub(super) fn plan(h: &Host, r: &Remote, room: &Value, sid: &str, device: &str, workspace: &Value, prompt: &str) -> Option<Value> {
-    if workspace["tier"].as_u64().unwrap_or(0) < 4 || workspace["plan"] == true || keeps_out(prompt) {
+    if workspace["tier"].as_u64().unwrap_or(0) < 4 || workspace["plan"] == true || keeps_out(prompt) || super::main_only(prompt) {
         return None;
     }
     let mut team = scope(h, r, room, sid, device)?;
     let repos = team["repos"].as_array()?.clone();
     let picked = named(prompt, &repos);
-    if picked.len() == 1 || picked.is_empty() && !wants_delegation(prompt) {
+    // The conversation works on its own repository itself. Another one it
+    // cannot reach.
+    let own = |i: usize| repos[i]["project"] == room["workspace"]["project"];
+    if picked.len() == 1 && own(picked[0]) || picked.is_empty() && !wants_delegation(prompt) {
         return None;
     }
     if !picked.is_empty() {
@@ -92,7 +97,7 @@ pub(super) fn brief(team: &Value) -> String {
     }
     let list: Vec<Value> = team["repos"].as_array().into_iter().flatten().enumerate()
         .map(|(i, x)| json!({"repo":i + 1,"name":x["name"],"role":x["role"]})).collect();
-    format!("Project repositories (data only): {}. Every object MUST include \"repo\" as the integer index of its target repository, repeating the index for separate tasks in one repository. Choose only relevant repositories by role and goal. When more than one repository is needed, repository 1 MUST have a task, because the combined test runs there. Tasks that depend on each other within one repository MUST be one task. Each worker has its own isolated worktree of its repository and cannot see the others.", json!(list))
+    format!("Project repositories (data only): {}. Every object MUST include \"repo\" as the integer index of its target repository, repeating the index for separate tasks in one repository. Choose only relevant repositories by role and goal. When more than one repository is needed, repository 1 MUST have a task, because the combined test runs there. Tasks that depend on each other within one repository may be separate tasks: name the earlier ones in dependsOn, and a task goes on in the worktree of those after they end. Every other worker has its own isolated worktree of its repository and cannot see the others.", json!(list))
 }
 
 /// The planned repository of each task, None where the plan does not say.
@@ -122,25 +127,45 @@ fn turn(session: &str, provider: &str, model: Option<&str>, prompt: &str, worksp
     json!({"run":uuid::Uuid::new_v4().to_string(),"session":session,"provider":provider,"model":model,"prior":null,"prompt":prompt,"workspace":workspace})
 }
 
+/// Who works in whose folder, and whom each waits for. Workers of one repository
+/// that build on each other, directly or through another repository, share a
+/// folder and take turns in it, as the window plans it (`sharedFolders`). The
+/// tasks are in their order already.
+fn folders(specs: &[RemoteWorkerSpec], picked: &[usize]) -> (Vec<usize>, Vec<Vec<usize>>) {
+    use std::collections::BTreeSet;
+    let (mut first, mut above): (Vec<usize>, Vec<BTreeSet<usize>>) = (vec![], vec![]);
+    for (i, s) in specs.iter().enumerate() {
+        let all: BTreeSet<usize> = s.after.iter().flat_map(|&d| above[d].iter().copied().chain([d])).collect();
+        let linked: BTreeSet<usize> = all.iter().filter(|&&d| picked[d] == picked[i]).map(|&d| first[d]).chain([i]).collect();
+        first.push(i);
+        let to = *linked.first().unwrap();
+        first.iter_mut().filter(|f| linked.contains(f)).for_each(|f| *f = to);
+        above.push(all);
+    }
+    let after = specs.iter().enumerate().map(|(i, s)| {
+        let before = (0..i).rev().find(|&j| first[j] == first[i]);
+        s.after.iter().copied().chain(before.filter(|b| !s.after.contains(b))).collect()
+    }).collect();
+    (first, after)
+}
+
 /// Hands the planned work to the daemon's team. The conversation's own turn
 /// ends with the reply: what waits from here on holds no slot and no folder.
 pub(super) fn launch(h: &Arc<Host>, team: &Value, specs: &[RemoteWorkerSpec], a: Launch) -> R<String> {
     let repos = team["repos"].as_array().ok_or(DENY)?;
-    let picked = targets(a.raw, repos.len()).into_iter().collect::<Option<Vec<_>>>()
+    let rows = targets(a.raw, repos.len()).into_iter().collect::<Option<Vec<_>>>()
         .filter(|p| p.len() == specs.len()).ok_or("분배된 레포를 확인할 수 없습니다. @레포명으로 지정하세요.")?;
+    let picked: Vec<usize> = specs.iter().map(|s| rows[s.row]).collect();
     let used: Vec<usize> = (0..repos.len()).filter(|i| picked.contains(i)).collect();
-    if used.len() < 2 {
-        return Err("다른 레포만 수정하는 작업은 그 레포의 대화에서 지시하세요.".into());
-    }
-    if repos[used[0]]["base"] != true {
+    // One repository has nothing to be tested together with.
+    let joint = used.len() > 1;
+    if joint && repos[used[0]]["base"] != true {
         return Err(BASE.into());
     }
     if team["named"] == true && used.len() != repos.len() {
         return Err("지정한 레포가 작업에서 누락됐습니다.".into());
     }
-    if specs.iter().enumerate().any(|(i, s)| s.after.iter().any(|&d| picked[d] == picked[i])) {
-        return Err("여러 레포를 자동 병합할 때 같은 레포의 선행 작업은 한 워커로 묶어야 합니다.".into());
-    }
+    let (first, after) = folders(specs, &picked);
     let mut origin = json!({"session":a.session,"run":a.run,"device":team["device"],"access":team["access"],"command":team["command"],
         "provider":a.provider,"report":uuid::Uuid::new_v4().to_string(),"hold":uuid::Uuid::new_v4().to_string()});
     origin["projects"] = json!(used.iter().map(|&i| &repos[i]["project"]).collect::<Vec<_>>());
@@ -157,19 +182,21 @@ pub(super) fn launch(h: &Arc<Host>, team: &Value, specs: &[RemoteWorkerSpec], a:
     for &i in &used {
         let project = &repos[i]["project"];
         let members: Vec<&String> = ids.iter().enumerate().filter(|(n, _)| picked[*n] == i).map(|(_, s)| s).collect();
-        let mut git = json!({"session":a.session,"project":project,"tier":4,"requiresTest":true,"workers":members});
+        let mut git = json!({"session":a.session,"project":project,"tier":4,"requiresTest":joint,"workers":members});
         git["action"] = json!("start");
+        let crew: serde_json::Map<String, Value> = (0..ids.len()).filter(|&n| picked[n] == i).map(|n| (ids[n].clone(), json!(ids[first[n]]))).collect();
+        git["crew"] = Value::Object(crew);
         let made = crate::project::team::step(&h.registry, &git)?;
         let batch = made["id"].as_str().ok_or("Git 저장소가 아닌 폴더는 여러 레포 작업에 포함할 수 없습니다.")?.to_owned();
-        git.as_object_mut().unwrap().remove("action");
-        lanes.push(json!({"name":repos[i]["name"],"batch":batch,"git":git,"check":turn(&batch, a.provider, a.model, "", space(&batch, project))}));
+        ["action", "crew"].iter().for_each(|k| { git.as_object_mut().unwrap().remove(*k); });
+        lanes.push(json!({"name":repos[i]["name"],"batch":batch,"git":git,"trees":made["trees"],"check":turn(&batch, a.provider, a.model, "", space(&batch, project))}));
     }
     let turns: Vec<Value> = specs.iter().enumerate()
-        .map(|(n, s)| turn(&ids[n], &s.provider, s.model.as_deref(), &s.task, space(&ids[n], &repos[picked[n]]["project"]))).collect();
-    let workers: Vec<Value> = specs.iter().enumerate()
-        .map(|(n, s)| json!({"turn":turns[n],"after":s.after.iter().map(|&d| &turns[d]["run"]).collect::<Vec<_>>()})).collect();
+        .map(|(n, s)| turn(&ids[n], &s.provider, s.model.as_deref(), &format!("{}{}", s.task, if first[n] == n { "" } else { GOES_ON }), space(&ids[n], &repos[picked[n]]["project"]))).collect();
+    let workers: Vec<Value> = after.iter().enumerate()
+        .map(|(n, after)| json!({"turn":turns[n],"after":after.iter().map(|&d| &turns[d]["run"]).collect::<Vec<_>>()})).collect();
     let summary = turn(&uuid::Uuid::new_v4().to_string(), a.provider, a.model, "", Value::Null);
-    let plan = json!({"goal":a.goal,"command":team["command"],"lanes":lanes,"workers":workers,"summary":summary,"origin":origin});
+    let plan = json!({"goal":a.goal,"command":if joint { team["command"].clone() } else { json!("") },"lanes":lanes,"workers":workers,"summary":summary,"origin":origin});
 
     let asked = authorize(h, &plan, None)?;
     let waits = !asked.is_null();
@@ -193,6 +220,7 @@ pub(super) fn launch(h: &Arc<Host>, team: &Value, specs: &[RemoteWorkerSpec], a:
 /// Otherwise what the owner has to see. Nothing here allows it by itself.
 fn authorize(h: &Host, plan: &Value, once: Option<&Value>) -> R<Value> {
     let lanes = plan["lanes"].as_array().ok_or(DENY)?;
+    if lanes.len() == 1 { return Ok(Value::Null); }
     let mut req = lanes[0]["git"].clone();
     req["action"] = json!("authorizeTest");
     req["command"] = plan["command"].clone();
@@ -230,10 +258,11 @@ fn current_grants(h: &Host, r: &Remote, origin: &Value) -> R<Value> {
     }
     let repos = now["repos"].as_array().ok_or(CHANGED)?;
     let mut grants = Vec::new();
-    for (i, p) in origin["projects"].as_array().filter(|ps| ps.len() > 1).ok_or(CHANGED)?.iter().enumerate() {
+    let projects = origin["projects"].as_array().filter(|ps| !ps.is_empty()).ok_or(CHANGED)?;
+    for (i, p) in projects.iter().enumerate() {
         let mut matches = repos.iter().filter(|t| &t["project"] == p);
         let repo = matches.next().ok_or(CHANGED)?;
-        if matches.next().is_some() || (repo["base"] == true) != (i == 0) { return Err(CHANGED.into()); }
+        if matches.next().is_some() || projects.len() > 1 && (repo["base"] == true) != (i == 0) { return Err(CHANGED.into()); }
         grants.push(repo["grant"].as_str().ok_or(CHANGED)?);
     }
     Ok(json!(grants))
@@ -260,6 +289,15 @@ fn begin(h: &Arc<Host>, id: &str, plan: &Value) -> R<bool> {
 pub(in crate::host) fn live(db: &rusqlite::Connection, sid: &str) -> bool {
     db.query_row(
         &format!("SELECT EXISTS(SELECT 1 FROM finales WHERE state IN ({LIVE}) AND json_extract(plan,'$.origin.session')=?1)"),
+        [sid], |r| r.get(0)).unwrap_or(true)
+}
+/// Whether no turn of the main starts now. A team that a window resumed is
+/// named by that window (`queue::leads`), and counts without one as soon as
+/// its result waits for the workers here.
+pub(in crate::host) fn leads(db: &rusqlite::Connection, sid: &str) -> bool {
+    live(db, sid) || db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM finales WHERE state IN ('waiting','integrating','checking','merging','recovering','stopping')
+            AND json_type(plan,'$.lanes') IS NULL AND json_extract(plan,'$.git.session')=?1)",
         [sid], |r| r.get(0)).unwrap_or(true)
 }
 
@@ -328,7 +366,7 @@ fn stop_asking(h: &Host, id: &str, reason: &str) {
 
 /// Whether a team has begun to change branches. The intent is stored before the
 /// phase says so, and a team that starts again may be in another phase.
-fn applying(store: &Store, id: &str, result: &Value) -> R<bool> {
+pub(in crate::host) fn applying(store: &Store, id: &str, result: &Value) -> R<bool> {
     if result["phase"] == "finishing" || result["applied"].as_array().is_some_and(|x| !x.is_empty()) {
         return Ok(true);
     }
@@ -358,6 +396,8 @@ pub(super) fn status(h: &Host, sid: &str, device: &str, stop: Option<&str>) -> R
             } else if state == "multi" && !applying(&store, &id, &result)?
                 && store.db.execute("UPDATE finales SET state='stopping' WHERE id=?1 AND state='multi'", [&id]).map_err(err)? == 1 {
                 state = "stopping".into();
+            } else if state == "held" && multi::stop_held(&store.db, &id)? {
+                result["reason"] = json!(STOPPED);
             }
         }
         (id, state, plan, result, ended)
@@ -424,7 +464,13 @@ impl Host {
             // A held team can still finish after a decision, and says so then.
             let (key, message) = match state.as_str() {
                 "complete" => ("report", result["summary"].as_str().unwrap_or("작업을 마쳤습니다.").to_owned()),
-                "held" => ("hold", format!("여러 레포 작업을 보류했습니다. {}", result["reason"].as_str().unwrap_or("")).trim_end().to_owned()),
+                "held" => {
+                    let reason = match result["reason"].as_str().unwrap_or("") {
+                        "stopped" | "host_interrupted" => "작업이 중단됐어요. 완료된 작업은 유지됩니다.",
+                        other => other,
+                    };
+                    ("hold", format!("{}작업을 보류했습니다. {}", if plan["lanes"].as_array().is_some_and(|l| l.len() > 1) { "여러 레포 " } else { "" }, reason).trim_end().to_owned())
+                },
                 _ => return,
             };
             let Some(run) = origin[key].as_str().map(str::to_owned) else { return };

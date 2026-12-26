@@ -42,7 +42,7 @@ const liveBlocked=s=>running(s)||s.workerWaiting||s.batchRunning||teamBusy(s)||
  !!(s.worktree&&teamBusy(state.sessions[s.parent]||{}));
 function queueReason(s,item=s.queue[0]){
  if(!item)return '';
- if(!validTurnRefs(s,item.refs||[])||!item.live||JSON.stringify(item.live)!==JSON.stringify(queueScope(s)))
+ if(!validTurnRefs(s,item.refs||[])||!item.live||!hostQueue.scopeKept(s,item))
   return '수신자, 모델, 권한 또는 선택 파일이 달라 대기 중입니다.';
  if(item.live.files.length&&(!queuedPicks.has(item.requestId)||queuedPicks.get(item.requestId)!==pickedFiles.get(s.uid)?.token))
   return '파일 선택이 만료됐습니다. 초안으로 옮겨 다시 선택하세요.';
@@ -51,7 +51,8 @@ function queueReason(s,item=s.queue[0]){
 function submitLive(s){
  if(hostQueue.pending())return hostQueue.pending().then(()=>submitLive(s));
  // Never as an ordinary message: that would run next to the original.
- if(s.edit)return hostQueue.recovers()?recovery.submit(s):toast('수정본을 보내려면 실행 데몬에 연결하세요.');
+ if(s.edit?.ask&&!hostQueue.on())return toast('실행 데몬에 연결한 뒤 보내세요.');
+ if(s.edit&&!s.edit.ask)return hostQueue.recovers()?recovery.submit(s):toast('수정본을 보내려면 실행 데몬에 연결하세요.');
  if(hostQueue.on())return hostQueue.submit(s);
  if(canAskMain(s)){
   if(running(s)||mainReplies.has(s.team))return toast('앞선 메인 답변을 기다려 주세요.');
@@ -122,9 +123,9 @@ function claimQueued(s,item){
 }
 function restoreQueued(s,item){
  if(!item||!item.live||!item.text||item.live.uid!==s.uid)return;
- if(s.draft||s.refs.length)return toast('작성 중인 초안을 먼저 비워 주세요.');
+ if(s.draft||s.refs.length||s.edit)return toast('작성 중인 초안을 먼저 비워 주세요.');
  return exclusive(()=>{
-  if(s.draft||s.refs.length||!changeQueue(s,'delete',item))return;
+  if(s.draft||s.refs.length||s.edit||!changeQueue(s,'delete',item))return;
   queuedPicks.delete(item.requestId);s.draft=item.text;s.refs=turnRefs(s,item);update();
   if(cur()===s)focusDraft()
  })
@@ -146,7 +147,7 @@ async function drainLiveQueue(s,automatic=false){
     const item=pendingItems(s)[0];if(!item)break;
     const reason=queueReason(s,item);
     if(reason){if(!automatic)toast(reason);break}
-    if(liveRuns.size>=6||projectBusy(places.folder(s))){
+    if(usedSlots()>=6||projectBusy(places.folder(s))){
      readyQueues.add(s);break
     }
     const previous=s.run?.id,team=s.team;

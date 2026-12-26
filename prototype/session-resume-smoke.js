@@ -77,7 +77,14 @@
    step=label;const s=cur(),start=Date.now(),before=s.messages.length;
    const prompt='Use only this conversation. No tools, files, or external memory. '+instruction;
    check(!data.markers.some(value=>(fresh||expected.includes(value))&&prompt.includes(value)),'recall value repeated in prompt');
-   fill(prompt);click('send',$('#app'));
+   fill(prompt);
+   const send=()=>click('send',$('#app'));
+   const retry=label==='reopened'&&typeof hostQueue!=='undefined'&&hostQueue.on();
+   if(retry){
+    const item=await refuseSubmission(s,send,until,check);
+    check(item.out.request.turn.prior===data.thread&&s.messages.length===before,'refused turn kept the thread');
+    await retrySubmission(s,until,check)
+   }else send();
    await until(()=>s.messages.length>before,'not dispatched');
    await until(()=>!running(s)&&!s.messages.at(-1).streaming,'turn timeout',150000);
    const reply=s.messages.at(-1),sid=s.run?.providerSessionId;
@@ -92,7 +99,7 @@
     data.thread=sid;data.uid=s.uid;data.runs.push(s.run.id);
     data.history=history(s);data.title=s.name;data.model=modelOf(s)
    }
-   await log(label,{provider,model:modelOf(s),elapsedMs:Date.now()-start,reply:true,thread:fresh?'new':before?'same':'created',messages:s.messages.length})
+   await log(label,{provider,model:modelOf(s),elapsedMs:Date.now()-start,reply:true,retry,thread:fresh?'new':before?'same':'created',messages:s.messages.length})
   };
   const draft=()=>{data.draft='확인 전 초안 '+token();fill(data.draft)};
   if(stage==='start'){

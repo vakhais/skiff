@@ -27,9 +27,10 @@ const projectEnvironments=(()=>{
  function recheck(id){
   for(const [name,v] of Object.entries(edits[id]||{}))change(id,name,v)
  }
- function folders(v){
+ function folders(id,v){
   return v.folders.length?'<div>'+each(v.folders,f=>'<div class="row setting"><span class="grow cut">'+esc(title(f))+'<small class="cut">'+
-   esc([states[f.state]||f.state,f.why].filter(Boolean).join(' · '))+'</small></span></div>')+'</div>':''
+   esc([states[f.state]||f.state,f.why].filter(Boolean).join(' · '))+'</small></span>'+
+   (f.folder?btn('environment:release:'+id+':'+f.folder,'사용 해제','softBtn',title(f)+' · 편집기 사용 해제'):'')+'</div>')+'</div>':''
  }
  const allows=id=>dirty(id,'prepare')||!views[id].approved;
  function body(id,name){
@@ -40,8 +41,9 @@ const projectEnvironments=(()=>{
    (v.approved?'':'<p class="small gold">명령이 부르는 스크립트가 바뀌었습니다. 확인한 뒤 다시 허용하세요.</p>')+
    '<label>함께 쓰는 포트·DB<input data-env="resources" maxlength="600" placeholder="port:5432, db:test" value="'+esc(value(id,'resources'))+'"></label>'+
    '<label class="row"><input type="checkbox" data-env="keep"'+(value(id,'keep')?' checked':'')+'> 완료된 작업 폴더를 자동 정리하지 않음</label>'+
+   (hostQueue.reserves()?'<label class="row"><input type="checkbox" data-env="resume"'+(hostQueue.resumes(id)?' checked':'')+'> 한도가 풀리면 자동으로 이어서 진행</label>':'')+
    '<div class="row">'+btn('environment:tidy:'+id,'지금 정리','softBtn')+
-   btn('environment:save:'+id,'환경 저장','softBtn end','',dirty(id,'resources','keep')?'':'disabled')+'</div>'+folders(v)
+   btn('environment:save:'+id,'환경 저장','softBtn end','',dirty(id,'resources','keep')?'':'disabled')+'</div>'+folders(id,v)
  }
  const place=id=>document.querySelector('[data-environment="'+CSS.escape(id)+'"]');
  // One switch for the computer, however many repositories are listed.
@@ -81,6 +83,7 @@ const projectEnvironments=(()=>{
   if(!name)return;
   if(name==='remove')return void remove(target.checked);
   const el=target.closest('[data-environment]'),id=el.dataset.environment;
+  if(name==='resume')return void resume(id,target.checked);
   change(id,name,target.type==='checkbox'?target.checked:target.value);
   el.querySelector('[data-env-pending]').hidden=!edits[id];
   el.querySelector('[data-go^="environment:command:"]').disabled=!allows(id);
@@ -104,6 +107,12 @@ const projectEnvironments=(()=>{
   if(!id)return;
   if(!await show(id,{action:'set',remove:on}))computer(!on)
  }
+ // Kept with the queue, for the requests of this repository.
+ async function resume(id,on){
+  try{await hostQueue.setResume(id,on)}catch(e){toast(String(e?.message??e))}
+  const el=place(id)?.querySelector('[data-env="resume"]');
+  if(el)el.checked=hostQueue.resumes(id)
+ }
  // `sent`: only the fields that go out, as they were typed.
  async function send(id,sent,args,done){
   const mine=edits,busy=saving;
@@ -119,8 +128,9 @@ const projectEnvironments=(()=>{
   if(mine===edits){recheck(id);draw(id)}
   if(ok)toast(done)
  }
- async function act(op,id){
+ async function act(op,id,folder){
   if(!place(id)||!views[id])return;
+  if(op==='release')return void(await editors.release(id,folder)&&await show(id));
   if(op==='tidy')return void await show(id,{action:'tidy'});
   if(op==='command'){
    const prepare=value(id,'prepare');

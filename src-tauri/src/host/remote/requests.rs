@@ -2,7 +2,7 @@
 //! It hands a request over once. From then on this host owns its order, and
 //! checks again before the start that its author may still run it.
 use super::*;
-use queue::{Block, Reader, Start, Submit};
+use queue::{Block, Reader, Start, Submit, ARCHIVED};
 
 const LIMITED: &str = "선택 파일 모드에서는 실행 컴퓨터에서만 보낼 수 있어요.";
 const WORKTREE: &str = "호스트에서 진행 중인 팀 작업 또는 독립 워크트리를 확인하세요.";
@@ -45,6 +45,10 @@ fn applies(room: &Value) -> bool {
     let (ws, mode) = (&room["workspace"], &room["composer"]);
     ws["agent"] == true && mode["mode"].as_u64().unwrap_or(0) >= 4 && mode["plan"] != true && room["plan"] != true
         && room["limited"] != true && room["blocked"] != true
+}
+/// The same with what the project allows now.
+pub(super) fn may_apply(h: &Host, room: &Value) -> bool {
+    applies(room) && crate::project::agent_ceiling(&h.registry, room["workspace"]["project"].as_str().unwrap_or("")).is_ok_and(|n| n >= 4)
 }
 
 /// Decisions of paired computers about results, compared with the share as it
@@ -105,6 +109,66 @@ pub(in crate::host) fn reads_from(r: &Remote, sid: &str, device: &str) -> Option
     Some(sessions::since(r, room))
 }
 
+/// The providers a request of this conversation may go to, with the model each
+/// one starts with. A paired device has those it could begin a conversation
+/// with in this repository.
+pub(in crate::host) fn agents(h: &Host, r: &Remote, sid: &str, device: &str) -> Vec<Value> {
+    let ready = crate::agent::ready(&h.registry).into_iter();
+    if device == "local" {
+        return ready.map(|(id, name, model)| json!({"provider":id,"name":name,"model":model})).collect();
+    }
+    let target = r.rooms.get(sid).and_then(|v| r.targets.get(v["target"].as_str()?));
+    let choices = target.and_then(|t| t["choices"].as_array()).map_or(&[][..], |v| v);
+    ready.filter_map(|(id, name, model)| {
+        let choice = choices.iter().find(|c| c["provider"] == id)?;
+        Some(json!({"provider":id,"name":name,"model":choice["model"].as_str().unwrap_or(model)}))
+    }).collect()
+}
+/// Gives a request to another provider, and its conversation with it. Both are
+/// stored at once, or neither is.
+pub(in crate::host) fn hand_over(h: &Host, r: &mut Remote, id: &str, sid: &str, by: Reader, a: &Value) -> R<Value> {
+    let mut old = None;
+    let out = h.recorded(id, sid, by, a, |db, mark| {
+        // A worker belongs to the plan of its main.
+        let room = r.rooms.get(sid).unwrap_or(&Value::Null);
+        if room["parent"].is_string() {
+            return Err(DENY.into());
+        }
+        if r.lifecycle.get(sid).is_some_and(|v| *v > 0) {
+            return Err(ARCHIVED.into());
+        }
+        let device = by.device();
+        let provider = text(a, "provider")?;
+        let first = agents(h, r, sid, device).into_iter().find(|v| v["provider"] == provider).ok_or(queue::handoff::ELSEWHERE)?["model"].clone();
+        let model = match &a["model"] {
+            Value::Null => first,
+            m if *m == first || device == "local" || r.models.get(provider).is_some_and(|l| l.allows(m)) => m.clone(),
+            _ => return Err(DENY.into()),
+        };
+        let model = model.as_str().filter(|m| crate::agent::valid_model(m)).ok_or(queue::handoff::ELSEWHERE)?;
+        let (reply, from) = queue::handoff::commit(h, db, sid, by, a, mark, (provider, model), &|who| grant(r, sid, who), &|sid, who| reads_from(r, sid, who))?;
+        if let Some(from) = &from {
+            transcript::owned_by(db, sid, from)?;
+        }
+        if let Some((from, room)) = from.zip(r.rooms.get_mut(sid)) {
+            let next = composer::hand_over(room, &from, provider, model);
+            old = Some(std::mem::replace(room, next));
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('remote-v1',?1)", [r.snapshot()?.to_string()]).map_err(err)?;
+        }
+        Ok(reply)
+    });
+    if let Some(old) = old {
+        if out.as_ref().map_or(true, |v| v["error"].is_string()) {
+            r.rooms.insert(sid.to_owned(), old);
+        } else {
+            r.touch();
+            h.catalog_changed.notify_all();
+            h.publish("", "", json!({"catalogChanged":true}));
+        }
+    }
+    out
+}
+
 pub(super) fn serve(h: &Arc<Host>, r: &mut Remote, a: &Value, device: &str) -> R<Answer> {
     let action = cites::action(a, a["cites"].as_array().is_some_and(|v| !v.is_empty()))?;
     if a["action"] != action {
@@ -118,6 +182,15 @@ pub(super) fn serve(h: &Arc<Host>, r: &mut Remote, a: &Value, device: &str) -> R
         return submit(h, r, a, device);
     }
     let sid = text(a, "session")?;
+    if action == "handoff" {
+        let id = text(a, "id")?;
+        uuid::Uuid::parse_str(id).map_err(err)?;
+        let floor = sessions::since(r, room(h, r, sid, a, device)?);
+        // It changes the conversations, so what may be read is noted first.
+        let seen: BTreeMap<String, i64> = r.rooms.keys().filter_map(|s| Some((s.clone(), reads_from(r, s, device)?))).collect();
+        let reads = |sid: &str| seen.get(sid).copied();
+        return Ok(hand_over(h, r, id, sid, Reader::paired(device, floor).with(&reads), a)?.into());
+    }
     let reads = |sid: &str| reads_from(r, sid, device);
     let by = Reader::paired(device, sessions::since(r, room(h, r, sid, a, device)?)).with(&reads);
     match text(a, "action")? {
@@ -134,10 +207,7 @@ pub(super) fn serve(h: &Arc<Host>, r: &mut Remote, a: &Value, device: &str) -> R
             if !call.is_object() { return Err(DENY.into()); }
             call["session"] = json!(sid);
             call["project"] = room["workspace"]["project"].clone();
-            let may = |room: &Value| {
-                applies(room)
-                    && crate::project::agent_ceiling(&h.registry, room["workspace"]["project"].as_str().unwrap_or("")).is_ok_and(|n| n >= 4)
-            };
+            let may = |room: &Value| may_apply(h, room);
             // Others it binds to this one: read and decided the same way.
             let decides = |other: &str| reads(other).is_some() && r.rooms.get(other).is_some_and(&may);
             let names = git_allowed(r, room, device);
@@ -147,11 +217,19 @@ pub(super) fn serve(h: &Arc<Host>, r: &mut Remote, a: &Value, device: &str) -> R
         // "stop" is the ID of the team to stop; anything else only reads.
         "team" => Ok(repositories::status(h, sid, device, a["stop"].as_str())?.into()),
         "list" => Ok(queue::list(&h.store.lock().unwrap().db, sid, by)?.into()),
+        "handover" => Ok(queue::handoff::preview(&h.store.lock().unwrap().db, sid, by, a, agents(h, r, sid, device))?.into()),
         "status" => Ok(queue::status(&h.store.lock().unwrap().db, sid, by, &a["requests"])?.into()),
-        "cancel" | "edit" | "move" | "link" | "resume" | "release" | "again" | "park" | "checked" => {
+        "cancel" | "edit" | "move" | "link" | "resume" | "release" | "again" | "park" | "checked" | "reserve" | "limit" | "mode" => {
+            // Never more than its own composer may choose here.
+            let cap = r.rooms.get(sid).and_then(|v| v["composer"]["cap"].as_u64()).unwrap_or(0);
+            if action == "mode" && a["tier"].as_u64().is_none_or(|t| t > cap) {
+                return Err(DENY.into());
+            }
             let id = text(a, "id")?;
             uuid::Uuid::parse_str(id).map_err(err)?;
-            Ok(h.change_requests(id, sid, by, a, &|who| grant(r, sid, who))?.into())
+            let reply = h.change_requests(id, sid, by, a, &|who| grant(r, sid, who))?;
+            if queue::quota::MOVES.contains(&text(a, "action")?) { r.relist(h); }
+            Ok(reply.into())
         }
         _ => Err(DENY.into()),
     }
@@ -174,7 +252,10 @@ fn submit(h: &Arc<Host>, r: &mut Remote, a: &Value, device: &str) -> R<Answer> {
         }
         a["start"] = json!(sessions::access(r, &r.rooms[&sid], device));
         if a["composerRevision"].is_null() {
-            a["composerRevision"] = r.rooms[&sid]["composer"]["rev"].clone();
+            // Other settings than it was written with count as changed, once
+            // `store` has found that it is not a repeated one.
+            let room = &r.rooms[&sid];
+            a["composerRevision"] = if composer::as_begun(room, &a["create"]["first"]) { room["composer"]["rev"].clone() } else { json!("") };
         }
         sid
     } else {
@@ -223,7 +304,7 @@ fn store(h: &Arc<Host>, r: &mut Remote, sid: &str, id: &str, a: &Value, device: 
     if room["worktree"] == true {
         return Err(WORKTREE.into());
     }
-    let workspace = composer::turn_workspace(h, &room, a)?;
+    let workspace = composer::turn_workspace(h, r, &room, a)?;
     let mut body = json!({"boot":h.boot,"text":text(a, "prompt")?,"workspace":workspace,"model":room["model"],
         "provider":text(&room, "provider")?,"start":a["start"]});
     for key in ["way", "target", "needs"] {
@@ -321,7 +402,7 @@ pub(in crate::host) fn start(h: &Host, r: &Remote, store: &Store, sid: &str, dev
     if room["worktree"] == true {
         return Err(hold(WORKTREE));
     }
-    if body["workspace"]["project"] != room["workspace"]["project"] || body["provider"] != room["provider"] {
+    if body["workspace"]["project"] != room["workspace"]["project"] || !sessions::knows(room, &body["provider"]) {
         return Err(hold(queue::REVOKED));
     }
     queue::permitted(h, body, &body["workspace"])?;
@@ -335,6 +416,13 @@ pub(in crate::host) fn start(h: &Host, r: &Remote, store: &Store, sid: &str, dev
     }
     let mut room = room.clone();
     room["model"] = body["model"].clone();
+    // Written for the provider the conversation had before.
+    if room["provider"] != body["provider"] {
+        room["provider"] = body["provider"].clone();
+        room["prior"] = Value::Null;
+    }
+    let fresh = body["fresh"] == true;
+    room["fresh"] = json!(fresh);
     // The results it waited for are for one main, not for its workers.
     // So is what the user picked.
     let picked = queue::cited(body);
@@ -346,17 +434,20 @@ pub(in crate::host) fn start(h: &Host, r: &Remote, store: &Store, sid: &str, dev
     if let Some(rest) = body["rest"].as_str() {
         // The provider's own thread has the request, its context and its
         // pictures. Splitting it up again could repeat what a worker did.
-        let (prior, _) = shared_context(r, store, &room, sid).map_err(Block::Hold)?;
+        let (prior, _) = if fresh { (None, vec![]) } else { shared_context(r, store, &room, sid).map_err(Block::Hold)? };
         let cut = cutoff(r, &room);
         if cut > 0 {
-            // A new thread does not know what is left to do.
-            if prior.is_none() {
+            // A new thread does not know what is left to do, unless it is told.
+            if prior.is_none() && !fresh {
                 return Err(hold(queue::attempts::UNPROVEN));
             }
             let _ = mark_clean(store, sid, run, cut);
         }
-        let args = json!({"remote":true,"display":prompt,"provider":room["provider"],"model":room["model"],"session":sid,
+        let mut args = json!({"remote":true,"display":prompt,"provider":room["provider"],"model":room["model"],"session":sid,
             "workspace":workspace,"run":run,"prior":prior,"prompt":rest,"request":{}});
+        if fresh {
+            (args["cites"], args["citedBy"]) = (json!(picked), json!(device));
+        }
         return Ok(Start::Turn { args, room: r.tool_room(sid, device) });
     }
     let turn = plan(h, r, store, &room, sid, device, prompt, workspace, run).map_err(Block::Hold)?;
@@ -378,6 +469,7 @@ pub(in crate::host) fn start(h: &Host, r: &Remote, store: &Store, sid: &str, dev
 #[allow(clippy::too_many_arguments)]
 pub(super) fn plan(h: &Host, r: &Remote, store: &Store, room: &Value, sid: &str, device: &str, prompt: &str, workspace: Value, run: &str) -> R<Start> {
     let (prior, notes) = shared_context(r, store, room, sid)?;
+    let prior = prior.filter(|_| room["fresh"] != true);
     let cut = cutoff(r, room);
     let tools = r.tool_room(sid, device);
     let team = repositories::plan(h, r, room, sid, device, &workspace, prompt);

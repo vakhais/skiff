@@ -48,7 +48,7 @@ function reviewing(tree=''){
   storageKey:'t',localStorage:{getItem:()=>null,setItem(){}},setTimeout:()=>0,clearTimeout(){},
   document:{addEventListener:(name,fn)=>{on[name]=fn}},window:{addEventListener(){}},$:()=>null,$$:()=>[],
   ui:{},desktop:{enabled:true},state:{sessions:[main]},localRoots:[],cur:()=>main,modeOf:()=>2,
-  remoteUI:{current:()=>null,reviewable:()=>false},projectHome:()=>false,nativeProjects:()=>false,
+  remoteUI:{current:()=>null,reviewable:()=>false},restores:{able:()=>false},projectHome:()=>false,nativeProjects:()=>false,
   projectFor:()=>({roots:[{id:'app',level:2},{id:'docs',level:2}]}),localRoot:()=>({}),lay:()=>({mode}),
   places:{tree:s=>s.worktree?s.uid:tree},gitView:{redraw(){}},centre:{mount(){}},
   perform:()=>{mode=3;view.mount()},

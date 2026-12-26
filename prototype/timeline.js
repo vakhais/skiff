@@ -183,6 +183,9 @@ function updateHistory(s,inner){
   if(!html)return;
   const row=old.get(key);
   if(row?.html===html&&row.node.parentNode===inner){rows.set(key,row);return}
+  if(typeof key==='string'&&key.startsWith('crew-')&&row?.node.parentNode===inner){
+   patchLiveContent(row.node,html);row.node.dataset.row=key;row.html=html;rows.set(key,row);return
+  }
   const entry={html,node:null};
   rows.set(key,entry);fresh.push(entry)
  };
@@ -196,8 +199,27 @@ function updateHistory(s,inner){
  else if(start+offset)add('earlier',btn('earlier','이전 메시지 '+Math.min(start+offset,size)+'개 보기','softBtn earlier'));
  if(!chatMemory.count(s))add('empty',emptyConversation(s,projectLabel(s)));
  recovery.look(s);
+ // What was restored stands below the answer it came after.
+ const after=[...restores.rows(s,s.messages.map(m=>m.runId),s.messages.map(m=>m.startedAt??m.at),!!offset)].filter(([i])=>i>=start).sort(([a],[b])=>a-b);
+ const below=to=>{while(after[0]?.[0]<to)for(const [key,html] of after.shift()[1])add(key,html)};
+ // Keep the plan in the conversation. Only its progress line changes,
+ // including after a retry or when older messages enter the visible page.
+ const crews=new Map();
  for(let j=start;j<s.messages.length;j++){
   const m=s.messages[j];
+  if(!m.crewId)continue;
+  if(!crews.has(m.crewId))crews.set(m.crewId,{at:j,items:[]});
+  crews.get(m.crewId).items.push(m)
+ }
+ for(let j=start;j<s.messages.length;j++){
+  below(j);
+  const m=s.messages[j];
+  if(m.crewId){
+   const crew=crews.get(m.crewId);
+   if(m.teamPlan)add(j,message(m,j));
+   if(crew.at===j)add('crew-'+m.crewId,crewHistory(s,m.crewId,crew.items));
+   if(m.teamPlan||m.workerReport||m.testResult||m.mergeResult)continue
+  }
   if(m.testResult){
    const t=m.testResult,failed=t.code!==0||t.status!=='passed';
    add(j,group('test-'+s.uid+'-'+j,esc(m.text),()=>'<pre class="sourceDiff">'+esc([t.command,t.reason,t.stdout&&'stdout\n'+t.stdout,t.stderr&&'stderr\n'+t.stderr].filter(Boolean).join('\n'))+'</pre>',failed,failed?'failure':''));
@@ -206,7 +228,7 @@ function updateHistory(s,inner){
   if(m.mergeResult){add(j,'<div class="traceRow">'+esc(m.text)+'</div>');continue}
   if(!m.workerReport){
    if(recovery.hidden(m))continue;
-   const cached=old.get(j),stamp=replyStamp(s,m),extra=m.me?recovery.stamp(s,m):recovery.count(m)+recovery.row(s,m,j);
+   const cached=old.get(j),stamp=replyStamp(s,m),extra=m.me?recovery.stamp(s,m):recovery.count(m)+recovery.row(s,m,j)+(changeTotal(m)?restores.head(s,m.runId,m.workspaceChanges?.record):'');
    stamp?.push(extra);
    if(stamp&&cached?.stamp&&stamp.every((x,k)=>x===cached.stamp[k])&&cached.node.parentNode===inner)rows.set(j,cached);
    else if(stamp&&m.me&&!m.sources&&cached?.plain&&cached.stamp?.at(-1)===extra&&cached.node.parentNode===inner){
@@ -228,9 +250,11 @@ function updateHistory(s,inner){
    continue
   }
   let end=j+1;
-  while(s.messages[end]?.workerReport)end++;
+  while(s.messages[end]?.workerReport&&!s.messages[end].crewId)end++;
   add(j,workerSummary(s,j,end));j=end-1
  }
+ below(Infinity);
+ if(s.team?.crewId&&!crews.has(s.team.crewId)&&!testDecisions.has(s.team))add('crew-'+s.team.crewId,teamBar(s));
  add('workers',inlineWorkers());
  // Row renderers emit one root element each. Parse a whole new page once,
  // but keep the keyed nodes of unchanged rows during live updates.

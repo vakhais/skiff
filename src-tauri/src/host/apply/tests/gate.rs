@@ -535,6 +535,111 @@ fn an_answer_after_the_start_is_refused_and_a_later_edit_stops_the_rest() {
     assert_eq!(std::fs::read_to_string(at.join("README")).unwrap(), "mine\n");
 }
 
+/// The records of final applications: outcome, both heads and whom it was for.
+pub(super) fn landings(l: &Lab) -> Vec<Value> {
+    let mut out = vec![];
+    for dir in std::fs::read_dir(l.dir.path().join("recovery")).into_iter().flatten().flatten() {
+        for f in std::fs::read_dir(dir.path()).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|x| x == "json")) {
+            let m: Value = serde_json::from_slice(&std::fs::read(f.path()).unwrap()).unwrap();
+            if m["kind"] == "apply" { out.push(m); }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_final_application_leaves_one_record_and_does_not_need_it() {
+    // The usual way, without a place for the record, and cut after the merge.
+    for case in ["kept", "none", "cut"] {
+        let l = lab(1);
+        l.rule(0, "approval", None);
+        l.made(ASK, "a.txt", "work\n");
+        let before = l.head(0);
+        l.ask("prepare", json!({}));
+        let a = l.settled();
+        let id = a["id"].as_str().unwrap().to_owned();
+        let l = if case != "kept" {
+            l.host.store.lock().unwrap().db.execute("UPDATE applies SET approved=?2,authority=json_object('device','local','about',?2) WHERE id=?1", params![id, a["key"].as_str()]).unwrap();
+            let e = begin(&l.host.store.lock().unwrap().db, &id).unwrap().unwrap_or_else(|_| panic!("not begun"));
+            let (dir, away) = (l.dir.path().join("recovery"), l.dir.path().join("away"));
+            if case == "none" {
+                // A file where the folder of the records has to be.
+                std::fs::rename(&dir, &away).unwrap();
+                std::fs::write(&dir, "").unwrap();
+            }
+            l.host.advanced(&[&e], &lanes(&e)[0]).unwrap();
+            if case == "none" {
+                std::fs::remove_file(&dir).unwrap();
+                std::fs::rename(&away, &dir).unwrap();
+            }
+            assert_eq!(l.landings(), 2);
+            let l = l.restarted();
+            l.host.recover_applies();
+            l
+        } else {
+            let r = l.ask("approve", json!({"id":id,"key":a["key"]}));
+            assert!(r["error"].is_null(), "{r}");
+            l
+        };
+        let a = l.settled();
+        assert_eq!((&a["state"], l.landings()), (&json!("applied"), 2), "{case} {a}");
+        let all = landings(&l);
+        if case == "none" { assert!(all.is_empty()); continue; }
+        assert_eq!(all.len(), 1, "{case}");
+        let m = &all[0];
+        assert_eq!((&m["outcome"], &m["before"]["head"], &m["after"]["head"], &m["own"], &m["session"]),
+            (&json!("done"), &json!(before), &json!(l.head(0)), &json!(false), &json!(l.owner)), "{m}");
+        assert_eq!((&m["work"]["id"], &m["work"]["target"], &m["work"]["applies"]), (&json!(id), &json!("main"), &json!([id])));
+    }
+}
+
+#[test]
+fn a_restore_does_not_ask_about_what_was_said_before_it() {
+    let l = lab(1);
+    l.rule(0, "approval", None);
+    // Said and settled long before the work that is there now.
+    let old = l.say("병합은 하지 말아 주세요.");
+    l.end(&old);
+    let op = uid();
+    {
+        let db = &l.host.store.lock().unwrap().db;
+        let (seq, head) = queue::here(db, &l.owner).unwrap();
+        db.execute("INSERT INTO change_ops(id,kind,session,device,state,version,seq,head,body,at,ended) VALUES(?1,'restore',?2,'local','done','v',?3,?4,'{}',1,1)",
+            params![op, l.owner, seq, head]).unwrap();
+    }
+    // Ended years ago: a start of the host forgets its files, not this.
+    let l = l.restarted();
+    let store = l.host.store.lock().unwrap();
+    let first = |runs: &[&str]| queue::first_of(&store.db, std::slice::from_ref(&l.owner), &runs.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>()).unwrap();
+    let at = queue::here(&store.db, &l.owner).unwrap();
+    assert!(at.0 > 0);
+    assert_eq!((first(&[&format!("{op}#0")]), first(&[&format!("{op}#0"), "x"])), (at, at));
+    // Work before the restore began earlier, and so do its instructions.
+    assert_eq!((first(&["x", &format!("{op}#0")]).0, first(&["other#0"]).0), (0, 0));
+}
+
+#[test]
+fn a_default_survives_an_older_version_that_writes_the_list() {
+    for later in [false, true] {
+        let l = lab(1);
+        let project = l.projects[0].0.clone();
+        l.made(ASK, "a.txt", "work\n");
+        let written = |default: Option<&str>| {
+            let mut list: Value = serde_json::from_slice(&std::fs::read(l.registry()).unwrap()).unwrap();
+            let row = list["projects"][&project].as_object_mut().unwrap();
+            row.remove("apply");
+            if let Some(v) = default { row.insert("apply".into(), json!(v)); }
+            std::fs::write(l.registry(), list.to_string()).unwrap();
+        };
+        written(Some("auto"));
+        // At the start of the host, or while it runs.
+        if later { l.host.retry_applies() } else { l.host.recover_applies() }
+        written(None);
+        let work = l.ask("status", json!({}))["work"].clone();
+        assert_eq!((&work["policy"], &work["unset"]), (&json!("auto"), &json!(false)));
+    }
+}
+
 #[test]
 fn a_new_project_has_its_default_and_an_old_one_is_asked() {
     let l = lab(1);

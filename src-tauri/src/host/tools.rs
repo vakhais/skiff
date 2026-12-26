@@ -469,11 +469,11 @@ fn describe(h: &Host, scope: &Scope, c: &Connection) -> Result<Value> {
 /// terminals open for it here. Naming one opens, asks and runs nothing, and
 /// neither credentials, addresses nor what was typed is part of it.
 /// Tables are the ones of a schema this viewer has already loaded.
-pub(super) fn citable(h: &Host, repo: &str, worker: bool, peer: bool, viewer: &str) -> Result<Vec<Value>> {
-    let scope = Scope { repo: repo.into(), actor: if worker { Actor::Worker } else { Actor::Main }, tier: 2, plan: false };
+pub(super) fn citable(h: &Host, repo: &str, worker: Option<&str>, peer: bool, viewer: &str) -> Result<Vec<Value>> {
+    let scope = Scope { repo: repo.into(), actor: if worker.is_some() { Actor::Worker } else { Actor::Main }, tier: 2, plan: false };
     // Read before the store is asked for anything: a terminal holds its own
     // list while it does that.
-    let panes = if peer { vec![] } else { h.tools.sessions.open_in(repo) };
+    let panes = if peer { vec![] } else { h.tools.sessions.open_in(repo, worker) };
     let mut out = vec![];
     for c in list(h)?.iter().filter(|c| c.profile.visible(&scope) && (!peer || c.profile.peer_user)) {
         let detail = json!([c.profile.driver, c.profile.environment]);

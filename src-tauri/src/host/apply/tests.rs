@@ -2,7 +2,9 @@ use super::*;
 use crate::project::{checkpoint, team};
 use std::path::{Path, PathBuf};
 mod gate;
+mod hooks;
 mod joint;
+mod stop;
 
 const LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
 
@@ -70,9 +72,12 @@ impl Lab {
     }
     /// An instruction this host accepted for the owner.
     fn say(&self, text: &str) -> String {
+        self.tell(&self.owner, text)
+    }
+    fn tell(&self, session: &str, text: &str) -> String {
         let id = uid();
-        let r = self.host.command(&uid(), "queue", json!({"action":"submit","id":id,"session":self.owner,"held":true,
-            "request":{"text":text,"window":true,"turn":{"provider":"none","session":self.owner}}}), "local");
+        let r = self.host.command(&uid(), "queue", json!({"action":"submit","id":id,"session":session,"held":true,
+            "request":{"text":text,"window":true,"turn":{"provider":"none","session":session}}}), "local");
         assert!(r["error"].is_null(), "{r}");
         id
     }
@@ -86,25 +91,31 @@ impl Lab {
             (a.is_object() && !matches!(a["state"].as_str(), Some("checking" | "applying" | "open"))).then_some(a)
         })
     }
-    /// Asks until there is an answer. Only a hang takes the whole time: many
-    /// tests at once start Git and Node slowly on Windows.
+    /// Asks until there is an answer. The time counts from the last step that
+    /// the host wrote down, so only a hang takes all of it: many tests at once
+    /// start Git and Node slowly on Windows.
     fn until(&self, what: &str, look: impl Fn() -> Option<Value>) -> Value {
-        let start = std::time::Instant::now();
-        loop {
-            if let Some(v) = look() { return v; }
-            if start.elapsed() > LIMIT { break; }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
         let rows = |sql: &str| -> Vec<String> {
             let store = self.host.store.lock().unwrap();
             let mut q = store.db.prepare(sql).unwrap();
             let rows = q.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
             rows
         };
-        panic!("{what} after {:?}\nstatus: {}\nteams: {:#?}\napplies: {:#?}\nturns: {:?}", start.elapsed(), self.ask("status", json!({})),
+        let steps = || [
             rows("SELECT id||' '||state||' '||coalesce(result,'') FROM finales"),
             rows("SELECT id||' '||kind||' '||state||' '||result||' '||proof FROM applies"),
-            rows("SELECT session||' '||run FROM active_turns"));
+            rows("SELECT session||' '||run FROM active_turns"),
+        ];
+        let (start, mut seen) = (std::time::Instant::now(), steps());
+        let mut since = start;
+        loop {
+            if let Some(v) = look() { return v; }
+            let now = steps();
+            if now != seen { (seen, since) = (now, std::time::Instant::now()); }
+            if since.elapsed() > LIMIT { break; }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{what} after {:?}, nothing new for {:?}\nstatus: {}\nteams, applies, turns: {seen:#?}", start.elapsed(), since.elapsed(), self.ask("status", json!({})));
     }
     /// One writing turn of the owner, with the evidence the host leaves.
     fn work(&self, file: &str) -> PathBuf {
@@ -138,14 +149,30 @@ impl Lab {
     }
     /// `more`: files that the worker of the first project leaves as well.
     fn team_with(&self, command: &str, more: &[(&str, &str)]) -> (String, Value) {
+        self.team_of(command, more, None)
+    }
+    /// `idle`: the project whose worker changes nothing.
+    fn team_of(&self, command: &str, more: &[(&str, &str)], idle: Option<usize>) -> (String, Value) {
+        let plan = self.unsent(command, more, idle);
+        let id = uid();
+        let store = self.host.store.lock().unwrap();
+        store.db.execute("INSERT INTO finales(id,batch,after,plan,state,result,at) VALUES(?1,?2,'[]',?3,'multi',?4,1)", params![id, plan["lanes"][0]["batch"].as_str(), plan.to_string(),
+            json!({"phase":"checking","started":[],"merged":{},"applied":[],"checks":[],"reports":[]}).to_string()]).unwrap();
+        enter_team(&store.db, &id, plan["lanes"].as_array().unwrap()).unwrap();
+        (id, plan)
+    }
+    /// What a window makes before it hands the plan to the host.
+    fn unsent(&self, command: &str, more: &[(&str, &str)], idle: Option<usize>) -> Value {
         let reg = self.dir.path().join("registry.json");
         let turn = |s: &str, p: &str| json!({"provider":"none","prompt":"x","session":s,"run":uid(),"workspace":{"session":s,"project":p,"agent":true,"worktree":true,"tier":4}});
         let (mut lanes, mut workers, mut targets) = (vec![], vec![], vec![]);
         for (n, (project, _)) in self.projects.iter().enumerate() {
             let worker = uid();
             let mut g = json!({"action":"start","session":self.owner,"project":project,"tier":4,"requiresTest":true,"workers":[worker]});
-            let batch = team::step(&reg, &g).unwrap()["id"].as_str().unwrap().to_owned();
-            std::fs::write(self.dir.path().join("worktrees").join(&worker).join(format!("new-{n}.txt")), "new\n").unwrap();
+            let batch = self.host.window_git(&g).unwrap()["id"].as_str().unwrap().to_owned();
+            if idle != Some(n) {
+                std::fs::write(self.dir.path().join("worktrees").join(&worker).join(format!("new-{n}.txt")), "new\n").unwrap();
+            }
             for (file, text) in more.iter().filter(|_| n == 0) {
                 std::fs::write(self.dir.path().join("worktrees").join(&worker).join(file), text).unwrap();
             }
@@ -161,13 +188,7 @@ impl Lab {
         let scope = team::step(&reg, &allow).unwrap()["scope"].clone();
         allow["allowOnce"] = scope;
         assert!(team::step(&reg, &allow).unwrap().is_null());
-        let plan = json!({"goal":"g","command":command,"lanes":lanes,"workers":workers,"summary":{"provider":"none","prompt":"","session":uid(),"run":uid()}});
-        let id = uid();
-        let store = self.host.store.lock().unwrap();
-        store.db.execute("INSERT INTO finales(id,batch,after,plan,state,result,at) VALUES(?1,?2,'[]',?3,'multi',?4,1)", params![id, lanes[0]["batch"].as_str(), plan.to_string(),
-            json!({"phase":"checking","started":[],"merged":{},"applied":[],"checks":[],"reports":[]}).to_string()]).unwrap();
-        register_team(&store.db, &id, &plan["lanes"].as_array().unwrap().iter().map(|l| &l["git"]).collect::<Vec<_>>()).unwrap();
-        (id, plan)
+        json!({"goal":"g","command":command,"lanes":lanes,"workers":workers,"summary":{"provider":"none","prompt":"","session":uid(),"run":uid()}})
     }
     /// What the host's own thread does with it.
     fn drive(&self, id: &str, plan: &Value) -> Value {

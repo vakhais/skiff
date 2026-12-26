@@ -43,11 +43,13 @@ function lookPage(){
  const accent='<span class="row">'+(t.accent?ib('autoColor','RotateCcw','테마 기본 강조색으로','setIcon',14):'')+
   '<label class="setPick setColor row"><i aria-hidden="true"></i><span>'+(t.accent?esc(t.accent.toUpperCase()):'테마 기본')+'</span>'+
   '<input type="color" aria-label="강조색" value="'+(t.accent||'#'+themes[t.id][2].split(' ')[6])+'" data-theme="accent"></label></span>';
+ const editor=editors.setting();
  return '<section class="setGroup"><h3>테마</h3>'+swatches+
   setLine('강조색<small id="accentHelp" role="status"></small>',accent)+'</section>'+
   setGroup('글자와 간격',setChoice('글꼴','font',themeFonts,themeFonts.indexOf(t.font))+step('대화 글자 크기','size')+
    setChoice('화면 밀도','density',densities,densities.indexOf(t.density))+
    setChoice('패널 사이','appearance',['붙이기','띄우기'],+(state.appearance==='Tiled')))+
+  (editor?setGroup('파일',editor):'')+
   setMore('effects','패널 효과',step('모서리','radius')+step('불투명도','opacity','%')+
    setToggle('블러','data-theme="blur"',t.blur)+setToggle('배경 효과','data-theme="bg"',t.bg)+
    (t.id===auroraId?setToggle('사이드바 풍경','data-theme="scenery"',t.scenery):''))+
@@ -74,8 +76,7 @@ function permsPage(){
   each(Object.entries(state.perms),([kind,profiles])=>each(Object.entries(profiles).filter(([id])=>profileOf(kind,id)),([id,values])=>
    setGroup(kind+' · '+esc(id),each(values,(v,i)=>setChoice(actions[kind][i],'perm:'+kind+':'+id+':'+i,permissionNames,permissionValues.indexOf(v))))))+
   setLine('환경별 기본값',btn('resetPerm','복원','setPick','환경별 기본 권한 복원'));
- return desktop.enabled?setGroup('',setLine(esc(remoteUI.machine()),btn('hostTools:list:all','연결과 에이전트 권한…','setPick')))+
-  setMore('samples','예시 프로젝트 권한',sample):sample
+ return sample
 }
 const demoPage=()=>setGroup('',setLine('예시 대화와 설정<small>이 브라우저에 저장됩니다. 민감한 정보는 입력하지 마세요.</small>',btn('reset','초기화…','setPick','데모 초기화')));
 // The numbers are part of saved shortcuts and links between screens; only the
@@ -83,14 +84,30 @@ const demoPage=()=>setGroup('',setLine('예시 대화와 설정<small>이 브라
 const settingsPages=()=>[
  [0,'모양','Palette',lookPage],[1,'단축키','Keyboard',keysPage],
  ...(notices.usable()?[[6,'알림','Bell',notices.view]]:[]),
- [4,'에이전트','Bot',agentSettings],[2,'연결 권한','ShieldCheck',permsPage],
+ [4,'에이전트','Bot',agentSettings],
+ ...(desktop.enabled&&!desktop.child?[
+  [7,'컴퓨터','Monitor',()=>'<div id="computerPage" class="settingsDetail"></div>'],
+  [2,'도구 연결','Cable',()=>'<div id="hostPage" class="settingsDetail"></div>']
+ ]:[[2,'연결 권한','ShieldCheck',permsPage]]),
  ...(desktop.enabled?desktop.child?[]:[[5,'업데이트','Download',appUpdate.view]]:[[3,'데모','RotateCcw',demoPage]])
 ];
+// The owning page unmounts its form (including unsaved secrets) on navigation.
+function settingsDetail(tab,title,body){
+ if(!settingsAt(tab))settings(tab);
+ const slot=$('.settingsDetail',settingsBox);
+ if(!slot)return;
+ slot.innerHTML=(title?'<h3 tabindex="-1">'+title+'</h3>':'')+body;
+ $('.settingsBody',settingsBox).scrollTop=0;
+ slot.querySelector('h3')?.focus({preventScroll:true});
+ return slot
+}
 function drawSettings(){
  const pages=settingsPages();
  // The desktop app has no demo page. Links to it lead to the example permissions.
  const page=pages.find(p=>p[0]===ui.settings)||pages.find(p=>p[0]===(ui.settings===3?2:0));
  const tab=ui.settings=page[0],old=$('.settingsBody',settingsBox),same=old?.dataset.panel===String(tab);
+ if(same&&$('.settingsDetail',old))return placeSettings();
+ if(old?.querySelector('#hostPage'))hostTools.reset();
  for(const el of $$('details[data-part]',settingsBox))settingsFolds.set(el.dataset.part,el.open);
  const active=document.activeElement,held=settingsBox.contains(active);
  const key=held&&['go','select','theme','notice'].find(k=>active.dataset[k]);
@@ -100,6 +117,12 @@ function drawSettings(){
  settingsBox.innerHTML='<nav class="settingsNav" aria-label="설정 카테고리"><div class="panelTitle sideHead row"'+(desktop.enabled?' data-tauri-drag-region':'')+'><h2>설정</h2></div>'+
   each(pages,([id,name,icon])=>btn('settings:'+id,ic(icon,15)+'<span>'+name+'</span>','navRow'+selected(id===tab),'',id===tab?'aria-current="page"':''))+'</nav>'+
   '<div class="settingsBody scroll" data-panel="'+tab+'"><div class="settingsPage"><h2>'+page[1]+'</h2>'+page[3]()+'</div></div>';
+ const slot=$('.settingsDetail',settingsBox);
+ if(slot)queueMicrotask(()=>{
+  if(!slot.isConnected||slot.hasChildNodes())return;
+  if(tab===7)remoteUI.open();
+  if(tab===2)hostTools.action('list','all')
+ });
  if($('#accentHelp'))paint();
  placeSettings();
  if(y)$('.settingsBody',settingsBox).scrollTop=y;
@@ -124,6 +147,11 @@ function placeSettings(){
  document.body.classList.toggle('settingsStack',stack);
  if(stack){
   put(nav,s.left,top,s.width);
+  const current=$('.selected',nav);
+  if(current){
+   const item=current.getBoundingClientRect(),box=nav.getBoundingClientRect();
+   if(item.left<box.left||item.right>box.right)nav.scrollLeft+=item.left-box.left-(box.width-item.width)/2
+  }
   const h=nav.offsetHeight;
   return put(body,s.left,top+h,s.width,s.bottom-top-h)
  }
@@ -143,6 +171,7 @@ function settings(tab=ui.settings){
  }
  ui.settings=tab;
  if(!fresh)return drawSettings();
+ editors.load().then(changed=>changed&&refreshSettings(0));
  settingsBox.hidden=false;document.body.classList.add('settingsOpen');
  drawSettings();render();
  $('.settingsNav .selected').focus({preventScroll:true})
@@ -152,6 +181,7 @@ function settings(tab=ui.settings){
 function closeSettings(){
  if(!ui.settingsPage)return false;
  skiffMenus.close();
+ if($('#hostPage'))hostTools.reset();
  ui.settingsPage=false;ui.record='';
  settingsBox.hidden=true;settingsBox.replaceChildren();
  document.body.classList.remove('settingsOpen','settingsStack');

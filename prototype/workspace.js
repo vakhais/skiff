@@ -8,10 +8,10 @@ const linked=(i)=>btn('session:'+i,logo(i)+`<span class="cut">${esc(state.sessio
 // The open conversation and its other views are tabs of the same strip. A view
 // with nothing to show stays in the markup, hidden, until it has content.
 const viewTab=(go,html,on,title,{cls='',close='',hidden=false,name=''}={})=>{
- on&&=!ui.settingsPage||cls==='settingsTab';
+ on&&=ui.settingsPage?cls==='settingsTab':!projectEdit||cls==='projectTab';
  return '<div class="viewTab row'+(cls?' '+cls:'')+selected(on)+'"'+(hidden?' hidden':'')+'>'+btn(go,html,'tabName'+(name?' '+name:''),title,'aria-pressed="'+on+'"')+close+'</div>'
 };
-const viewTabs=html=>'<div class="viewTabs row" role="group" aria-label="열린 화면">'+html+settingsTab()+'</div>';
+const viewTabs=html=>'<div class="viewTabs row" role="group" aria-label="열린 화면">'+html+(projectEdit||registrationDraft?projectTab():'')+settingsTab()+'</div>';
 const reviewTab=(on,hidden)=>viewTab('mode:3','<span>변경 검토</span><span id="reviewCount" class="row">'+reviewView.countHtml()+'</span>',on,modes[3],{cls:'reviewTab',hidden});
 const menuButton=()=>ib('viewMenu','Ellipsis','더 보기','flatIc viewMenu',16);
 // Actions that are used now and then: the strip itself keeps only the tabs.
@@ -34,7 +34,8 @@ function viewMenu(){
    {label:'배치',icon:'PanelsTopLeft',go:'layouts'},
    {label:'제목 수정',icon:'Pencil',hint:'F2',go:'rename',divider:true});
   if(nativeProjects()&&s.provider&&localRoot(s))
-   items.push({label:remoteUI.isPrivate(s)?'프로젝트 공유 설정 적용':'비공개로 전환',icon:'Lock',run:()=>remoteUI.action('privacy:'+(s.parentUid||s.uid))})
+   items.push({label:remoteUI.isPrivate(s)?'프로젝트 공유 설정 적용':'비공개로 전환',icon:'Lock',run:()=>remoteUI.action('privacy:'+(s.parentUid||s.uid))});
+  items.push(...editors.conversation(s).map((x,i)=>({...x,icon:x.label==='폴더에서 보기'?'FolderOpen':'ExternalLink',divider:!i})))
  }
  if(items[first])items[first].divider=true;
  const box=anchor.getBoundingClientRect(),width=224;
@@ -174,6 +175,7 @@ function turnSender(s,m){
  const name=esc(agentLabel(s,m));
  if(!Number.isFinite(m.startedAt))return '<b>'+name+'</b>';
  const active=m.streaming&&(m.mainChat||s.run?.id===m.runId);
+ if(active&&liveRuns.get(s.uid)?.waits)return turnStatus(name,{},true,'순서 대기');
  const phase=active?(m.mainChat?'running':s.run.phase):m.outcome;
  const label=m.startupRetry?.waiting?'연결 재시도 '+Number(m.startupRetry.attempt)+'/'+Number(m.startupRetry.limit):phase==='running'?'작업 중':phase==='completed'?'작업 완료':runLabels[phase]||'';
  if(!label)return '<b>'+name+'</b>';
@@ -215,10 +217,17 @@ const foundSources=createFound({esc:s=>esc(s),icon:(...a)=>ic(...a),
  },
  ask:([peer,id,start,run])=>start===null?localHost().command('cite',{action:'found',session:id,run}):
   remoteUI.read({peer,id,start},{op:'cite',action:'found',run})});
+// Both sides show the same question. Keep local delivery metadata in the
+// tooltip, and keep explicitly chosen files and worktree names visible.
+function userBubble(text,stamp='',refs='',source='',run=''){
+ const meta=source==='원격 지시'||source.startsWith('에이전트 · ');
+ const files=source&&!meta?'<div class="sourceNames">'+esc(source)+'</div>':'';
+ return `<article${run?' data-key="user-'+esc(run)+'"':''} class="mine row"><div class="userBlock"><div class="utter"${meta?' title="'+esc(source)+'"':''}>${refs?'<div class="refList">'+refs+'</div>':''}${files}${esc(text)}</div><div class="stamp row">${stamp}</div></div></article>`
+}
 function message(m,j){
  const id=state.current,k=id+'-'+j,s=cur();
  const refs=each((m.refs||[]).map(r=>r?.cite?cleanCite(r):r),(r,i)=>btn('viewRef:'+j+':'+i,ic(r.icon,12)+`<span class="cut">${esc(r.label)}</span>`,'ref',r.label));
- if(m.me)return `<article class="mine row"><div class="userBlock"><div class="utter">${refs?`<div class="refList">${refs}</div>`:''}${m.sources?'<div class="sourceNames">'+esc(m.sources)+'</div>':''}${esc(m.text)}</div><div class="stamp row">${recovery.stamp(s,m)}<time>${m.time}</time></div></div></article>`;
+ if(m.me)return userBubble(m.text,recovery.stamp(s,m)+'<time>'+esc(m.time)+'</time>',refs,m.sources||'');
  const stepList=[];
  if(m.group){
   stepList.push(`${group(k+'g','<span class="traceVerb">배포 경로 탐색</span><span>파일 읽기 24건 · 검색 6건</span><span class="end mono fg3" style="font-size:12px">8.0s</span>',`<div class="extra">${each(Array.from({length:30},(_,i)=>i),i=>`<div>${i<24?'읽기':'검색'} · ${['scripts/deploy.sh','src/api/deploy.rs','tests/rollback.rs','.github/workflows/deploy.yml'][i%4]} · ${i*10+1}–${i*10+10}행</div>`)}</div>`)}`);
@@ -245,7 +254,7 @@ function message(m,j){
   ${renderReply(m,liveRuns.get(s.uid)?.progress)}
   ${recovery.row(s,m,j)||(s.run?.interrupted&&m.runId===s.run.id&&m.outcome==='stopped'?'<div class="traceRow gold">데몬이 종료돼 작업이 중단됐어요. 이미 실행된 명령이 있을 수 있어요.'+btn('recoverTurn:'+s.run.id,'이어서 작업할 초안 작성','softBtn end')+'</div>':'')}
   ${refs?`<div class="refList">${refs}</div>`:''}
-  ${sourceButtons(m)}${agentActivity(m)}${changeSummary(m)}${m.limit?handoffButtons(s,j):''}
+  ${sourceButtons(m)}${agentActivity(m)}${changeSummary(m,'chat',restores.head(s,m.runId,m.workspaceChanges?.record))}${m.limit?handoffButtons(s,j):''}
   ${stepList.length?`<div class="steps">${stepList.join('')}</div>`:''}
  </div></article>`
 }
@@ -273,7 +282,7 @@ function queueItems(queue,{live,reason,waiting,ready,drop,go,title}=localQueue(q
   ib(go+'edit:'+j,'Pencil','대기 메시지 수정','flatIc',14)+ib(go+'delete:'+j,'Trash2','대기 메시지 삭제','flatIc',14)}</div>`)}</div>`
 }
 function draftCopiesButton(){
- return Object.keys(cur().draftCopies||{}).length?btn('draftList','초안 비교','link'):''
+ return !cur().edit&&Object.keys(cur().draftCopies||{}).length?btn('draftList','초안 비교','link'):''
 }
 function refreshDraftCopies(){
  const el=$('#draftCopies');if(el)el.innerHTML=draftCopiesButton()
@@ -488,9 +497,9 @@ function projectLanding(){
    btn('session:'+state.current,ic('History',14)+'이전 대화 열기','flatBtn','이전 대화 열기 · '+s.name)):
   (newChat.any()?btn('new',ic('Plus',14)+'새 대화','softBtn'):'')+btn('localCreate',ic('Plus',14)+'프로젝트 추가','softBtn')+btn('host',ic('Monitor',14)+'컴퓨터 관리','softBtn');
  const title='<span class="homeTitle cut">'+esc(project?projectLabel(s):'프로젝트')+'</span>';
- return landingShell(ui.settingsPage?viewTabs(viewTab('showChat',title,true,project?projectLabel(s):'프로젝트',{cls:'chatTab'})):title,
+ return landingShell(ui.settingsPage||projectEdit||registrationDraft?viewTabs(viewTab('showChat',title,true,project?projectLabel(s):'프로젝트',{cls:'chatTab'})):title,
   '<div class="welcome"><div id="landingIntro">'+landingIntro()+'</div><div class="row welcomeActions">'+actions+'</div></div>',
-  '<div class="panelTitle row">작업</div><div class="empty">대화를 열면 작업과 변경 내역이 표시됩니다.</div>'+btn('inbox',inboxTitle(inboxCount()),'flatBtn'))
+  panelTitle('작업')+'<div class="empty">대화를 열면 작업과 변경 내역이 표시됩니다.</div>')
 }
 function workspace(frame){
  const peer=remoteUI.inline();if(peer)return peer;

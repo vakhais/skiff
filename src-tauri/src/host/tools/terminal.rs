@@ -14,6 +14,7 @@ use std::{
 const CAP: usize = 256 * 1024;
 const FAILED: &str = "터미널을 시작하지 못했습니다. 셸과 OpenSSH 설치를 확인하세요.";
 const CLOSED: &str = "터미널이 종료되었습니다. 새로 연결하세요.";
+const NO_FOLDER: &str = "작업 폴더가 정리돼 이 대화에서 터미널을 열 수 없습니다.";
 /// The prompt of an interactive PowerShell, and OSC 133 marks around its line
 /// editor so that output can be told from typed lines (quote.rs). It exists in
 /// this one process: no profile, setting or module is written. The line editor
@@ -224,6 +225,9 @@ struct Grant {
 }
 struct Pane {
     grant: Option<Grant>,
+    /// Worker tabs, including their output, belong to one conversation.
+    /// Main conversations keep using the project's shared tabs.
+    worker: Option<String>,
     id: String,
     rev: i64,
     repo: String,
@@ -240,17 +244,17 @@ impl Sessions {
         self.0.lock().unwrap().values().any(|p|p.buf.lock().unwrap().exit.is_none())
     }
     /// Connection, revision, terminal, its epoch and how much it has printed.
-    pub(super) fn open_in(&self, repo: &str) -> Vec<(String, i64, String, String, u64)> {
-        self.0.lock().unwrap().iter().filter(|(_, p)| p.repo == repo).map(|(id, p)| {
+    pub(super) fn open_in(&self, repo: &str, worker: Option<&str>) -> Vec<(String, i64, String, String, u64)> {
+        self.0.lock().unwrap().iter().filter(|(_, p)| p.repo == repo && p.worker.as_deref() == worker).map(|(id, p)| {
             let b = p.buf.lock().unwrap();
             (p.id.clone(), p.rev, id.clone(), p.epoch.clone(), b.start + b.bytes.len() as u64)
         }).collect()
     }
     /// The selected text, if this very terminal printed it as output.
-    pub(super) fn quote(&self, repo: &str, src: &Value, seen: &str) -> Result<Option<String>> {
+    pub(super) fn quote(&self, repo: &str, worker: Option<&str>, src: &Value, seen: &str) -> Result<Option<String>> {
         let panes = self.0.lock().unwrap();
         let p = src["pane"].as_str().and_then(|id| panes.get(id)).ok_or(CLOSED)?;
-        if src["id"] != p.id || src["revision"] != p.rev || p.repo != repo || src["epoch"] != p.epoch {
+        if src["id"] != p.id || src["revision"] != p.rev || p.repo != repo || p.worker.as_deref() != worker || src["epoch"] != p.epoch {
             return Err(CLOSED.into());
         }
         let found = p.buf.lock().unwrap().quote.find(seen);
@@ -269,13 +273,25 @@ fn size(a: &Value) -> PtySize {
         pixel_height: 0,
     }
 }
+/// Where a shell begins. Only the user opens one, next to a conversation of
+/// this computer: `seat` is the one whose folder it is. An older window names
+/// just a conversation with work of its own.
+pub(super) fn start(h: &Host, c: &Connection, repo: &str, a: &Value) -> Result<std::path::PathBuf> {
+    use crate::project::workspace::{view, Seat};
+    let seat = match &a["seat"] {
+        // What is run on another computer does not depend on a folder here.
+        _ if c.profile.driver == Driver::Ssh => Seat::default(),
+        Value::Null => {
+            let w = json!({"session":a["session"].as_str().unwrap_or("terminal"),"project":repo,"tier":2});
+            return crate::project::agent_root(&h.registry, &w).map(|v| v.0);
+        }
+        v => serde_json::from_value::<Seat>(v.clone()).ok().filter(|s| !s.session.is_empty()).ok_or(INVALID)?,
+    };
+    view(&h.registry, repo, &seat)?.dir().map(Into::into).ok_or_else(|| NO_FOLDER.into())
+}
 fn open(h: &Arc<Host>, c: &Connection, repo: &str, a: &Value) -> Result<Pane> {
     let (exe, args) = launch(c, None)?;
-    let (root, _) = crate::project::agent_root(
-        &h.registry,
-        // Only the user opens one, next to a conversation of this computer.
-        &json!({"session":a["session"].as_str().unwrap_or("terminal"),"project":repo,"tier":2}),
-    )?;
+    let root = start(h, c, repo, a)?;
     let mut cmd = CommandBuilder::new(exe);
     cmd.args(args);
     cmd.cwd(crate::agent::plain(&root));
@@ -294,6 +310,7 @@ fn open(h: &Arc<Host>, c: &Connection, repo: &str, a: &Value) -> Result<Pane> {
     let seen = Arc::new(Mutex::new(Instant::now()));
     let pane = Pane {
         grant: None,
+        worker: a["seat"]["session"].as_str().filter(|_| a["seat"]["worker"] == true).map(str::to_owned),
         id: c.id.clone(),
         rev: c.revision,
         repo: repo.into(),
@@ -472,6 +489,7 @@ pub(super) fn dispatch(h: &Arc<Host>, a: &Value) -> Result<Value> {
     }
     if action == "grant" {
         let session = field(a, "session")?.to_owned();
+        if p.worker.as_ref().is_some_and(|id| id != &session) { return Err(CLOSED.into()); }
         let actor = match field(a, "role")? {
             "main" => Actor::Main,
             "worker" => Actor::Worker,

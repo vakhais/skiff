@@ -12,19 +12,21 @@ function screen(disk={},{hosts={mac:true},sessions=[]}={}){
  const picked=[],toasts=[],sent=[],started=[];
  const roots=[{id:'front',name:'front',level:4},{id:'api',name:'api',level:4}];
  const targets=[{id:'t1',name:'front',scope:'p:1',choices:['codex','claude']},{id:'t2',name:'api',scope:'p:2',choices:['codex','claude']}];
+ for(const t of targets){t.hosted=true;t.first={cap:4,models:{codex:'m1',claude:'m2'}}}
  const group={id:'g',key:'g',name:'앱',members:[{key:'local/g',local:{},roots},{key:'mac/g',peer:'mac',host:'Mac',targets}]};
  const p={on:{},TextEncoder,crypto:{randomUUID:()=>'uid'+Object.keys(disk).length+'-'+ ++n,subtle:crypto.subtle},queueOf:s=>s.queue||[],setTimeout:()=>0,clearTimeout(){},queueMicrotask(){},console,
   localStorage:{getItem:k=>disk[k]??null,setItem(k,v){disk[k]=v},removeItem(k){delete disk[k]}},
   document:{addEventListener:(type,f)=>(p.on[type]||=[]).push(f),createElement:()=>({}),activeElement:null},
   $:()=>null,$$:()=>[],esc:String,ic:()=>'',ib:()=>'',btn:()=>'',each:(a,f)=>a.map(f).join(''),toast:m=>toasts.push(String(m)),
   storageKey:'t',state:{sessions},ui:{},desktop:{enabled:true},knownOwners:{},providerNames:{},
+  modelOf:s=>s.agentModel||'m1',defaultMode:cap=>cap>=4?4:2,liveDockBar:()=>'',dockModelLabel:String,
   agentProviders:[{id:'codex',ready:true},{id:'claude',ready:true}],cur:()=>({provider:'codex'}),
   localRoot:s=>p.roots.find(r=>r.id===s.localId),modeOf:s=>p.sessionModes.get(s.uid)??2,setMode:(s,mode)=>p.sessionModes.set(s.uid,mode),
   save:async()=>{disk.t=JSON.stringify(p.state.sessions.map(s=>s.uid))},closeModal(){p.ui.modal=''},
   asked:[],confirmChoice:(title,text,label,run)=>p.asked.push(run),roots,
   providerMark:()=>'',modelName:()=>'',levelName:()=>'',liveModeTools:()=>'',sourceApi:async()=>{throw Error('no Git here')},
   sessionModes:new Map(),planSessions:new Set(),pickedFiles:new Map(),composingFields:new Set(),
-  nativeProjects:()=>true,explorerModel:()=>({groups:[group],forLocal:()=>group}),projectFor:()=>null,finishMark(){},update(){},focusDraft(){},
+  nativeProjects:()=>true,explorerModel:()=>({groups:[group],forLocal:()=>group}),projectFor:()=>null,finishMark(){},closeProjectPage(){},update(){},focusDraft(){},
   projectHome:()=>p.home!==false,openSession(){p.home=false},hostQueue:{on:()=>true},agentOn:()=>true,
   agentSession:(provider,root,uid)=>({uid,provider,localId:root.id,refs:[],messages:[],draft:''}),
   turnWorkspace:s=>({session:s.uid,project:s.localId,agent:true,token:'x'}),
@@ -46,6 +48,57 @@ function screen(disk={},{hosts={mac:true},sessions=[]}={}){
 // The text field: insert() needs one.
 const field={focus(){},setSelectionRange(){},value:''};
 const withField=x=>{x.p.$=q=>q==='#newChatText'?field:null;return x};
+
+test('changing computer keeps private intent and blocks both send and empty creation until explicitly shared',async()=>{
+ const x=withField(screen()),{p}=x;
+ p.document.querySelector=q=>q.includes('newChat:private')?{}:null;
+ x.type('비공개 초안');
+ await p.newChat.action('private');
+ const body=p.newChat.state().text;
+ p.newChat.choose('startComputer','mac/g');
+ assert.equal(p.newChat.view().first.mode,2);
+ assert.match(p.newChat.view().block,/비공개/);
+ for(const submit of [false,true])await p.newChat.create(submit);
+ assert.equal(x.started.length,0);
+ p.newChat.choose('startComputer','local/g');
+ assert.equal(p.newChat.state().hidden,true);
+ assert.equal(p.newChat.state().text,body);
+ await p.newChat.action('private');
+ p.newChat.choose('startComputer','mac/g');
+ let received;
+ p.remoteUI.start=async(_peer,_target,_provider,o)=>{received=plain(o.first);o.opened('r',true)};
+ await p.newChat.create(true);
+ assert.deepEqual(received,{mode:2,plan:false,model:'m1'})
+});
+
+test('switching to another local repository cannot silently carry over full access',async()=>{
+ const x=withField(screen()),{p}=x;
+ for(const r of p.roots)r.level=5;
+ p.document.querySelector=()=>({});
+ p.liveModeMenu=(_a,_mode,_cap,menu)=>menu.select(5);
+ x.type('설명');
+ await p.newChat.action('modes');
+ assert.equal(p.newChat.view().first.mode,5);
+ p.newChat.choose('startRepo','api');
+ assert.match(p.newChat.view().block,/실행 모드/);
+ await p.newChat.create(true);
+ assert.equal(x.sent.length,0);
+ p.liveModeMenu=(_a,_mode,_cap,menu)=>menu.select(2);
+ await p.newChat.action('modes');
+ assert.equal(p.newChat.view().block,'');
+ assert.equal(p.newChat.view().first.mode,2)
+});
+
+test('the same draft cannot silently use automatic approval on an older or more restricted computer',async()=>{
+ const x=withField(screen()),{p}=x;
+ x.type('설명');
+ p.newChat.choose('startComputer','mac/g');
+ const target=p.newChat.view().root;
+ delete target.first;
+ await p.newChat.create(true);
+ assert.match(p.newChat.view().block,/업데이트/);
+ assert.equal(x.started.length,0)
+});
 
 test('a first local request takes its references along, under the id they were picked for',async()=>{
  const x=withField(screen());
@@ -102,19 +155,22 @@ test('a list that is closed leaves no names in the page',async()=>{
 });
 
 test('a list is asked for again when what that computer shares has changed',async()=>{
- const x=screen(),{p}=x,jobs=[];let names=['secret.txt'],asked=0;
+ const x=screen(),{p}=x,jobs=[];let names=['secret.txt'],asked=0,locked=false;
  const pop={innerHTML:'',style:{},replaceChildren(){this.innerHTML=''},querySelector:()=>null};
  const area={id:'newChatText',value:'@',selectionStart:1,selectionEnd:1,isConnected:true,matches:()=>true,closest:()=>null,getBoundingClientRect:()=>({x:0,top:500,width:500})};
  vm.runInContext(read('mention'),p);
  p.newChat.choose('startComputer','mac/g');
  Object.assign(p,{$:q=>q==='#pop'?pop:q==='#newChatText'?area:null,innerWidth:1000,innerHeight:800,setTimeout:f=>{jobs.push(f);return 0}});
- p.remoteUI.cite=async()=>{asked++;return {items:names.map(n=>({kind:'file',label:n,source:{path:n}}))}};
+ p.remoteUI.cite=async()=>{asked++;return {items:names.map(n=>({kind:'file',label:n,source:{path:n},...(locked?{locked}:{})}))}};
  const run=async()=>{for(const f of jobs.splice(0))await f()};
  // Nothing is open: nothing is asked.
  p.pickedRefs.changed('mac');await run();assert.equal(asked,0);
  for(const f of p.on.input)f({target:area,isTrusted:true,inputType:'insertText'});
  await run();assert.match(pop.innerHTML,/secret\.txt/);
  p.pickedRefs.changed('other');await run();assert.equal(asked,1);
+ assert.doesNotMatch(pop.innerHTML,/Git 조회/);
+ // Only its name is shared now, and the row says so before it is chosen.
+ locked=true;p.pickedRefs.changed('mac');await run();assert.match(pop.innerHTML,/secret\.txt<small>파일 · 내용은 Git 조회 권한 필요</);asked=1;
  // Withdrawn: the name goes at once, not when the answer is there.
  names=[];p.pickedRefs.changed('mac');
  assert.doesNotMatch(pop.innerHTML,/secret/);
@@ -265,8 +321,9 @@ test('references of a message that may have been sent stay with its agent',async
 test('a request that comes back has the rights it was sent with, never wider ones',async()=>{
  const start=async(mode,plan,change=()=>{})=>{
   const x=withField(screen());x.type('설명');
+  if(mode===5)x.p.roots[0].level=5; // it was available before the restart
   const s=x.p.newChat.place().s;x.p.sessionModes.set(s.uid,mode);if(plan)x.p.planSessions.add(s.uid);
-  const disk=await ended(x);change(disk);
+   const disk=await ended(x);assert.ok(disk?.[SENT]);change(disk);
   const y=withField(screen(disk));return {y,s:y.p.newChat.place().s}
  };
  const same=await start(1,true);

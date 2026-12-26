@@ -84,6 +84,46 @@ fn one_check_of_both_changes_applies_both_or_none() {
     assert_eq!(a["targets"][0]["commit"], json!(p.l.head(0)));
     assert_eq!(a["targets"][0]["commit"], b["targets"][0]["commit"]);
     assert_eq!((&a["targets"][0]["code"], &a["targets"][0]["command"]), (&json!(0), &json!(BOTH)));
+    // One movement of the branch, one record of it, for both.
+    let all = gate::landings(&p.l);
+    assert_eq!((all.len(), &all[0]["before"]["head"], &all[0]["after"]["head"], all[0]["work"]["applies"].as_array().unwrap().len()), (1, &json!(before), &json!(p.l.head(0)), 2));
+}
+
+#[test]
+fn a_restore_on_one_side_asks_both_for_a_new_check() {
+    let mut p = pair("approval", Some(BOTH));
+    let before = p.l.head(0);
+    p.join();
+    p.both();
+    let (sa, sb) = (p.a.0.clone(), p.b.0.clone());
+    let b = p.state(&sb);
+    p.at(&sb).ask("approve", json!({"id":b["id"],"key":b["key"]}));
+    p.state(&sb);
+    let (sql, project) = (|p: &Pair| p.l.host.store.lock().unwrap().db.query_row("SELECT count(*) FROM applies WHERE approved IS NOT NULL", [], |r| r.get::<_, i64>(0)).unwrap(), p.l.projects[0].0.clone());
+    assert_eq!(sql(&p), 1);
+    let ask = |p: &Pair, action: &str, mut a: Value| {
+        a["action"] = json!(action);
+        a["session"] = json!(sa);
+        a["project"] = json!(project);
+        p.l.host.command(&uid(), "restore", a, "local")
+    };
+    let v = ask(&p, "preview", json!({"id":uid(),"of":{"run":p.a.1},"pick":"all"}));
+    assert_eq!(v["ready"], true, "{v}");
+    assert_eq!(ask(&p, "apply", json!({"id":v["id"],"version":v["version"],"way":"files"}))["state"], "running");
+    p.l.until("the restore goes on", || Some(ask(&p, "status", json!({}))["ops"][0].clone()).filter(|o| o["state"] == "done"));
+    // The other side agreed to the two together, and that is no more.
+    assert_eq!(sql(&p), 0);
+    let (a, b) = p.both();
+    assert_eq!((&a["block"], &b["block"], p.l.head(0)), (&json!("changed"), &json!("joint"), before.clone()), "{a} {b}");
+    // One more word from the other side does not bring it back.
+    p.at(&sb).ask("approve", json!({"id":b["id"],"key":b["key"]}));
+    p.both();
+    assert_eq!(p.l.head(0), before);
+    // Checked again it is about what is there now: one file is not enough.
+    p.at(&sb).ask("resume", json!({"id":b["id"]}));
+    let (a, b) = p.both();
+    assert!(a["block"] != "approval" && b["block"] != "approval", "{a} {b}");
+    assert_eq!(p.l.head(0), before);
 }
 
 #[test]
@@ -256,6 +296,21 @@ fn waiting_for_the_other_side_to_be_applied_is_a_circle() {
     let r = p.at(&sa).ask("join", json!({"with":[{"request":rc,"goal":1}]}));
     assert!(r["error"].as_str().is_some_and(|e| e.contains("서로 기다리게")), "{r}");
     assert_eq!(p.at(&sa).ask("status", json!({}))["joint"], Value::Null);
+}
+
+#[test]
+fn waiting_for_somebody_in_the_folder_of_the_other_side_is_a_circle_too() {
+    // What that one made is applied with the folder it goes on in.
+    let mut p = pair("auto", Some(BOTH));
+    let (sa, guest, c) = (p.a.0.clone(), uid(), uid());
+    let rg = request(&mut p.l, &guest, "", "", false);
+    let rc = request(&mut p.l, &c, "", "", false);
+    p.sql(&format!("UPDATE requests SET state='done' WHERE id='{rg}'"));
+    let args = json!({"workspace":{"session":guest,"project":p.l.projects[0].0,"shareWith":sa,"lead":true}});
+    p.sql(&format!("INSERT INTO follows VALUES('{rg}','{guest}','[]','{args}','started',1)"));
+    p.sql(&format!("INSERT INTO request_links(request,n,source,goal,stage,at) VALUES('{rc}',0,'{rg}',1,'applied',0)"));
+    let r = p.at(&sa).ask("join", json!({"with":[{"request":rc,"goal":1}]}));
+    assert!(r["error"].as_str().is_some_and(|e| e.contains("서로 기다리게")), "{r}");
 }
 
 #[test]

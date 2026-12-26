@@ -4,7 +4,7 @@
 $ErrorActionPreference='Stop'
 if($env:SKIFF_INTERRUPT_TEST -or $env:SKIFF_EXIT_TEST -or $env:SKIFF_AGENT_TEST -or $env:SKIFF_TEAM_TEST -or $env:SKIFF_LIVE_TEST -or $env:SKIFF_PARTIAL_TEST -or $env:SKIFF_TREE_TEST){throw 'Use a fresh PowerShell without other test flags'}
 $previous=@{}
-foreach($key in 'SKIFF_RESTART_TEST','SKIFF_FIVE_TEST','SKIFF_TEST_PHASE','WEBVIEW2_USER_DATA_FOLDER','CARGO_HOME','RUSTUP_HOME','CARGO_TARGET_DIR','Path'){
+foreach($key in 'SKIFF_RESTART_TEST','SKIFF_FIVE_TEST','SKIFF_REAL_PROVIDERS','SKIFF_TEST_PHASE','WEBVIEW2_USER_DATA_FOLDER','CARGO_HOME','RUSTUP_HOME','CARGO_TARGET_DIR','Path'){
     $previous[$key]=[Environment]::GetEnvironmentVariable($key)
 }
 Push-Location $PSScriptRoot
@@ -20,6 +20,7 @@ if($win -and (Test-Path -LiteralPath "$cache\cargo\bin\cargo.exe")){
 $target=if($env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR}else{Join-Path $PSScriptRoot 'src-tauri/target'}
 $env:SKIFF_RESTART_TEST=[guid]::NewGuid().ToString()
 $env:SKIFF_FIVE_TEST='1'
+$env:SKIFF_REAL_PROVIDERS='1'
 $env:SKIFF_TEST_PHASE='1'
 $temp=Get-Item -LiteralPath ([IO.Path]::GetTempPath())
 $base=New-Item -ItemType Directory -Path (Join-Path $temp.FullName "skiff-restart-$env:SKIFF_RESTART_TEST")

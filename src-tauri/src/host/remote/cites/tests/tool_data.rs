@@ -382,14 +382,17 @@ fn each_grant_ends_only_what_was_picked_with_it() {
     let file = picked(&lab, "peer", "file", json!({"path":"a.txt"})).unwrap();
     let theirs = picked(&lab, "tablet", "file", json!({"path":"a.txt"})).unwrap();
     let words = picked(&lab, "peer", "message", part(B, "text")).unwrap();
-    for other in ["gitRead", "browserAccess"] {
-        decide(&lab, "peer", json!({other:false}));
-        decide(&lab, "peer", json!({}));
-    }
-    assert_eq!(lost(&lab, "peer", &[&data, &file, &words]), json!([]));
-    decide(&lab, "peer", json!({"fileRead":false}));
+    decide(&lab, "peer", json!({"browserAccess":false}));
     decide(&lab, "peer", json!({}));
-    assert_eq!(lost(&lab, "peer", &[&data, &file, &words]), json!([file["cite"]]));
+    assert_eq!(lost(&lab, "peer", &[&data, &file, &words]), json!([]));
+    // What is in a file goes by both.
+    for own in ["gitRead", "fileRead"] {
+        let file = picked(&lab, "peer", "file", json!({"path":"a.txt"})).unwrap();
+        decide(&lab, "peer", json!({own:false}));
+        decide(&lab, "peer", json!({}));
+        assert_eq!(lost(&lab, "peer", &[&data, &file, &words]), json!([file["cite"]]), "{own}");
+        assert_eq!(lab.given(&file, A, "peer").unwrap_err(), LOST);
+    }
     // A page needs a browser, a commit a repository: their grants alone.
     let number = |kind: &str| super::super::granted(&lab.h.remote.lock().unwrap(), "peer", "p:test", kind, &json!({}));
     for (key, own, not) in [("browserAccess", "page", "commit"), ("gitRead", "commit", "page"), ("fileRead", "folder", "rows")] {

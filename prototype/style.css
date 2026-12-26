@@ -62,8 +62,8 @@ input::placeholder,textarea::placeholder{color:var(--fg3);opacity:.92}
 input[type=checkbox],input[type=range]{accent-color:var(--action);cursor:default}
 input[type=color]{width:25px;height:25px;cursor:default}
 input[type=checkbox]{width:15px;height:15px;flex:none}
-select,dialog input:not([type=checkbox],[type=color],[type=range]),dialog textarea{padding:7px 10px;border-radius:6px;background:var(--code);border:1px solid var(--border);max-width:100%;color:var(--fg)}
-select:focus-visible,dialog input:focus-visible,dialog textarea:focus-visible{border-color:var(--accent-border)}
+select,:is(dialog,.settingsDetail,.repoEditor) input:not([type=checkbox],[type=color],[type=range]),:is(dialog,.settingsDetail,.repoEditor) textarea{padding:7px 10px;border-radius:6px;background:var(--code);border:1px solid var(--border);max-width:100%;color:var(--fg)}
+select:focus-visible,:is(dialog,.settingsDetail,.repoEditor) input:focus-visible,:is(dialog,.settingsDetail,.repoEditor) textarea:focus-visible{border-color:var(--accent-border)}
 select{cursor:default;padding:5px 9px;text-overflow:ellipsis}
 select:not([multiple],[size]),.gitLive select:not([multiple],[size]),.termTop select:not([multiple],[size]){
  appearance:none;padding-right:25px;
@@ -108,18 +108,17 @@ kbd{font:12px/16px var(--mono);white-space:nowrap;background:var(--bg-elev);bord
 @media (hover:hover){.flatIc:hover{background:var(--bg-hover);color:var(--fg)}}
 .flatIc.active,.flatIc.selected{color:var(--fg);background:var(--sel)}
 .flatIc:disabled{opacity:.33}
-.bevelBtn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:6px;font-size:13px;font-weight:500;color:var(--fg);background:var(--bg-elev);border:1px solid var(--border-strong);box-shadow:inset 0 1px 0 var(--top-light);white-space:nowrap;flex:none}
+.bevelBtn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 8px;border-radius:4px;font-size:13px;font-weight:500;color:var(--fg);white-space:nowrap;flex:none}
 @media (hover:hover){.bevelBtn:hover{background:var(--bg-hover);border-color:var(--accent-border)}}
 .bevelWarn{border-color:var(--warn-border);background:var(--warn-bg);color:var(--warn);font-weight:600}
 @media (hover:hover){.bevelWarn:hover{background:color-mix(in srgb,var(--warn) 15%,transparent);color:var(--warn)}}
 
-.primary{background:color-mix(in srgb,var(--surface),var(--fg) 13%);color:var(--fg);border:1px solid color-mix(in srgb,var(--surface),var(--fg) 21%);font-weight:600}
-@media (hover:hover){.primary:hover{background:color-mix(in srgb,var(--surface),var(--fg) 13%);color:var(--fg);border:1px solid color-mix(in srgb,var(--surface),var(--fg) 21%);font-weight:600}}
+.primary{background:color-mix(in srgb,var(--surface),var(--fg) 13%);color:var(--fg);border:0;font-weight:600}
 @media (hover:hover){.primary:hover:not(:disabled):not([aria-disabled=true]){background:color-mix(in srgb,var(--surface),var(--fg) 20%)}}
 .primary[aria-disabled=true]{opacity:.68;cursor:progress}
 .act,.softBtn{min-height:32px;line-height:16px}
-.act,.miniBtn,.softBtn{border-radius:calc(var(--radius) * .85);padding:6px 10px;font-size:13px;justify-content:center}
-.softBtn,.miniBtn{background:var(--bg-elev);border:1px solid var(--border-strong);box-shadow:inset 0 1px 0 var(--top-light);color:var(--fg2)}
+.act,.miniBtn,.softBtn{border-radius:4px;padding:6px 8px;font-size:13px;justify-content:center}
+.softBtn,.miniBtn{color:var(--fg2)}
 @media (hover:hover){.softBtn:hover,.miniBtn:hover{border-color:var(--accent-border);color:var(--fg);background:var(--bg-hover)}}
 .miniBtn{padding:3px 8px;font-size:12px;gap:4px;font-weight:500;height:26px}
 .link{color:var(--accent-strong);font-weight:500;padding:2px 5px;font-size:12px;border-radius:4px}
@@ -662,6 +661,10 @@ summary>.end,.traceRow>.end{white-space:nowrap;flex-shrink:0}
 .dbar i.r{background:var(--err);opacity:1}
 
 .traceRow{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--fg3);padding:2px 4px 2px 0;border-radius:4px;flex-wrap:wrap}
+/* As high as with its buttons, which come and go with what is known. */
+:is(.recoverRow,.restoreRow){min-height:36px}
+.recoverRow>.grow{flex:1 1 auto;min-width:0}
+.recoverRow>.end{gap:7px}
 .moreMsg{gap:8px}
 .linked{font-size:12px;color:var(--fg);padding:2px 6px;gap:6px;border-radius:4px}
 @media (hover:hover){.linked:hover{background:var(--bg-hover)}}
@@ -689,25 +692,52 @@ summary>.end,.traceRow>.end{white-space:nowrap;flex-shrink:0}
 }
 .entry.compDock:focus-within{border-color:color-mix(in srgb,var(--comp-bg),var(--fg3) 72%)}
 
+.chat:has(>#projectPage)>:not(#projectPage){visibility:hidden;pointer-events:none}
+.chat.duo>#projectPage{display:block}
+#projectPage{position:absolute;inset:0;background:var(--base);padding:clamp(12px,4cqi,32px);scrollbar-gutter:stable;overscroll-behavior:contain}
 .repoEditor,.repoEditor label{display:grid;min-width:0;gap:6px}
-.repoEditor{gap:15px;font-size:13px;line-height:1.55}
+.repoEditor label.row{display:flex}
+.repoEditor{max-width:600px;margin:0 auto;gap:14px;font-size:13px;line-height:1.55}
+.repoEditor h2{font-size:16px;line-height:24px;font-weight:600;flex:none;margin:0}
+.repoEditor>header>span{min-width:0;font-size:12px;margin-left:auto}
+.projectSources{border-block:1px solid var(--border-sub);padding:4px 0}
+.projectSources .navRow{min-height:38px;height:auto;color:var(--fg)}
+.projectSources small{color:var(--fg3);font-size:12px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.repoEditor .setting{flex-wrap:wrap}
 .repoEditor label{color:var(--fg2);font-size:12px}
-.repoEditor input,.repoEditor textarea,.repoEditor select{width:100%;min-width:0}
+.repoEditor input:not([type=checkbox]),.repoEditor textarea,.repoEditor select{width:100%;min-width:0}
 .repoEditor textarea{resize:vertical}
 .repoEditor details label{margin:10px 0 4px}
+.repoDefault{gap:4px;color:var(--fg2);font-size:12px}
 .repoEntry{display:grid;gap:6px;padding:11px 0;border-top:1px solid var(--border-sub)}
 .repoPath{font-size:12px;overflow-wrap:anywhere}
 .repoFields{display:grid;grid-template-columns:minmax(0,1fr) minmax(140px,32%) auto;align-items:end;gap:8px}
 .repoFields button{height:32px}
-.repoFooter{position:sticky;bottom:-15px;background:var(--base);border-top:1px solid var(--border);padding:10px 0}
-@media(max-width:560px){.repoFields{grid-template-columns:1fr auto}.repoFields label:first-child{grid-column:1/-1}.repoFooter{bottom:-12px}}
+.repoFooter{position:sticky;bottom:calc(-1 * clamp(12px,4cqi,32px));background:var(--base);border-top:1px solid var(--border);padding:10px 0}
+@container(max-width:465px){.repoFields{grid-template-columns:minmax(0,1fr)}.projectSources small{display:none}.projectSources button>svg:last-child{margin-left:auto}}
 .teamForm{display:grid;gap:12px;font-size:13px;line-height:1.6}
 .teamForm p{margin:0;overflow-wrap:anywhere}
 .teamForm select{max-width:100%}
 .teamForm label{min-width:0;gap:6px}
+.teamForm.handover{margin-top:12px}
+.teamForm.handover label{display:flex;align-items:center;justify-content:space-between}
+.crewRow{margin-top:3px;font-size:12px;line-height:1.55}
+.crewRow>.mono{flex:none;min-width:3ch;color:var(--fg2)}
+.crewRow>.cut{min-width:0;color:var(--fg2)}
+.crewRow>:last-child{flex:none}
 .teamStrip{padding:6px 2px;font-size:12px;color:var(--fg2);min-width:0}
-.teamChips{overflow:auto;gap:6px;margin-top:4px;padding-bottom:2px}
-.teamChip{flex:none;background:var(--bg-elev);border-radius:var(--radius);gap:0}
+.crewLine{flex:1 1 auto;min-width:0;max-width:100%}
+.crewLine>summary{width:fit-content;max-width:100%;min-height:28px;color:var(--fg2);font-size:13px}
+.crewLine>summary>.caret{order:1}
+.crewList{margin:3px 0 4px 6px;padding-left:10px;border-left:1px solid var(--line);max-width:480px;overflow-wrap:anywhere}
+.crewList summary{min-height:28px}
+.crewList summary .cut{color:var(--fg2)}
+.crewList .crewName{min-width:0;gap:4px;min-height:28px;padding:0;color:var(--fg3)}
+.crewName:is(:hover,:focus-visible) .cut{color:var(--fg);text-decoration:underline;text-underline-offset:3px}
+.crewInfo{padding:1px 6px 7px 19px;color:var(--fg3);user-select:text}
+.historyInner>.teamStrip{padding:0 0 0 19px}
+.teamStrip>.row:has(.crewLine){align-items:flex-start}
+.teamStrip .crewLine[open]{flex-basis:100%}
 .teamStrip .providerMark{height:14px;width:14px}
 .childWorker{padding-left:18px}
 .compHead{
@@ -849,6 +879,17 @@ footer #contextUse{flex:none}
 .subTabs{height:32px;min-height:32px;flex:none;gap:2px;padding:0 6px 6px 8px}
 .subTabs .gitTab{height:26px;min-height:26px;flex:none;gap:5px;padding:0 8px;border-radius:6px;font-size:13px;color:var(--fg3)}
 .subTabs .gitTab.selected{background:var(--sel);color:var(--fg)}
+.subTabs .gitSections{display:none}
+@container (max-width:355px){
+ .subTabs .gitTab:nth-child(n+3):not(.selected){display:none}
+ .subTabs .gitSections{display:inline-grid}
+ .subTabs .end{flex:1 1 0;width:0}
+}
+@container (max-width:250px){
+ .subTabs small{display:none}
+ .subTabs .gitTab:nth-child(n+3).selected{display:none}
+ .subTabs:has(.gitTab:nth-child(n+3).selected) .gitSections{background:var(--sel);color:var(--fg)}
+}
 .subTabs small{font-size:12px;color:var(--fg3)}
 .subTabs .end{height:26px;min-width:0;max-width:116px;padding:0 20px 0 6px;border:0;border-radius:6px;background-color:transparent;font-size:12px;color:var(--fg2);field-sizing:content;text-overflow:ellipsis}
 @media (hover:hover){.subTabs .end:hover{background-color:var(--bg-hover)}}
@@ -882,9 +923,12 @@ footer #contextUse{flex:none}
 .toolHead .toolList{display:none}
 .pad{padding:12px 13px}
 .liveInspector{container:tasks / inline-size;line-height:1.5;font-size:13px}
-.liveInspector>.section+.group{margin-top:0}
+.liveInspector>.section+.group{margin-top:8px;border-top:1px solid var(--border);padding-top:8px}
+.liveInspector>.section>.fileDelta{padding:0;min-height:28px}
+.liveInspector>.section>.fileDelta b{flex:0 1 auto;min-width:0}
+.liveInspector .fileDelta>.ic{color:var(--fg3)}
 .taskRequest .ic,.taskRequest span:not(.grow){flex:none}
-.taskRequest{display:flex;align-items:center;text-align:left;width:100%;gap:7px;padding:10px 8px;color:var(--warn);background:var(--warn-bg);border:0;border-radius:6px;margin:2px 0;white-space:normal;min-height:36px;font-size:13px}
+.taskRequest{display:flex;align-items:center;text-align:left;width:100%;gap:7px;padding:10px 4px;color:var(--warn);border:0;border-radius:4px;margin:2px 0;white-space:normal;min-height:36px;font-size:13px}
 .taskRequest .grow{min-width:0;color:var(--fg);line-height:1.55;font-weight:600;overflow-wrap:anywhere}
 .taskRequest small{display:block;font-weight:400;font-size:12px;color:var(--fg2)}
 @media(hover:hover){.taskRequest:hover{background:color-mix(in srgb,var(--warn) 15%,transparent)}.liveInspector .remoteJob:hover{background:var(--bg-hover)}}
@@ -915,6 +959,8 @@ footer #contextUse{flex:none}
  .taskRequest .grow{flex:1 0 72%}
 }
 .commandLine code{font-size:12px;user-select:text}
+/* Keep the focused worker in place even if its status changes mid-keystroke. */
+.liveInspector :is(.remoteJob,.jobRow).finishedWorker:not(:focus-within){display:none}
 .taskFlow{list-style:none;padding:0 0 0 19px;margin:0}
 .taskStep{position:relative;padding:0 0 12px;line-height:1.55;font-size:13px}
 .taskStep:not(:last-child)::before{content:"";position:absolute;top:13px;bottom:-5px;left:-13px;width:1px;background:var(--border-strong)}
@@ -963,6 +1009,8 @@ footer #contextUse{flex:none}
  .localFiles:has(>.fileRead)>.section{flex:0 0 clamp(222px,28%,320px)}
  .localFiles .fileRead{flex:1;border-top:none;border-left:1px solid var(--border)}
 }
+/* The text scrolls in the dialog, not the dialog with it. */
+dialog .filePreview{max-height:calc(86dvh - 120px)}
 .filePreview.red{white-space:pre-wrap;overflow-wrap:anywhere;padding-inline:24px}
 .localFiles>.section>p.small{margin:6px 10px}
 .localFiles .sourcePath{user-select:text;overflow-wrap:anywhere}
@@ -1197,7 +1245,7 @@ footer #contextUse{flex:none}
 
 /* Reviewing local changes: files stacked in the centre, list and comments beside. */
 .reviewLive,.reviewSide{flex:1;min-height:0;min-width:0;container:review/inline-size}
-.rvBar{flex:none;min-height:38px;padding:0 8px;gap:4px;border-bottom:1px solid var(--border-sub);font-size:13px}
+.rvBar{flex:none;flex-wrap:wrap;min-height:38px;padding:0 8px;gap:4px;border-bottom:1px solid var(--border-sub);font-size:13px}
 .rvScope{color:var(--fg);gap:4px}
 .rvTotal{gap:6px;padding-left:4px;color:var(--fg2);white-space:nowrap}
 .rvTotal>:not(.rvFilesCount){font-size:12px}
@@ -1209,12 +1257,23 @@ footer #contextUse{flex:none}
 .rvName{display:flex;align-items:center;gap:8px;min-width:0;min-height:28px;padding:0 6px;font-size:13px;color:var(--fg)}
 .rvName>.ic{color:var(--fg3)}
 .rvName>b{font-weight:500}
-.rvFiles>article>header .rvName>small{flex:0 1 auto;font-weight:400}
+.rvFiles>article>header .rvName>small{flex:0 999 auto;font-weight:400}
 .rvSum{display:inline-flex;gap:6px;font-size:12px;flex:none}
 .rvSeen{margin-left:auto;gap:6px;min-height:28px;font-size:12px;color:var(--fg2);flex:none}
-.rvSeen input{appearance:none;display:grid;place-items:center;width:14px;height:14px;margin:0;border:1.5px solid var(--fg3);border-radius:4px}
-.rvSeen input:checked{border-color:var(--fg2);background:var(--fg2)}
-.rvSeen input:checked::before{content:'';width:4px;height:7px;margin-top:-2px;border:solid var(--comp-head);border-width:0 1.5px 1.5px 0;rotate:45deg}
+:is(.rvSeen,.rvPick) input{flex:none;appearance:none;display:grid;place-items:center;width:14px;height:14px;margin:0;border:1.5px solid var(--fg3);border-radius:4px}
+:is(.rvSeen,.rvPick) input:is(:checked,:indeterminate){border-color:var(--fg2);background:var(--fg2)}
+:is(.rvSeen,.rvPick) input:checked::before{content:'';width:4px;height:7px;margin-top:-2px;border:solid var(--comp-head);border-width:0 1.5px 1.5px 0;rotate:45deg}
+.rvPick input:indeterminate::before{content:'';width:6px;height:1.5px;border:0;rotate:none;background:var(--comp-head)}
+.rvPick{display:flex;align-items:center;flex:none;min-height:28px;padding:0 6px}
+/* A file that cannot be chosen starts where the names of the others do. */
+.rvFiles:has(>article>header>.rvPick)>article>header:not(:has(>.rvPick)){padding-left:40px}
+.rvPicked{padding:0 6px;color:var(--fg2);white-space:nowrap}
+.rvBar .softBtn{min-height:28px;padding-block:0}
+.rvFiles>article>header small.rvWhy{flex:0 1 auto;min-width:0}
+.rvWorkers{flex:none;gap:2px;padding:4px 8px;overflow-x:auto;border-bottom:1px solid var(--border-sub)}
+.rvWorkers .flatBtn{max-width:240px}
+.rvWorkers .selected{background:var(--bg-hover);color:var(--fg)}
+.rvWorkers small{color:var(--fg3);font-size:12px}
 .rvCode{font:13px/1.6 var(--mono);letter-spacing:0;font-variant-ligatures:none;user-select:text;tab-size:4;padding-bottom:8px}
 .rvLine{display:grid;grid-template-columns:44px 44px 24px minmax(0,1fr);min-width:0}
 .rvNum{text-align:right;padding-right:8px;color:var(--fg3);user-select:none;font-size:12px;line-height:21px;position:relative}
@@ -1225,7 +1284,9 @@ footer #contextUse{flex:none}
 .rvLine.none{background:var(--bg-hover)}
 .rvLine .so{color:var(--fg2)}
 .rvLine.active{box-shadow:inset 2px 0 var(--tone)}
-.rvHunk{min-height:26px;padding:0 12px 0 var(--rvPad);color:var(--fg3);font-size:12px;line-height:26px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rvHunk{display:flex;gap:12px;position:relative;min-height:26px;padding:0 12px 0 var(--rvPad);color:var(--fg3);font-size:12px;line-height:26px;white-space:nowrap}
+.rvHunk>.rvPick{position:absolute;inset:0 auto 0 0;width:calc(var(--rvPad) - 8px);min-height:0;padding:0 0 0 12px}
+.rvHunk>.rvWhy{font-family:var(--font),sans-serif}
 .rvPair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 .rvPair>.rvLine{grid-template-columns:44px 22px minmax(0,1fr)}
 .rvPair>.rvLine+.rvLine{border-left:1px solid var(--border-sub)}
@@ -1233,6 +1294,18 @@ footer #contextUse{flex:none}
 @media (hover:hover){
  .rvLine:hover>.rvNum:first-child::after{content:'+';position:absolute;left:3px;top:1px;width:19px;height:19px;line-height:18px;font-size:14px;text-align:center;border-radius:4px;background:var(--fg);color:var(--base);font-weight:600}
 }
+.restorePart:first-child{padding-top:0;border-top:0}
+.restorePart>.row>b{flex:0 1 auto;min-width:0}
+.restorePart>.row>small{flex:0 9 auto;min-width:0}
+.restoreFile{--rvPad:112px;min-width:0}
+.restoreFile>header{gap:8px;min-height:28px}
+.restoreFile .rvName{padding:0}
+.restoreFile .rvName>small{flex:0 999 auto}
+.restoreFile>header small{color:var(--fg3);font-size:12px;flex:none}
+.restoreFile .rvCode{max-height:min(46vh,420px);overflow:auto;background:var(--base);border:1px solid var(--border-sub);border-radius:6px;padding:0}
+.restoreFile .rvLine:hover>.rvNum:first-child::after{content:none}
+.restoreFoot{padding-top:12px}
+.restoreRow{margin:6px 0;font-size:13px}
 .rvNote{display:flex;align-items:flex-start;gap:4px;margin:6px 16px 6px var(--rvPad);max-width:620px;padding:6px 6px 6px 12px;border-radius:6px;background:var(--user-bg);font:13px/1.55 var(--font),sans-serif}
 .rvNote p{margin:0;padding:3px 0;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .rvNote small{color:var(--fg3);font-size:12px}
@@ -1251,7 +1324,7 @@ footer #contextUse{flex:none}
 .rvSide h3 small{font-size:12px;font-weight:400}
 .rvFile{width:100%;min-height:28px;border-radius:6px;padding:0 8px;gap:7px;font-size:13px;color:var(--fg);text-align:left}
 .rvFile b{font-weight:400;flex:0 1 auto}
-.rvFile small{color:var(--fg3);font-size:12px;min-width:0}
+.rvFile small{flex:0 999 auto;color:var(--fg3);font-size:12px;min-width:0}
 .rvFile>.ic{color:var(--fg3)}
 .rvFile.seen b{color:var(--fg3)}
 .rvRemark{display:block;width:100%;padding:5px 8px;border-radius:6px;font-size:13px;color:var(--fg);text-align:left}
@@ -1365,6 +1438,11 @@ dialog.wideModal{width:min(650px,95vw)}
  border:1px solid var(--border-strong);border-radius:var(--rim);box-shadow:var(--shadow-comp);
  background:var(--surface);color:var(--fg);font:inherit;overscroll-behavior:contain
 }
+.skiffMenu.devicePicker{width:336px;font-size:13px}
+.devicePicker .treeItem{min-height:32px;height:auto;white-space:normal;overflow-wrap:anywhere;flex-wrap:wrap}
+.devicePicker .treeItem .small{max-width:100%}
+.devicePicker summary,.devicePicker .setting{padding:6px 8px;color:var(--fg2)}
+.devicePicker .setting .softBtn{flex:none}
 .skiffMenu :is(button,div)[hidden]{display:none}
 .skiffMenu .menuRows{overflow:auto;overscroll-behavior:contain;max-height:min(320px,62vh)}
 .menuRows button{width:100%;min-height:29px;padding:5px 9px;gap:12px}
@@ -1401,16 +1479,17 @@ dialog.wideModal{width:min(650px,95vw)}
 .dialogNote{position:absolute;top:100%;inset-inline:0;padding:8px 16px;background:var(--surface);color:var(--fg);border-block:1px solid var(--border);font-size:12px;overflow-wrap:anywhere;pointer-events:none}
 .dialogContent{padding:15px 17px}
 .dialogContent p{margin:9px 0;white-space:pre-wrap;overflow-wrap:anywhere}
-.dialogContent form input:not([type=checkbox]){width:100%}
-.dialogContent form .primary{flex:none}
-.dialogContent form:not(.row){display:grid;gap:11px}
+:is(.dialogContent,.settingsDetail) form input:not([type=checkbox]){width:100%}
+:is(.dialogContent,.settingsDetail) form .primary{flex:none}
+:is(.dialogContent,.settingsDetail) form:not(.row){display:grid;gap:11px}
 .dialogContent .approval{padding:13px;margin:9px 0;background:var(--base)}
 .approval small{margin-bottom:8px}
 .approvalResult{padding:8px 10px;background:var(--sel);border-radius:5px;margin-bottom:10px}
 .approvalResult .link{margin-left:8px}
 .approval [role=heading]:focus-visible{outline-offset:3px}
 .setting{padding:7px 0;border-bottom:1px solid var(--border-sub);min-height:38px;overflow-wrap:anywhere}
-.dialogContent .setting small{display:block;font-size:12px;line-height:1.55;color:var(--fg2);margin-top:3px}
+:is(.dialogContent,.settingsDetail,.repoEditor) .setting small{display:block;font-size:12px;line-height:1.55;color:var(--fg2);margin-top:3px}
+[data-env-pending][hidden]{display:none}
 .setting:last-child{border-bottom:none}
 .setting .end{max-width:62%}
 /* Settings: a tab of the window, not a dialog. settings.js places both parts
@@ -1428,6 +1507,28 @@ body.tiled .settingsNav,body.tiled .settingsBody{border:1px solid var(--border);
 .settingsPage{max-width:640px;margin:0 auto}
 .settingsPage>h2{margin:0 0 14px;font-size:16px;font-weight:600;line-height:24px}
 .settingsPage>p{margin:0 0 12px}
+.settingsDetail{font-size:13px;container-type:inline-size}
+.settingsDetail>h3{margin:16px 0 10px;font-size:14px;font-weight:500;overflow-wrap:anywhere;outline:none}
+.settingsDetail p{margin:10px 0;overflow-wrap:anywhere}
+.settingsDetail .setting{flex-wrap:wrap}
+.settingsDetail #machineName{min-width:0}
+.settingsDetail #inviteCode{display:block;resize:vertical;margin:12px 0}
+.settingsDetail #peerPair label{display:grid;gap:6px}
+.settingsDetail #peerPair p{color:var(--fg2)}
+.settingsDetail .setGroup>h3{min-height:34px}
+.computerRow{display:grid;grid-template-columns:20px minmax(0,1fr) auto auto;align-items:center;gap:12px;min-height:60px;padding:8px 0 8px 5px;border-top:1px solid var(--border)}
+.computerRow:last-child{border-bottom:1px solid var(--border)}
+.computerRow>.ic{color:var(--fg3)}
+.computerName{overflow-wrap:anywhere;line-height:20px}
+.computerName strong{font-weight:600}
+.computerName small,.computerStatus{display:block;font-size:12px;color:var(--fg3)}
+.computerStatus.online:before{content:"";display:inline-block;width:6px;height:6px;background:var(--ok);border-radius:50%;margin:0 6px 2px 0}
+@container(max-width:395px){
+ .computerRow{grid-template-columns:18px minmax(0,1fr) auto;gap:2px 8px}
+ .computerStatus{grid-column:2}
+ .computerStatus:empty{display:none}
+ .computerRow button{grid-column:3;grid-row:1 / span 2}
+}
 .setGroup{margin:0 0 22px}
 .setGroup>h3{margin:0;font-size:12px;font-weight:400;line-height:28px;color:var(--fg3)}
 .setLine{min-height:40px;padding:4px 0;gap:6px;border-top:1px solid var(--border)}
@@ -1439,7 +1540,7 @@ body.tiled .settingsNav,body.tiled .settingsBody{border:1px solid var(--border);
 .agentLine{min-height:52px;gap:8px}
 .agentLine .providerMark{width:18px;height:18px;margin-right:4px}
 .keyLine{min-height:34px}
-.setPick,select.setPick:not([multiple],[size]){min-height:28px;padding:3px 10px;gap:6px;border:0;border-radius:6px;font-size:13px;line-height:20px;color:var(--fg);background-color:color-mix(in srgb,var(--fg) 7%,transparent);flex:none;max-width:60%}
+.setPick,select.setPick:not([multiple],[size]){min-height:28px;padding:3px 10px;gap:6px;border:0;border-radius:6px;font-size:13px;line-height:20px;color:var(--fg);background-color:transparent;flex:none;max-width:60%}
 select.setPick:not([multiple],[size]){field-sizing:content;padding-right:28px;background-image:linear-gradient(45deg,transparent 42%,var(--fg3) 43% 57%,transparent 58%),linear-gradient(135deg,transparent 42%,var(--fg3) 43% 57%,transparent 58%);background-position:right 14px center,right 10px center;background-size:4px 4px}
 .setPick .ic{color:var(--fg3)}
 @media (hover:hover){.setPick:hover,select.setPick:not([multiple],[size]):hover{background-color:color-mix(in srgb,var(--fg) 12%,transparent)}}
@@ -1447,7 +1548,7 @@ select.setPick:not([multiple],[size]){field-sizing:content;padding-right:28px;ba
 @media (hover:hover){.setPick.primary:hover:not(:disabled):not([aria-disabled=true]){background:var(--send-hover);color:var(--send-fg);border:0}}
 .setPick[aria-disabled=true]{opacity:.68;cursor:progress}
 .setIcon{width:28px;height:28px;flex:none;color:var(--fg3)}
-.setIcon.busy .ic{animation:spin 1.1s linear infinite}
+@media(prefers-reduced-motion:no-preference){.setIcon.busy .ic{animation:spin 1.1s linear infinite}}
 .setColor{position:relative;max-width:none;white-space:nowrap}
 .setColor i{width:12px;height:12px;border-radius:50%;background:var(--tone);flex:none}
 .setColor input{position:absolute;inset:0;width:100%;height:100%;opacity:0}
@@ -1678,10 +1779,12 @@ dialog.palette::backdrop{background:none;backdrop-filter:none}
 #pgAccess{padding-inline-start:10px;border-inline-start:1px solid var(--border)}
 #pgAccess:has(input:disabled){color:var(--fg3)}
 #hostConnection [hidden]{display:none}
-#hostConnection{gap:8px}
+#hostConnection{gap:8px;font-size:13px}
+#hostConnection label{font-weight:400}
+#hostConnection summary{padding-block:5px}
 #hostConnection summary small{min-width:0;overflow-wrap:anywhere;text-align:right}
 #hostAdvanced[open]{display:grid;gap:10px}
-#hostConnection .hostSave{position:sticky;bottom:0;z-index:1;background:var(--surface);padding-block:8px;border-top:1px solid var(--border)}
+#hostConnection .hostSave{background:var(--base);padding-block:8px;border-top:1px solid var(--border)}
 #hostConnection #connectionHint:empty,#hostConnection #hostFeedback:empty{display:none}
 #hostConnection input,#hostConnection select{scroll-margin-block:58px}
 #hostConnection summary{display:flex;align-items:center;gap:5px;color:var(--fg2)}
@@ -2121,6 +2224,7 @@ dialog .queue{max-height:55vh}
 
 #nativeStrip{height:35px;gap:10px;padding-left:14px;border-bottom:1px solid var(--border);user-select:none;background:var(--bar)}
 #nativeStrip>span{color:var(--fg3);font-size:12px}
+#nativeStrip>.softBtn{flex:none}
 .native #app.toolFull{height:calc(100dvh - 35px)}
 .childWindow .expandTool{display:none}
 .childWindow .toolHead{padding-inline:10px;gap:6px}

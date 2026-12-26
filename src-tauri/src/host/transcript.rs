@@ -33,13 +33,27 @@ pub(super) fn public_steer(item: &Value) -> Option<Value> {
 }
 pub(super) fn public_turn(run: &str, turn: &Value) -> Value {
     let mut row = json!({"run":run});
+    if let Some(crew) = turn["crewId"].as_str().and_then(|s|uuid::Uuid::parse_str(s).ok()) {
+        row["crewId"] = json!(crew.to_string());
+    }
     for k in ["prompt", "text", "time", "replyTime", "error", "outcome"] {
         if let Some(s) = turn[k].as_str() {
             row[k] = json!(s);
         }
     }
-    if let Some(ms) = turn["elapsedMs"].as_u64() {
-        row["elapsedMs"] = json!(ms);
+    for k in ["elapsedMs", "at"] {
+        if let Some(ms) = turn[k].as_u64() {
+            row[k] = json!(ms);
+        }
+    }
+    // Share only the numeric summary. Shell text, output and paths stay local.
+    let counts = &turn["commandCounts"];
+    if let (Some(passed), Some(unresolved), Some(retested)) = (
+        counts["passed"].as_u64(), counts["unresolved"].as_u64(), counts["retested"].as_u64()
+    ) {
+        if passed <= 1_000_000 && unresolved <= 1_000_000 && retested <= passed {
+            row["commandCounts"] = json!({"passed":passed,"unresolved":unresolved,"retested":retested});
+        }
     }
     // Which attempt of which question it was, and what the question corrects.
     if let (Some(n), Some(first)) = (turn["attempt"]["n"].as_u64(), turn["attempt"]["first"].as_str()) {
@@ -74,6 +88,28 @@ pub(super) fn public_turn(run: &str, turn: &Value) -> Value {
         row["files"] = files;
     }
     row
+}
+/// The same as it is stored. Once a conversation has changed hands, each turn
+/// says whose it was.
+pub(super) fn kept_turn(db: &Connection, sid: &str, run: &str, turn: &Value) -> R<Value> {
+    let mut row = public_turn(run, turn);
+    let whose: Option<String> = db
+        .query_row(
+            "SELECT COALESCE((SELECT json_extract(body,'$.provider') FROM events WHERE run=?2 AND json_type(body,'$.prompt')='text'
+                    AND EXISTS(SELECT 1 FROM attempts a JOIN requests r ON r.id=a.request WHERE r.session=?1 AND a.kind='handoff') LIMIT 1),
+                (SELECT json_extract(body,'$.provider') FROM session_history WHERE session=?1 AND run=?2))",
+            params![sid, run],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if let Some(provider) = whose {
+        row["provider"] = json!(provider);
+    }
+    Ok(row)
+}
+/// What was kept before belongs to the provider the conversation had.
+pub(super) fn owned_by(db: &Connection, sid: &str, provider: &str) -> R<()> {
+    db.execute("UPDATE session_history SET body=json_set(body,'$.provider',?2) WHERE session=?1 AND json_type(body,'$.provider') IS NULL", [sid, provider]).map(|_| ()).map_err(err)
 }
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -290,7 +326,7 @@ fn store_pages(store: &mut Store, a: &Value) -> R<Value> {
             }
             for t in g["turns"].as_array().ok_or(INVALID)? {
                 let run = t["run"].as_str().ok_or(INVALID)?;
-                let row = public_turn(run,t);
+                let row = kept_turn(&tx, sid, run, t)?;
                 if !row["text"].is_string() && !row["prompt"].is_string() {
                     continue;
                 }

@@ -7,7 +7,9 @@ Push-Location -LiteralPath $PSScriptRoot
 $oldProfile=$env:WEBVIEW2_USER_DATA_FOLDER
 $oldTest=$env:SKIFF_RESTART_TEST
 $oldPhase=$env:SKIFF_TEST_PHASE
+$oldReal=$env:SKIFF_REAL_PROVIDERS
 try {
+    $env:SKIFF_REAL_PROVIDERS='1'
     $env:SKIFF_RESTART_TEST=[guid]::NewGuid().ToString()
     $base=Join-Path ([IO.Path]::GetTempPath()) "skiff-restart-$env:SKIFF_RESTART_TEST"
     New-Item -ItemType Directory -Path $base | Out-Null
@@ -103,6 +105,7 @@ fs.writeFileSync('ran'+key+'.txt','OK'+key,{flag:'wx'});
 } finally {
     $env:SKIFF_RESTART_TEST=$oldTest
     $env:SKIFF_TEST_PHASE=$oldPhase
+    $env:SKIFF_REAL_PROVIDERS=$oldReal
     $env:WEBVIEW2_USER_DATA_FOLDER=$oldProfile
     Pop-Location
 }

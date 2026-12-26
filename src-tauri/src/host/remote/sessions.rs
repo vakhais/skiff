@@ -69,6 +69,26 @@ pub(super) fn expire_access(r: &mut Remote) {
     }
 }
 
+// Merge against the live grant, not the snapshot at the time the form opened.
+pub(super) fn merge_exclusions(
+    mut current: Vec<String>,
+    requested: Vec<String>,
+    edited: Vec<String>,
+    inherited: &[String],
+) -> Vec<String> {
+    for key in edited {
+        if inherited.contains(&key) {
+            continue;
+        }
+        if !requested.contains(&key) {
+            current.retain(|item| item != &key);
+        } else if !current.contains(&key) {
+            current.push(key);
+        }
+    }
+    current
+}
+
 // The session id is stable. In-flight requests from a previous grant must
 // expire even when the project was re-enabled between two list responses.
 pub(super) fn change_scope(
@@ -180,6 +200,16 @@ pub(super) fn privacy(h: &Host, r: &mut Remote, a: &Value) -> R<Value> {
     Ok(json!({"private":r.private}))
 }
 
+/// Whose work folder a conversation uses instead of one of its own: that of its
+/// main, or in another repository that of the worker it goes on from.
+pub(super) fn folder_of<'a>(r: &Remote, room: &'a Value) -> Option<&'a str> {
+    if room["worktree"] == true { return None; }
+    // An older window names only the main. A worker in another repository never
+    // uses the folder that one has at home.
+    let main = || room["parent"].as_str().filter(|p| r.rooms.get(*p).is_none_or(|p| p["workspace"]["project"] == room["workspace"]["project"]));
+    room["folder"].as_str().or_else(main).filter(|f| room["workspace"]["session"] != *f)
+}
+
 pub(super) fn check_root(h: &Host, r: &Remote, room: &Value) -> R<()> {
     if let Some(id) = room["parent"].as_str() {
         let parent = r.rooms.get(id).ok_or(DENY)?;
@@ -190,9 +220,20 @@ pub(super) fn check_root(h: &Host, r: &Remote, room: &Value) -> R<()> {
         .map_err(|_| DENY.into())
 }
 
+/// Its project and that of its main may still be read. A view of files looks for
+/// the folder itself: one that is gone has something to say.
+pub(super) fn registered(h: &Host, r: &Remote, room: &Value) -> R<()> {
+    let main = room["parent"].as_str().map(|id| r.rooms.get(id).ok_or(DENY)).transpose()?;
+    for room in [Some(room), main].into_iter().flatten() {
+        let level = crate::project::agent_ceiling(&h.registry, room["workspace"]["project"].as_str().ok_or(DENY)?);
+        level.ok().filter(|l| *l >= 2).ok_or(DENY)?;
+    }
+    Ok(())
+}
+
 // Target ids are opaque on the client. Tool grants bind to this base
 // workspace. Only the owner's composer can supply a turn's execution mode.
-fn session(target: &Value, sid: &str, choice: &Value, start: i64) -> R<Value> {
+pub(super) fn session(target: &Value, sid: &str, choice: &Value, start: i64) -> R<Value> {
     Ok(json!({
         "session":true,"target":target["id"],"scope":target["scope"],"group":target["group"],
         "repoKey":target["repoKey"],"repoCount":target["repoCount"],"repo":target["name"],
@@ -200,6 +241,36 @@ fn session(target: &Value, sid: &str, choice: &Value, start: i64) -> R<Value> {
         "model":choice["model"],"start":start,"floor":0,
         "workspace":{"session":sid,"project":text(target,"root")?,"agent":true,"tier":2}
     }))
+}
+
+/// A window that has not heard of a handoff still publishes the provider from
+/// before. Taken for a change, it would make this another conversation: what
+/// waits for a paired device would be refused, and more would be shared.
+pub(super) fn settle(old: &Value, item: &Value) -> Value {
+    let mut item = item.clone();
+    let late = old["pendingProvider"] == true && item["provider"] != old["provider"];
+    if late {
+        for key in ["provider", "model"] {
+            item[key] = old[key].clone();
+        }
+        for key in ["prior", "context"] {
+            item[key] = Value::Null;
+        }
+    }
+    item["pendingProvider"] = json!(late);
+    item
+}
+pub(super) fn carry(v: &mut Value, old: &Value, item: &Value) {
+    if item["pendingProvider"] == true {
+        v["pendingProvider"] = json!(true);
+    }
+    if old["providers"].is_array() {
+        v["providers"] = old["providers"].clone();
+    }
+}
+/// The conversation is, or was, with this provider.
+pub(super) fn knows(room: &Value, provider: &Value) -> bool {
+    room["provider"] == *provider || room["providers"].as_array().is_some_and(|l| l.contains(provider))
 }
 
 /// Finds the conversation a creation id made, or builds it without storing.
@@ -226,7 +297,7 @@ pub(super) fn prepare(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<(S
         .iter()
         .find(|(_, v)| v["createdBy"] == device && v["createKey"] == key)
     {
-        if !visible(r, v, device) || v["target"] != target["id"] || v["provider"] != a["provider"] {
+        if !visible(r, v, device) || v["target"] != target["id"] || !knows(v, &a["provider"]) {
             return Err(DENY.into());
         }
         check_root(h, r, v)?;
@@ -235,7 +306,11 @@ pub(super) fn prepare(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<(S
     let sid = uuid::Uuid::new_v4().to_string();
     let mut v = session(&target, &sid, choice, next_generation(r))?;
     check_root(h, r, &v)?;
-    composer::initialize(&mut v, &target, a["composer"] == true);
+    if a["first"].is_null() {
+        composer::initialize(&mut v, &target, a["composer"] == true);
+    } else {
+        composer::begin(h, r, &mut v, &target, a)?;
+    }
     v["untitled"] = json!(true);
     v["createdBy"] = json!(device);
     v["createKey"] = json!(key);
@@ -276,8 +351,8 @@ pub(super) fn summary(r: &Remote, id: &str, v: &Value, device: &str) -> Value {
             item["browserGeneration"] = r.devices[device]["browserGeneration"].clone();
         }
         for key in [
-            "session", "target", "repo", "parent", "worker", "position", "worktree", "blocked",
-            "status", "time", "untitled", "limited", "plan",
+            "session", "target", "repo", "parent", "worker", "position", "worktree", "blocked", "crewId", "crewPhase", "verification",
+            "status", "waitsUntil", "time", "untitled", "limited", "plan",
         ] {
             item[key] = v[key].clone();
         }
@@ -288,7 +363,9 @@ pub(super) fn summary(r: &Remote, id: &str, v: &Value, device: &str) -> Value {
             }
         }
         if device == "local" {
-            item["pendingComposer"] = v["pendingComposer"].clone();
+            for key in ["pendingComposer", "pendingProvider"] {
+                item[key] = v[key].clone();
+            }
             item["root"] = v["workspace"]["project"].clone();
             item["model"] = v["model"].clone();
             item["pending"] = v["pending"].clone();
@@ -319,8 +396,15 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
                 .iter()
                 .filter_map(|p| p["provider"].as_str())
                 .collect::<Vec<_>>();
+            // What the first message may choose, and what each agent starts with.
+            let cap = composer::cap_of(h, v).ok()?;
+            let models = v["choices"].as_array()?.iter()
+                .filter_map(|p| Some((p["provider"].as_str()?.to_owned(), json!(p["model"].as_str()))))
+                .collect::<serde_json::Map<_, _>>();
             Some(
-                json!({"id":id,"name":v["name"],"scope":v["scope"],"group":v["group"],
+                json!({"id":id,"name":v["name"],"scope":v["scope"],"group":v["group"],"first":{"cap":cap,"models":models,
+                    "git":r.devices.get(device).is_some_and(|d| d["gitRead"] == true),
+                    "files":r.devices.get(device).is_some_and(|d| d["fileRead"] == true)},
                 "repoKey":v["repoKey"],"repoCount":v["repoCount"],"choices":choices,
                 "registeredAt":v["registeredAt"],"repoOrder":v["repoOrder"]}),
             )
@@ -331,7 +415,7 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
         let id = row["id"].as_str().unwrap_or("").to_owned();
         if let Some(project) = r.rooms.get(&id).and_then(|v| v["workspace"]["project"].as_str()) {
             let names = row["gitRead"] == true;
-            let owner = row["parent"].as_str().unwrap_or(&id).to_owned();
+            let owner = r.rooms.get(&id).and_then(|v| folder_of(r, v)).unwrap_or(&id).to_owned();
             row["place"] = crate::project::workspace::shared(&h.registry, project, &owner, names);
         }
     }
@@ -345,6 +429,14 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
                         .is_some_and(|k| allowed.contains(k))
                 }))
     });
+    for item in rows.as_array_mut().unwrap().iter_mut().filter(|v| v["session"] == true && v["parent"].is_null()) {
+        let sid = text(item, "id")?;
+        let by = queue::Reader::paired(device, since(r, &r.rooms[sid]));
+        let waits = queue::quota::waits(&h.store.lock().unwrap().db, sid, by)?;
+        if !waits.is_empty() {
+            item["limits"] = json!(waits);
+        }
+    }
     // While the owning desktop is closed, a newly created session still needs
     // a recognizable title after navigating away or reopening another client.
     // Use the first public question only, after filtering device and root scope.
@@ -393,7 +485,13 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
     // "queue": it stores requests and runs them in order by itself.
     Ok(json!({"rooms":rows,"targets":targets,"revision":revision,"sessionSync":2,"live":1,"queue":1,"search":1,
         // It checks what a request refers to. An older one would drop it.
-        "cites":1,"machine":r.display_name()}))
+        "cites":1,
+        // The text of a tracked file, for a device with both reading grants.
+        "fileText":1,
+        // The files of a worker are its own. An older one lists those of its project.
+        "fileWork":1,
+        // It takes chosen changes back.
+        "restore":1,"machine":r.display_name()}))
 }
 
 // One stable priority per registration. Older catalogs had no creation date.
@@ -517,17 +615,17 @@ pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
             }
             next.remove(sid);
         }
+        let item = &settle(&old, item);
         if scope.starts_with("b:") {
             let start = if old["scope"] == scope && old["provider"] == item["provider"] {
                 old["start"].clone()
             } else {
                 json!(head)
             };
-            next.insert(
-                sid.into(),
-                json!({"scope":scope,"name":text(item,"name")?,"provider":provider(item)?,
-                "model":item["model"],"instruction":item["instruction"],"start":start}),
-            );
+            let mut v = json!({"scope":scope,"name":text(item,"name")?,"provider":provider(item)?,
+                "model":item["model"],"instruction":item["instruction"],"start":start});
+            carry(&mut v, &old, item);
+            next.insert(sid.into(), v);
             continue;
         }
         let Some(target) = targets
@@ -547,18 +645,21 @@ pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
             next_generation(r)
         };
         let mut v = session(target, sid, item, generation)?;
+        if item["verification"] == true {v["verification"] = json!(true);}
+        publish_crew(&mut v, item);
         for key in [
-            "parent", "worker", "position", "prior", "name", "time", "status", "blocked",
+            "parent", "folder", "worker", "position", "prior", "name", "time", "status", "waitsUntil", "blocked",
             "worktree", "untitled", "limited", "plan", "queuePending",
         ] {
             v[key] = item[key].clone()
         }
         composer::publish(&mut v, target, item, if same { &old } else { &Value::Null });
         if same {
-            for key in ["createdBy", "createKey", "floor"] {
+            for key in ["createdBy", "createKey", "floor", "targetModel"] {
                 v[key] = old[key].clone()
             }
         }
+        carry(&mut v, &old, item);
         next.insert(sid.into(), v);
     }
     let total = save_history(
@@ -629,7 +730,7 @@ fn save_history(
                 if !t["prompt"].is_string() && !t["text"].is_string() {
                     continue;
                 }
-                let row = transcript::public_turn(run,t);
+                let row = transcript::kept_turn(&tx, sid, run, t)?;
                 total += put
                     .execute(params![sid, run, row.to_string()])
                     .map_err(err)?;
@@ -678,7 +779,7 @@ pub(super) fn asks(h: &Host, r: &Remote, store: &Store, sid: &str, device: &str)
             .and_then(|mut q| q.query_map(params![id, since(r, room)], |v| Ok((v.get(0)?, v.get(1)?)))?.collect())
             .map_err(err)?;
         for (run, body) in open {
-            if let Some(body) = serde_json::from_str(&body).ok().and_then(|v| display_event(v, false)) {
+            if let Some(body) = serde_json::from_str(&body).ok().and_then(|v| display_event(v, Sees::of(r, room, device))) {
                 out.push(json!({"room":id,"start":access(r, room, device),"name":room["name"],"run":run,"body":body}));
             }
         }
@@ -697,7 +798,85 @@ fn hide_files(turns: &mut [Value], git: bool) {
     }
 }
 
-fn display_event(body: Value, git: bool) -> Option<Value> {
+/// What a device may know of the files of a conversation: with Git what is in
+/// them, with file browsing alone their names.
+#[derive(Clone, Copy)]
+pub(super) struct Sees {
+    git: bool,
+    names: bool,
+}
+impl Sees {
+    pub(super) fn of(r: &Remote, room: &Value, device: &str) -> Self {
+        let git = git_allowed(r, room, device);
+        Sees { git, names: git || file_allowed(r, room, device) }
+    }
+}
+/// The tests name the Git grant alone.
+#[cfg(test)]
+impl From<bool> for Sees {
+    fn from(git: bool) -> Self {
+        Sees { git, names: git }
+    }
+}
+/// A request as a device without Git sees it. Only what is named here goes
+/// out, so whatever a later request says besides stays on this computer.
+fn blind(ask: &serde_json::Map<String, Value>, names: bool) -> Value {
+    let keys = ["id", "item", "kind", "status", "reason", "cause", "expires", "computer", "tool", "summary", "server", "description", "skiffCheck",
+        "command", "cwd", "network", "lines", "extra", "grantRoot", "escalate", "outside", "protected", "unknown", "destructive", "openWorld"];
+    let mut out = json!({});
+    for key in keys.into_iter().filter(|k| ask.contains_key(*k)) {
+        out[key] = ask[key].clone();
+    }
+    let map = out.as_object_mut().unwrap();
+    // What a commit or a push would bring is read from Git.
+    if ["commits", "files", "text"].iter().any(|k| ask.contains_key(*k)) {
+        map.remove("protected");
+    }
+    // That a hook changed is part of the question.
+    if let Some(hooks) = ask.get("hooks").and_then(Value::as_array) {
+        map.insert("hooks".into(), json!(hooks.len()));
+    }
+    // A tool of the provider, which says whether it reaches outside, shows its
+    // input when it has no title. A title may name a file.
+    let kind = ask.get("kind").and_then(Value::as_str).unwrap_or("tool");
+    let theirs = kind != "tool" || ask.contains_key("outside");
+    let raw = |v: &Value| v.as_str().is_some_and(|s| s.starts_with(['{', '[', '"']));
+    let mut unread = theirs && map.get("summary").is_some_and(|v| !names || raw(v));
+    if unread {
+        map.remove("summary");
+    }
+    unread |= ask.get("params").and_then(Value::as_array).is_some_and(|p| !p.is_empty());
+    if let Some(changes) = ask.get("changes").and_then(Value::as_array) {
+        unread |= !changes.is_empty();
+        // Older windows read a diff without asking whether there is one.
+        let rows: Vec<_> = changes.iter().map(|c| json!({"path":if names { c["path"].clone() } else { json!("") },"kind":c["kind"],"diff":""})).collect();
+        map.insert("changes".into(), json!(rows));
+    }
+    if !names {
+        // So may the words of the provider. A command is shown whole anyway.
+        if theirs && kind != "command" {
+            map.remove("reason");
+            map.remove("description");
+        }
+        // "쓰기 · src/x" without the path.
+        for key in ["lines", "extra"] {
+            if let Some(list) = map.get_mut(key).and_then(Value::as_array_mut) {
+                let kinds: BTreeSet<String> = list.iter().filter_map(|l| l.as_str()?.split(" · ").next().map(str::to_owned)).collect();
+                *list = kinds.into_iter().map(Value::from).collect();
+            }
+        }
+        if map.get("grantRoot").is_some_and(Value::is_string) {
+            map.insert("grantRoot".into(), json!(true));
+        }
+    }
+    if unread {
+        map.insert("unread".into(), json!(true));
+    }
+    out
+}
+
+fn display_event(body: Value, sees: impl Into<Sees>) -> Option<Value> {
+    let Sees { git, names } = sees.into();
     // Remote clients do not need the thread handle, file contents, command
     // output, local review objects or the original answer to a question.
     if body["prompt"].is_string() {
@@ -721,8 +900,24 @@ fn display_event(body: Value, git: bool) -> Option<Value> {
     }
     // The connection's id opens settings that only this computer has.
     if let Some(ask) = body["approval"].as_object() {
+        if !git {
+            return Some(json!({"approval":blind(ask, names)}));
+        }
         let mut ask = ask.clone();
         ask.remove("connection");
+        // A file that is not in Git stays here.
+        let own = ask.remove("own").and_then(|o| o.as_array().cloned()).unwrap_or_default();
+        // Who reads Git sees which hooks, if Git has all of them.
+        ask.remove("change");
+        let named = ask.remove("named") == Some(json!(true));
+        if let Some(n) = ask.get("hooks").and_then(Value::as_array).map(Vec::len).filter(|_| !named) {
+            ask.insert("hooks".into(), json!(n));
+        }
+        if let Some(files) = ask.get_mut("files").and_then(Value::as_array_mut).filter(|_| !own.is_empty()) {
+            files.retain(|f| !own.contains(f));
+            let more = ask["more"].as_u64().unwrap_or(0) + own.len() as u64;
+            ask.insert("more".into(), json!(more));
+        }
         return Some(json!({"approval":ask}));
     }
     // Only that the outcome of a run is open. It is settled on this computer.
@@ -797,8 +992,10 @@ pub(super) fn sync(
     sid: &str,
     a: &Value,
     device: &str,
-    git: bool,
+    sees: impl Into<Sees>,
 ) -> R<Value> {
+    let sees = sees.into();
+    let git = sees.git;
     let start = floor(room);
     let mut seq = a["from"].as_i64().unwrap_or(0).max(start);
     let is_session = room["session"] == true;
@@ -883,8 +1080,9 @@ pub(super) fn sync(
             n += 1;
             seq = row.get(0).map_err(err)?;
             let body = serde_json::from_str::<Value>(&body).map_err(err)?;
-            let body = if is_session && device != "local" {
-                let Some(item) = display_event(body, git) else {
+            // One of the first shares names no scope, but its project has files too.
+            let body = if (is_session || room["workspace"]["project"].is_string()) && device != "local" {
+                let Some(item) = display_event(body, sees) else {
                     continue;
                 };
                 item
@@ -975,6 +1173,22 @@ fn incoming(store: &Store, a: &Value) -> R<Value> {
         seq = seq.max(store.head())
     }
     Ok(json!({"events":events,"more":more,"next":seq}))
+}
+
+// Only the active main can publish a phase. Do not copy the plan, commands,
+// paths or worker reports into a paired computer's session catalog.
+fn publish_crew(v: &mut Value, item: &Value) {
+    let Some(crew) = item["crewId"].as_str().and_then(|s| uuid::Uuid::parse_str(s).ok()) else {
+        return;
+    };
+    v["crewId"] = json!(crew.to_string());
+    if item["parent"].is_null() && item["blocked"] == true && matches!(
+        item["crewPhase"].as_str(),
+        Some("planning" | "starting" | "working" | "integrating" | "resolving" |
+            "decision" | "checking" | "crosscheck" | "finishing" | "synthesis")
+    ) {
+        v["crewPhase"] = item["crewPhase"].clone();
+    }
 }
 
 #[cfg(test)]

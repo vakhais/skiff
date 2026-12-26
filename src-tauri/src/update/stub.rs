@@ -1,5 +1,8 @@
 // Stand-in for Skiff and skiffd in the update recovery tests. Built twice by
 // recovery.rs, once per version. Never part of the app.
+// Not a console program, like the app: the installer script starts it, and
+// Windows would open a terminal for it that stays.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 use std::{env, fs, io::Write, path::Path, process::Command, thread::sleep, time::Duration};
 const VERSION: &str = env!("STUB_VERSION");
 #[cfg(target_os = "macos")]

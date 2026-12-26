@@ -79,6 +79,15 @@
    else{click('dockMenu');click(n===4?'dock:left':'dock:bottom')}
   }else{
    if(!projectHome()||!$('#history [data-go=localCreate]')||$('#draft')||inboxCount()||$('.stage').textContent.includes('Harbor'))throw Error('native landing');
+   const homeTasks=$('.work[data-active="home"]');
+   if(!homeTasks?.querySelector('.empty')||homeTasks.querySelector('[data-go="inbox"]')||homeTasks.textContent.includes('확인할 대화'))throw Error('duplicate inbox in empty task panel');
+   $('.tree .navRow.waiting').click();
+   if(!dialog.open||!$('#realRequests'))throw Error('inbox from explorer');
+   closeModal();
+   $('#history [data-go="localCreate"]').click();
+   if(!$('.projectTab.selected')||!$('#projectPage [data-go="localAdd"]')||ui.settingsPage||dialog.open)throw Error('project welcome');
+   document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+   if($('#projectPage')||!projectHome()||!$('#history [data-go=localCreate]'))throw Error('cancel from welcome');
    const zoom=$('[data-go=winMax]'),rect=zoom.getBoundingClientRect();
    if(!rect.width||!zoom.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)))throw Error('unreachable window button');
    const priorWindow={w:innerWidth,h:innerHeight};
@@ -175,7 +184,23 @@
     const pick=$('#settings [data-select=appearance]');pick.selectedIndex=space;pick.dispatchEvent(new Event('change',{bubbles:true}));
     if(document.body.classList.contains('tiled')!==!!space)throw Error('panel spacing')
    }
-   click('settings:1');click('settings:0');
+   const connections=computerConnections({
+    peers:{a:{name:'A',ip:'example',pk:'keyA'},b:{name:'B',pk:'keyB'}},
+    devices:{keyA:{name:'Alias'},keyC:{name:'A',ip:'example'}}
+   });
+   if(connections.length!==3||connections[0].device.name!=='Alias'||connections[1].device||connections[2].peer)throw Error('device identity');
+   click('settings:1');click('settings:7');
+   await until('computer settings',()=>$('#computerPage .computerRow'));
+   click('peer:add');fill($('#peerCode'),'sample');
+   refreshSettings();
+   if(dialog.open||$('#peerCode')?.value!=='sample')throw Error('settings form replaced');
+   click('settings:2');
+   await until('connection settings',()=>$('#hostPage .hostToolTabs'));
+   click('hostTools:new');
+   if(dialog.open||!$('#hostConnection')||$('#peerCode'))throw Error('inline connection form');
+   if(!$('#hostConnection').elements.enabled.checked||$('#hostAdvanced').open)throw Error('tool defaults');
+   click('settings:0');
+   if($('#hostConnection'))throw Error('closed connection form retained');
    document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
    if(ui.settingsPage||!$('#settings').hidden||!$('.pair').checkVisibility({visibilityProperty:true}))throw Error('settings left the conversation covered');
    if($('#draft').value!=='native draft'||$('#sqlText').value!=='SELECT 731 AS n;')throw Error('appearance changed editor input');
@@ -230,6 +255,19 @@
     localRoots.push(root);state.current=state.sessions.length;state.sessions.push(t,w);
     lay().tool=0;lay().closed=true;render();
     if(!$('.liveInspector .taskStep')||$('.sideBody .fileTree')||!$('.sessionEntry.selected .sessionExtra')||!$('#app>footer')?.textContent.includes('main'))throw Error('live layout');
+    {
+     const sid=state.current;
+     t.messages.push({crewId:'sample-crew',workerUid:w.uid,workerReport:{name:'Docs',worker:'W1',provider:'claude',status:'완료',reply:'sample'}});
+     render();
+     const line=$('.crewLine');
+     if(!line?.querySelector('.crewName[data-go="session:'+(sid+1)+'"]'))throw Error('local worker link');
+     line.querySelector('summary').click();
+     line.querySelector('.crewList summary').click();
+     if(cur()!==t||$('#draft').value!=='draft')throw Error('inspection redirects draft');
+     line.querySelector('.crewName').click();
+     if(cur()!==w)throw Error('open local worker');
+     t.messages.pop();openSession(sid)
+    }
     // Fold = tree only. Close = local view only. Neither operation stops a run.
     {
      const sid=state.current,count=state.sessions.length,fold=$('.activeProject .projectLink').dataset.go;
@@ -280,6 +318,9 @@
       if(!$('.liveProjects [data-go="session:'+sid+'"]')||t.messages!==history||t.draft!=='draft')throw Error('restore archived chat')
      }
     }
+    if($('.jobRow').getBoundingClientRect().height)throw Error('finished worker not folded');
+    click('inspect:finished');
+    if(!$('.jobRow').getBoundingClientRect().height)throw Error('finished worker not shown');
     $('.jobRow summary').click();
     if(cur()!==t||$('#draft').value!=='draft')throw Error('worker inspection changed recipient');
     if(!$('.jobRow[open] [data-go="session:'+(state.current+1)+'"]'))throw Error('worker link');
@@ -404,6 +445,36 @@
     if(!changeSummary({...limited,activity:[{id:'c',command:'build'}]}).includes('변경 확인 제한'))throw Error('limited change summary');
     const shown=n=>{const box=document.createElement('div');box.innerHTML=changeSummary({runId:'fold'+n,workspaceChanges:changed(n)},'smoke');return box.firstElementChild.open};
     if(!shown(1)||!shown(4)||shown(5))throw Error('change summary fold');
+    const currentFiles=inspectorFiles([{runId:'sample',workspaceChanges:changed(3)}],'',true);
+    if(!currentFiles.includes('file-2.js')||currentFiles.includes('changeSummary')||!currentFiles.includes('mode:3'))throw Error('current files');
+    if(inspectorFiles([none],'',true)||!inspectorFiles([{workspaceChanges:changed(5)}],'',false).includes('changeSummary'))throw Error('empty or many files');
+    if($('.liveInspector [data-go^="localModeSet:"]'))throw Error('duplicated permission controls');
+    const chatBefore=cur(),draftBefore=chatBefore.draft,groupsBefore=JSON.stringify(state.repoGroups);
+    $('.projectHeading [data-go="localCreate"]').click();
+    if(!$('.chat>#projectPage [data-go="localAdd"]')||!$('.projectTab.selected')||ui.settingsPage||dialog.open||!$('.tree').offsetWidth||!$('.work').offsetWidth)throw Error('project tab from explorer');
+    if(!$('#projectPage [data-go="localManifest"]')||$('#projectPage #projectTitle')||$('#projectPage [data-go="localSave"]'))throw Error('choose repositories before details');
+    const mock={id:'preview',name:'workspace',path:'example/workspace',registered:false,level:4};
+    addProjectFolders(projectEdit,{picked:[mock.id],repos:[mock],name:mock.name,token:'preview'});
+    if($('#projectTitle')?.value!==mock.name||document.activeElement!==$('#projectTitle'))throw Error('project name from folder');
+    $('#projectTitle').value='my project';render();
+    if($('#projectTitle')?.value!=='my project'||!$('#projectPage [data-go="localSave"]'))throw Error('project form lost on render');
+    const second={...mock,id:'other',name:'other',path:'example/other'};
+    addProjectFolders(projectEdit,{picked:[second.id],repos:[mock,second],name:'pair',token:'paired'});
+    click('localLead:other');fill($('#projectTitle'),'my project');
+    $('.chatTab .tabName').click();
+    if($('#projectPage')||!$('.projectTab:not(.selected)')||cur()!==chatBefore)throw Error('hidden registration tab');
+    $('.projectTab .tabName').click();
+    if($('#projectTitle')?.value!=='my project'||projectEdit.ids.join()!=='other,preview'||!$('.repoDefault svg'))throw Error('restore registration tab');
+    click('localReset');
+    if($('#projectTitle')||!$('#projectPage [data-go="localAdd"]'))throw Error('reset folder selection');
+    addProjectFolders(projectEdit,{picked:[mock.id],repos:[mock],name:mock.name,token:'second'});
+    click('localCancel');
+    if(projectEdit||$('#projectPage')||cur()!==chatBefore||cur().draft!==draftBefore||JSON.stringify(state.repoGroups)!==groupsBefore)throw Error('cancel project registration');
+    await localAction('localCreate');
+    $('.chatTab .tabName').click();
+    if($('#projectPage')||cur()!==chatBefore)throw Error('back to conversation');
+    $('.projectTab [data-go=localCancel]').click();
+    if($('.projectTab')||registrationDraft)throw Error('close background registration');
     // Replies without a change count neither as rows nor as pages.
     t.messages=[...Array.from({length:25},(_,n)=>[{runId:'prev'+n,text:'change',workspaceChanges:changed(1)},{...none,runId:'none'+n}]).flat(),
      {me:true,text:'Request '.repeat(30)},...Array.from({length:8},(_,n)=>({teamPlan:true,text:'plan',time:'12:0'+n}))];
@@ -423,13 +494,13 @@
     click('tool:5');
     if(!$('.work .fileTree'))throw Error('files not in tool panel');
     refreshFileTree(rid);
-    await until('refreshed sample tree',()=>$('.work .fileTree [data-go="localMention:README.md"]'));
+    await until('refreshed sample tree',()=>$('.work .fileTree [data-go="localPreview:README.md"]'));
     perform('detach');
     await until('file reference from child',()=>arrived.has('ready5')&&t.draft.includes('README.md'));
     lifecycle.postMessage('return5');
     await until('file docking',()=>!desktop.out&&$('.work[data-active="5"]'));
     if(!$('#draft').value.startsWith('draft @')||w.draft)throw Error('reference destination');
-    fileTrees.delete(rid);localRoots=localRoots.filter(x=>x!==root);
+    forgetTrees(rid);localRoots=localRoots.filter(x=>x!==root);
     state.current=original;state.sessions.splice(-2);lay().tool=0;render()
    }
    // The native store must survive cold reads and an old snapshot arriving
@@ -582,10 +653,15 @@
     const files=[{path:'src/app.js',change:'M',added:1,removed:1,mark:'m1'},{path:'old.js',change:'D',added:0,removed:1,mark:'m2'}];
     const git=r=>r.action==='review'?{files:r.scope==='last'?[]:files,added:1,removed:2,base:'HEAD',baseId:'0123456789'}:
      r.action==='reviewPatch'?{patches:r.paths.map(path=>({path,text:'@@ -1,2 +1,2 @@\n same\n-before\n+after\n'}))}:{stamp:'s'};
+    let scopeArgs;
+    const scopeRoot={name:'fixture',id:'scope-fixture',branch:'main',level:4,path:'sample'};
+    const inherited='p:'+scopeRoot.id;
+    localRoots.push(scopeRoot);
     const shared={scope:'p:sample',name:'Paired',repo:'sample',provider:'claude',id,start:7,session:true,gitRead:true,composer:{rev:'v1',mode:4,cap:4,plan:false,model:'sample'}};
     host.command=async(op,args)=>{
      // Messages wait only for a computer that is paired.
-     if(op==='remote'&&args.op==='status'){const st=await command(op,args);return {...st,peers:{...st.peers,'sample-peer':{name:'Sample'}}}}
+     if(op==='remote'&&args.op==='status'){const st=await command(op,args);return {...st,excluded:[inherited],devices:{...st.devices,'peer-key':{name:'Sample',computer:true,excluded:['p:hidden']}},peers:{...st.peers,'sample-peer':{name:'Sample',pk:'peer-key'}}}}
+     if(op==='remote'&&args.op==='scope'){scopeArgs=args;return {}}
      if(op!=='remote'||args.id!=='sample-peer')return command(op,args);
      if(down)throw Error('remote_offline: test');
      const r=args.request;
@@ -593,6 +669,7 @@
      if(r.session!==id||r.start!==7)throw Error('wrong conversation');
      if(r.op==='sync')return {start:7,events:events.filter(e=>e.seq>r.from),history:[],historyAfter:0};
      asked.push(r);
+     if(r.op==='projectTool'&&r.action==='list')return {connections:['local','postgres'].map(driver=>({driver,name:driver,id:driver,environment:'dev'}))};
      if(r.op==='gitRead')return git(r.request);
      if(r.op==='turn')return {accepted:true,run:begin(r.prompt)};
      if(r.op==='cancel'){end('stopped');return {ok:true}}
@@ -608,8 +685,35 @@
     try{
      state.sendWay='Queue';lay().mode=0;
      await remoteUI.refresh();
+     await remoteUI.open();
+     need(!dialog.open&&$$('#peerRooms .computerRow').length===1&&$('#peerRooms').textContent.includes('양방향'),'single paired machine');
+     click('peer:options:sample-peer');
+     need($('.selectMenu [data-go="peer:scope:peer-key"]')&&$('.selectMenu [data-go="peer:alias:sample-peer"]'),'device menu');
+     skiffMenus.close();
+     await remoteUI.action('scope:peer-key');
+     need($('#computerPage [data-scope="'+inherited+'"]')?.disabled,'inherited scope disabled');
+     $('#peerFileRead').click();
+     await remoteUI.action('apply:peer-key');
+     need(scopeArgs?.fileRead&&scopeArgs.excluded.join()==='p:hidden'&&!scopeArgs.edited.length&&scopeArgs.gitRead===undefined,'save only edited scope');
+     await remoteUI.action('confirm:forget:sample-peer');
+     need(!dialog.open&&$('#computerPage [data-go="peer:forget:sample-peer"]')&&$('#computerPage').innerText.includes('상대 기기'),'connection removal direction');
+     leaveSettings();
      await remoteUI.view({...shared,host:'Sample',peer:'sample-peer',live:true});
      need(!shownWay(),'choice without a turn');
+     for(const tool of ['sql','shell']){
+      const pane=document.createElement('section');document.body.append(pane);
+      try{
+       await remoteUI.mountDirect({...shared,peer:'sample-peer',directTools:true,borrowed:true,tool},pane);
+       const input=pane.querySelector('textarea'),run=pane.querySelector('.pgActions .act');
+       const key=(el,key)=>el.dispatchEvent(new KeyboardEvent('keydown',{key,ctrlKey:key==='Enter',bubbles:true,cancelable:true}));
+       fill(input,'sample');
+       for(const target of [input,run]){
+        key(input,'Enter');need(run.textContent.includes('이번만'),'armed '+tool);
+        key(target,'Escape');need(!run.textContent.includes('이번만')&&input.value==='sample','cancel '+tool)
+       }
+       need(!asked.some(q=>q.op==='projectTool'&&q.action!=='list'),'no unintended execution')
+      }finally{pane.remove()}
+     }
      await say('first');await until('paired turn',shownWay);
      need(shownWay()==='대기열에 추가'&&pick('대기열')==='바로 반영,대기열,중단 후 실행'&&shownWay()==='대기열에 추가','ways');
      await say('second');await say('third');await until('paired queue',()=>queued().length===2);
@@ -650,15 +754,16 @@
      need(/please fix[\s\S]*src\/app\.js[\s\S]*one[\s\S]*two/.test(sent('turn').at(-1)),'comments in the message');
      push(active,{files:{counts:[0,1,0],rows:[{path:'src/app.js',kind:'modified',tracked:true}]}});end();
      await until('paired change summary',()=>$('#peerLog details[open]')?.textContent.includes('app.js'))
-    }finally{remoteUI.leave();host.command=command;await remoteUI.refresh();lay().mode=mode;state.sendWay=way;render()}
+    }finally{localRoots=localRoots.filter(r=>r!==scopeRoot);remoteUI.leave();host.command=command;await remoteUI.refresh();lay().mode=mode;state.sendWay=way;render()}
    }
    const mixedTest=false;
    if(mixedTest){
     const original=state.current,fixture=action=>sourceApi('local_projects',{action});
     const roots=await fixture('fixture');
     try{
-     await refreshRoots();render();click('localCreate');fill($('#projectTitle'),'Mixed');
-     for(const r of roots)dialog.querySelector('[data-go="localAttach:'+r.id+'"]').click();
+     await refreshRoots();render();click('localCreate');
+     for(const r of roots)$('#projectPage').querySelector('[data-go="localAttach:'+r.id+'"]').click();
+     fill($('#projectTitle'),'Mixed');
      fill($('#projectCommand'),'node probe.js');click('localSave');newChat.choose('agent','codex');newChat.create();
      const s=cur();setMode(s,4);render();
      const goal=s.draft='Verify three separate repository outputs. Whitespace at the end of files is allowed.';
@@ -684,8 +789,9 @@
     const roots=await fixture('fixture');
     try{
      await refreshRoots();render();
-     click('localCreate');fill($('#projectTitle'),'Multi');
-     for(const r of roots)dialog.querySelector('[data-go="localAttach:'+r.id+'"]').click();
+     click('localCreate');
+     for(const r of roots)$('#projectPage').querySelector('[data-go="localAttach:'+r.id+'"]').click();
+     fill($('#projectTitle'),'Multi');
      fill($('#projectCommand'),'node probe.js');
      click('localSave');newChat.choose('agent','codex');newChat.create();
      const main=cur();
@@ -865,7 +971,7 @@
       check(s.messages.at(-1).workspaceChanges?.rows.some(r=>r.path==='edit.txt'&&r.kind==='added'),'missing edit summary');
       check($('#history [data-fold="files-chat-'+s.run.id+'"]')?.textContent.includes('edit.txt'),'edit summary UI');
       click('tool:5');
-      await until(id+' refreshed file tree',()=>$('.fileTree [data-go="localMention:edit.txt"],.fileTree [data-go="localFile:edit.txt"]'));
+      await until(id+' refreshed file tree',()=>$('.fileTree [data-go="localPreview:edit.txt"],.fileTree [data-go="localFile:edit.txt"]'));
      }catch(e){errors.push(String(e))}
      finally{await fixture('fixtureEnd')}
      if(liveRuns.size)break

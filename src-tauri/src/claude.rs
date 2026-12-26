@@ -3,7 +3,7 @@
 //! Skiff tools folder next to the SDK) runs the user's own installed and
 //! signed-in `claude`; Skiff never handles Claude credentials. This module
 //! maps the SDK's messages and permission requests to Skiff's events.
-use crate::agent::{clip, inside, plain, send, spawn_lines, Mode, Process};
+use crate::agent::{clip, inside, plain, send, spawn_lines, Mode, Process, Quota};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -51,6 +51,7 @@ fn bridge() -> Result<PathBuf, String> {
     Ok(path)
 }
 fn spawn(dir: &Path) -> Result<(Process, std::process::ChildStdin, mpsc::Receiver<String>), String> {
+    crate::agent::real()?;
     let mut cmd = Command::new(find("node", &[]).ok_or("Node.js를 찾지 못했습니다.")?);
     cmd.arg(bridge()?);
     clean_env(&mut cmd);
@@ -90,7 +91,11 @@ fn inspect(kind: &str) -> Result<Value, String> {
     send(&mut input, json!({kind:{"cwd":plain(&dir),"claude":claude_path()?}}))?;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(60) {
-        let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) else { continue };
+        let line = match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => break,
+        };
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         if let Some(e) = v["error"].as_str() {
             return Err(friendly(e));
@@ -108,6 +113,73 @@ pub(crate) fn list_models() -> Result<Value, String> {
 /// The plan's usage windows, as the CLI's /usage shows them.
 pub(crate) fn usage() -> Result<Value, String> {
     inspect("usage").map(|u| usage_view(&u))
+}
+pub(crate) fn quota(model: &str, now: i64) -> (Quota, Option<String>) {
+    let who = account();
+    if who["loggedIn"] == false {
+        return (Quota::Login, None);
+    }
+    let read = match inspect("usage") {
+        _ if paid(&who) => Quota::Paid,
+        Ok(u) => quota_view(&u, model, now),
+        // The bridge says so when the SDK has no such call.
+        Err(e) if e == "usage unsupported" => Quota::Unsupported,
+        Err(e) => crate::agent::unread(&e),
+    };
+    (read, account_id(&who))
+}
+/// Signed in with a key, not with a plan.
+fn paid(who: &Value) -> bool {
+    matches!(who["authMethod"].as_str(), Some("api_key" | "apiKey" | "console"))
+}
+/// Which account it is, as far as the CLI says.
+fn account_id(who: &Value) -> Option<String> {
+    let id = [&who["email"], &who["orgId"]];
+    id.iter().any(|v| v.is_string()).then(|| json!(id).to_string())
+}
+/// The CLI's own sign-in status, null when it does not answer.
+fn account() -> Value {
+    let Some(path) = executable().filter(|_| crate::agent::real().is_ok()) else { return Value::Null };
+    let mut cmd = Command::new(path);
+    cmd.args(["auth", "status", "--json"]);
+    clean_env(&mut cmd);
+    ask_account(cmd, Duration::from_secs(20)).unwrap_or(Value::Null)
+}
+fn ask_account(cmd: Command, most: Duration) -> Option<Value> {
+    let (_child, _input, rx) = spawn_lines(cmd, &scratch().ok()?).ok()?;
+    let (start, mut out) = (Instant::now(), String::new());
+    while start.elapsed() < most {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(line) => out.push_str(&line),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(_) => return serde_json::from_str(&out).ok(),
+        }
+    }
+    None
+}
+/// The windows of the whole plan, and those of the model's own family. A model
+/// that names none may be the one whose window is used up.
+pub(crate) fn quota_view(u: &Value, model: &str, now: i64) -> Quota {
+    if u["available"] == false {
+        return Quota::Paid;
+    }
+    let l = &u["limits"];
+    let family = crate::agent::family(model, &["claude", "default", "best"]);
+    let used = |w: &Value| w["utilization"].as_f64().map(|n| n >= 100.0);
+    let scoped = [("opus", &l["seven_day_opus"]), ("sonnet", &l["seven_day_sonnet"])].into_iter().map(|(name, w)| (name.to_owned(), w))
+        .chain(l["model_scoped"].as_array().into_iter().flatten().map(|m| (m["display_name"].as_str().unwrap_or("").to_lowercase(), m)));
+    let (mut windows, mut unsure) = (vec![&l["five_hour"], &l["seven_day"]], false);
+    for (name, w) in scoped {
+        match &family {
+            Some(f) if name.contains(f.as_str()) || f.contains(name.as_str()) => windows.push(w),
+            None => unsure |= used(w) == Some(true),
+            _ => {}
+        }
+    }
+    match crate::agent::blocked(windows.into_iter().filter_map(|w| Some((used(w)?, &w["resets_at"]))), now) {
+        Quota::Open if unsure => Quota::Vague,
+        answer => answer,
+    }
 }
 fn usage_view(u: &Value) -> Value {
     if u["available"] != true {
@@ -532,6 +604,20 @@ mod tests {
     use super::*;
     use crate::agent::os_path;
     #[test]
+    fn the_sign_in_status_is_read_to_its_end_or_given_up() {
+        let ask = |script: &str, ms| {
+            let mut cmd = Command::new("node");
+            cmd.args(["-e", script]);
+            ask_account(cmd, Duration::from_millis(ms))
+        };
+        let v = ask("console.log('{\\n\"loggedIn\":true,\\n\"email\":\"a@example.invalid\"}')", 20_000).unwrap();
+        assert!(v["loggedIn"] == true && account_id(&v).is_some());
+        assert_eq!(ask("console.log('Usage: claude')", 20_000), None);
+        let start = Instant::now();
+        assert_eq!(ask("setTimeout(()=>{},30000)", 600), None);
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+    #[test]
     #[ignore = "checks this machine's Claude Code, Node and Agent SDK install; starts nothing"]
     fn ready_on_this_machine() {
         assert_eq!(missing(), None, "tools folder {:?}", tools_dir());
@@ -637,5 +723,37 @@ mod tests {
             "model_scoped":[{"display_name":"Fable","utilization":3.0,"resets_at":null}]}}));
         assert_eq!(u["windows"].as_array().unwrap().iter().map(|w| w["label"].as_str().unwrap()).collect::<Vec<_>>(), ["5시간", "주간", "주간 · Fable"]);
         assert_eq!(usage_view(&json!({"available":false}))["windows"], json!([]));
+    }
+    #[test]
+    fn quota_counts_the_windows_that_block_the_model() {
+        let now = 1_790_000_000_000; // 2026-09-21T14:13:20Z
+        let w = |used: f64, at: Value| json!({"utilization":used,"resets_at":at});
+        let (soon, week) = (json!("2026-09-21T15:13:20Z"), json!("2026-09-25T00:00:00+00:00"));
+        let (first, later) = (Quota::Full(1_790_003_600_000), Quota::Full(1_790_294_400_000));
+        let of = |limits: Value, model: &str| quota_view(&json!({"available":true,"limits":limits}), model, now);
+        let plan = |a: f64, b: f64| json!({"five_hour":w(a, soon.clone()),"seven_day":w(b, week.clone()),"seven_day_opus":null});
+        assert_eq!((of(plan(99.0, 40.0), "default"), of(plan(100.0, 40.0), "opus"), of(plan(100.0, 100.0), "opus")), (Quota::Open, first, later));
+        assert_eq!(of(json!({"five_hour":w(100.0, Value::Null),"seven_day":w(1.0, week.clone())}), "opus"), Quota::Vague);
+        // The window of one family blocks that family, whatever the id looks like.
+        let mut opus = plan(10.0, 10.0);
+        opus["seven_day_opus"] = w(100.0, week.clone());
+        for (model, answer) in [("opus", later), ("claude-opus-4-8[1m]", later), ("opusplan", later), ("sonnet[1m]", Quota::Open), ("haiku", Quota::Open), ("default", Quota::Vague)] {
+            assert_eq!(of(opus.clone(), model), answer, "{model}");
+        }
+        let mut scoped = plan(10.0, 10.0);
+        scoped["model_scoped"] = json!([{"display_name":"Fable 5","utilization":100.0,"resets_at":week}]);
+        assert_eq!((of(scoped.clone(), "claude-fable-5"), of(scoped.clone(), "opus"), of(scoped, "default")), (later, Quota::Open, Quota::Vague));
+        assert_eq!((of(json!({}), "opus"), of(Value::Null, "opus")), (Quota::Vague, Quota::Vague));
+        assert_eq!(quota_view(&json!({"available":false}), "opus", now), Quota::Paid);
+    }
+    #[test]
+    fn an_account_is_known_only_by_what_the_cli_names() {
+        for (method, key) in [("claude.ai", false), ("oauth_token", false), ("api_key", true), ("console", true)] {
+            assert_eq!(paid(&json!({"loggedIn":true,"authMethod":method})), key, "{method}");
+        }
+        assert!(!paid(&json!({"loggedIn":true})) && !paid(&Value::Null));
+        assert_eq!(account_id(&json!({"loggedIn":true,"authMethod":"claude.ai"})), None);
+        let one = account_id(&json!({"email":"a@example.invalid","orgId":"1"}));
+        assert!(one.is_some() && one != account_id(&json!({"email":"a@example.invalid","orgId":"2"})));
     }
 }

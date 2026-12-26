@@ -1,6 +1,27 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {dependencyGraph,scheduleWorkers,integrationPassed,orderedWriter,confirmRegistration}=require('./scheduler.js');
+const {dependencyGraph,sharedFolders,scheduleWorkers,integrationPassed,orderedWriter,confirmRegistration}=require('./scheduler.js');
+// [edges, repository of each, first worker of each folder, whom each waits for]
+function folders(){
+ for(const [edges,repos,trees,turns] of [
+  [[[],[]],'bb',[0,1],[[],[]]],
+  [[[],[0]],'bb',[0,0],[[],[0]]],
+  // The main's own repository first, then two that build on each other.
+  [[[],[0],[1]],'abb',[0,1,1],[[],[0],[1]]],
+  // Two that wait for another repository only do not build on each other.
+  [[[],[0],[0]],'abb',[0,1,2],[[],[0],[0]]],
+  // A fork takes turns, and so does one that joins two.
+  [[[],[0],[0]],'bbb',[0,0,0],[[],[0],[0,1]]],
+  [[[],[],[0,1]],'bbb',[0,0,0],[[],[0],[0,1]]],
+  // Through another repository, and not in the order of the plan.
+  [[[],[0],[1]],'bab',[0,1,0],[[],[0],[1,0]]],
+  [[[1],[]],'bb',[1,1],[[1],[]]],
+ ]){
+  const before=JSON.stringify(edges);
+  assert.deepEqual(sharedFolders(edges,[...repos]),{trees,edges:turns},before+repos);
+  assert.equal(JSON.stringify(edges),before)
+ }
+}
 async function test(){
  const delays=[],ids=new Set();
  let attempts=0;
@@ -29,6 +50,7 @@ async function test(){
  const rows=[{dependsOn:[3,3]},{},{},{dependsOn:[1]},{dependsOn:[2]}];
  const edges=dependencyGraph(rows);
  assert.deepEqual(edges[0],[2]);
+ folders();
  const workers=rows.map((_,i)=>({workerWaiting:true,i}));
  const starts=[],skips=[];
  const failed=await scheduleWorkers(workers,edges,async(w,deps)=>{

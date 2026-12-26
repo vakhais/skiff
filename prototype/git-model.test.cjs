@@ -32,6 +32,8 @@ assert.equal(context.gitReference('commit','a',{id:'m',body:'private'}),'@{"git"
  assert.deepEqual(pick('file',here,null,{path:'a.js',kind:'compare'},{from:sha,to}).source.rev,to);
  // A paired host fills in its own project; the window does not name one.
  assert.deepEqual(pick('file',{...here,remote:true},null,{path:'a.js',kind:'work'}),{kind:'file',source:{path:'a.js'}});
+ // The version that is shown goes along, also when it is no text.
+ for(const seen of ['v1',''])assert.deepEqual(pick('file',{...here,seen},null,{path:'a.js',kind:'work'}),{kind:'file',seen,source:{project:'app',path:'a.js'}});
  // Another version would take the place of these.
  assert.equal(pick('file',here,null,{path:'a.js',kind:'index'}),null);
  assert.equal(pick('file',{...here,worker:true},null,{path:'a.js',kind:'work'}),null);

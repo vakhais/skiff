@@ -238,6 +238,10 @@ fn compare_tips_in_both_directions_and_detect_external_edits() {
     assert_ne!(stamp(), dirty);
 }
 
+fn chat() -> workspace::Seat {
+    workspace::Seat { session: "chat".into(), ..Default::default() }
+}
+
 #[test]
 fn shared_view_is_bound_to_the_checkout_and_reachable_commits() {
     let r = Repo::new();
@@ -249,7 +253,7 @@ fn shared_view_is_bound_to_the_checkout_and_reachable_commits() {
     r.write("source", b"shared");
     let id = r.commit("shared");
     r.write("note.txt", b"local only");
-    let read = |req: Value| shared_read(&r.db, "test", "chat", false, &req);
+    let read = |req: Value| shared_read(&r.db, "test", &chat(), &req);
     let status = read(json!({"action":"status"})).unwrap();
     assert_eq!(status["files"], json!([]));
     assert_eq!(
@@ -266,6 +270,7 @@ fn shared_view_is_bound_to_the_checkout_and_reachable_commits() {
     assert!(patch["text"].as_str().unwrap().contains("+shared"));
     for req in [
         json!({"action":"status","worker":"x"}),
+        json!({"action":"status","at":{"session":"x"}}),
         json!({"action":"log","project":"test"}),
         json!({"action":"log","ref":orphan}),
         json!({"action":"commit","id":orphan}),

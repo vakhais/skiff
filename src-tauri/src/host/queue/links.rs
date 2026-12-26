@@ -67,6 +67,27 @@ fn fixed(db: &Connection, l: &Link) -> R<Option<Fixed>> {
     .optional()
     .map_err(err)
 }
+/// Whose folder a conversation works in: a worker can go on in that of the
+/// first of its line. A finished request does not say so any more.
+fn folder(db: &Connection, session: &str) -> R<String> {
+    let lead: Option<String> = db.query_row("SELECT json_extract(args,'$.workspace.shareWith') FROM follows WHERE session=?1 AND json_extract(args,'$.workspace.lead')=1 ORDER BY at DESC,rowid DESC LIMIT 1",
+        [session], |r| r.get(0)).optional().map_err(err)?;
+    // Without that conversation it works on its own.
+    Ok(match lead { Some(lead) if !transcript::gone(db, &lead)? => lead, _ => session.to_owned() })
+}
+/// Whether the work in the folder of this conversation is being applied. Git
+/// has it on its branch before the folder is through with it: until then
+/// nobody can say what the next request there starts from.
+fn landing(db: &Connection, session: &str) -> R<bool> {
+    db.query_row("SELECT EXISTS(SELECT 1 FROM applies WHERE session=?1 AND kind='work' AND state='applying')", [folder(db, session)?], |r| r.get(0)).map_err(err)
+}
+/// Whether a conversation, or this request of it, works in the folder of
+/// another one: what it makes is applied as the work of that one.
+pub(in crate::host) fn guest(db: &Connection, session: &str, request: Option<&str>) -> R<bool> {
+    let item = request.map(|r| find(db, r)).transpose()?.flatten();
+    let there = |x: Row| x.body["turn"]["workspace"]["shareWith"].is_string() || x.body["workspace"]["shareWith"].is_string();
+    Ok(item.is_some_and(there) || folder(db, session)? != session)
+}
 /// Kept with the identity of a finished request as well.
 fn project(item: &Row) -> Option<&str> {
     let b = &item.body;
@@ -149,7 +170,7 @@ pub(in crate::host) fn acyclic(db: &Connection) -> R<()> {
         for l in links(db, &item.id)? {
             // Applied only together with others: they have to finish as well.
             if l.stage == "applied" {
-                if let Some(source) = find(db, &l.source)? { list.extend(super::apply::joint::before(db, &source.session)?); }
+                if let Some(source) = find(db, &l.source)? { list.extend(super::apply::joint::before(db, &folder(db, &source.session)?)?); }
             }
             list.push(l.source);
         }
@@ -217,6 +238,9 @@ pub(super) fn gate(db: &Connection, item: &Row, reads: Reads) -> Result<Option<S
             Ok("ready") => {}
             Ok(_) => return Err(Block::Wait("needs")),
             Err(why) => return Err(Block::Hold(why.into())),
+        }
+        if l.stage == "applied" && landing(db, &item.session).map_err(hold)? {
+            return Err(Block::Wait("needs"));
         }
         if l.stage == "candidate" {
             parts.extend(fixed(db, l).map_err(hold)?.and_then(|f| f.commit));
@@ -304,7 +328,8 @@ pub(in crate::host) fn choices(db: &Connection, session: &str, of: &str, by: Rea
             continue;
         }
         let text = item.body["text"].as_str().map(|t| t.trim().chars().take(80).collect::<String>());
-        out.push(json!({"request":item.id,"session":item.session,"state":item.state,"goal":attempts::goal_now(db, &item.id)?.1,"text":text,"at":item.at}));
+        out.push(json!({"request":item.id,"session":item.session,"state":item.state,"goal":attempts::goal_now(db, &item.id)?.1,"text":text,"at":item.at,
+            "guest":guest(db, &item.session, Some(&item.id))?}));
         if out.len() == 30 {
             break;
         }
@@ -356,7 +381,7 @@ fn jobs(db: &Connection) -> R<Vec<Job>> {
                 None => {
                     open = true;
                     out.push(Job::Fix {
-                        request: l.source.clone(), goal: l.goal, session: source.session.clone(), project: of.clone(), runs: attempts::runs_of(db, &l.source)?,
+                        request: l.source.clone(), goal: l.goal, session: folder(db, &source.session)?, project: of.clone(), runs: attempts::runs_of(db, &l.source)?,
                     });
                 }
                 Some(f) if f.commit.is_none() => open = true,
@@ -387,8 +412,8 @@ fn jobs(db: &Connection) -> R<Vec<Job>> {
                 ([Some(target)], _) => out.push(Job::Combine { item: id, version, session, project: of, target: target.clone(), parts }),
                 _ => out.push(Job::Hold { item: id, version, why: TARGETS.into() }),
             }
-        } else if !tips.is_empty() {
-            out.push(Job::Based { item: id, version, session, project: of, tips });
+        } else if !tips.is_empty() && !landing(db, &session)? {
+            out.push(Job::Based { item: id, version, session: folder(db, &session)?, project: of, tips });
         }
     }
     Ok(out)
@@ -422,6 +447,8 @@ impl Host {
             let mut fresh = false;
             for job in list {
                 match job {
+                    // Its files are being replaced. Not now is no refusal.
+                    Job::Fix { session, .. } if changes::taken(&self.store.lock().unwrap().db, &session).unwrap_or(true) => {}
                     Job::Fix { request, goal, session, project, runs } => match candidate::fix(&self.registry, &project, &session, &runs) {
                         Ok(f) => {
                             self.keep_fixed(&request, goal, &session, &project, &f);
@@ -476,7 +503,7 @@ impl Host {
     /// A run that somebody waits for ended well: its files are fixed before
     /// anything else can start in the same folder.
     pub(in crate::host) fn fix_result(&self, w: &Value, run: &str) {
-        if !workspace::writes(w) || w["worktree"] == true || w["shareWith"].is_string() {
+        if !workspace::writes(w) || w["worktree"] == true || w["shareWith"].is_string() && w["lead"] != true {
             return;
         }
         let asked = {
@@ -492,9 +519,9 @@ impl Host {
             })()
         };
         if let Ok(Some((item, goal, runs))) = asked {
-            let project = w["project"].as_str().unwrap_or("");
-            if let Ok(f) = candidate::fix(&self.registry, project, &item.session, &runs) {
-                self.keep_fixed(&item.id, goal, &item.session, project, &f);
+            let (project, owner) = (w["project"].as_str().unwrap_or(""), w["shareWith"].as_str().unwrap_or(&item.session));
+            if let Ok(f) = candidate::fix(&self.registry, project, owner, &runs) {
+                self.keep_fixed(&item.id, goal, owner, project, &f);
             }
         }
     }

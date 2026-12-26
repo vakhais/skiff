@@ -22,41 +22,60 @@ function fixture({daemonOnlyFrom}={}){
   for(const f of files)fs.rmSync(path.join(bin,f),{force:true});
   fs.rmdirSync(bin);fs.rmdirSync(base);throw err
  }
+ return opened(id)
+}
+
+// A parent runner may keep the cleanup handles while a child performs the
+// checks. Only reopen an existing fixture under our temp root, never a path.
+function opened(id,onWindow){
+ if(typeof id!=='string'||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))throw Error('Unexpected fixture id');
+ const parent=fs.realpathSync.native(os.tmpdir()),base=path.join(parent,'skiff-restart-'+id),bin=path.join(base,'bin');
+ if(fs.realpathSync.native(base)!==base||fs.realpathSync.native(bin)!==bin)throw Error('Unexpected fixture root');
+ const name=win?'skiff.exe':'skiff',daemon=win?'skiffd.exe':'skiffd';
  const env={...process.env,SKIFF_RESTART_TEST:id,SKIFF_DAEMON_TEST:'1',WEBVIEW2_USER_DATA_FOLDER:path.join(base,'webview')};
- const register=(folders=[])=>{
+ const register=(folders=[],level=4)=>{
   const projects={};
   for(const dir of folders){
    const root=fs.realpathSync.native(dir);
    if(!root.startsWith(base+path.sep))throw Error('Only fixture roots can be registered');
-   projects[randomUUID()]={path:path.toNamespacedPath(root),level:4};
+   projects[randomUUID()]={path:path.toNamespacedPath(root),level};
   }
   fs.writeFileSync(path.join(base,'registry.json'),JSON.stringify({version:2,projects}),{flag:'wx'})
  };
- function daemonPid(){
-  const file=path.join(base,'registry.daemon.json');
-  if(!fs.existsSync(file))return;
-  const {pid}=JSON.parse(fs.readFileSync(file,'utf8'));
-  if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Unexpected daemon pid');
+ function verifiedPid(pid,filename){
+  if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Unexpected fixture pid');
   const exe=win?cp.execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
    '[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); (Get-Process -Id '+pid+' -ErrorAction SilentlyContinue).Path;exit 0'],{encoding:'utf8',windowsHide:true}).trim():
    cp.spawnSync('ps',['-p',String(pid),'-o','comm='],{encoding:'utf8'}).stdout.trim();
   if(!exe)return;
-  if(fs.realpathSync.native(exe)!==fs.realpathSync.native(path.join(bin,daemon)))throw Error('Daemon identity mismatch');
+  if(fs.realpathSync.native(exe)!==fs.realpathSync.native(path.join(bin,filename)))throw Error('Fixture process identity mismatch');
   return pid
  }
- async function stopDaemon(){
-  const pid=daemonPid();if(!pid)return;
-  process.kill(pid,'SIGKILL');
+ function daemonPid(){
+  const file=path.join(base,'registry.daemon.json');
+  if(!fs.existsSync(file))return;
+  return verifiedPid(JSON.parse(fs.readFileSync(file,'utf8')).pid,daemon)
+ }
+ const stopDaemon=(pid=daemonPid())=>stop(pid);
+ const stopWindow=pid=>stop(verifiedPid(pid,name));
+ async function stop(pid){
+  if(!pid)return;
+  try{process.kill(pid,'SIGKILL')}catch(e){if(e.code==='ESRCH')return;throw e}
   for(let i=0;i<80;i++){
    try{process.kill(pid,0)}catch(e){if(e.code==='ESRCH')return;throw e}
    await sleep(100)
   }
-  throw Error('Test daemon did not exit')
+  throw Error('Test process did not exit')
  }
  async function phase(label,{timeout=180000,extra={},progress=()=>{},onApp=()=>{},expectWindowClose=false}={}){
   const app=cp.spawn(path.join(bin,name),[],{env:{...env,...extra,SKIFF_TEST_PHASE:label},windowsHide:true,stdio:['ignore','pipe','pipe']});
+  if(onWindow&&app.pid){
+   onWindow({id,pid:app.pid});
+   app.once('exit',()=>onWindow({id,pid:null}))
+  }
   onApp(app);
-  const timer=setTimeout(()=>app.kill(),timeout);
+  let timedOut=false;
+  const timer=setTimeout(()=>{timedOut=true;app.kill()},timeout);
   const checks=[];
   let error='',crash='';
   const lines=require('node:readline').createInterface({input:app.stdout});
@@ -73,13 +92,16 @@ function fixture({daemonOnlyFrom}={}){
   try{
    // The daemon can outlive the app with a duplicate pipe handle on Windows.
    // Waiting for stdio close here would deadlock until daemon shutdown.
-   const code=await new Promise((resolve,reject)=>{app.on('error',reject);app.on('exit',resolve)});
+   const {code,signal}=await new Promise((resolve,reject)=>{app.once('error',reject);app.once('exit',(code,signal)=>resolve({code,signal}))});
    await sleep(150);
    lines.close();app.stdout.destroy();app.stderr.destroy();
    // A real window close must exercise the normal save/exit listener, not the
    // smoke-result hook that exits the process directly.
    const passed=expectWindowClose?!error&&checks.at(-1)?.stage==='close-requested':error==='"passed"';
-   if(code!==0||!passed)throw Error('Native '+label+' ('+code+') '+(error&&error!=='"passed"'?error.slice(-600):crash.slice(crash.indexOf('panicked'))));
+   if(timedOut||code!==0||!passed){
+    const why=error&&error!=='"passed"'?error.slice(-600):crash.includes('panicked')?crash.slice(crash.indexOf('panicked')):'no panic or result';
+    throw Error('Native '+label+' (pid '+app.pid+', code '+code+', signal '+signal+(timedOut?', timeout '+timeout+' ms':'')+') '+why)
+   }
    return checks
   }finally{clearTimeout(timer)}
  }
@@ -90,6 +112,6 @@ function fixture({daemonOnlyFrom}={}){
   if(win)await sleep(2500);
   await fs.promises.rm(base,{recursive:true,force:true,maxRetries:12,retryDelay:300})
  }
- return {id,base,register,phase,stopDaemon,daemonPid,cleanup}
+ return {id,base,register,phase,stopDaemon,stopWindow,daemonPid,cleanup}
 }
-module.exports={fixture,sleep};
+module.exports={fixture,opened,sleep};

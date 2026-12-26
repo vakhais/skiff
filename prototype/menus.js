@@ -48,6 +48,33 @@ const skiffMenus=(()=>{
   };
   return frame
  }
+ // The device picker has expandable groups and live names. Keep it anchored
+ // to the active tool and let it use the same dismissal rules as other menus.
+ function devicePicker(anchor,name,body){
+  if(!anchor)return;
+  const frame=surface(anchor,'devicePicker',name),{box}=frame;
+  box.setAttribute('role','group');
+  box.innerHTML=body;
+  frame.end=true;
+  box.addEventListener('click',e=>{
+   const b=e.target.closest('[data-go]');
+   if(!b||b.disabled)return;
+   const go=b.dataset.go;
+   close(true);perform(go)
+  });
+  box.addEventListener('toggle',()=>frame.place(),true);
+  frame.key=e=>{
+   const items=[...box.querySelectorAll('button:not(:disabled),summary')].filter(el=>el.getClientRects().length);
+   const i=items.indexOf(document.activeElement),k=e.key;
+   if(!items.length||!['ArrowUp','ArrowDown','Home','End','Tab'].includes(k))return;
+   const next=k==='Home'?0:k==='End'?items.length-1:i+(k==='ArrowUp'||k==='Tab'&&e.shiftKey?-1:1);
+   if(k==='Tab'&&!items[next])return;
+   blocked(e);items[clamp(next,0,items.length-1)].focus()
+  };
+  frame.place();
+  const current=box.querySelector('[aria-current="true"]');
+  (current?.getClientRects().length?current:box.querySelector('button'))?.focus({preventScroll:true})
+ }
  function list(anchor,items,options={}){
   // `choice` lists actions or one setting as a menu; an item with `on` is a switch.
   const {point,name,selected=-1,search=false,choice=false}=options,menu=point||choice;
@@ -85,7 +112,7 @@ const skiffMenus=(()=>{
    b.addEventListener('mousedown',e=>e.preventDefault());
    b.addEventListener('click',()=>{
     if(open!==frame||!anchor.isConnected||b.disabled)return;
-    close(true);if(item.go)perform(item.go);else item.run()
+    close(true);if(item.go)perform(item.go);else item.run({anchor,point})
    });
    rows.append(b);return b
   });
@@ -300,6 +327,7 @@ const skiffMenus=(()=>{
    }else from(on,'대화 열기');
    archiveMenu(add,s);
    add('대화 제목 복사',()=>copy(s.name));
+   items.push(...editors.conversation(s));
    if(nativeProjects()&&s.provider&&localRoot(s))add(remoteUI.isPrivate(s)?'프로젝트 공유 설정 적용':'비공개로 전환',()=>remoteUI.action('privacy:'+(s.parentUid||s.uid)))
   }else if(on?.closest('.tree')&&go.startsWith('peer:room:')){
    if(on.getAttribute('aria-current')==='true')from(document.querySelector('.appbar [data-go="peer:back"]'),'대화 닫기');
@@ -310,12 +338,13 @@ const skiffMenus=(()=>{
    from(row.querySelector('[data-go^="explorer:start:"],[data-go^="newProjectSession:"]'),'새 대화');
    from(row.querySelector('[data-go^="localEdit:"]'));
    from(row.querySelector('[data-go^="explorer:links:"]'),'그룹화 설정')
-  }else if(on?.classList.contains('fileNode')&&/^local(Dir|File|Mention|Preview):/.test(go)){
-   const path=decodeURIComponent(go.split(':')[1]);
-   if(go.startsWith('localPreview:')){
+  }else if(target.closest('.fileNode[data-path]')||on?.classList.contains('fileNode')&&/^(local|peer:file)(Dir|File|Mention|Preview):/.test(go)){
+   const row=target.closest('.fileNode[data-path]'),path=row?row.dataset.path:decodeURIComponent(go.slice(go.lastIndexOf(':')+1)),does=row?'':/(Dir|File|Mention|Preview):/.exec(go)[1];
+   if(does==='Preview'){
     from(on,'열기');
-    from(on.closest('.fileLine').querySelector('[data-go^="localMention:"]'),'메시지에 경로 추가')
-   }else from(on,go.startsWith('localDir:')?(on.ariaExpanded==='true'?'폴더 접기':'폴더 열기'):go.startsWith('localMention:')?'메시지에 경로 추가':on.getAttribute('aria-pressed')==='true'?'선택 해제':'이번 요청에 포함');
+    add('메시지에 경로 추가',()=>on.isConnected&&perform(go.replace('Preview:', 'Mention:')))
+   }else if(does)from(on,does==='Dir'?(on.ariaExpanded==='true'?'폴더 접기':'폴더 열기'):does==='Mention'?'메시지에 경로 추가':on.getAttribute('aria-pressed')==='true'?'선택 해제':'이번 요청에 포함');
+   items.push(...editors.items(editors.panel(path)));
    add('상대 경로 복사',()=>copy(path));
    add('이름 복사',()=>copy(path.split(/[\\/]/).pop()))
   }else if(on?.hasAttribute('data-tab')){
@@ -349,8 +378,20 @@ const skiffMenus=(()=>{
    const term=pair.querySelector('[data-go^="termTab:"]')?.dataset.go.slice(8);
    if(term!=null&&desktop.enabled&&!desktop.inner)add('새 창으로 분리',()=>perform('tear:3:'+term));
    else from(pair.querySelector('[data-go^="tear:"]'),'새 창으로 분리')
-  }else if(target.closest('.gitLine,.rvLine')){
-   const line=target.closest('.gitLine,.rvLine');add('코드 줄 복사',()=>copy(line.lastElementChild?.textContent||line.innerText))
+  }else if(target.closest('.gitLine,.rvLine,.rvName')){
+   const line=target.closest('.gitLine,.rvLine'),file=editors.change(target);
+   if(line)add('코드 줄 복사',()=>copy(line.lastElementChild?.textContent||line.innerText));
+   if(file){
+    items.push(...editors.items(file.target,file.seen,file));
+    add('상대 경로 복사',()=>copy(file.path))
+   }
+  }else if(target.closest('.fileDelta')){
+   const {path,run}=target.closest('.fileDelta').dataset;
+   items.push(...editors.items(editors.answer(run,path),{run}));
+   add('상대 경로 복사',()=>copy(path))
+  }else if(target.closest('.filePreview')){
+   const file=editors.shown(target);
+   if(file)items.push(...editors.items(file.target,file.seen,file))
   }else if(target.closest('.sourcePath,.logs')){
    const block=target.closest('.sourcePath,.logs');add('텍스트 복사',()=>copy(block.innerText))
   }
@@ -420,5 +461,5 @@ const skiffMenus=(()=>{
  document.addEventListener('close',e=>{if(e.target===dialog&&!dialog.open)close()},true);
  window.addEventListener('resize',()=>close());
  window.addEventListener('blur',()=>close());
- return {close,copy,timeText,list,isOpen:anchor=>!!open&&open.anchor===anchor}
+ return {close,copy,timeText,list,devicePicker,isOpen:anchor=>!!open&&open.anchor===anchor}
 })();

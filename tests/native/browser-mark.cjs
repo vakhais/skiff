@@ -2,6 +2,7 @@
 // Opt-in real provider runs, using the PEER_BROWSER smoke build.
 const {fixture}=require('./fixture.cjs');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+process.env.SKIFF_REAL_PROVIDERS='1';
 async function test(){
  const [port,...names]=process.argv.slice(2);
  assert.ok(/^\d+$/.test(port)&&names.length&&names.every(n=>['codex','claude','antigravity'].includes(n)));

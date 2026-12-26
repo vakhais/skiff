@@ -1,19 +1,6 @@
+pub(super) use crate::host::testing::git;
 use super::*;
 
-pub(super) fn git(dir: &Path, args: &[&str]) -> String {
-    // STATUS_CONTROL_C_EXIT reaches Git from other tests of this process. Only
-    // that is tried again.
-    let o = (0..5).map(|_| {
-        let mut c = std::process::Command::new("git");
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x08000000);
-        c.current_dir(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]).args(args).output().unwrap()
-    })
-        .find(|o| o.status.code() != Some(0xC000013Au32 as i32)).unwrap();
-    assert!(o.status.success(), "{args:?} {}", String::from_utf8_lossy(&o.stderr));
-    String::from_utf8_lossy(&o.stdout).trim().to_owned()
-}
 impl Lab {
     fn shown(&self, sid: &str) -> Value {
         let r = self.h.remote.lock().unwrap();
@@ -23,8 +10,13 @@ impl Lab {
     }
     fn locate(&self, device: &str, sid: &str, to: &str) -> R<Value> {
         let a = self.on(device, sid, json!({"field":"location","value":to}));
-        let mut r = self.h.remote.lock().unwrap();
-        composer::change(&self.h, &mut r, &a, device)
+        // The host may be looking for requests to start just then.
+        for _ in 0..200 {
+            let done = composer::change(&self.h, &mut self.h.remote.lock().unwrap(), &a, device);
+            if !done.as_ref().is_err_and(|e| e.starts_with("요청을 시작하는 중")) { return done; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Err("starting".into())
     }
 }
 
@@ -88,8 +80,31 @@ fn split_work_stays_together_in_the_folder_of_its_conversation() {
     let r = crate::project::workspace::record(&lab.h.registry, "app", &sid).unwrap().unwrap();
     let work = r.work.unwrap();
     assert_eq!(work.runs.len(), 4);
-    let state = crate::project::checkpoint::ready(&lab.h.registry, &sid, &work.runs);
+    let state = crate::project::checkpoint::tests::ready(&lab.h.registry, &sid, &work.runs);
     assert_eq!(state["apply"], true, "{state}");
+}
+
+#[test]
+fn split_work_waits_for_a_worker_of_this_window_in_the_same_folder() {
+    let lab = Lab::new();
+    repo(&lab);
+    let one = id();
+    let sid = lab.op("peer", lab.first(&id(), &one, "[write:main.txt] 시작")).unwrap()["room"]["id"].as_str().unwrap().to_owned();
+    lab.done(&one);
+    lab.h.remote.lock().unwrap().rooms.get_mut(&sid).unwrap()["composer"]["mode"] = json!(2);
+    let folder = json!({"workspace":{"session":sid,"project":"app","agent":true,"tier":4}});
+    let folder = crate::host::folder_lock(&lab.h.registry, &folder).unwrap();
+    let (key, _) = lab.send("peer", &sid, "[until:plan] [split] 워커에게 맡겨 줘");
+    lab.until("the plan is made", || lab.calls().len() == 2);
+    lab.h.checkout_locks.lock().unwrap().insert(folder, "elsewhere".into());
+    lab.go("plan");
+    // Time enough for a worker that does not wait.
+    for _ in 0..10 { lab.quiet(); }
+    assert_eq!((lab.state(&key).as_str(), lab.calls().len()), ("running", 2));
+    lab.h.checkout_locks.lock().unwrap().clear();
+    lab.done(&key);
+    assert_eq!(lab.state(&key), "done", "{:?}", lab.calls());
+    lab.until("free", || lab.h.checkout_locks.lock().unwrap().is_empty() && lab.h.roots.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -169,4 +184,80 @@ fn a_paired_device_approves_what_it_sees_only_with_the_mode_for_it() {
     lab.h.retry_applies();
     lab.until("applied", || status()["applies"][0]["state"] == "applied");
     assert!(app.join("a.txt").exists() && head() != before);
+}
+
+#[test]
+fn a_restore_keeps_paired_turns_out_and_its_conversation_in() {
+    let lab = Lab::new();
+    repo(&lab);
+    let request = id();
+    let mut first = lab.first(&id(), &request, "[write:base.txt] 하나");
+    first["create"]["composer"] = json!(true);
+    let sid = lab.op("peer", first).unwrap()["room"]["id"].as_str().unwrap().to_owned();
+    lab.done(&request);
+    let idle = || lab.until("idle", || lab.h.running.lock().unwrap().is_empty() && lab.h.roots.lock().unwrap().is_empty());
+    idle();
+    let own = PathBuf::from(lab.calls()[0]["root"].as_str().unwrap());
+    let restore = |action: &str, more: Value| {
+        let mut a = json!({"action":action,"session":sid});
+        a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        lab.h.command(&id(), "restore", a, "local")
+    };
+    let state = || restore("status", json!({}))["ops"][0]["state"].clone();
+    let manage = |action: &str, more: Value| {
+        let mut r = lab.h.remote.lock().unwrap();
+        let mut a = json!({"session":sid,"action":action,"expected":r.lifecycle.get(&sid).copied().unwrap_or(0)});
+        a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        lifecycle::manage(&lab.h, &mut r, &a, "local")
+    };
+    let p = restore("preview", json!({"id":id(),"of":{"run":request},"pick":"all"}));
+    assert_eq!(p["ready"], true, "{p}");
+    // The file is taken by somebody else while the host is gone.
+    let (there, on) = (std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let (seen, gate, file) = (there.clone(), on.clone(), own.join("base.txt"));
+    crate::project::steps::act(&own, move |p| {
+        if p == "moved:0" {
+            seen.store(1, Ordering::SeqCst);
+            while !gate.load(Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); }
+            std::fs::write(&file, "someone\n").unwrap();
+        }
+        true
+    });
+    assert_eq!(restore("apply", json!({"id":p["id"],"version":p["version"],"way":"files"}))["state"], "running");
+    lab.until("moved", || there.load(Ordering::SeqCst) == 1);
+    // An older app starts its turn itself; a newer one hands over a request.
+    let mode = |n: u64| lab.h.remote.lock().unwrap().rooms.get_mut(&sid).unwrap()["composer"]["mode"] = json!(n);
+    for (n, text) in [(4, "[write:old.txt] 직접"), (2, "[write:old.txt] 워커에게 맡겨 줘")] {
+        // The second one is given to workers, who start on a way of their own.
+        mode(n);
+        let a = lab.on("peer", &sid, json!({"op":"turn","id":id(),"prompt":text}));
+        let r = lab.h.remote.lock().unwrap();
+        let refused = dispatch(&lab.h, &r, &a, "peer").map_or_else(|e| e, |v| v["error"].as_str().unwrap_or_default().to_owned());
+        assert_eq!(refused, crate::host::changes::TAKEN, "{text}");
+    }
+    mode(4);
+    let (next, _) = lab.send("peer", &sid, "[write:new.txt] 둘");
+    lab.quiet();
+    assert_eq!((lab.state(&next).as_str(), lab.calls().len()), ("waiting", 1));
+    assert!(manage("archive", json!({})).is_err());
+    on.store(true, Ordering::SeqCst);
+    lab.done(&next);
+    idle();
+    assert_eq!((state(), std::fs::read_to_string(own.join("base.txt")).unwrap().as_str(), own.join("new.txt").exists(), own.join("old.txt").exists()),
+        (json!("held"), "someone\n", true, false));
+    // What the agent had written is only in the copy now.
+    let kept = own.parent().unwrap().parent().unwrap().join("recovery");
+    let copies = || walk(&kept).into_iter().filter(|p| p.ends_with("0.old")).count();
+    assert_eq!((copies(), manage("preview", json!({})).err()), (1, Some("복구 결과를 확인한 뒤 삭제할 수 있어요.".into())));
+    manage("archive", json!({})).unwrap();
+    assert_eq!(copies(), 1);
+    let v = restore("resolve", json!({"id":p["id"],"n":0}));
+    assert_eq!((&v["state"], &v["parts"][0]["kept"]), (&json!("held"), &json!(false)), "{v}");
+    let stamp = manage("preview", json!({})).unwrap()["stamp"].clone();
+    manage("delete", json!({"confirm":sid,"stamp":stamp})).unwrap();
+    let left: i64 = lab.h.store.lock().unwrap().db.query_row("SELECT (SELECT count(*) FROM change_ops)+(SELECT count(*) FROM change_parts)", [], |r| r.get(0)).unwrap();
+    assert_eq!((left, copies()), (0, 0));
+}
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().flat_map(|e| if e.path().is_dir() { walk(&e.path()) } else { vec![e.path()] }).collect()
 }

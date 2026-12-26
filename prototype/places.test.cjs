@@ -41,7 +41,17 @@ test('a worker follows its main, but not into another repository',async()=>{
  assert.equal(t.places.folder(t.w),t.places.folder(t.a));
  assert.equal(t.places.tree(t.w),'a');
  assert.equal(t.places.main(t.far),null);
+ assert.deepEqual([t.a,t.w,t.far].map(s=>t.places.owner(s).uid),['a','a','f']);
  assert.equal(t.places.tree({uid:'x',worktree:true}),'x')
+});
+test('workers that go on from each other are in one folder, with or without a worktree',async()=>{
+ const t=setup(),{places,far}=t,next={uid:'n',provider:'codex',localId:'other',parent:0,lead:'f'};
+ t.env.state.sessions.push(next);
+ await places.load(far);
+ assert.equal(places.owner(next),far);assert.equal(places.folder(next),places.folder(far));
+ const tree=(uid,first)=>({uid,worktree:true,localId:'r',parent:0,branch:'skiff/'+first});
+ assert.equal(places.folder(tree('x','x')),places.folder(tree('y','x')));
+ assert.notEqual(places.folder(tree('x','x')),places.folder(tree('z','z')))
 });
 test('the status bar names the real place and asks only when it may have changed',async()=>{
  const t=setup();t.host.a=own;

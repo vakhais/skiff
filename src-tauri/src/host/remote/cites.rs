@@ -7,8 +7,13 @@
 //! more right before the provider is called. A pointer gives no access.
 use super::*;
 use crate::project;
+use workspace::View;
 
 pub(in crate::host) const LOST: &str = "참조 자료의 권한이나 버전이 바뀌었어요. 초안으로 옮겨 다시 선택하세요.";
+/// Names go with file browsing, what is in a file with Git as well.
+pub(in crate::host) const UNREAD: &str = "파일 내용은 Git 조회 권한이 필요해요.";
+/// The same for one that was picked. Allowed again, it is still another grant.
+pub(in crate::host) const ENDED: &str = "Git 조회 권한이 꺼졌어요. 켠 뒤 파일을 다시 선택하세요.";
 const TOO_LONG: &str = "한 번에 24KB까지 선택할 수 있어요.";
 pub(in crate::host) const TOO_MUCH: &str = "참조 자료와 요청이 64KB를 넘습니다. 선택 범위를 줄여 주세요.";
 const WIDER: &str = "이 대화를 함께 보는 기기에 도구 권한이 없어 추가할 수 없어요.";
@@ -40,11 +45,15 @@ struct To {
     device: String,
     workspace: Value,
     worker: bool,
+    worker_folder: bool,
     start: i64,
     /// A conversation that does not exist yet is known by its creation key.
     key: String,
 }
 impl To {
+    fn worker_id(&self) -> Option<&str> {
+        self.worker.then_some(self.session.as_str())
+    }
     fn project(&self) -> Option<&str> {
         self.workspace["project"].as_str()
     }
@@ -52,19 +61,25 @@ impl To {
 fn recipient(h: &Host, r: &Remote, sid: &str, device: &str, workspace: &Value) -> R<To> {
     if device == "local" {
         let worker = workspace["toolRole"] == "worker" || r.rooms.get(sid).is_some_and(|v| v["parent"].is_string());
-        return Ok(To { session: sid.into(), device: device.into(), workspace: workspace.clone(), worker, start: 0, key: sid.into() });
+        return Ok(To { session: sid.into(), device: device.into(), workspace: workspace.clone(), worker, worker_folder: false, start: 0, key: sid.into() });
     }
     let room = r
         .rooms
         .get(sid)
         .filter(|v| v["session"] == true && v["limited"] != true && visible(r, v, device) && !r.private.contains(sid))
         .ok_or(LOST)?;
-    sessions::check_root(h, r, room).map_err(|_| LOST)?;
+    sessions::registered(h, r, room).map_err(|_| LOST)?;
+    // With whose folder it works in, as its next turn gets it.
+    let mut workspace = composer::with_main(r, room);
+    if room["worktree"] == true {
+        workspace["worktree"] = json!(true);
+    }
     Ok(To {
         session: sid.into(),
         device: device.into(),
-        workspace: room["workspace"].clone(),
+        workspace,
         worker: room["parent"].is_string(),
+        worker_folder: worker_folder(r, room),
         start: sessions::access(r, room, device),
         key: room["createKey"].as_str().map_or_else(|| sid.to_owned(), |k| format!("@new:{k}")),
     })
@@ -76,7 +91,10 @@ fn addressed<T>(h: &Host, a: &Value, device: &str, f: impl FnOnce(&Remote, &To) 
     let mut made = None;
     let new = device != "local" && a["create"].is_object();
     let sid = if new {
-        let (sid, room) = sessions::prepare(h, &mut r, &a["create"], device)?;
+        // What it will run with is checked when it is sent.
+        let mut create = a["create"].clone();
+        create["first"] = Value::Null;
+        let (sid, room) = sessions::prepare(h, &mut r, &create, device)?;
         if let Some(room) = room {
             r.rooms.insert(sid.clone(), room);
             made = Some(sid.clone());
@@ -141,10 +159,11 @@ fn allow(h: &Host, r: &Remote, to: &To, kind: &str, src: &Value) -> R<Value> {
     if !local {
         let room = r.rooms.get(&to.session).ok_or(LOST)?;
         let ok = match kind {
-            // As a commit has it: that is reading Git too.
-            "file" if src["rev"].is_string() => file_allowed(r, room, &to.device) && git_allowed(r, room, &to.device),
-            "file" | "folder" => file_allowed(r, room, &to.device),
-            "commit" => git_allowed(r, room, &to.device),
+            // As the file panel, which shows a text by both grants.
+            "file" if file_allowed(r, room, &to.device) && r.devices[&to.device]["gitRead"] != true => return Err(UNREAD.into()),
+            "file" => file_allowed(r, room, &to.device) && git_allowed(r, room, &to.device),
+            "folder" => file_allowed(r, room, &to.device),
+            "commit" | "change" => git_allowed(r, room, &to.device),
             "memory" => true,
             "db" | "server" | "rows" | "output" => r.direct_room(h, &json!({"session":to.session,"start":to.start}), &to.device).is_some(),
             "page" => r.browser_room(h, &json!({"session":to.session,"start":to.start}), &to.device).is_some(),
@@ -164,7 +183,11 @@ fn allow(h: &Host, r: &Remote, to: &To, kind: &str, src: &Value) -> R<Value> {
             tools.push(grant.identity());
         }
     }
-    Ok(json!([level, to.start, r.epoch, tools]))
+    let place = if !local && kind == "file" {
+        let room = r.rooms.get(&to.session).ok_or(LOST)?;
+        json!([worker_folder(r, room), sessions::folder_of(r, room), room["worktree"], room["parent"], room["workspace"]["project"]])
+    } else { Value::Null };
+    Ok(json!([level, to.start, r.epoch, tools, place]))
 }
 /// Which grant lets this device use such material: a number of it changes each
 /// time it is withdrawn or given, in the same write as the decision. A pointer
@@ -179,9 +202,9 @@ fn granted(r: &Remote, device: &str, scope: &str, kind: &str, src: &Value) -> Va
     let own = match kind {
         "db" | "server" | "rows" | "output" => d["directGeneration"].clone(),
         "page" => d["browserGeneration"].clone(),
-        "file" if src["rev"].is_string() => json!([d["fileGeneration"], d["gitGeneration"]]),
-        "file" | "folder" => d["fileGeneration"].clone(),
-        "commit" => d["gitGeneration"].clone(),
+        "file" => json!([d["fileGeneration"], d["gitGeneration"]]),
+        "folder" => d["fileGeneration"].clone(),
+        "commit" | "change" => d["gitGeneration"].clone(),
         // The share of the conversation it is from.
         "message" | "session" | "worker" => {
             src["session"].as_str().and_then(|sid| r.rooms.get(sid)).map_or(Value::Null, |room| json!(sessions::access(r, room, device)))
@@ -201,6 +224,14 @@ fn unbroken(r: &Remote, to: &To, kind: &str, body: &Value) -> bool {
         // From a build that did not write it down. A copy may be from before a
         // withdrawal, anything else is looked up at its source again.
         None => to.device == "local" || !copied(kind, &body["source"]),
+    }
+}
+/// `allow` for a pointer that is there already.
+fn still(h: &Host, r: &Remote, to: &To, kind: &str, body: &Value) -> R<Value> {
+    match allow(h, r, to, kind, &body["source"]) {
+        Err(e) if e == UNREAD => Err(ENDED.into()),
+        _ if !unbroken(r, to, kind, body) => Err(LOST.into()),
+        grant => grant,
     }
 }
 /// The grant a panel of this conversation shows results under, or null.
@@ -229,43 +260,53 @@ fn viewer(h: &Host, to: &To) -> R<ToolRoom> {
     r.browser_room(h, &json!({"session":to.session,"start":to.start}), &to.device).filter(|g| g.project == project).ok_or_else(|| LOST.into())
 }
 
-/// The folder a file was picked in: the registered one, or one exact worktree.
-fn place(h: &Host, to: &To, of: &str) -> R<Value> {
-    if to.project() != Some(of) {
-        return Ok(Value::Null);
-    }
-    if to.workspace["worktree"] == true {
-        return Ok(json!({"worker":to.session}));
-    }
-    let record = project::workspace::record(&h.registry, of, &to.session)?;
-    Ok(record.and_then(|r| r.work).map_or(Value::Null, |w| json!({"id":w.id,"generation":w.generation})))
+/// What the recipient sees of a project, like the file panel next to it.
+/// Another repository has no work of this conversation.
+fn seen(h: &Host, to: &To, of: &str) -> R<View> {
+    let ws = &to.workspace;
+    let seat = Seat { session: to.session.clone(), owner: ws["shareWith"].as_str().unwrap_or("").into(), worker: to.worker, team: ws["worktree"] == true };
+    let view = workspace::view(&h.registry, of, &if to.project() == Some(of) { seat } else { Seat::default() });
+    view.map_err(|e| if to.device == "local" { e } else { LOST.into() })
 }
-fn folder(h: &Host, to: &To, src: &Value) -> R<PathBuf> {
+/// Where its next turn works. A worker that is done sees what it made, while
+/// the folder it goes on in may have moved on.
+fn works(h: &Host, to: &To, of: &str) -> R<View> {
+    if to.workspace["worktree"] == true || to.project() != Some(of) {
+        return seen(h, to, of);
+    }
+    let session = to.workspace["shareWith"].as_str().unwrap_or(&to.session).into();
+    workspace::view(&h.registry, of, &Seat { session, ..Seat::default() })
+}
+/// The place a file was picked in: the registered folder, or one exact work.
+fn folder(h: &Host, to: &To, src: &Value) -> R<View> {
     let of = src["project"].as_str().ok_or(LOST)?;
     if src["place"].is_null() {
-        return project::root(&h.registry, of).map_err(|_| LOST.into());
+        return workspace::view(&h.registry, of, &Seat::default()).map_err(|_| LOST.into());
     }
-    if place(h, to, of)? != src["place"] {
-        return Err(LOST.into());
-    }
-    if src["place"]["worker"].is_string() {
-        return project::agent_root(&h.registry, &to.workspace).map(|v| v.0).map_err(|_| LOST.into());
-    }
-    let work = project::workspace::record(&h.registry, of, &to.session)?.and_then(|r| r.work).ok_or(LOST)?;
-    work.open(&h.registry).map_err(|_| LOST.into())
+    seen(h, to, of).ok().filter(|v| v.pin() == src["place"]).ok_or_else(|| LOST.into())
 }
-fn hash(text: &str) -> String {
+pub(in crate::host) fn hash(text: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 /// Line ends differ between a checkout and its commit, the content does not.
-fn plain(bytes: Vec<u8>) -> R<String> {
+pub(in crate::host) fn plain(bytes: Vec<u8>) -> R<String> {
     if bytes.contains(&0) {
         return Err("텍스트 파일만 참조할 수 있어요.".into());
     }
     Ok(String::from_utf8(bytes).map_err(|_| "UTF-8 텍스트 파일만 참조할 수 있어요.")?.replace("\r\n", "\n"))
 }
-fn file(root: &Path, path: &str) -> R<String> {
+/// A paired computer gets what its file panel gives.
+fn file(to: &To, view: &View, path: &str) -> R<String> {
+    if to.device != "local" {
+        return shared_file(view, to.worker_folder, path).map(|s| s.replace("\r\n", "\n")).ok_or_else(|| HIDDEN.into());
+    }
+    match view.dir() {
+        Some(root) => on_disk(root, path),
+        None => view.blob(path).ok_or_else(|| LOST.into()).and_then(plain),
+    }
+}
+fn on_disk(root: &Path, path: &str) -> R<String> {
     let at = project::resolve(root, path)?;
     let meta = std::fs::metadata(&at).map_err(|_| LOST)?;
     let inside = at.canonicalize().and_then(|p| Ok(p.starts_with(root.canonicalize()?))).unwrap_or(false);
@@ -369,9 +410,9 @@ fn look(h: &Host, to: &To, kind: &str, src: &Value, grant: &Value) -> R<(Value, 
             let path = text(src, "path")?;
             let of = text(src, "project")?;
             if at.get("place").is_none() {
-                at["place"] = place(h, to, of)?;
+                at["place"] = seen(h, to, of)?.pin();
             }
-            let root = folder(h, to, &at);
+            let view = folder(h, to, &at);
             // Picked in a commit: only what that commit has, while the reader
             // may still see the commit. Never the file of today.
             let old = match src["rev"].as_str() {
@@ -386,7 +427,7 @@ fn look(h: &Host, to: &To, kind: &str, src: &Value, grant: &Value) -> R<(Value, 
             };
             let now = match &old {
                 Some(text) => Ok(text.clone()),
-                None => root.as_ref().map_err(Clone::clone).and_then(|root| file(root, path)),
+                None => view.as_ref().map_err(Clone::clone).and_then(|view| file(to, view, path)),
             };
             let whole = match src["version"].as_str() {
                 None if old.is_some() => {
@@ -398,7 +439,12 @@ fn look(h: &Host, to: &To, kind: &str, src: &Value, grant: &Value) -> R<(Value, 
                     let text = now?;
                     at["version"] = json!(hash(&text));
                     // While a commit has it, an edit does not lose this version.
-                    if let Some(head) = project::history::head_with(&root?, path, |b| plain(b).is_ok_and(|t| t == text)) {
+                    let view = view?;
+                    let head = match view.dir() {
+                        Some(root) => project::history::head_with(root, path, |b| plain(b).is_ok_and(|t| t == text)),
+                        None => view.commit().map(str::to_owned),
+                    };
+                    if let Some(head) = head {
                         at["commit"] = json!(head);
                     }
                     text
@@ -434,8 +480,12 @@ fn look(h: &Host, to: &To, kind: &str, src: &Value, grant: &Value) -> R<(Value, 
                 entry["text"] = json!(chosen);
             } else {
                 // Where the turn works may hold another version of the path.
-                let here = project::agent_root(&h.registry, &to.workspace).ok().filter(|_| to.project() == Some(of));
-                let same = here.and_then(|(root, _)| file(&root, path).ok()).is_some_and(|t| t == whole);
+                let here = if to.workspace["candidate"].is_string() {
+                    project::agent_root(&h.registry, &to.workspace).and_then(|(root, _)| on_disk(&root, path))
+                } else {
+                    works(h, to, of).and_then(|v| file(to, &v, path))
+                };
+                let same = to.project() == Some(of) && here.is_ok_and(|t| t == whole);
                 if !same {
                     if whole.len() > SELECTED {
                         return Err(if src["version"].is_null() { TOO_LONG } else { LOST }.into());
@@ -450,14 +500,17 @@ fn look(h: &Host, to: &To, kind: &str, src: &Value, grant: &Value) -> R<(Value, 
         }
         "folder" => {
             let of = text(src, "project")?;
-            let now = place(h, to, of)?;
+            let now = works(h, to, of).map_err(|_| LOST)?;
             // Its own worktree may be made for this very turn. Another one, or
             // the same one made again, is not the folder that was picked.
             if at.get("place").is_none() || at["place"].is_null() {
-                at["place"] = now;
+                at["place"] = now.pin();
             }
             let path = src["path"].as_str().ok_or(LOST)?;
-            project::list_dir(&folder(h, to, &at)?, path).map_err(|_| LOST)?;
+            if now.pin() != at["place"] {
+                return Err(LOST.into());
+            }
+            now.list(path).map_err(|_| LOST)?;
             if src.get("place").is_some_and(Value::is_null) {
                 at["place"] = Value::Null;
             }
@@ -468,6 +521,30 @@ fn look(h: &Host, to: &To, kind: &str, src: &Value, grant: &Value) -> R<(Value, 
             let (id, subject) = project::history::subject(&root, text(src, "commit")?, to.device != "local").map_err(|_| LOST)?;
             at["commit"] = json!(id);
             json!({"type":"commit","commit":id,"title":titled(&subject, "커밋")})
+        }
+        "change" => {
+            let want = src["want"].as_str().filter(|w| matches!(*w, "commit" | "push" | "pr")).ok_or(LOST)?;
+            let of = changes::Of::parse(&src["of"]).ok_or(LOST)?;
+            let ids = changes::picked(&src["pick"]).map_err(|_| LOST)?;
+            // Only the main of a conversation has the tools for it.
+            if to.worker || to.workspace["worktree"] == true || to.workspace["shareWith"].is_string() { return Err(LOST.into()); }
+            let c = chosen(h, to, text(src, "project")?, &of, src.get("at").map(|a| &a["place"]), ids.as_ref())?;
+            if src["at"]["print"].as_str().is_some_and(|p| p != c.print) || c.rows.is_empty() {
+                return Err(LOST.into());
+            }
+            // What everything was, once and for all.
+            at["pick"] = json!(c.ids);
+            at["at"] = json!({"place":c.base.place,"head":c.base.head,"branch":c.base.branch,"print":c.print});
+            let files: Vec<_> = c.rows.iter().map(|r| json!({"path":r.path,"blocks":r.blocks.len(),"why":r.why})).collect();
+            let left = c.omitted.iter().filter(|o| o.1 != "mode").count() + c.withheld;
+            let mut entry = json!({"type":"change","want":want,"files":files,"left":left});
+            if left == 0 { entry.as_object_mut().unwrap().remove("left"); }
+            let diff: String = c.rows.iter().filter(|r| !r.text.is_empty()).map(|r| format!("--- {}\n{}", r.path, r.text)).collect();
+            if tools::credential_near("", &diff) {
+                return Err(tools::SECRET.into());
+            }
+            if diff.len() <= SELECTED { entry["text"] = json!(diff); }
+            entry
         }
         "memory" => {
             let note = project_notes::active(&h.store.lock().unwrap().db, &h.registry, text(src, "project")?)
@@ -500,7 +577,7 @@ fn look(h: &Host, to: &To, kind: &str, src: &Value, grant: &Value) -> R<(Value, 
             json!({"type":kind,"title":hit["label"],"about":hit["detail"]})
         }
         "db" | "server" | "terminal" => {
-            let found = tools::citable(h, text(src, "project")?, to.worker, to.device != "local", &to.device).map_err(|_| LOST)?;
+            let found = tools::citable(h, text(src, "project")?, to.worker_id(), to.device != "local", &to.device).map_err(|_| LOST)?;
             let hit = found
                 .into_iter()
                 .find(|v| v["kind"] == kind && ["id", "revision", "pane", "epoch"].iter().all(|k| v["source"][k] == src[*k]))
@@ -515,8 +592,35 @@ fn look(h: &Host, to: &To, kind: &str, src: &Value, grant: &Value) -> R<(Value, 
     Ok((at, entry))
 }
 
+/// Chosen changes as they are now, for a paired computer without what it does
+/// not see.
+fn chosen(h: &Host, to: &To, project: &str, of: &changes::Of, place: Option<&Value>, ids: Option<&std::collections::BTreeSet<String>>) -> R<project::pick::Chosen> {
+    if to.device == "local" {
+        return h.chosen(&to.session, project, of, place, ids, None).map_err(|_| LOST.into());
+    }
+    let floor = reads_from(&h.remote.lock().unwrap(), &to.session, &to.device).ok_or(LOST)?;
+    let peer = changes::Peer { device: &to.device, project, by: queue::Reader::paired(&to.device, floor) };
+    // It would leave out, without a word, what this device does not see.
+    if ids.is_none() || !peer.covers(&h.store.lock().unwrap().db, &to.session, of)? {
+        return Err(LOST.into());
+    }
+    h.chosen(&to.session, project, of, place, ids, Some(&peer)).map_err(|_| LOST.into())
+}
+/// What the user chose for these requests: (what for, what of).
+pub(in crate::host) fn selections(db: &Connection, list: &[String]) -> Vec<(String, changes::Selected)> {
+    list.iter().filter_map(|id| {
+        let body = stored(db, id).ok()?.2;
+        let src = &body["source"];
+        let ids = src["pick"].as_array().filter(|_| body["kind"] == "change")?;
+        Some((src["want"].as_str()?.to_owned(), changes::Selected {
+            of: changes::Of::parse(&src["of"])?, place: src["at"]["place"].clone(), print: src["at"]["print"].as_str()?.to_owned(),
+            ids: ids.iter().filter_map(|i| i.as_str().map(str::to_owned)).collect(),
+        }))
+    }).collect()
+}
+
 fn known(kind: &str) -> bool {
-    matches!(kind, "message" | "session" | "worker" | "file" | "folder" | "commit" | "memory" | "db" | "server" | "terminal" | "rows" | "output" | "page")
+    matches!(kind, "message" | "session" | "worker" | "file" | "folder" | "commit" | "memory" | "db" | "server" | "terminal" | "rows" | "output" | "page" | "change")
 }
 /// Only what describes a place. Anything else a client sends is dropped.
 fn locator(kind: &str, a: &Value) -> Value {
@@ -526,6 +630,7 @@ fn locator(kind: &str, a: &Value) -> Value {
         "file" => &["project", "path", "from", "to", "rev"],
         "folder" => &["project", "path"],
         "commit" => &["project", "commit"],
+        "change" => &["project", "of", "pick", "want"],
         "memory" => &["project", "id", "version"],
         "db" => &["project", "id", "revision", "schema", "table"],
         "rows" => &["project", "id", "revision", "result", "rows", "columns", "cells"],
@@ -570,7 +675,7 @@ fn pick(h: &Host, a: &Value, device: &str) -> R<Value> {
         Ok((To { session: to.session.clone(), device: to.device.clone(), workspace: to.workspace.clone(), key: to.key.clone(), ..*to }, grant, given))
     })?;
     if copied(kind, &src) {
-        src["held"] = tools::held(h, device, text(&src, "project")?, kind, &src, a["seen"].as_str())?;
+        src["held"] = tools::held(h, device, text(&src, "project")?, to.worker_id(), kind, &src, a["seen"].as_str())?;
     }
     let (at, entry) = look(h, &to, kind, &src, &grant)?;
     // The lines on the screen may be older than the file.
@@ -591,6 +696,12 @@ fn pick(h: &Host, a: &Value, device: &str) -> R<Value> {
         // The label is kept with drafts and waiting requests. Text in it would
         // outlive the share, or the conversation it is from.
         "message" => if entry["by"] == "user" { "보낸 메시지" } else { "답변" }.to_owned(),
+        // No path: the label stays in drafts and requests.
+        "change" => match entry["want"].as_str() {
+            Some("push") => "푸시 요청".to_owned(),
+            Some("pr") => "PR 요청".to_owned(),
+            _ => format!("커밋 요청 · 파일 {}개", entry["files"].as_array().map_or(0, Vec::len)),
+        },
         "file" | "folder" => entry["path"].as_str().filter(|p| !p.is_empty()).unwrap_or("/").to_owned(),
         _ => entry["title"].as_str().unwrap_or("").to_owned(),
     };
@@ -734,30 +845,41 @@ pub(in crate::host) fn moved(h: &Host, list: &[&str]) -> bool {
     })
 }
 
+/// One of a request that runs: who it is for, and the grant it goes by now.
+fn standing(h: &Host, r: &Remote, of: &(String, String, Value), session: &str, device: &str, workspace: &Value) -> R<(To, Value)> {
+    let (of, by, body) = of;
+    if of != session || by != device {
+        return Err(LOST.into());
+    }
+    let to = recipient(h, r, session, device, workspace)?;
+    if body["start"].as_i64() != Some(to.start) {
+        return Err(LOST.into());
+    }
+    let grant = still(h, r, &to, body["kind"].as_str().ok_or(LOST)?, body)?;
+    Ok((to, grant))
+}
+/// Whether all of them may still be used, right before the provider gets what
+/// `deliver` read. Whoever asks keeps `r`, so nothing is withdrawn in between.
+pub(in crate::host) fn stands(h: &Host, r: &Remote, list: &[String], session: &str, device: &str, workspace: &Value) -> R<()> {
+    list.iter().try_for_each(|id| {
+        let of = stored(&h.store.lock().unwrap().db, id)?;
+        standing(h, r, &of, session, device, workspace).map(|_| ())
+    })
+}
 /// Checks everything again and returns what is put before the prompt. Holds no
 /// lock while it reads files or asks Git.
 pub(in crate::host) fn deliver(h: &Host, list: &[String], session: &str, device: &str, workspace: &Value) -> R<String> {
-    let mut out = vec![];
+    let (mut out, mut handles) = (vec![], 0);
     for id in list {
-        let (of, by, body) = stored(&h.store.lock().unwrap().db, id)?;
-        let kind = body["kind"].as_str().ok_or(LOST)?;
-        if of != session || by != device {
-            return Err(LOST.into());
-        }
-        let check = || -> R<(To, Value)> {
-            let r = h.remote.lock().unwrap();
-            let to = recipient(h, &r, session, device, workspace)?;
-            if body["start"].as_i64() != Some(to.start) || !unbroken(&r, &to, kind, &body) {
-                return Err(LOST.into());
-            }
-            let grant = allow(h, &r, &to, kind, &body["source"])?;
-            Ok((to, grant))
-        };
+        let of = stored(&h.store.lock().unwrap().db, id)?;
+        let check = || standing(h, &h.remote.lock().unwrap(), &of, session, device, workspace);
         let (mut to, grant) = check()?;
         // The folder this turn really gets, not the one the share names.
         if workspace.is_object() {
             to.workspace = workspace.clone();
         }
+        let body = &of.2;
+        let kind = body["kind"].as_str().ok_or(LOST)?;
         let (_, mut entry) = look(h, &to, kind, &body["source"], &grant)?;
         if check()?.1 != grant {
             return Err(LOST.into());
@@ -767,6 +889,10 @@ pub(in crate::host) fn deliver(h: &Host, list: &[String], session: &str, device:
             entry["title"] = json!(titled(name.as_str().unwrap_or("대화"), "대화"));
         }
         entry["ref"] = json!(id);
+        if kind == "change" {
+            handles += 1;
+            entry["selection"] = json!(format!("s{handles}"));
+        }
         entry.as_object_mut().unwrap().retain(|_, v| !v.is_null());
         out.push(entry);
     }
@@ -818,7 +944,7 @@ fn candidates(h: &Host, a: &Value, device: &str) -> R<Value> {
             }
         }
         let owned = To { session: to.session.clone(), device: to.device.clone(), workspace: to.workspace.clone(), key: to.key.clone(), ..*to };
-        Ok((owned, rooms, of("file"), of("commit"), of("memory"), if device == "local" { of("terminal") } else { of("db") }, of("page")))
+        Ok((owned, rooms, of("folder"), of("commit"), of("memory"), if device == "local" { of("terminal") } else { of("db") }, of("page")))
     })?;
     let mut out = rooms;
     out.truncate(ROWS);
@@ -828,7 +954,7 @@ fn candidates(h: &Host, a: &Value, device: &str) -> R<Value> {
         // As typed: a folder name may have capitals.
         let raw = a["query"].as_str().unwrap_or("").trim();
         let dir = raw.get(..dir.len()).unwrap_or(dir);
-        if let Ok(tree) = place(h, &to, &of).and_then(|p| folder(h, &to, &json!({"project":of,"place":p}))).and_then(|root| project::list_dir(&root, dir)) {
+        if let Ok(tree) = seen(h, &to, &of).and_then(|v| v.list(dir)) {
             for e in tree["entries"].as_array().into_iter().flatten() {
                 let kind = if e["dir"] == true { "folder" } else { "file" };
                 if wants(kind) && e["blocked"] == "" && e["name"].as_str().is_some_and(|n| n.to_lowercase().contains(name)) {
@@ -852,7 +978,7 @@ fn candidates(h: &Host, a: &Value, device: &str) -> R<Value> {
         }
     }
     if connected || paged {
-        let mut found = if connected { tools::citable(h, &of, to.worker, device != "local", device).unwrap_or_default() } else { vec![] };
+        let mut found = if connected { tools::citable(h, &of, to.worker_id(), device != "local", device).unwrap_or_default() } else { vec![] };
         if paged {
             found.extend(viewer(h, &to).ok().and_then(|g| tools::citable_pages(h, &g, to.worker).ok()).unwrap_or_default());
         }
@@ -865,7 +991,11 @@ fn candidates(h: &Host, a: &Value, device: &str) -> R<Value> {
     }
     // Withdrawn while this was collected: nothing of it is told.
     addressed(h, a, device, |r, now| {
-        out.retain(|v| allow(h, r, now, v["kind"].as_str().unwrap_or(""), &v["source"]).is_ok());
+        out.retain_mut(|v| match allow(h, r, now, v["kind"].as_str().unwrap_or(""), &v["source"]) {
+            // The name of a file may be told without what is in it.
+            Err(e) if e == UNREAD => { v["locked"] = json!(true); true }
+            grant => grant.is_ok(),
+        });
         Ok(())
     })?;
     out.truncate(ROWS * 3);
@@ -881,10 +1011,10 @@ fn holds(h: &Host, a: &Value, id: &str, device: &str, open: bool) -> R<Value> {
     let ask = || {
         addressed(h, a, device, |r, to| {
             let bound = of == to.session && (device == "local" || body["start"].as_i64() == Some(to.start));
-            if by != device || !bound && (of == to.session || of != to.key) || !unbroken(r, to, kind, &body) {
+            if by != device || !bound && (of == to.session || of != to.key) {
                 return Err(LOST.into());
             }
-            let grant = allow(h, r, to, kind, &body["source"])?;
+            let grant = still(h, r, to, kind, &body)?;
             Ok((To { session: to.session.clone(), device: to.device.clone(), workspace: to.workspace.clone(), key: to.key.clone(), ..*to }, grant))
         })
     };
@@ -894,7 +1024,7 @@ fn holds(h: &Host, a: &Value, id: &str, device: &str, open: bool) -> R<Value> {
     if open && kind == "file" && entry["text"].is_null() {
         // The turn finds this file in its folder, so it is not in the entry.
         let path = text(src, "path")?;
-        let now = folder(h, &to, src).and_then(|root| file(&root, path)).ok().filter(|t| json!(hash(t)) == src["version"]);
+        let now = folder(h, &to, src).and_then(|view| file(&to, &view, path)).ok().filter(|t| json!(hash(t)) == src["version"]);
         entry["text"] = json!(match now {
             Some(text) => text,
             None => {
@@ -938,7 +1068,16 @@ pub(in crate::host) fn command(h: &Host, a: &Value, device: &str) -> R<Value> {
         "open" => {
             let id = ids(&a["cites"])?.pop().ok_or(LOST)?;
             let entry = holds(h, a, &id, device, true)?;
-            Ok(json!({"type":entry["type"],"text":entry["text"],"title":entry["title"],"lines":entry["lines"]}))
+            let mut out = json!({"type":entry["type"],"text":entry["text"],"title":entry["title"],"lines":entry["lines"]});
+            // What the editor of this computer is asked with: the version is of
+            // the whole file, also when only lines of it are shown.
+            if device == "local" && entry["type"] == "file" {
+                let (_, _, body) = stored(&h.store.lock().unwrap().db, &id)?;
+                for key in ["path", "project", "place", "version", "commit", "from"] {
+                    out[key] = body["source"][key].clone();
+                }
+            }
+            Ok(out)
         }
         // What a run looked up by itself. The user reads it, no provider does.
         "found" => material::shown(h, a, device),

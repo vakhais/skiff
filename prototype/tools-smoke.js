@@ -173,7 +173,7 @@
    for(const row of profiles){
     click('hostTools:test:'+row.id);
     await wait(()=>$('[data-host-profile="'+row.id+'"] [data-health="authenticated"]'),'authenticated');
-    click('hostTools:edit:'+row.id);
+    click('hostTools:more:'+row.id);click('hostTools:edit:'+row.id);
     const form=$('#hostConnection');
     check(!$('#dbSecret').value&&$('#dbSecret').placeholder.includes('저장됨'),'password reflection');
     check(form.elements.tls.checked&&form.elements.tls.disabled,'external TLS');
@@ -198,7 +198,7 @@
    await save(form);
    const updated=await lookup(),created=updated.profiles.find(r=>r.profile.name==='새 조회 연결');
    check(created?.hasPassword&&!JSON.stringify(updated).includes(secret)&&!JSON.stringify(state).includes(secret),'credential');
-   click('hostTools:edit:'+created.id);click('hostTools:remove:'+created.id);click('hostTools:delete:'+created.id);
+   click('hostTools:more:'+created.id);click('hostTools:edit:'+created.id);click('hostTools:remove:'+created.id);click('hostTools:delete:'+created.id);
    await wait(()=>$('.hostToolTabs'),'remove credential');
    check((await lookup()).profiles.length===3,'credential deleted');
    return emit('smoke-result','passed')
@@ -259,6 +259,9 @@
    await emit('smoke-progress',{ux:'select, schema, tab recovery, draft, repeated tool switching passed'});
    await emit('smoke-progress',{pairs});return emit('smoke-result','passed')
   }
+  // The only usable connection opens by itself once the list is read. Its name
+  // leads to the others and to their settings.
+  if(phase==='restored'){await wait(()=>$('[data-go="pg:pick"]'),'the only connection opens');click('pg:pick')}
   await go('hostTools:list:database');
   if(phase==='restored'){
    const data=await lookup();
@@ -266,7 +269,7 @@
    const db=data.profiles.find(c=>c.profile.driver==='postgres');
    check(db.profile.main&&!db.profile.workers&&!db.profile.shared&&db.profile.overrides.write==='deny','restore permissions');
    check(data.profiles.find(c=>c.profile.driver==='http').profile.shared,'shared profile restored');
-   click('hostTools:edit:'+db.id);
+   click('hostTools:more:'+db.id);click('hostTools:edit:'+db.id);
    click('hostTools:remove:'+db.id);click('hostTools:delete:'+db.id);
    await wait(()=>$('.hostToolTabs'),'delete');
    check((await lookup()).profiles.length===3,'removed');
@@ -299,20 +302,20 @@
    click('hostTools:check:'+db.id);
    await wait(()=>$('[data-health="reachable"]'),'tcp check')
   }
-  click('hostTools:preview:'+db.id);
+  click('hostTools:more:'+db.id);click('hostTools:preview:'+db.id);
   await wait(()=>$('.hostPolicies'),'policy preview');
   check($$('.hostPolicies tbody tr')[1].textContent.includes('자동자동차단'),'effective read policy');
   await shot('tools-policies');click('hostTools:back');
-  closeModal();click('tool:3');await go('hostTools:list:terminal');
+  leaveSettings();click('tool:3');await go('hostTools:list:terminal');
   const terminal=await create('local','프로젝트 셸');
   click('hostTools:check:'+terminal.id);
   await wait(()=>$('[data-health="local"]'),'local path');
   click('hostTools:filter:ssh');await create('ssh','개발 서버',22);
-  closeModal();click('tool:2');await go('hostTools:list:browser');
+  leaveSettings();click('tool:2');await go('hostTools:list:browser');
   await create('http','업무 보드',5179);
   click('hostTools:filter:all');
   check($$('[data-host-profile]').length===4,'all profiles');
-  await shot('tools-list');closeModal();
+  await shot('tools-list');leaveSettings();
   {
    click('tool:3');await wait(()=>$('[data-go="termLive"]'),'terminal list');click('termLive');
    await wait(()=>$('[data-go="termLaunch:0"]'),'terminal menu');

@@ -10,7 +10,7 @@ const toolSurface=(()=>{
  // before detaching. An empty picker has no credentials UI in a child.
  const mainOnly=index=>live()&&(index===2&&ui.webExample!==cur().uid||
    index===4&&!pgPanel.hasSelection()||
-   index===3&&!state.terminals[toolProject()]?.tabs.some(t=>leaves(t.root).some(n=>n.live)));
+   index===3&&!state.terminals[terminalKey()]?.tabs.some(t=>leaves(t.root).some(n=>n.live)));
  const title={database:'데이터베이스',terminal:'터미널',browser:'브라우저'};
  const drivers={database:['postgres','mariadb','mysql','mssql','oracle'],terminal:['local','ssh'],browser:['http','https']};
  const environment=p=>({production:'운영',staging:'스테이징',development:'개발'})[p.environment];

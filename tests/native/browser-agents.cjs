@@ -7,6 +7,7 @@ const {randomUUID}=require('node:crypto');
 const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process');
 const assert=require('node:assert/strict');
 const models={codex:null,claude:'haiku',antigravity:'gemini-4-neon-high'};
+process.env.SKIFF_REAL_PROVIDERS='1';
 const reuse=process.argv.includes('--reuse'),manual=reuse||process.env.SKIFF_QA_INPUT==='1';
 async function first(cmd,t){
  const send=(action,data={})=>cmd('tools',{op:'pageView',repo:t.workspace.project,session:t.session,action,confirmed:true,...data});

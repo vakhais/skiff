@@ -8,6 +8,12 @@ use std::{
 type Socket = tungstenite::WebSocket<TcpStream>;
 static ENDPOINT: OnceLock<PathBuf> = OnceLock::new();
 
+/// Where the windows find this daemon. They may be reading the record of the
+/// one before, and that must not end this one.
+fn publish(file: &Path, port: u16, token: &str) -> Result<(), String> {
+    let record = json!({"pid":std::process::id(),"port":port,"token":token});
+    crate::project::replace(file, &serde_json::to_vec(&record).map_err(|e| e.to_string())?)
+}
 #[allow(dead_code)]
 pub fn run(registry: PathBuf) -> Result<(), String> {
     let lock = fs::File::options()
@@ -54,6 +60,7 @@ pub fn run(registry: PathBuf) -> Result<(), String> {
     // Follow-ups whose predecessors finished while the daemon was down.
     host.recover_multi()?;
     host.recover_applies();
+    host.recover_finales()?;
     host.advance();
     host.watch_requests();
     host.watch_folders();
@@ -61,14 +68,7 @@ pub fn run(registry: PathBuf) -> Result<(), String> {
     // Production uses this standalone daemon, not the embedded smoke host.
     // Resume only an explicitly enabled computer share with its original key.
     super::remote::resume(&host);
-    let mut tmp =
-        tempfile::NamedTempFile::new_in(file.parent().unwrap()).map_err(|e| e.to_string())?;
-    serde_json::to_writer(
-        tmp.as_file_mut(),
-        &json!({"pid":std::process::id(),"port":port,"token":host.token}),
-    )
-    .map_err(|e| e.to_string())?;
-    tmp.persist(file).map_err(|e| e.to_string())?;
+    publish(&file, port, &host.token)?;
     #[cfg(unix)]
     graceful_shutdown(host.clone());
     ws::serve(host, listener);
@@ -207,12 +207,14 @@ fn update_state(h:&Host,args:&Value)->&'static str{
     if !h.checkout_locks.lock().unwrap().is_empty(){return "blocked_checkout"}
     h.tools.update_blocker().unwrap_or(stored)
 }
-fn stored_state(h:&Host)->&'static str{
+pub(super) fn stored_state(h:&Host)->&'static str{
     let n=h.store.lock().unwrap().db.query_row("SELECT CASE
         WHEN EXISTS(SELECT 1 FROM approvals WHERE decision IS NULL) THEN 1
-        WHEN EXISTS(SELECT 1 FROM active_turns) THEN 2
+        WHEN EXISTS(SELECT 1 FROM active_turns) OR EXISTS(SELECT 1 FROM change_ops WHERE state='running') THEN 2
         WHEN EXISTS(SELECT 1 FROM follows WHERE state='waiting') THEN 3
-        WHEN EXISTS(SELECT 1 FROM finales WHERE state IN ('waiting','checking','integrating','merging','multi','recovering','stopping')) THEN 4
+        -- A team that waits for a plan goes on after a restart as well.
+        WHEN EXISTS(SELECT 1 FROM finales WHERE state IN ('waiting','checking','integrating','merging','multi','recovering','stopping')
+            AND NOT (state IN ('multi','recovering') AND json_extract(result,'$.waiting') IS 1)) THEN 4
         ELSE 0 END",[],|r|r.get::<_,i64>(0));
     match n {
         Ok(0)=>"idle",Ok(1)=>"blocked_approval",Ok(2)=>"blocked_turn",
@@ -278,24 +280,79 @@ pub fn subscribe(from: Option<i64>, events: tauri::ipc::Channel<String>) -> Resu
     });
     Ok(welcome)
 }
+/// Git looks at every file of an answer for the first two. The others answer
+/// once the folder of the run is there, which a large repository makes slow.
+fn takes_long(kind:&str)->bool{
+    matches!(kind,"restore"|"cite"|"turn"|"turnCited"|"follow"|"finale")
+}
+fn git_wait(action: &str) -> Option<Duration> {
+    match action {
+        "test" => Some(Duration::from_secs(360)), // runner limit is 300s
+        "start" | "integrate" | "advance" | "finish" | "release" | "discardUnstarted" =>
+            Some(Duration::from_secs(115)),
+        _ => None,
+    }
+}
+// Never issue another write if the original connection drops.
+pub(super) fn git_receipt(db: &rusqlite::Connection, id: &str) -> Value {
+    match db.query_row("SELECT result FROM commands WHERE id=?1 AND device='local' AND kind='git'",
+        [id], |r| r.get::<_, Option<String>>(0)) {
+        Ok(Some(raw)) => serde_json::from_str::<Value>(&raw)
+            .map(|reply|json!({"receipt":reply})).unwrap_or(Value::Null),
+        Ok(None) => json!({"pending":true}),
+        Err(_) => Value::Null,
+    }
+}
+fn recover_git(id: &str) -> Result<Value, String> {
+    for attempt in 0..=40 {
+        if attempt > 0 { std::thread::sleep(Duration::from_millis(500)); }
+        let Ok(v) = send(uuid::Uuid::new_v4().to_string(),"gitReceipt".into(),json!({"id":id})) else {break};
+        if let Some(reply) = v.get("receipt") { return Ok(reply.clone()); }
+        if v["pending"] != true {break}
+    }
+    Err("Git 작업 결과를 확인할 수 없어요. 작업 기록을 확인한 뒤 재개해 주세요.".into())
+}
 pub fn send(id: String, kind: String, args: Value) -> Result<Value, String> {
     let peer=kind=="remote"&&args["op"]=="rpc";
     // A local daemon restart can interrupt an outstanding peer long poll.
     // A signed remote denial still arrives as a normal application reply.
     let offline=|e:String|if peer{format!("remote_offline: {e}")}else{e};
     let (mut ws, _) = connect(None, false).map_err(|e|if e=="daemon authentication failed"{e}else{offline(e)})?;
+    // A question to a paired computer has a limit of its own in the daemon.
+    let wait = if kind=="git" {git_wait(args["request"]["action"].as_str().unwrap_or(""))} else {None};
+    if peer||takes_long(&kind)||wait.is_some(){
+        ws.get_ref().set_read_timeout(Some(wait.unwrap_or(Duration::from_secs(115)))).map_err(|e|e.to_string())?;
+    }
     ws.send(tungstenite::Message::text(
         json!({"cmd":{"id":id,"kind":kind,"args":args}}).to_string(),
     ))
     .map_err(|e|offline(e.to_string()))?;
     loop {
-        let mut msg = read(&mut ws).map_err(offline)?;
+        let mut msg = match read(&mut ws) {
+            Err(_) if wait.is_some() => return recover_git(&id),
+            other => other.map_err(offline)?,
+        };
         if msg["reply"]["id"] == id {
             return Ok(msg["reply"]["result"].take());
         }
     }
 }
 
+#[test]
+fn git_timeout_recovery_reads_only_the_original_local_command() {
+    assert!(git_wait("test").unwrap().as_secs()>300);
+    assert!(git_wait("integrate").unwrap().as_secs()>10);
+    assert!(git_wait("cancelTest").is_none());
+    let db=rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE commands(id,kind,device,result);
+        INSERT INTO commands VALUES ('g','git','local',NULL),('t','turn','local','{}'),('p','git','peer','{}');").unwrap();
+    for id in ["missing","t","p"] {assert!(git_receipt(&db,id).is_null())}
+    assert_eq!(git_receipt(&db,"g")["pending"],true);
+    let reply=json!({"value":{"merged":true}});
+    db.execute("UPDATE commands SET result=?1 WHERE id='g'",[reply.to_string()]).unwrap();
+    assert_eq!(git_receipt(&db,"g")["receipt"],reply);
+    assert_eq!(db.query_row("SELECT count(*) FROM commands",[],|r|r.get::<_,i32>(0)).unwrap(),3);
+}
 #[cfg(unix)]
 #[allow(dead_code)]
 fn graceful_shutdown(host: Arc<Host>) {
@@ -417,4 +474,28 @@ fn a_blocked_update_names_its_reason() {
     let busy=blocked_message(&json!({"stopping":false,"busy":true}));
     assert!(seen.insert(busy));
     assert_eq!(blocked_message(&json!({"stopping":false,"busy":true,"reason":"lock_busy"})),busy);
+}
+
+#[test]
+fn a_run_has_time_for_its_folder_before_it_is_answered(){
+    for kind in ["turn","turnCited","follow","finale","restore","cite"]{assert!(takes_long(kind),"{kind}")}
+    for kind in ["cancel","resume","queue","git"]{assert!(!takes_long(kind),"{kind}")}
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+    #[test]
+    fn a_daemon_starts_while_the_record_of_the_one_before_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("registry.daemon.json");
+        publish(&file, 1, "old").unwrap();
+        // As a window has it open that waits for its daemon.
+        let reader = fs::File::open(&file).unwrap();
+        publish(&file, 2, "new").unwrap();
+        drop(reader);
+        let now: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(now, json!({"pid":std::process::id(),"port":2,"token":"new"}));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "nothing is left beside it");
+    }
 }

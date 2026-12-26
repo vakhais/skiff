@@ -83,7 +83,7 @@ impl Lab {
     }
     fn launch(&self, team: &Value, repos: &[usize]) -> (String, R<String>) {
         let specs: Vec<_> = repos.iter().enumerate().map(|(n, _)| RemoteWorkerSpec { task: format!("task {n}"), provider: "codex".into(),
-            model: None, after: vec![], plan: None }).collect();
+            model: None, after: vec![], plan: None, row: n }).collect();
         let raw = json!(repos.iter().map(|n| json!({"task":"t","repo":n})).collect::<Vec<_>>()).to_string();
         let run = id();
         let out = launch(&self.h, team, &specs, Launch { session: &self.sid, run: &run, goal: "goal", provider: "codex", model: None, raw: &raw, starts: json!(0) });
@@ -113,6 +113,9 @@ fn only_repositories_the_owner_put_together_are_used() {
     // Neither an ordinary message, a lower mode, nor a request to keep the
     // result out of the branch is planned this way.
     assert!(lab.plan(PEER, 4, "@web 문구를 고쳐 줘").is_none());
+    // Named alone, another one than that of the conversation is.
+    let other = lab.plan(PEER, 4, "@api 응답을 고쳐 줘").unwrap();
+    assert_eq!((Lab::projects(&other), &other["named"]), (lab.repos[1..2].to_vec(), &json!(true)));
     assert!(lab.plan(PEER, 2, "워커에게 나눠서 맡겨 줘").is_none());
     assert!(lab.plan(PEER, 4, "워커에게 나눠서 맡기고 병합하지 마").is_none());
     assert!(lab.plan("other", 4, "워커에게 나눠서 맡겨 줘").is_none());
@@ -143,7 +146,6 @@ fn an_unclear_or_incomplete_plan_starts_nothing() {
         assert!(spans(&team, raw, own), "{raw}");
     }
     assert!(lab.launch(&team, &[1, 9]).1.is_err());
-    assert!(lab.launch(&team, &[2, 2]).1.is_err());
     assert_eq!(lab.launch(&team, &[2, 3]).1.unwrap_err(), BASE);
     let named = lab.plan(PEER, 4, "@web @api @docs 맞춰 줘").unwrap();
     assert!(lab.launch(&named, &[1, 2]).1.is_err());
@@ -182,6 +184,25 @@ fn five_workers_wait_for_the_owner_without_a_slot_and_survive_a_restart() {
     assert_eq!(decide(&lab.h, &run, true, &listed["teams"][0]["ask"]).unwrap()["state"], "held");
     assert!(!live(&lab.h.store.lock().unwrap().db, &lab.sid));
     assert_eq!(lab.reports().len(), 1);
+}
+
+#[test]
+fn a_conversation_whose_team_waits_for_the_owner_is_not_put_away() {
+    let lab = Lab::new();
+    let team = lab.plan(PEER, 4, "워커에게 나눠서 맡겨 줘").unwrap();
+    let (run, reply) = lab.launch(&team, &[1, 2]);
+    reply.unwrap();
+    let manage = |action: &str| {
+        let mut r = lab.h.remote.lock().unwrap();
+        r.rooms.get_mut(&lab.sid).unwrap()["pending"] = json!(true);
+        lifecycle::manage(&lab.h, &mut r, &json!({"session":lab.sid,"action":action,"expected":0}), "local")
+    };
+    // The owner's yes would start it in a conversation nobody sees.
+    for action in ["archive", "preview"] {
+        assert!(manage(action).unwrap_err().starts_with("실행, 승인 요청"), "{action}");
+    }
+    decide(&lab.h, &run, false, &Value::Null).unwrap();
+    manage("archive").unwrap();
 }
 
 #[test]
@@ -302,6 +323,141 @@ fn a_late_stop_reaches_neither_the_next_team_nor_one_that_applies() {
     intent("open");
     assert_eq!(stop(&new)["state"], "stopping");
     assert_eq!(lab.state(&new).as_deref(), Some("stopping"));
+    // Held while the stop was on its way, it does not go on by itself either.
+    let held = json!({"phase":"crosscheck","applied":[],"reason":"확인","block":"running","apply":new});
+    for (state, reason, link) in [("applying", "확인", json!(new)), ("held", "작업 중단", Value::Null)] {
+        set("held", held.clone());
+        intent(state);
+        let seen = stop(&new);
+        assert_eq!((&seen["state"], &seen["reason"]), (&json!("held"), &json!(reason)));
+        assert_eq!(row(&lab.h.store.lock().unwrap(), &new).unwrap().unwrap().2["apply"], link);
+    }
+}
+
+/// `(repository, whom it waits for, task)` of each worker.
+fn chain(lab: &Lab, team: &Value, tasks: &[(usize, &[usize], &str)]) -> (String, R<String>) {
+    let raw = json!(tasks.iter().map(|t| json!({"task":t.2,"repo":t.0,"dependsOn":t.1.iter().map(|d| d + 1).collect::<Vec<_>>()})).collect::<Vec<_>>()).to_string();
+    let specs = parse_remote_plan(&raw, "goal", "codex", Some("m"), |_| Ok(vec![])).unwrap();
+    let run = id();
+    let out = launch(&lab.h, team, &specs, Launch { session: &lab.sid, run: &run, goal: "goal", provider: "codex", model: Some("m"), raw: &raw, starts: json!(0) });
+    (run, out)
+}
+impl Lab {
+    /// Providers are scripts from here on. The check of each repository says `say`.
+    fn scripted(&self, say: &str) {
+        std::fs::create_dir_all(self.dir.path().join("projects.fake")).unwrap();
+        std::fs::write(self.dir.path().join("projects.fake/say.json"), json!({"변경 결과만 검증":say}).to_string()).unwrap();
+    }
+    fn stored(&self, team: &str) -> (Value, Value) {
+        let (_, plan, result) = row(&self.h.store.lock().unwrap(), team).unwrap().unwrap();
+        (plan, result)
+    }
+    fn becomes(&self, team: &str, state: &str) {
+        let start = std::time::Instant::now();
+        while self.state(team).as_deref() != Some(state) {
+            assert!(start.elapsed().as_secs() < 180 && self.state(team).is_some_and(|s| matches!(s.as_str(), "multi" | "recovering")), "{:?} {}", self.state(team), self.stored(team).1);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    /// The folder of every worker that was started, in order.
+    fn workers(&self, plan: &Value) -> Vec<(String, PathBuf)> {
+        let calls = std::fs::read_to_string(self.dir.path().join("projects.fake/calls")).unwrap_or_default();
+        let ids: Vec<&Value> = plan["workers"].as_array().unwrap().iter().map(|w| &w["turn"]["session"]).collect();
+        calls.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|c| ids.contains(&&c["session"]))
+            .map(|c| (c["session"].as_str().unwrap().to_owned(), c["root"].as_str().unwrap().into())).collect()
+    }
+    fn log(&self, name: &str) -> usize {
+        git(&self.dir.path().join(name), &["log", "--no-merges", "--format=%s"]).lines().count()
+    }
+}
+
+#[test]
+fn who_shares_a_folder_is_planned_as_in_the_window() {
+    // As in `prototype/scheduler.test.cjs`, in the order they run.
+    for (edges, repos, first, turns) in [
+        (vec![vec![], vec![]], vec![1, 1], vec![0, 1], vec![vec![], vec![]]),
+        (vec![vec![], vec![0]], vec![1, 1], vec![0, 0], vec![vec![], vec![0]]),
+        (vec![vec![], vec![0], vec![1]], vec![0, 1, 1], vec![0, 1, 1], vec![vec![], vec![0], vec![1]]),
+        (vec![vec![], vec![0], vec![0]], vec![0, 1, 1], vec![0, 1, 2], vec![vec![], vec![0], vec![0]]),
+        (vec![vec![], vec![0], vec![0]], vec![1, 1, 1], vec![0, 0, 0], vec![vec![], vec![0], vec![0, 1]]),
+        (vec![vec![], vec![], vec![0, 1]], vec![1, 1, 1], vec![0, 0, 0], vec![vec![], vec![0], vec![0, 1]]),
+        (vec![vec![], vec![0], vec![1]], vec![1, 0, 1], vec![0, 1, 0], vec![vec![], vec![0], vec![1, 0]]),
+    ] {
+        let specs: Vec<_> = edges.iter().enumerate().map(|(n, after)| RemoteWorkerSpec { task: "t".into(), provider: "codex".into(), model: None, after: after.clone(), plan: None, row: n }).collect();
+        assert_eq!(folders(&specs, &repos), (first, turns), "{edges:?} {repos:?}");
+    }
+}
+
+#[test]
+fn steps_of_one_repository_are_planned_into_one_worktree() {
+    let lab = Lab::new();
+    let team = lab.plan(PEER, 4, "워커에게 나눠서 맡겨 줘").unwrap();
+    // Named in another order than they run in.
+    let (run, reply) = chain(&lab, &team, &[(2, &[2], "last"), (3, &[], "alone"), (2, &[3], "first"), (1, &[], "base")]);
+    assert!(reply.unwrap().contains("실행 컴퓨터에서 허용"));
+    assert_eq!(lab.state(&run).as_deref(), Some("asking"));
+    let (plan, _) = lab.stored(&run);
+    let find = |task: &str| plan["workers"].as_array().unwrap().iter().find(|w| w["turn"]["prompt"].as_str().unwrap().starts_with(task)).unwrap().clone();
+    let (first, last, alone, base) = (find("first"), find("last"), find("alone"), find("base"));
+    let sid = |w: &Value| w["turn"]["session"].as_str().unwrap().to_owned();
+    let lane = |n: usize| plan["lanes"].as_array().unwrap().iter().find(|l| l["git"]["project"] == json!(lab.repos[n])).unwrap().clone();
+    // Each in the repository it was planned for.
+    assert_eq!((&base["turn"]["workspace"]["project"], &alone["turn"]["workspace"]["project"]), (&json!(lab.repos[0]), &json!(lab.repos[2])));
+    assert_eq!(lane(1)["trees"], json!({sid(&first):sid(&first),sid(&last):sid(&first)}));
+    assert_eq!(lane(2)["trees"], json!({sid(&alone):sid(&alone)}));
+    assert_eq!((&last["after"], &first["after"]), (&json!([first["turn"]["run"]]), &json!([base["turn"]["run"]])));
+    assert!(last["turn"]["prompt"].as_str().unwrap().contains(GOES_ON) && !first["turn"]["prompt"].as_str().unwrap().contains(GOES_ON));
+    let at = |id: &str| lab.dir.path().join("worktrees").join(id).is_dir();
+    assert!(at(&sid(&first)) && at(&sid(&alone)) && !at(&sid(&last)));
+    assert!(lane(1)["git"].get("crew").is_none() && lane(1)["git"]["requiresTest"] == true);
+}
+
+#[test]
+fn only_another_repository_is_worked_on_without_a_question() {
+    let mut lab = Lab::new();
+    lab.scripted("SKIFF_PASS");
+    let team = lab.plan(PEER, 4, "@api 응답을 단계로 나눠서 맡겨 줘").unwrap();
+    let (run, reply) = chain(&lab, &team, &[(1, &[], "[write:one.txt] 하나"), (1, &[0], "[write:two.txt] 둘")]);
+    let reply = reply.unwrap();
+    assert!(!reply.contains("허용"), "{reply}");
+    lab.becomes(&run, "complete");
+    let (plan, result) = lab.stored(&run);
+    assert_eq!((plan["lanes"].as_array().unwrap().len(), &plan["command"], &plan["lanes"][0]["git"]["requiresTest"]), (1, &json!(""), &json!(false)));
+    let ran = lab.workers(&plan);
+    assert_eq!((ran.len(), &ran[0].1), (2, &ran[1].1), "{ran:?}");
+    let api = lab.dir.path().join("api");
+    assert!(["one.txt", "two.txt"].iter().all(|f| api.join(f).exists()));
+    assert_eq!((lab.log("api"), lab.log("web")), (2, 1), "one commit for the worktree");
+    assert_eq!((result["applied"].as_array().unwrap().len(), &result["test"]), (1, &Value::Null));
+    assert_eq!(lab.reports().len(), 1);
+    let applied = |lab: &Lab| -> String { lab.h.store.lock().unwrap().db.query_row("SELECT state FROM applies WHERE id=?1", [&run], |r| r.get(0)).unwrap() };
+    assert_eq!(applied(&lab), "applied");
+
+    // The daemon ended after Git was through and before it was written down,
+    // or while the answer was written.
+    for phase in [json!({"phase":"finishing","applied":[],"merged":{}}), json!({"phase":"finishing"}), json!({"phase":"synthesis"})] {
+        let mut out = result.clone();
+        out.as_object_mut().unwrap().extend(phase.as_object().unwrap().clone());
+        lab.h.store.lock().unwrap().db.execute("UPDATE finales SET state='multi',result=?2 WHERE id=?1", params![run, out.to_string()]).unwrap();
+        let dir = lab.dir.path().to_owned();
+        lab.h = open(&dir);
+        lab.h.recover_multi().unwrap();
+        lab.becomes(&run, "complete");
+        assert_eq!((lab.workers(&plan).len(), lab.log("api")), (2, 2), "{phase}");
+    }
+}
+
+#[test]
+fn a_check_that_does_not_pass_holds_the_only_repository() {
+    let lab = Lab::new();
+    lab.scripted("빠진 것이 있습니다.\nHOLD");
+    let team = lab.plan(PEER, 4, "@api 응답을 고쳐 줘").unwrap();
+    let (run, reply) = chain(&lab, &team, &[(1, &[], "[write:one.txt] 하나")]);
+    reply.unwrap();
+    lab.becomes(&run, "held");
+    assert_eq!((lab.log("api"), lab.dir.path().join("api/one.txt").exists()), (1, false));
+    let report = &lab.reports()[0];
+    assert!(report.starts_with("작업을 보류했습니다.") && report.contains("빠진 것이"), "{report}");
 }
 
 /// A team of the peer in the first two repositories. Its workers are done, the
@@ -422,6 +578,19 @@ fn a_repository_withdrawn_during_the_last_check_stops_every_branch() {
     assert_eq!(t.result()["block"], "approval");
     assert_eq!(Asked::now(&t.lab), t.heads);
     assert_eq!(t.runs(), 1);
+}
+
+#[test]
+fn a_share_that_ends_before_any_check_is_the_reason_the_dialog_gives() {
+    let t = Asked::new("auto");
+    // As the owner's yes does it.
+    let gits: Vec<&Value> = t.plan["lanes"].as_array().unwrap().iter().map(|l| &l["git"]).collect();
+    crate::host::apply::register_team(&t.lab.h.store.lock().unwrap().db, &t.id, &gits).unwrap();
+    t.lab.publish(true, 4, Some(1));
+    t.lab.h.resume_multi(&t.id, &t.plan, &mut t.result());
+    assert_eq!((t.result()["block"].as_str(), t.runs()), (Some("share"), 0));
+    let seen = t.ask("status", &Value::Null)["applies"][0].clone();
+    assert_eq!((seen["state"].as_str(), seen["block"].as_str(), seen["reason"].as_str()), (Some("held"), Some("share"), Some(CHANGED)), "{seen}");
 }
 
 #[test]

@@ -5,6 +5,7 @@ const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_pro
 const {randomUUID}=require('node:crypto'),{Server,utils}=require('ssh2');
 const assert=require('node:assert/strict');
 const {fixture,sleep}=require('./fixture.cjs'),{connect}=require('./host-client.cjs');
+if(process.argv[2]||process.env.SKIFF_TEST_HANDOFF)process.env.SKIFF_REAL_PROVIDERS='1';
 const win=process.platform==='win32';
 async function test(){
  const f=fixture(),root=f.base,dir=path.join(root,'repo'),remote=path.join(root,'remote');

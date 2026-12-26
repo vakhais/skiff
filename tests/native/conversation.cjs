@@ -2,6 +2,7 @@
 // Opt-in Codex subscription. Build: node tests/native/build.cjs CONVERSATION
 const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process');
 const {fixture,sleep}=require('./fixture.cjs');
+process.env.SKIFF_REAL_PROVIDERS='1';
 const check=(ok,label)=>{if(!ok)throw Error(label)};
 function alive(pid){
  try{process.kill(pid,0);return true}catch(e){if(e.code==='ESRCH')return false;throw e}

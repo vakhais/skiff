@@ -143,3 +143,11 @@ test('only what the provider can do is offered',async()=>{
  assert.equal(c.env.sendWay(c.s),'Queue','screens cannot be added to a running turn');
  assert.deepEqual(c.ways(),{labels:['바로 반영','대기열','중단 후 실행'],disabled:['바로 반영'],now:'대기열'})
 });
+test('an instruction that came back and cannot be stored leaves the field to who has it',async()=>{
+ for(const [draft,edit,left,copies] of [['',null,'지시 A',{}],['쓰던 글',null,'쓰던 글',{x1:'지시 A'}],['',{ask:true},'',{x1:'지시 A'}]]){
+  const t=setup();t.say('첫 요청');await wait();
+  t.env.changeQueue=()=>false;t.s.draft=draft;if(edit)t.s.edit=edit;
+  await t.env.requeueSteer(t.s,{steers:[]},{id:'x1',text:'지시 A'});
+  assert.deepEqual([t.s.draft,{...t.s.draftCopies}],[left,copies])
+ }
+});
