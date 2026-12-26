@@ -217,6 +217,25 @@ fn a_run_answers_for_what_it_changed_beside_the_hooks() {
 }
 
 #[test]
+fn finishing_the_same_run_id_in_another_project_keeps_the_first_run_live() {
+    let first = lab(true);
+    let other = lab(true);
+    let hooks = first.root.join(".git/hooks");
+    git(&first.root, &["config", "core.hooksPath", &crate::agent::plain(&hooks).replace('\\', "/")]).unwrap();
+    put(&hooks, "pre-commit", "#!/bin/sh\nexit 0\n");
+    let id = Uuid::new_v4().to_string();
+    entered(&first.db, &first.project, &id, &first.root).unwrap();
+    entered(&other.db, &other.project, &id, &other.root).unwrap();
+    left(&other.db, &other.project, &id, &other.root, None).unwrap();
+    // Checking before the new hook appears must not discard the live baseline.
+    assert!(first.due().is_empty());
+    put(&hooks, "commit-msg", "#!/bin/sh\nexit 0\n");
+    assert_eq!(first.names(), ["commit-msg"]);
+    left(&first.db, &first.project, &id, &first.root, None).unwrap();
+    assert!(load(&first.db, &first.project).unwrap().runs.is_empty());
+}
+
+#[test]
 fn a_run_answers_for_the_files_it_left_whoever_commits_them() {
     use checkpoint::Source;
     let l = hooked(".githooks");

@@ -73,8 +73,10 @@ pub(crate) enum Place<'a> {
 }
 
 static RECORD: Mutex<()> = Mutex::new(());
-/// Runs of this process. The start of any other was left by one that is gone.
-static LIVE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+/// Run IDs belong to a project's record. Closing one must not retire the
+/// baseline of a run with the same ID in another project or profile.
+type LiveRun = (PathBuf, String);
+static LIVE: LazyLock<Mutex<HashSet<LiveRun>>> = LazyLock::new(Default::default);
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Record {
@@ -280,8 +282,10 @@ fn beside(s: &Spot, mine: &Spot) -> BTreeMap<String, (String, String)> {
 }
 /// Notes what a run changed beside the hooks. Also while it goes on: it can ask
 /// for a commit itself.
-fn settle(r: &mut Record, mine: &Spot) -> bool {
-    let live = LIVE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+fn settle(db: &Path, project: &str, r: &mut Record, mine: &Spot) -> bool {
+    let key = file(db, project);
+    let live: HashSet<String> = LIVE.lock().unwrap_or_else(|e| e.into_inner())
+        .iter().filter(|(path, _)| *path == key).map(|(_, id)| id.clone()).collect();
     let mut moved = false;
     for (id, run) in std::mem::take(&mut r.runs) {
         for (name, (key, is)) in spot(&run.folder).map(|s| beside(&s, mine)).unwrap_or_default() {
@@ -401,7 +405,7 @@ pub(crate) fn outstanding(db: &Path, project: &str, root: &Path, place: Place, n
         let mut r = load(db, project)?;
         let head = line(&mine.top, &["rev-parse", "--verify", "HEAD^{commit}"])?;
         let tips: Vec<String> = std::iter::once(head).chain(from.iter().cloned()).collect();
-        let moved = settle(&mut r, &mine);
+        let moved = settle(db, project, &mut r, &mine);
         if scan(&mut r, &mine.top, &tips)? || moved { save(db, project, &r)?; }
         r
     };
@@ -542,15 +546,15 @@ pub(crate) fn entered(db: &Path, project: &str, run: &str, folder: &Path) -> Res
     }
     let _one = one();
     let mut r = load(db, project)?;
-    settle(&mut r, &mine);
-    LIVE.lock().unwrap_or_else(|e| e.into_inner()).insert(run.to_owned());
+    settle(db, project, &mut r, &mine);
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).insert((file(db, project), run.to_owned()));
     r.runs.insert(run.to_owned(), Run { folder: folder.to_owned(), files, kept });
     save(db, project, &r)
 }
 /// When it is over. `seen`: the record of what it changed. Without a whole one
 /// Git tells.
 pub(crate) fn left(db: &Path, project: &str, run: &str, folder: &Path, seen: Option<&Value>) -> Result<()> {
-    LIVE.lock().unwrap_or_else(|e| e.into_inner()).remove(run);
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).remove(&(file(db, project), run.to_owned()));
     let root = root(db, project)?;
     let mine = spot(&root)?;
     let top = if folder == root { mine.top.clone() } else { spot(folder)?.top };
@@ -576,7 +580,7 @@ pub(crate) fn left(db: &Path, project: &str, run: &str, folder: &Path, seen: Opt
     }
     let _one = one();
     let mut r = load(db, project)?;
-    let mut moved = settle(&mut r, &mine);
+    let mut moved = settle(db, project, &mut r, &mine);
     before.retain(|p, _| !r.changed(p));
     if !before.is_empty() {
         let was = if before.values().any(Option::is_none) { listed(&top, head.unwrap_or("HEAD"))? } else { Default::default() };
