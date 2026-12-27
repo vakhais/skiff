@@ -1,4 +1,32 @@
 'use strict';
+// A target is a repository. A room is a grant to one conversation's place
+// in it. Never let the order of rooms pick a previous team's checkout.
+function gitSharedRepos(room,rooms){
+ if(!room?.gitRead||room.offline)return [];
+ const visible=rooms.filter(x=>x.peer===room.peer&&x.scope===room.scope&&x.gitRead&&!x.offline);
+ const here=visible.find(x=>x.id===room.id&&x.start===room.start&&x.target===room.target);
+ if(!here)return [];
+ const main=here.parent?visible.find(x=>x.id===here.parent):here;
+ const crew=main?.crewId&&main.crewId===here.crewId;
+ const row=x=>({id:x.id,target:x.target||x.id,name:x.repo||x.name,start:x.start});
+ const byRepo=new Map([[here.target||here.id,row(here)]]);
+ // Older catalogs without a team identity can only select ordinary main
+ // conversations. A withdrawn worker grant must not fall through to one.
+ const candidates=visible.filter(x=>x.target&&!x.verification&&(crew?
+  x.id===main.id||x.parent===main.id&&x.crewId===main.crewId:
+  !here.parent&&!x.parent&&!x.worktree&&!x.crewId));
+ candidates.sort((a,b)=>a.target.localeCompare(b.target)||Number(!!a.parent)-Number(!!b.parent)||
+  Number(!!b.gitMerged)-Number(!!a.gitMerged)||(a.position??Infinity)-(b.position??Infinity)||a.id.localeCompare(b.id));
+ for(const x of candidates){
+  if(byRepo.has(x.target))continue;
+  const next=row(x);
+  if(here===main&&x.parent&&x.gitMerged===true){
+   next.via={session:main.id,start:main.start,crewId:main.crewId,target:x.target}
+  }
+  byRepo.set(x.target,next)
+ }
+ return [...byRepo.values()]
+}
 // Assign a lane to each parent still to come in a topological log. Use the
 // same lane for a first parent until two paths converge on an existing lane.
 function gitLanes(commits){

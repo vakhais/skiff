@@ -1,7 +1,11 @@
 //! Git paths and starting revisions are owned by the native host.
 mod suite;
+mod repair;
+pub(crate) use repair::correct;
 pub(super) use suite::{known, npm_files, run_line};
 mod dependencies;
+mod build_output;
+pub(crate) use build_output::BuildOutput;
 #[cfg(test)]
 mod crew_tests;
 #[cfg(test)]
@@ -31,6 +35,9 @@ struct Batch {
     test_attempt: Option<Value>,
     #[serde(default)]
     deps_hash: Option<String>,
+    /// Only the output witnessed during this batch's integration check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    build_hash: Option<String>,
     #[serde(skip)]
     tested: bool,
     /// What the user let run for it, when a worker had changed the test.
@@ -457,34 +464,37 @@ impl Batch {
         Ok(b)
     }
     fn retire(&self, store: &Path, id: &str) -> Result<()> {
-        // Removed before the app died in an earlier cleanup.
-        if self.finished && !path(store, id)?.try_exists().map_err(|e| e.to_string())? {
-            return Ok(());
-        }
-        let p = tree(store, &self.root, id)?;
-        // Kept to the end: an editor may have it open, or be about to.
+        let p = path(store, id)?;
+        // Do not dismantle a retained checkout. Even the dependency copy
+        // stays in place if a lock, local file or changed tip bars removal.
         let _use = super::workspace::editor::closing(&p)?;
-        clean(&p)?;
-        if id == self.integration {
-            if let Some(expected) = &self.deps_hash {
-                let modules = p.join("node_modules");
-                if dependencies::fingerprint(&modules).as_ref().ok() == Some(expected) {
-                    fs::remove_dir_all(modules).map_err(|e| e.to_string())?;
+        workspace::alone(&self.root, || {
+            let gone = || -> Result<()> {
+                let branch = format!("branch refs/heads/skiff/{id}");
+                if p.try_exists().map_err(|e| e.to_string())?
+                    || quiet(&self.root, &["worktree", "list", "--porcelain", "-z"])?
+                        .split('\0').any(|v| v == branch)
+                {
+                    return Err("워크트리 등록과 작업 폴더를 확인하세요.".into());
                 }
+                Ok(())
+            };
+            if self.finished && !p.try_exists().map_err(|e| e.to_string())? {
+                return gone(); // Restart after removal, before saving its result.
             }
-        }
-        if !quiet(&p, &["status", "--porcelain", "--ignored", "-uall"])?.is_empty() {
-            return Err("추적되지 않은 파일이 남아 있습니다.".into());
-        }
-        let tip = self.tip.as_deref().ok_or("통합 결과 없음")?;
-        git(&self.root, &["merge-base", "--is-ancestor", tip, "HEAD"])?;
-        git(
-            &self.root,
-            &["merge-base", "--is-ancestor", &head(&p)?, tip],
-        )?;
-        let run = if self.record.as_ref().is_some_and(|(db, project)| unseen(db, project, &self.root, &p, "HEAD")) { quiet } else { git };
-        workspace::alone(&self.root, || run(&self.root, &["worktree", "remove", &crate::agent::plain(&p)]))?;
-        Ok(())
+            if tree(store, &self.root, id)? != p {
+                return Err("워크트리 경로가 변경됐습니다.".into());
+            }
+            unlocked(&p)?;
+            clean(&p)?;
+            let tip = self.tip.as_deref().ok_or("통합 결과 없음")?;
+            git(&self.root, &["merge-base", "--is-ancestor", tip, "HEAD"])?;
+            git(&self.root, &["merge-base", "--is-ancestor", &head(&p)?, tip])?;
+            let run = if self.record.as_ref().is_some_and(|(db, project)| unseen(db, project, &self.root, &p, "HEAD")) { quiet } else { git };
+            self.check_ignored(&p, id == self.integration)?;
+            run(&self.root, &["worktree", "remove", &crate::agent::plain(&p)])?;
+            gone()
+        })
     }
     fn cleanup(&self, store: &Path) -> Value {
         let mut removed = Vec::new();
@@ -522,6 +532,7 @@ impl Batch {
             test_scope: None,
             test_attempt: None,
             deps_hash: None,
+            build_hash: None,
             tested: false,
             review: None,
             merging: false,
@@ -604,9 +615,7 @@ impl Batch {
             git(p, &["add", "-A", "--", "."])?;
             if !quiet(p, &["diff", "--cached", "--name-only"])?.is_empty() {
                 let ordered = quiet(p, &["write-tree"])?;
-                self.making = Some(Making { worker: id.into(), before: top, tree: ordered.clone() });
-                self.checkpoint(store)?;
-                git(p, &["commit", "-m", &format!("Skiff worker {}", &id[..8])]).inspect_err(|_| self.refused(store, p))?;
+                self.commit_index(store, id, p, top, &ordered, &format!("Skiff worker {}", &id[..8]))?;
                 tree = Some(ordered);
             }
         }
@@ -615,6 +624,12 @@ impl Batch {
         }
         clean(p)?;
         head(p).map(Ok)
+    }
+    fn commit_index(&mut self, store: &Path, id: &str, at: &Path, before: String, tree: &str, message: &str) -> Result<()> {
+        self.making = Some(Making { worker: id.into(), before, tree: tree.into() });
+        self.checkpoint(store)?;
+        git(at, &["commit", "-m", message]).inspect_err(|_| self.refused(store, at))?;
+        Ok(())
     }
     fn integrate(&mut self, store: &Path) -> Result<Value> {
         let target = tree(store, &self.root, &self.integration)?;

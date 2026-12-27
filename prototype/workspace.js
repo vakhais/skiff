@@ -220,9 +220,18 @@ const foundSources=createFound({esc:s=>esc(s),icon:(...a)=>ic(...a),
 // Both sides show the same question. Keep local delivery metadata in the
 // tooltip, and keep explicitly chosen files and worktree names visible.
 function userBubble(text,stamp='',refs='',source='',run=''){
+ // Older team messages stored a generated routing label as a file source.
+ // Leave the saved row alone, and keep real file sources and references.
+ if(/^워커 분배 · [1-5]개(?: · 독립 워크트리 → .+ 자동 병합)?$/s.test(source))source='';
  const meta=source==='원격 지시'||source.startsWith('에이전트 · ');
  const files=source&&!meta?'<div class="sourceNames">'+esc(source)+'</div>':'';
  return `<article${run?' data-key="user-'+esc(run)+'"':''} class="mine row"><div class="userBlock"><div class="utter"${meta?' title="'+esc(source)+'"':''}>${refs?'<div class="refList">'+refs+'</div>':''}${files}${esc(text)}</div><div class="stamp row">${stamp}</div></div></article>`
+}
+// A transient row, never a saved duplicate or an editable history item.
+function claimedBubble(item){
+ const stamp=item.at?new Date(item.at<1e12?item.at*1000:item.at).toTimeString().slice(0,5):'';
+ const count=(item.shots||0)+(item.picked||0)||item.refs?.length;
+ return userBubble(item.text,stamp?'<time>'+esc(stamp)+'</time>':'',count?'<span class="ref">'+esc('첨부 '+count+'건')+'</span>':'')
 }
 function message(m,j){
  const id=state.current,k=id+'-'+j,s=cur();

@@ -1,5 +1,30 @@
 //! Workers that go on from each other in one worktree.
 use super::*;
+mod cleanup;
+
+#[test]
+fn repair_uses_only_the_unchanged_integration_and_a_fresh_verdict() {
+    let l=Lab::new();
+    let workers=[uid()];
+    let w=&workers[0];
+    let (_,id)=l.start(&workers,&[0]);
+    fs::write(l.at(w).join("source.js"),"export const result = 41;\n").unwrap();
+    l.ask("integrate",&id,&[w],json!({})).unwrap();
+    let lane=json!({"batch":id,"git":{"session":l.owner,"project":"app","tier":4,"workers":workers}});
+    let before=head(&l.at(&id)).unwrap();
+    let edit=json!({"path":"source.js","before":"result = 41","after":"result = 42"});
+    assert!(correct(&l.db,&lane,&before,&edit,"node source.js").is_err());
+    assert!(clean(&l.at(&id)).is_ok());
+    let fixed=correct(&l.db,&lane,&before,&edit,"").unwrap();
+    assert_ne!(fixed,before);
+    assert!(!l.root.join("source.js").exists());
+    assert!(correct(&l.db,&lane,&before,&edit,"").is_err());
+    l.dies(&id);
+    l.ask("resume",&id,&[w],json!({})).unwrap();
+    l.ask("finish",&id,&[w],json!({})).unwrap();
+    assert_eq!(head(&l.root).unwrap(),fixed);
+    assert!(fs::read_to_string(l.root.join("source.js")).unwrap().contains("42"));
+}
 
 struct Lab {
     _dir: tempfile::TempDir,

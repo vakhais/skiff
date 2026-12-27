@@ -366,6 +366,19 @@ function owner(h,options){
  return d
 }
 
+test('a shared claim is shown once and the following queued turn stays visible',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();
+ const first={state:'window',id:'a',version:1,text:'배정 중'},next={state:'waiting',id:'b',version:1,text:'다음 지시'};
+ const take=(version,items)=>d.queue.take(d.room.key,{...h.list(),version,items});
+ take(10,[first,next]);
+ assert.equal(d.queue.claimed(d.room.key)?.text,first.text);
+ assert.deepEqual(d.list(),[next.text]);
+ take(11,[{...first,state:'waiting',reason:'window'},next]);
+ assert.equal(d.queue.claimed(d.room.key),undefined);
+ assert.deepEqual(d.list(),[first.text,next.text]);
+ take(10,[first,next]);assert.equal(d.queue.claimed(d.room.key),undefined,'stale claim ignored');
+ take(12,[]);assert.deepEqual(d.list(),[]);assert.equal(h.ran.length,0)
+});
 test('why a request waits names the computer it waits on',async()=>{
  const h=keeper(),told=[],d=device(h,{wait:(list,host)=>{told.push(host);return waitFor(list)}});
  Object.assign(d.room,{hosted:true,host:'맥북'});await d.poll();d.queue.take(d.room.key,structuredClone(h.list()));await settle();

@@ -328,7 +328,7 @@ function localTree(cursor=state.current){
   const hasPeers=g.members.some(p=>p.peer);
   const row=r=>explorerRow('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider),remoteUI.title(r),r.peer?r.host:remoteUI.machine(),
     [r.repo||r.name,r.branch].filter(Boolean).join(' · '),peer?.key===remoteUI.keyOf(r),
-    r.status,!!r.peer,r.time,false,chatMarks.unread(remoteUI.keyOf(r)));
+    r.status===teamPhases.approval?'승인 대기':r.status,!!r.peer,r.time,false,chatMarks.unread(remoteUI.keyOf(r)));
   const branch=r=>{
    const kids=rooms.filter(k=>k.peer===r.peer&&k.parent===r.id&&!k.verification&&k.status!=='완료');
    if(!kids.length)return row(r);
@@ -1060,7 +1060,7 @@ function projectInspector(){
  const start=planIndex>=0?s.messages.findLastIndex((m,i)=>i<=planIndex&&m.me):s.messages.findLastIndex(m=>m.me);
  const recent=s.messages.slice(Math.max(0,start));
  const request=currentTeam?team.goal:s.messages.findLast(m=>m.me)?.text;
- const status=(currentTeam&&teamPhases[team.phase])||workerState(s);
+ const status=(currentTeam&&teamPhases[testDecisions.has(team)?'approval':team.phase])||workerState(s);
  const scope=new Set(own?[state.current]:[state.current,...allChildren]);
  const requests=localSessionRequests(scope);
  const needs=each(requests,({go,i,item,kind})=>{

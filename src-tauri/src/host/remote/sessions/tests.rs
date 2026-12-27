@@ -24,7 +24,7 @@ fn id() -> String {
 #[test]
 fn only_a_live_main_publishes_a_known_crew_phase() {
     let crew = id();
-    for phase in ["working", "integrating", "checking", "crosscheck", "finishing", "synthesis"] {
+    for phase in ["approval", "working", "integrating", "checking", "repairing", "crosscheck", "finishing", "synthesis"] {
         let mut row = json!({});
         publish_crew(&mut row, &json!({"crewId":crew,"blocked":true,"crewPhase":phase,"goal":"private"}));
         assert_eq!(row, json!({"crewId":crew,"crewPhase":phase}));
@@ -39,6 +39,49 @@ fn only_a_live_main_publishes_a_known_crew_phase() {
         publish_crew(&mut row, &item);
         assert!(row.get("crewPhase").is_none());
     }
+}
+
+#[test]
+fn merged_history_requires_the_current_pair_of_grants_and_a_finished_lane() {
+    let tmp = tempfile::tempdir().unwrap();
+    let h = host(tmp.path());
+    let (main,worker,crew,finale,batch) = (id(),id(),id(),id(),id());
+    let mut r = h.remote.lock().unwrap();
+    r.identity(&h).unwrap();
+    r.computer=true;
+    r.devices.insert("a".into(),json!({"computer":true,"gitRead":true}));
+    let mut owner=json!({"session":true,"scope":"p:one","target":"primary","start":7,"workspace":{"tier":2,"agent":true,"session":main,"project":"infra"}});
+    publish_crew(&mut owner,&json!({"crewId":crew,"blocked":false,"finaleId":finale}));
+    r.rooms.insert(main.clone(),owner);
+    r.rooms.insert(worker.clone(),json!({"session":true,"scope":"p:one","target":"other","parent":main,"crewId":crew,"start":9,
+        "workspace":{"tier":2,"agent":true,"session":worker,"project":"api"}}));
+    let req=json!({"op":"gitRead","session":worker,"start":9,"via":{"session":main,"start":7,"target":"other","crewId":crew}});
+    assert!(git_scope(&r,&req,"a").unwrap().merged.is_some());
+    assert!(git_scope(&r,&json!({"session":worker,"start":9}),"a").unwrap().merged.is_none());
+    let plan = json!({"lanes":[{"batch":batch,"git":{"project":"api","session":main,"workers":[worker]}}]});
+    let result = json!({"applied":[batch],"merged":{batch.clone():{"result":"completed"}}});
+    h.store.lock().unwrap().db.execute("INSERT INTO finales(id,batch,after,plan,state,result,at) VALUES(?1,?2,'[]',?3,'complete',?4,0)",
+        params![finale,batch,plan.to_string(),result.to_string()]).unwrap();
+    let projected = |r:&Remote| {
+        let mut rows=room_list(r,"a");
+        merged_catalog(&h,r,rows.as_array_mut().unwrap()).unwrap();
+        assert!(!rows.to_string().contains(&finale));
+        rows.as_array().unwrap().iter().any(|v| v["id"]==worker && v["gitMerged"]==true)
+    };
+    assert!(projected(&r));
+    for (sid,k,v) in [
+        (&main,"start",json!(8)),(&main,"crewId",json!(id())),(&worker,"crewId",json!(id())),
+        (&worker,"parent",json!(id())),(&worker,"verification",json!(true)),(&worker,"target",json!("foreign")),
+        (&main,"scope",json!("p:two")),(&worker,"start",json!(12)),
+    ] {
+        let old=std::mem::replace(&mut r.rooms.get_mut(sid).unwrap()[k],v);
+        assert!(git_scope(&r,&req,"a").is_err(),"{k}");
+        r.rooms.get_mut(sid).unwrap()[k]=old;
+    }
+    h.store.lock().unwrap().db.execute("UPDATE finales SET result=json_set(result,'$.applied',json('[]')) WHERE id=?1",[&finale]).unwrap();
+    assert!(!projected(&r));
+    r.devices.get_mut("a").unwrap()["gitRead"]=json!(false);
+    assert!(git_scope(&r,&req,"a").is_err());
 }
 
 #[test]
@@ -104,6 +147,49 @@ fn fixture() -> (tempfile::TempDir, Arc<Host>, Value) {
         "history":[{"id":a,"turns":[{"run":"old","prompt":"hello","text":"world","changes":"local files","thread":"local thread","activity":"local activity"}]}]});
     drop(r);
     (tmp, h, catalog)
+}
+#[test]
+fn the_window_can_leave_after_announcing_a_crew() {
+    let (_tmp,h,mut c)=fixture();
+    let (crew,task,run,next)=(id(),id(),id(),id());
+    let main=c["items"][0]["id"].clone();
+    let child=c["items"][1]["id"].as_str().unwrap().to_owned();
+    c["items"][0]["blocked"]=json!(true);
+    c["items"][0]["crewId"]=json!(crew);
+    c["items"][0]["crewPhase"]=json!("working");
+    c["items"][0]["finaleId"]=json!(task);
+    c["items"][1]["crewId"]=json!(crew);
+    c["items"][1]["status"]=json!("선행 작업 대기");
+    let mut r=h.remote.lock().unwrap();
+    catalog(&h,&mut r,&c).unwrap();
+    let plan=json!({"lanes":[{"git":{"session":main,"project":"app"}}],
+        "workers":[{"turn":{"session":child,"workspace":{"project":"web"},"run":run}}]});
+    let out=json!({"phase":"working","attempts":{(run.clone()):next}});
+    h.store.lock().unwrap().db.execute(
+        "INSERT INTO finales VALUES(?1,'b','[]',?2,'multi',?3,1)",
+        params![task,plan.to_string(),out.to_string()]).unwrap();
+    let get=|v:&Value,id:&str| v["rooms"].as_array().unwrap().iter().find(|t| t["id"]==id).cloned().unwrap_or_default();
+    let first=list(&h,&r,&json!({}),"peer").unwrap();
+    assert_eq!(get(&first,&child)["status"],"선행 작업 대기");
+    h.publish(&child,&run,json!({"done":{"error":"stopped"}}));
+    h.publish(&child,&next,json!({"prompt":"private payload"}));
+    let live=list(&h,&r,&json!({"since":first["revision"]}),"peer").unwrap();
+    assert_eq!(get(&live,&child)["status"],"실행 중");
+    h.publish(&child,&next,json!({"text":"a delta"}));
+    assert_eq!(list(&h,&r,&json!({"since":live["revision"]}),"peer").unwrap()["unchanged"],true);
+    h.publish(&child,&next,json!({"done":{"result":{"text":"private payload"}}}));
+    let v=list(&h,&r,&json!({"since":live["revision"]}),"peer").unwrap();
+    assert_eq!(get(&v,&child)["status"],"완료");
+    assert!(!v.to_string().contains(&task) && !v.to_string().contains("private payload"));
+    h.store.lock().unwrap().db.execute("UPDATE finales SET result=json_set(result,'$.phase','repairing')",[]).unwrap();
+    h.team_changed();
+    let v=list(&h,&r,&json!({"since":v["revision"]}),"peer").unwrap();
+    assert_eq!(get(&v,main.as_str().unwrap())["crewPhase"],"repairing");
+    assert!(get(&list(&h,&r,&json!({}),"other").unwrap(),&child).is_null());
+    r.rooms.get_mut(&child).unwrap()["crewId"]=json!(id());
+    assert_eq!(get(&list(&h,&r,&json!({}),"peer").unwrap(),&child)["status"],"선행 작업 대기");
+    r.private.insert(child.clone());
+    assert!(get(&list(&h,&r,&json!({}),"peer").unwrap(),&child).is_null());
 }
 #[test]
 fn registration_priority_survives_republish_privacy_and_restart() {

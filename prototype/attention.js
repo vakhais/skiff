@@ -59,7 +59,7 @@ function nextChat(rows,current){
  const next=rows[(at+1)%rows.length];
  return next&&next.key!==current?next:null
 }
-const asksUser=status=>/^(?:승인|질문|판단|병합) 대기$/.test(status||'');
+const asksUser=status=>/^(?:통합 검사 승인|승인|질문|판단|병합) 대기$/.test(status||'');
 
 const readKey='skiff.view.read.'+storageKey;
 const chatMarks=(()=>{

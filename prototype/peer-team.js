@@ -4,7 +4,7 @@
 // and says what it does; here it is only shown while it lives, and stopped.
 // How it ended is written into the conversation by the host.
 const createPeerTeam=({rpc,usable,writable,phases,button,escape,offline,changed,notify,clock=Date.now})=>{
- const states={asking:'통합 테스트 승인 대기',recovering:'다시 시작 중',stopping:'중단 중'};
+ const states={asking:'통합 검사 승인 대기',recovering:'다시 시작 중',stopping:'중단 중'};
  const live=t=>!!t&&(t.state==='multi'||!!states[t.state]);
  // Applying is not left half done, and one that starts again is not ready.
  const begun=t=>t.phase==='finishing'||(t.repos||[]).some(x=>x.applied);

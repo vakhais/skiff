@@ -1,7 +1,6 @@
 // A team that this window plans over two repositories, with the real daemon and
-// worktrees. The provider is a script (agent.rs, `<registry>.fake/`): no
-// account, no network. tests/native/team.cjs opens its gates and compares what
-// is drawn here with the folders and branches on the disk.
+// worktrees. tests/native/team.cjs uses a script (agent.rs, `<registry>.fake/`).
+// Only the explicit first-live phase sends a real request in the paired check.
 (async()=>{
  if(desktop.child)return;
  const emit=window.__TAURI__.event.emit,pause=ms=>new Promise(r=>setTimeout(r,ms));
@@ -95,8 +94,221 @@
   const phase=await sourceApi('local_projects',{action:'restartPhase'});
   await until(()=>desktop.ready,'init');await workspaceReady;await refreshRoots();
   await until(()=>hostQueue.on()&&!hostQueue.pending(),'the host keeps the queue');
+  if(['first-live','first-open','first-watch','first-connect'].includes(phase)){
+   // Pair and open one empty conversation *before* sending. The Windows
+   // runner acknowledges the viewer over SSH, never through a chat message.
+   const owner=phase==='first-live'||phase==='first-open',send=phase==='first-live'||phase==='first-watch';
+   const prompt='이전에 병합 보류한 작업을 이번에는 메인 1명과 워커 5명으로 진행해. 아래 5개는 서로 독립적이니 각자 별도 Git 워크트리에서 병렬로 작업해. 새 하위 워커는 만들지 마. 댓글 기능에 쓸 텍스트 파일을 각 저장소 루트에 하나씩 추가해. 각 파일에는 지정한 값 한 줄만 써. 1) Claude Code는 app의 title.txt에 Comments 2) AGY는 api의 limit.txt에 500 3) Codex는 app의 empty.txt에 Empty 4) Claude Code는 api의 kind.txt에 comment 5) AGY는 app의 send.txt에 Post. 담당 파일만 추가하고 워커는 Git 명령을 실행하지 마. 등록된 통합 검사를 통과하면 이번에는 두 저장소 모두 main에 자동 병합해. 결과는 한 문장으로 알려줘.';
+   const mark=data=>emit('smoke-progress',data);
+   const barrier=name=>until(async()=>{await pause(200);return (await remoteUI.api('status')).machine===name},name,60000);
+   const log=owner?'#history':'#peerLog';
+   const first=()=>{
+    const nodes=$$(log+' article.mine .utter');
+    return nodes.length===1&&nodes[0].textContent===prompt&&nodes[0].getBoundingClientRect().width>0&&!nodes[0].querySelector('.sourceNames')
+   };
+   if(owner){
+    loadProviders();
+    await until(()=>providerOrder.every(id=>agentProviders.some(p=>p.id===id&&p.ready)),'installed providers');
+    const roots=['app','api'].map(name=>localRoots.find(r=>r.name===name));
+    ensure(roots.every(Boolean)&&localRoots.length===2,'only the two sample repositories');
+    state.repoGroups=[{id:crypto.randomUUID(),ids:roots.map(r=>r.id),name:'Sample',testCommand:'node verify.cjs'}];
+    newAgentChat('codex',roots[0]);await until(()=>box(),'composer');
+    main=cur();setMode(main,4);render();await save();await hostStore.flush();
+    await remoteUI.publish(true);await remoteUI.refresh();
+    await mark({diag:true,ready:main.uid});
+    await barrier('Ready');
+    if(send){
+     await say(prompt);
+     await until(()=>testDecisions.has(main.team)||['failed','interrupted','done'].includes(main.team?.phase),'plan',125000);
+     const team=main.team,approval=testDecisions.get(team)?.approval;
+     await mark({stage:'plan',providers:team.slots,isolated:team.isolated,lanes:team.batches?.length});
+     ensure(first()&&team.isolated&&team.slots?.length===5&&approval?.command==='node verify.cjs'&&approval.repos.length===2,'test scope and local first message');
+     await remoteUI.publish(true);
+     await barrier('Seen');
+     ensure(first(),'local prompt before approval');
+     click('team:allowTest')
+    }
+   }else{
+    const [peer]=Object.keys((await remoteUI.api('status')).peers);
+    await remoteUI.refresh();
+    const room=remoteUI.rooms().find(r=>r.peer===peer&&r.session&&!r.parent&&r.provider==='codex');
+    ensure(room,'shared session');await remoteUI.view(room);
+    await until(()=>$('#peerLog')&&!remoteUI.current()?.offline,'open on viewer');
+    await mark({diag:true,opened:room.id});
+    if(send){
+     await until(first,'shared first message',160000);
+     await mark({stage:'seen'})
+    }
+   }
+   if(send){
+    let last,observed=false;
+    await until(async()=>{
+     const room=owner?main.team:remoteUI.current(),step=owner?room.phase:room.crewPhase;
+     const lines=$$(log+' .crewLine'),labels=$$(log+' .crewList > .row > details > summary > .end');
+     const done=labels.filter(t=>t.textContent==='완료').length;
+     if(step==='failed'||step==='interrupted')throw Error('team stopped '+show());
+     if(lines.length!==1||labels.length!==5)return false;
+     ensure(first(),'original message while working');
+     if(step==='working'&&done<5)observed=true;
+     if(last!==step+'/'+done){
+      last=step+'/'+done;
+      await mark({stage:owner?'local':'viewer',phase:step||'idle',done})
+     }
+     const finished=owner?step==='done':!room.blocked&&!room.offline;
+     return finished&&done===5&&$$(log+' article.reply .markdown').length>=2
+    },'visible completion',720000);
+    const replies=$$(log+' article.reply .markdown').map(el=>el.textContent.trim());
+    const members=$$(log+' .crewList > .row > details > summary .providerMark').map(el=>el.title).sort();
+    ensure(observed&&first()&&members.length===5&&!errors.length,'working and final conversation');
+    if(owner){
+     ensure(main.team.integration?.passed&&!main.team.error&&main.messages.filter(m=>m.me&&m.text===prompt).length===1,'saved question and merge');
+     await save();await hostStore.flush()
+    }
+    // Only digests leave the WebView. No model response in the SSH output.
+    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([prompt,...replies])));
+    await mark({diag:true,final:{session:owner?main.uid:remoteUI.current().id,crew:owner?main.team.crewId:remoteUI.current().crewId,
+     digest:Array.from(new Uint8Array(bytes)).join('-'),members,replies:replies.length}});
+    if(owner)await barrier('Compared')
+   }
+   return await emit('smoke-result','passed')
+  }
   for(const id of providerOrder)agentModels[id]=[];
   main=state.sessions.find(s=>s.uid===localStorage.getItem('team-smoke'))||null;
+  const firstTeam='이전에 병합 보류한 작업을 워커 2명에게 나눠 줘. 새 하위 워커는 만들지 마. 검사 후 자동 병합해.';
+  if(phase==='repair-peer'||phase==='repair-observer'||phase==='repair-rejoined'){
+   // The other computer has handed the plan to skiffd and disconnects
+   // after the first observation. Rely on the ordinary catalog subscription.
+   const two=phase==='repair-observer',size=two?2:5;
+   const [peer]=Object.keys((await remoteUI.api('status')).peers);
+   ensure(peer,'isolated viewer is paired');
+   await remoteUI.refresh();
+   const item=remoteUI.rooms().find(r=>r.peer===peer&&!r.parent&&r.session&&(two?r.status===teamPhases.approval:r.crewId));
+   ensure(item,'paired team visible');
+   await remoteUI.view(item);
+   if(two){
+    const waiting=()=>$('#peerLog article.mine')&&$('#peerTasks')?.textContent.includes(teamPhases.approval);
+    try{await until(waiting,'pending question on peer')}catch(e){
+     const {hosted,offline,blocked,status}=remoteUI.current()||{};
+     throw Error('pending question on peer '+JSON.stringify({hosted,offline,blocked,status,
+      prompt:!!$('#peerLog article.mine'),task:$('#peerTasks')?.textContent.includes(teamPhases.approval)}))
+    }
+    ensure($$('#peerLog article.mine').length===1&&!$('#pendingQueue .queueRow'),'prompt outside waiting queue');
+    await emit('smoke-progress',{phase:'approval',done:0})
+   }
+   const line=()=>$('#peerLog .crewLine');
+   await until(()=>line(),'original team plan',90000);
+   let last;
+   await until(async()=>{
+    const room=remoteUI.current(),stage=room?.crewPhase,row=line();
+    if(!row||room.offline||!stage)return false;
+    const status=[...row.querySelectorAll('.crewList > .row > details > summary > .end')];
+    ensure(status.length===size&&$$('#peerLog .crewLine').length===1,'one inline row for the team');
+    const done=status.filter(el=>el.textContent==='완료').length;
+    const title=row.querySelector('[role="status"]').textContent;
+    const expected=crewPhaseLabel(stage)||(done===size?'워커 '+size+'명 완료':'워커 '+size+'명 중 '+done+'명 완료');
+    ensure(title.startsWith(expected),'visible status '+stage+' '+done+' '+title);
+    ensure($$('#peerLog article.mine').length===1,'one original prompt');
+    if(two)ensure($('#peerLog article.mine .utter')?.textContent===firstTeam,'only the original request on the peer');
+    if(last!==stage+'/'+done){
+     if(phase==='repair-rejoined'&&stage==='interrupted'){
+      // Keep the secondary Git panel open while the owner resumes. The
+      // observer doesn't send the hold signal until this checkout loaded.
+      const pick=gitSharedRepos(room,remoteUI.rooms()).findIndex(x=>x.name==='api'&&!x.via);
+      ensure(pick>0,'live secondary checkout');
+      await remoteUI.action('tool:git');
+      await until(()=>$('.gitLive .gitCommit'),'initial primary history');
+      await gitView.act('repo',pick);
+      await until(()=>$('.gitLive .gitCommit'),'live secondary history');
+      await step('paired Git panel on current checkout before resume')
+     }
+     await emit('smoke-progress',{phase:stage,done});
+     last=stage+'/'+done
+    }
+    return stage==='done'||stage==='interrupted'&&phase!=='repair-rejoined'
+   },'paired progress',660000);
+   ensure(last==='done/'+size,'all workers finished on the peer')
+   if(phase==='repair-rejoined'){
+    const room=remoteUI.current(),peers=remoteUI.rooms();
+    const repos=gitSharedRepos(room,peers),second=repos.findIndex(x=>x.name==='api');
+    ensure(repos.length===2&&second>0&&repos[second].via?.session===room.id,'only the merged lane of this team');
+    const worker=peers.find(x=>x.id===repos[second].id);
+    ensure(worker.parent===room.id&&worker.crewId===room.crewId&&worker.gitMerged,'current grant');
+    const ready=()=>$('.gitLive .gitCommit')&&!$('.gitLive [role="alert"]');
+    await until(ready,'same repository after merge');
+    ensure($('.gitLive [data-git-select="repo"]')?.value===String(second),'keep selected repository through cleanup');
+    await gitView.act('repo',0);
+    await until(ready,'main repository');
+    await gitView.act('commit',0);await until(()=>centre.read()?.files,'main history detail');
+    const prior=centre.read().commit.id;
+    const load=gitView.act('repo',second);
+    ensure(!centre.read(),'clear the previous repository before awaiting Git');
+    await load;await until(ready,'published secondary repository');
+    await gitView.act('commit',0);
+    await until(()=>centre.read()?.files,'merged history detail');
+    ensure(centre.read().id===worker.id&&prior!==centre.read().commit.id,'the other public history');
+    await gitView.act('repo',0);await until(ready,'return to primary');
+    await gitView.act('commit',0);await until(()=>centre.read()?.files,'primary reopened');
+    ensure(centre.read().commit.id===prior,'same primary commit');
+    await step('peer resumed, merged Git detail and return')
+   }
+  }
+  if(phase==='repair-ui'||phase==='repair-owner'||phase==='repair-resume'){
+   // Only the throwaway two-repository fixture in team-repair.cjs.
+   const roots=['app','api'].map(name=>localRoots.find(r=>r.name===name));
+   state.repoGroups=[{id:crypto.randomUUID(),ids:roots.map(r=>r.id),name:'Sample',testCommand:'node verify.cjs'}];
+   const first=firstTeam,later='다음 요청';
+   newAgentChat('codex',roots[0]);await until(()=>box(),'composer');
+   main=cur();setMode(main,4);render();await say(first);
+   await until(()=>testDecisions.has(main.team)&&$('[data-go="team:allowTest"]'),'test permission',90000);
+   const questions=()=>[...document.querySelectorAll('#history article.mine .utter')].filter(q=>q.textContent.includes(first));
+   const pending=()=>[...document.querySelectorAll('#pendingQueue .queueRow')];
+   const waiting=()=>{
+    ensure(questions().length===1&&questions()[0].textContent===first&&!$('#history .emptyConversation'),'one unchanged question while planning');
+    ensure(!$('#pendingQueue .spin')&&!$('#pendingQueue')?.textContent.includes(first),'no pending duplicate');
+    ensure($('.liveInspector')?.textContent.includes('통합 검사 승인 대기'),'specific waiting state');
+    ensure(document.querySelectorAll('[data-go="team:allowTest"]').length===1,'one approval action')
+   };
+   waiting();render();waiting();ensure(!pending().length,'no other messages');
+   await say(later);await until(()=>pending().length===1&&pending()[0].textContent.includes(later),'genuine queued action');
+   waiting();click('delete:0','#pendingQueue ');await until(()=>!pending().length,'remove follow-up');waiting();
+   await step('one visible question, one approval and an independent queue');
+   if(phase==='repair-owner'){
+    await remoteUI.publish(true);
+    await remoteUI.refresh();
+    await step('listening');
+    await until(async()=>{await pause(250);return (await remoteUI.api('status')).machine==='Ready'},'viewer ready',60000)
+   }
+   click('team:allowTest');
+   if(phase==='repair-owner'){
+    await until(()=>main.team?.phase==='working'&&main.team.multi?.id&&!sentPlans.has(main.team.multi),'handoff',90000);
+    await step('close-requested');
+    return await window.__TAURI__.window.getCurrentWindow().close()
+   }
+   await until(()=>['done','interrupted','failed'].includes(main.team?.phase),'repair and merge',180000);
+   if(phase==='repair-resume'){
+    const team=main.team,id=team.multi?.id,prior=team.error,completed=resumeWorkers(main).map(t=>t.run?.id);
+    ensure(id&&team.phase==='interrupted'&&team.integration?.skipped,'initial hold');
+    await until(()=>$('[data-go="team:resume"]')&&!teamBusy(main)&&!running(main),'resume available');
+    click('team:resume');
+    await until(()=>team.multi?.resumeId||team.error&&team.error!==prior,'resume acknowledged',40000);
+    ensure(team.multi?.id===id&&team.multi.resumeId,'same host journal');
+    await until(()=>['done','interrupted','failed'].includes(team.phase),'recheck and merge',180000);
+    ensure(resumeWorkers(main).every((t,i)=>t.run?.id===completed[i]),'no worker ran twice');
+    await step('resumed the held team on the original daemon journal')
+   }
+   const checks=main.messages.filter(m=>m.testResult);
+   ensure(main.team.phase==='done'&&!main.team.error&&main.team.integration?.passed,'merged after recheck');
+   ensure(checks.length===(phase==='repair-resume'?2:1)&&checks.at(-1).testResult.code===0,'one result per attempt');
+   ensure(questions().length===1&&questions()[0].textContent===first&&main.messages.filter(m=>m.me&&m.text===first).length===1,'one saved request');
+   const peerRows=projectSessionRows({provider:main.provider},sessionHistory(main.messages),[]);
+   const prompts=peerRows.filter(t=>t.prompt===first);
+   ensure(prompts.length===1&&peerRows.some(t=>t.crewId===main.team.crewId),'shared request with a separate plan');
+   const view=document.createElement('div');
+   view.innerHTML=userBubble(prompts[0].prompt,'','','',prompts[0].run);
+   ensure(view.querySelector('.utter').innerHTML===questions()[0].innerHTML,'local and shared request render alike');
+   ensure(main.messages.filter(m=>m.teamSummary).length===1&&!pending().length,'one summary');
+   await step('repair, successful recheck, merge and summary')
+  }
   if(phase==='first'){
    state.repoGroups=[{id:crypto.randomUUID(),ids:['app','api'].map(name=>localRoots.find(r=>r.name===name).id),name:'Sample'}];
    await start(4,'api 작업을 워커 셋에게 나눠 맡겨 줘');

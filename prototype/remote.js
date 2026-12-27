@@ -111,7 +111,8 @@ const remoteUI=(()=>{
     provider:s.provider,model:modelOf(s)||null,prior:threadOf(s),
     parent:main===s?null:main.uid,folder:places.owner(s).uid,worktree:!!s.worktree,blocked:teamBusy(main)||!!s.workerWaiting,
     ...(main!==s?{verification:verificationOf(main,s),crewId:s.crewId}:
-      teamBusy(s)&&s.team.crewId?{crewId:s.team.crewId,crewPhase:s.team.phase}:{}),
+      s.team?.crewId?{crewId:s.team.crewId,crewPhase:teamBusy(s)?(testDecisions.has(s.team)?'approval':s.team.phase):null,
+       finaleId:s.team.multi?.id||(s.team.batches?.length===1?s.team.batches[0].finale:null)}:{}),
     limited:modeOf(s)<2,plan:planSessions.has(s.uid),queuePending:!!s.queue.length,
     ...(main!==s&&s.waitsUntil?{status:'재개 대기',waitsUntil:s.waitsUntil}:{status:main===s?mainState(s):workerState(s)}),time:sessionTime(s),position,worker:main===s?null:tag(position)})
   }
@@ -244,7 +245,8 @@ const remoteUI=(()=>{
   if(active){
    const room=rooms.find(r=>keyOf(r)===active.key);
    if(room){
-    const before=delivery(active),renamed=active.host!==room.host||active.name!==room.name,reviewed=reviewable(active),seen=sees(active);
+    const before=delivery(active),phaseChanged=active.status!==room.status||active.crewPhase!==room.crewPhase,
+     renamed=active.host!==room.host||active.name!==room.name,reviewed=reviewable(active),seen=sees(active);
     if(active.browserGeneration!==room.browserGeneration||!room.browserAccess){
      screens.delete(active.key);active.imageScope=null
     }
@@ -253,6 +255,7 @@ const remoteUI=(()=>{
     if(seen!==sees(active)){active.reread=true;if(active.rows)paint(active,active.rows)}
     if(reviewed!==reviewable(active))render();
     if(active.rows&&(before!==delivery(room)||active.rows.some(t=>t.crewId)))paint(active,active.rows);
+    else if(phaseChanged)refreshTasks();
     updatePeerDock(active)
     paintTitle(active);
     if(renamed){
@@ -838,7 +841,7 @@ const remoteUI=(()=>{
  function updateTools(){
   const panel=$('#peerTools'),r=active;
   // A text that may not be read any more leaves the screen at once.
-  if(r&&$('[data-read="file"]')&&!centre.read())return render();
+  if(r&&$('[data-read="file"],[data-read="git"]')&&!centre.read())return render();
   if(!panel||!r)return;
   if(!available(r,r.tool))r.tool='tasks';
   if(!available(r,'files')||r.treeStart!==r.start){r.tree=null;r.treeStart=r.start}
@@ -875,7 +878,7 @@ const remoteUI=(()=>{
  const titleOf=r=>r.session&&!r.untitled?r.name:titles.get(keyOf(r))||r.name;
  const heading=r=>[explorerModel().forRoom(r)?.name||r.group||r.host,titleOf(r),r.peer?r.host:machine()].join(' / ');
  const delivery=r=>r.scope?.startsWith('b:')?'대화 전용':r.worktree?'독립 워크트리 · 조회 중':
-  r.limited?'선택 파일 · 조회 중':r.blocked?'팀 작업 중':isArchived(r)?'보관됨 · 전송 시 복원':
+  r.limited?'선택 파일 · 조회 중':r.blocked?(r.status===teamPhases.approval?r.status:['done','interrupted'].includes(r.crewPhase)?r.status:'팀 작업 중'):isArchived(r)?'보관됨 · 전송 시 복원':
   r.composer?.rev?(r.untitled&&!r.rows?.length?'새 대화':'이전 대화 이어서'):(r.plan?'계획 먼저 · 승인 요청':'승인 요청');
  // A team only delays a message for a host that keeps it.
  const readOnlyRoom=r=>r.worktree||r.limited||r.blocked&&!r.hosted;
@@ -1148,6 +1151,11 @@ const remoteUI=(()=>{
  // of their own. Another agent may have gone on with one of them.
  const crewOf=(room,runs=[])=>[...workersOf(room).map(r=>({tag:r.worker,name:titleOf(r),state:statusOf(r)})),
   ...new Map((room.rows||[]).filter(t=>runs.includes(t.worker?.parent)).map(t=>[t.worker.session,{tag:t.worker.label,name:t.prompt.slice(0,200),state:turnLabel(t)}])).values()];
+ function pendingPrompt(room,rows){
+  if(!queues(room)||room.offline)return;
+  const item=queue.claimed?.(room.key);
+  if(item&&!rows.some(t=>t.run===item.id||t.requestId===item.id||(room.blocked&&room.crewId&&t.crewId===room.crewId)))return item
+ }
  function sharedTasks(room,rows){
   const live=rows.filter(t=>t.streaming),last=rows.findLast(t=>!t.worker);
   const latest=rows.slice(Math.max(0,rows.lastIndexOf(last)));
@@ -1157,12 +1165,14 @@ const remoteUI=(()=>{
   const workers=workersOf(room);
   const job=r=>btn('peer:room:'+keyOf(r),providerMark(r.provider)+'<span class="mono">'+esc(r.worker||'')+'</span>'+
    '<span class="grow">'+esc(titleOf(r))+'</span><small class="'+statusColor(r.status)+'">'+esc(statusOf(r)||'')+'</small>','remoteJob'+(r.status==='완료'&&!inspectorPage(room).finished?' finishedWorker':''),titleOf(r)+' · 대화 열기');
-  inspectorRequest(room,last?.prompt||'');
+  inspectorRequest(room,pendingPrompt(room,rows)?.text||last?.prompt||'');
   const asks=(room.offline?'':needs)+(waiting?taskRequest('peer:tool:browser','브라우저 열기',room.host,'입력 대기'):''),ended=workers.filter(r=>r.status==='완료').length;
   const jobs=each(workers,job)+(ended?completedToggle(room,ended):'');
   const results=[],records=[];
   for(const t of latest)if(t.commandCounts)(t.commandCounts.unresolved||t.commandCounts.retested?results:records).push(commandPanel(t.run,t.commandCounts));
-  return (asks?pane('확인 필요',asks):'')+(live.length?'<div class="row commandLine">실행 중</div>':'')+results.join('')+
+  const activity=room.offline?'':room.status===teamPhases.approval?room.status:
+   room.blocked&&room.crewPhase&&room.crewPhase!=='done'?teamPhases[room.crewPhase]:live.length?'실행 중':'';
+  return (asks?pane('확인 필요',asks):'')+(activity?'<div class="row commandLine">'+esc(activity)+'</div>':'')+results.join('')+
    (jobs?pane('워커',jobs,'<small>'+ended+'/'+workers.length+' 완료</small>'):'')+
    sharedChanges(room,rows,latest)+
    inspectorHistory(room,'flow',latest,t=>inspectorStep(t.worker?.label||providerNames[t.provider||room.provider]||room.provider,turnLabel(t),t.replyTime||t.time||'',t.open.size?'warn':t.error?'err':t.streaming?'':'ok'),records.join(''))
@@ -1210,7 +1220,11 @@ const remoteUI=(()=>{
   // A request keeps its identity even if an earlier request resolves.
   const prior=new Map([...(room.pending||[])].map(([i,item])=>[item.key,i]));
   room.pending=new Map();room.rows=rows;
-  if(!rows.length){
+  const claimed=pendingPrompt(room,rows);
+  if(target.claimed&&(!claimed||target.claimed.id!==claimed.id)){
+   target.claimed.node.remove();target.claimed=null
+  }
+  if(!rows.length&&!claimed){
    target.innerHTML='<p class="small">아직 메시지가 없어요. 이 컴퓨터에서 실행할 작업을 입력하세요.</p>';
    target.rendered=null
   }else if(!target.rendered){
@@ -1278,6 +1292,12 @@ const remoteUI=(()=>{
    target.rendered.set(t,{node,steers,ask,extra,folded,compact,revision:t.revision})
   }
   if(rows.length)paintRestores(room,rows,target);
+  if(claimed){
+   if(!target.claimed){
+    target.insertAdjacentHTML('beforeend',claimedBubble(claimed));
+    target.claimed={id:claimed.id,node:target.lastElementChild}
+   }else if(target.claimed.node!==target.lastElementChild)target.append(target.claimed.node)
+  }
   for(const {id,value,range} of room.inputs||[]){
    const el=document.getElementById(id);
    if(!el)continue;
@@ -1295,7 +1315,7 @@ const remoteUI=(()=>{
   room.run=live?live.run:pending?own.run:null;
   updatePeerDock(room);
   if(ended){reviewView.refreshPeer(room.key);centre.refresh(room.id)}
-  refreshTail(scroll,!!rows.length,editing)
+  refreshTail(scroll,!!rows.length||!!claimed,editing)
  }
  // What was restored, below the answer it came after. A folded attempt has
  // nothing on screen, so it goes below what stands before that.
@@ -1920,7 +1940,7 @@ const remoteUI=(()=>{
  }
  // What the owner's own list shows, so a team that waits or failed says so here.
  function mainState(s){
-  if(teamBusy(s))return s.team.phase==='decision'?'판단 대기':testDecisions.has(s.team)?'승인 대기':'실행 중';
+  if(teamBusy(s))return s.team.phase==='decision'?'판단 대기':testDecisions.has(s.team)?teamPhases.approval:'실행 중';
   const state=workerState(s);
   return state==='대기'&&{done:'완료',failed:'실패'}[teamResult(s)]||state
  }

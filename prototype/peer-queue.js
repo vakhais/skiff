@@ -151,10 +151,11 @@ function createPeerQueue(io){
   return mine(key).filter(x=>!young.has(x.id)&&(x.drop||!at.has(x.id)))
  }
  // The host's rows first, then what it has not confirmed.
+ const claimed=key=>kept.get(key)?.items.find(x=>x.state==='window');
  function items(key){
   const list=kept.get(key);
   return [...(list?list.items.map((x,i)=>({...x,host:true,refs:(x.screens||[]).map(r=>({...r,browserImage:true})),sending:x.state!=='waiting',
-    quiet:!i&&x.state==='waiting'&&!x.reason&&!x.hold&&!list.pause&&!list.held})).filter(x=>!x.quiet&&x.state!=='returned'):[]),
+    quiet:!i&&x.state==='waiting'&&!x.reason&&!x.hold&&!list.pause&&!list.held})).filter(x=>!x.quiet&&x.state!=='returned'&&x.state!=='window'):[]),
    ...own(key)]
  }
  const notes=key=>all.get(key)?.notes||[];
@@ -681,6 +682,6 @@ function createPeerQueue(io){
    finally{room.reading=false}
   }
  }
- return {ready,sift,tell,refresh,recovers,reserves,recovery,edit,setEdit,pair:key=>all.get(key)?.pair,items,status,send,begin,made,unmade,act,take,version,notes,setNotes,add,interrupt,steer,advance,change,clear,prune,dropShots,tick,reason,busy}
+ return {ready,sift,tell,refresh,recovers,reserves,recovery,edit,setEdit,pair:key=>all.get(key)?.pair,items,claimed,status,send,begin,made,unmade,act,take,version,notes,setNotes,add,interrupt,steer,advance,change,clear,prune,dropShots,tick,reason,busy}
 }
 if(typeof module!=='undefined'&&module.exports)module.exports={createPeerQueue};

@@ -2,7 +2,7 @@
 use super::*;
 use std::io;
 
-fn linked(m: &fs::Metadata) -> bool {
+pub(super) fn linked(m: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -80,6 +80,11 @@ pub(super) fn prepare(root: &Path, target: &Path) -> Result<Option<String>> {
             &modules.canonicalize()?,
             &mut budget,
         )?;
+        // Vite 8 leaves these empty directories after a build. Own them
+        // from the start rather than exempting any cache/lock contents.
+        if staging.path().join("vite/package.json").is_file() {
+            fs::create_dir_all(staging.path().join(".vite/lock"))?;
+        }
         let hash = fingerprint(staging.path())?;
         fs::rename(staging.path(), dest)?;
         Ok(Some(hash))

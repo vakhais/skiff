@@ -80,11 +80,18 @@ const hostQueue=(()=>{
   })()
  }
 
+ // This message is already being planned. Keep the durable claim intact
+ // until the team takes it (or returns it to the queue on cancellation).
+ function claimed(s){
+  const team=s.team;
+  if(!team?.requestId||team.members||!['planning','starting'].includes(team.phase))return null;
+  return queue(s)?.items.find(x=>x.state==='window'&&x.id===team.requestId)
+ }
  // What the host has, then what it has not confirmed yet.
  function items(s){
   const list=queue(s);
   return list?list.items.map((x,i)=>({...x,host:true,requestId:x.id,refs:(x.refs||[]).map(r=>r?.cite?cleanCite(r):r),
-   sending:x.state!=='waiting',quiet:!i&&x.state==='waiting'&&!x.reason&&!x.hold&&!list.pause&&!list.held})).filter(x=>!x.quiet&&x.state!=='returned'):[]
+   sending:x.state!=='waiting',quiet:!i&&x.state==='waiting'&&!x.reason&&!x.hold&&!list.pause&&!list.held})).filter(x=>!x.quiet&&x.state!=='returned'&&(x.state!=='window'||x.id!==s.team?.requestId)):[]
  }
  const outbox=s=>s.queue.filter(x=>!fresh.has(x.requestId));
  function status(s){
@@ -608,7 +615,7 @@ const hostQueue=(()=>{
   for(const s of state.sessions)if(s.provider&&!s.deleted)adopt(s);
   settle()
  }
- return {start,spare,submit,request,lead,choices,adopt,reload,pending:()=>waiting,items,outbox,status,act,event,settle,context,used,scopeKept,returned,step,pump,on:()=>on,
+ return {start,spare,submit,request,lead,choices,adopt,reload,pending:()=>waiting,items,claimed,outbox,status,act,event,settle,context,used,scopeKept,returned,step,pump,on:()=>on,
   read:s=>on?refresh(s.uid):undefined,redraw:rows,reserves:()=>reserves,plans,resumes:id=>resumes.has(id),setResume,
   recovers:()=>recovers,restores:()=>restorable,recovery,recover,known,withdraw,revise,problem,limits:()=>limits,setLimits,
   paused:s=>!!queue(s)?.items.length&&!!queue(s).pause,open:s=>!!queue(s)?.items.length}

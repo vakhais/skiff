@@ -4,6 +4,30 @@ const assert=require('node:assert/strict');
 const {sessionHistory,sessionCursor,projectSessionRows,syncSession,olderSession}=require('./session-sync.js');
 const session=()=>({session:true,id:'first',start:66,provider:'codex'});
 const event=(seq,body,run='a')=>({seq,run,body});
+test('a team request reads the same before and after a replay, including older local labels',()=>{
+ const source=require('node:fs').readFileSync(require.resolve('./workspace.js'),'utf8');
+ const {message,userBubble,claimedBubble}=require('./test-scope.cjs').page(source+'\nreturn {message,userBubble,claimedBubble}',{
+  window:{setInterval(){}},state:{current:0},storageKey:'test',cur:()=>({}),recovery:{stamp:()=>''},each:(items,fn)=>items.map(fn).join(''),
+  esc:s=>s.replaceAll('<','&lt;'),ic:()=>'',btn:(go,label)=>label
+ },'createFound');
+ const text='워커 분배 · 5개\n사용자 요청 <test>',plan={crewId:'crew',teamPlan:true,text:'계획'};
+ const prompt=html=>html.match(/<div class="utter">(.*?)<\/div>/s)?.[1];
+ for(const sources of [undefined,'워커 분배 · 5개','워커 분배 · 2개 · 독립 워크트리 → web / main, api / main 자동 병합']){
+  const saved=Object.freeze({me:true,time:'10:11',text,sources});
+  const rows=projectSessionRows(session(),sessionHistory([saved,plan]),[]);
+  assert.equal(rows.length,2);
+  assert.equal(rows[1].crewId,'crew');
+  const peer=prompt(userBubble(rows[0].prompt,'','','',rows[0].run));
+  assert.equal(peer,'워커 분배 · 5개\n사용자 요청 &lt;test>');
+  assert.equal(prompt(claimedBubble(saved)),peer);
+  assert.equal(prompt(message(saved,0)),peer);
+  assert.ok(!JSON.stringify(rows).includes('web / main'));
+  assert.match(message({...saved,refs:[{icon:'File',label:'첨부'}]},0),/첨부/);
+ }
+ for(const sources of ['읽기 전용 · src/app.js','skiff/worker','충돌 해결 기준','워커 분배 · 2개.txt']){
+  assert.ok(message({me:true,text,time:'10:11',sources},0).includes('class="sourceNames">'+sources+'</div>'))
+ }
+});
 test('peer keeps main turns, crew anchor and missed check, never the private worker reports',()=>{
  const crewId='test-team';
  const history=sessionHistory([{text:'plan',crewId,teamPlan:true},{text:'private',workerReport:{},crewId},

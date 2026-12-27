@@ -243,6 +243,31 @@ fn chat() -> workspace::Seat {
 }
 
 #[test]
+fn merged_history_only_reads_committed_content_without_a_worker_checkout() {
+    let r = Repo::new();
+    r.write("source", b"published");
+    let id = r.commit("merged");
+    r.write("source", b"unrelated changes");
+    r.write("note.txt", b"not tracked");
+    let read = |req: Value| shared_commits(&r.db, "test", &req);
+    let status = read(json!({"action":"status"})).unwrap();
+    assert_eq!(status["files"], json!([]));
+    assert_eq!(status["trees"], json!([]));
+    assert_eq!(read(json!({"action":"log"})).unwrap()["commits"][0]["id"], id);
+    assert_eq!(read(json!({"action":"commit","id":id})).unwrap()["files"][0]["path"], "source");
+    for req in [
+        json!({"action":"patch","kind":"work","path":"source"}),
+        json!({"action":"patch","kind":"new","path":"note.txt"}),
+        json!({"action":"log","worker":"other"}),
+        json!({"action":"status","project":"other"}),
+    ] {
+        assert!(read(req).is_err());
+    }
+    let worker = workspace::Seat {team:true, worker:true, session:uuid::Uuid::new_v4().to_string(), ..Default::default()};
+    assert!(shared_read(&r.db, "test", &worker, &json!({"action":"status"})).is_err());
+}
+
+#[test]
 fn shared_view_is_bound_to_the_checkout_and_reachable_commits() {
     let r = Repo::new();
     r.write("source", b"start");

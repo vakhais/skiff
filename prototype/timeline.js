@@ -197,7 +197,8 @@ function updateHistory(s,inner){
  if(chatMemory.failed(s))add('retry',btn('retryHistory','대화 기록 다시 불러오기','softBtn earlier'));
  else if(offset&&!s.messages.length)add('loading','<p class="small" role="status">대화 불러오는 중…</p>');
  else if(start+offset)add('earlier',btn('earlier','이전 메시지 '+Math.min(start+offset,size)+'개 보기','softBtn earlier'));
- if(!chatMemory.count(s))add('empty',emptyConversation(s,projectLabel(s)));
+ const claimed=s.team?.requestId&&hostQueue.claimed(s);
+ if(!chatMemory.count(s)&&!claimed)add('empty',emptyConversation(s,projectLabel(s)));
  recovery.look(s);
  // What was restored stands below the answer it came after.
  const after=[...restores.rows(s,s.messages.map(m=>m.runId),s.messages.map(m=>m.startedAt??m.at),!!offset)].filter(([i])=>i>=start).sort(([a],[b])=>a-b);
@@ -254,6 +255,7 @@ function updateHistory(s,inner){
   add(j,workerSummary(s,j,end));j=end-1
  }
  below(Infinity);
+ if(claimed)add('claimed-'+claimed.id,claimedBubble(claimed));
  if(s.team?.crewId&&!crews.has(s.team.crewId)&&!testDecisions.has(s.team))add('crew-'+s.team.crewId,teamBar(s));
  add('workers',inlineWorkers());
  // Row renderers emit one root element each. Parse a whole new page once,

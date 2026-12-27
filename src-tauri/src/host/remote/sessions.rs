@@ -429,6 +429,8 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
                         .is_some_and(|k| allowed.contains(k))
                 }))
     });
+    progress::overlay(h, r, rows.as_array_mut().unwrap())?;
+    merged_catalog(h, r, rows.as_array_mut().unwrap())?;
     for item in rows.as_array_mut().unwrap().iter_mut().filter(|v| v["session"] == true && v["parent"].is_null()) {
         let sid = text(item, "id")?;
         let by = queue::Reader::paired(device, since(r, &r.rooms[sid]));
@@ -1177,15 +1179,60 @@ fn incoming(store: &Store, a: &Value) -> R<Value> {
 
 // Only the active main can publish a phase. Do not copy the plan, commands,
 // paths or worker reports into a paired computer's session catalog.
+mod progress;
+// Only the owner's journal can say a team's batch was applied AND finished.
+// No checkout path, plan, or finalization id goes to the paired computer.
+pub(super) fn merged_workers(h: &Host, main: &str, finale: &str) -> R<HashSet<(String, String)>> {
+    let store = h.store.lock().unwrap();
+    let mut stmt = store.db.prepare(
+        "SELECT json_extract(l.value,'$.git.project'), w.value
+           FROM finales f, json_each(f.plan,'$.lanes') l,
+                json_each(l.value,'$.git.workers') w, json_each(f.result,'$.merged') m
+          WHERE f.id=?1 AND json_extract(l.value,'$.git.session')=?2
+            AND m.key=json_extract(l.value,'$.batch') AND json_type(m.value,'$.result')='text'
+            AND m.key IN (SELECT value FROM json_each(f.result,'$.applied'))"
+    ).map_err(err)?;
+    let pairs = stmt.query_map(params![finale, main], |q| Ok((q.get(0)?, q.get(1)?))).map_err(err)?;
+    pairs.collect::<rusqlite::Result<_>>().map_err(err)
+}
+
+fn merged_catalog(h: &Host, r: &Remote, rows: &mut [Value]) -> R<()> {
+    let mut applied = std::collections::HashMap::new();
+    for main in rows.iter().filter(|v| v["parent"].is_null() && v["gitRead"] == true && v["crewId"].is_string()) {
+        let sid = text(main, "id")?;
+        if let Some(id) = r.rooms.get(sid).and_then(|v| v["finaleId"].as_str()) {
+            let members = merged_workers(h, sid, id)?;
+            if !members.is_empty() {
+                applied.insert(sid.to_owned(), (main["crewId"].clone(), members));
+            }
+        }
+    }
+    for worker in rows.iter_mut().filter(|v| v["gitRead"] == true && v["verification"] != true) {
+        let Some((crew, members)) = worker["parent"].as_str().and_then(|p| applied.get(p)) else { continue };
+        let sid = text(worker, "id")?;
+        if worker["crewId"] == *crew && r.rooms.get(sid).is_some_and(|room|
+            members.iter().any(|(repo, uid)| uid == sid && room["workspace"]["project"] == *repo)) {
+            worker["gitMerged"] = json!(true);
+        }
+    }
+    Ok(())
+}
+
 fn publish_crew(v: &mut Value, item: &Value) {
     let Some(crew) = item["crewId"].as_str().and_then(|s| uuid::Uuid::parse_str(s).ok()) else {
         return;
     };
     v["crewId"] = json!(crew.to_string());
+    // Keep the link after the owner has closed the team's worktrees.
+    if item["parent"].is_null() {
+        if let Some(id) = item["finaleId"].as_str().and_then(|s| uuid::Uuid::parse_str(s).ok()) {
+            v["finaleId"] = json!(id);
+        }
+    }
     if item["parent"].is_null() && item["blocked"] == true && matches!(
         item["crewPhase"].as_str(),
-        Some("planning" | "starting" | "working" | "integrating" | "resolving" |
-            "decision" | "checking" | "crosscheck" | "finishing" | "synthesis")
+        Some("planning" | "starting" | "approval" | "working" | "integrating" | "resolving" |
+            "decision" | "checking" | "repairing" | "crosscheck" | "finishing" | "synthesis")
     ) {
         v["crewPhase"] = item["crewPhase"].clone();
     }

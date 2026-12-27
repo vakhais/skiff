@@ -1,0 +1,99 @@
+'use strict';
+// Windows runner. Both computers have a smoke skiffd built at the same revision.
+// SKIFF_QA_MAC_ROOT must name the isolated test checkout. Pairing material is
+// exchanged once over the SSH pipe, never in arguments or in a test log.
+// For --view, build with node tests/native/team-repair.cjs ui on the viewer.
+// --together requires that build on both computers and uses scripted agents.
+// --first opens one blank chat on both. Add --live for a single real dispatch.
+const {run,box,boot,clean}=require('./team-repair.cjs');
+const cp=require('node:child_process'),readline=require('node:readline'),assert=require('node:assert/strict');
+const {randomInt}=require('node:crypto');
+async function observe({token,session},publish){
+ const together=process.argv.includes('--together'),view=together||process.argv.includes('--view');
+ const x=view?require('./fixture.cjs').fixture():box();let client;
+ try{
+  x.register([]);({client}=await boot(x));
+  const remote=args=>client.cmd('remote',args);
+  await remote({op:'join',token,name:'Sample',device:'Viewer'});
+  if(view){
+   const resume=process.argv.includes('--resume');
+   const checks=await x.phase(resume?'repair-rejoined':together?'repair-observer':'repair-peer',{timeout:together||resume?240000:700000,extra:{SKIFF_TEST_BACKGROUND:'1'},
+    progress:data=>{if(data.phase)publish(data)}});
+   assert.ok(checks.some(c=>c.phase==='working'&&c.done>0&&c.done<(together?2:5)),'an intermediate worker count');
+   assert.ok(checks.some(c=>c.phase==='repairing'),'main correction on the peer');
+   if(resume)publish({phase:'verified',done:5});
+   return
+  }
+  const [id]=Object.keys((await remote({op:'status'})).peers);
+  let since,last;
+  const start=Date.now();
+  while(Date.now()-start<660000){
+   const data=await remote({op:'rpc',id,request:{op:'list',since}});
+   if(data.unchanged)continue;
+   since=data.revision;
+   const main=data.rooms.find(r=>r.id===session);
+   assert.ok(main&&!main.finaleId);
+   const workers=data.rooms.filter(r=>r.parent===session&&r.crewId===main.crewId);
+   assert.equal(workers.length,5);
+   const phase=main.crewPhase,done=workers.filter(w=>w.status==='완료').length;
+   if(last!==phase+'/'+done){publish({phase,done});last=phase+'/'+done}
+   if(['done','interrupted'].includes(phase))return;
+  }
+  throw Error('peer did not see the end');
+ }finally{await clean(x,client)}
+}
+async function role(program,send){
+ const input=readline.createInterface({input:process.stdin});
+ try{
+  const iter=input[Symbol.asyncIterator]();
+  const poll=async()=>{const msg=await iter.next();if(msg.done)throw Error('peer ended');return JSON.parse(msg.value)};
+  if(process.argv.includes('--first'))return await require('./team-first.cjs')(program,send,poll,process.argv.includes('--live'));
+  if(program==='observe')return await observe(await poll(),send);
+  const together=process.argv.includes('--together');
+  await run(process.argv.includes('--resume')?'resume':together?'ui':'suite',{live:process.argv.includes('--live'),peer:{link:async (token,session)=>{
+   send({token,session});const first=await poll();if(together)assert.equal(first.phase,'approval')
+  },poll,close:async()=>{}}});
+ }finally{input.close()}
+}
+async function main(){
+ const root=process.env.SKIFF_QA_MAC_ROOT,owner=process.argv[2];
+ assert.match(root||'',/^\/[A-Za-z0-9_.\/-]+$/);
+ assert.ok(['windows','mac'].includes(owner));
+ const port=randomInt(37000,47000),live=process.argv.includes('--live'),view=process.argv.includes('--view');
+ const together=process.argv.includes('--together');
+ assert.ok(!together||!live,'--together is a scripted UI test');
+ const resume=process.argv.includes('--resume');
+ assert.ok(!resume||view&&!together&&!live,'--resume needs a scripted owner and --view');
+ const first=process.argv.includes('--first');
+ if(first)assert.ok(owner==='windows'&&!together&&!resume&&!view,'--first requires a Windows main with two CREW WebViews');
+ const flags=[...(live?['--live']:[]),...(together?['--together']:view?['--view']:[]),...(resume?['--resume']:[]),...(first?['--first']:[])];
+ const remote=role=>{
+  const command='SKIFF_TEST_PEER_PORT='+port+' node tests/native/team-repair-peer.cjs --role '+[role,...flags].join(' ');
+  const prefix='cd '+root+' || exit 1; ';
+  if(!live||role!=='host')return prefix+'export PATH=/opt/homebrew/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH; '+command;
+  // AGY needs the signed-in keychain. Only a daemon runs there. Pass
+  // acknowledgements over a private FIFO, without starting a window.
+  return prefix+'set -eu; umask 077; dir=$(mktemp -d /private/tmp/skiff-check.XXXXXXXX); mkfifo "$dir/in"; '+
+   'exec 3<&0; cat <&3 >"$dir/in" & pump=$!; trap \'kill "$pump" 2>/dev/null || true; rm -f "$dir/in"; rmdir "$dir"\' EXIT; '+
+   'sh mac-gui.sh "'+command+' < $dir/in"'
+ };
+ const start=(role,onMac)=>{
+  const opts={stdio:['pipe','pipe','inherit'],windowsHide:true,env:{...process.env,SKIFF_TEST_PEER_PORT:String(port)}};
+  const sub=onMac?cp.spawn('ssh',['-T','-o','BatchMode=yes','-o','ConnectTimeout=8','-o','ServerAliveInterval=15',process.env.SKIFF_QA_MAC||'skiff-mac',remote(role)],opts):
+   cp.spawn(process.execPath,[__filename,'--role',role,...flags],opts);
+  sub.stdin.on('error',()=>{});
+  return {sub,wait:new Promise(resolve=>sub.on('exit',resolve))}
+ };
+ const host=start('host',owner==='mac'),peer=start('observe',owner!=='mac');
+ for(const [from,to] of [[host,peer],[peer,host]]){
+  const rl=readline.createInterface({input:from.sub.stdout});
+  rl.on('line',s=>{
+   if(s.startsWith('@'))to.sub.stdin.write(s.slice(1)+'\n');
+   else if(s.startsWith('RESULT')||s.startsWith('peer ')||s.startsWith('CHECK {"stage":'))console.log(first&&from===peer?'mac':owner,s);
+  });
+  rl.on('close',()=>to.sub.stdin.end());
+ }
+ assert.deepEqual(await Promise.all([host.wait,peer.wait]),[0,0]);
+}
+(process.argv[2]==='--role'?role(process.argv[3],obj=>console.log('@'+JSON.stringify(obj))):main())
+ .catch(e=>{console.error(e);process.exitCode=1})

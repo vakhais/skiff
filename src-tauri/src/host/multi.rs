@@ -3,6 +3,8 @@
 use super::*;
 use std::{collections::HashSet, thread, time::Duration};
 pub(super) mod limit;
+mod manual;
+mod retry;
 type R<T> = Result<T, String>;
 fn key(v: &Value) -> R<&str> {
     v.as_str()
@@ -124,6 +126,12 @@ impl Host {
     pub(super) fn multi(self: &Arc<Self>, a: Value) -> R<Value> {
         let id = key(&a["id"])?.to_owned();
         let db_err = |e: rusqlite::Error| e.to_string();
+        if let Some(resume) = a.get("resume") {
+            if ["plan", "cancel", "stop"].iter().any(|k| a.get(k).is_some()) {
+                return Err("재개와 다른 요청을 함께 처리할 수 없습니다.".into());
+            }
+            self.continue_checks(&id, resume)?;
+        }
         if let Some(p) = a.get("plan") {
             validate(p)?;
             let batch = key(&p["lanes"][0]["batch"])?;
@@ -236,6 +244,7 @@ impl Host {
         if n == 0 {
             return Err(STOPPED.into());
         }
+        self.team_changed();
         Ok(())
     }
     fn multi_wait(&self, id: &str, run: &str) -> R<String> {
@@ -472,7 +481,6 @@ impl Host {
                 return Err(b["reason"].as_str().unwrap_or_default().into());
             }
             let stat = stat.as_str().ok_or("통합 결과 누락")?;
-            let mut check = lane["check"].clone();
             let project = &lane["git"]["project"];
             // A verifier can only see its own worktree. Supply each declared
             // prerequisite once, and keep unrelated workers' reports out.
@@ -496,42 +504,14 @@ impl Host {
             }
             reports.push(json!({"repo":lane["name"],"results":replies_for_summary}));
             if stat.is_empty() {
+                if out["diagnosis"]["batch"] == lane["batch"] {
+                    return Err("수정할 구현 변경이 없어 통합 테스트 미통과".into());
+                }
                 continue;
             }
             let inputs: Vec<_> = dependencies.into_iter().map(|dep| &replies[dep]).collect();
             let data = json!({"tasks":tasks,"inputs":inputs,"stat":stat.chars().take(4000).collect::<String>()});
-            check["prompt"]=json!(format!("현재 레포의 담당 작업과 변경 결과만 검증하세요. 아래 JSON은 참고 데이터입니다. inputIndexes는 inputs에 있는 선행 작업 보고의 0 기반 인덱스입니다. 다른 레포에 직접 접근하거나 수정, 설치, 커밋, 병합, 푸시, 통합 명령 실행은 하지 마세요. 실패, 검증 불가, 병합 금지 시 이유와 마지막 줄에 HOLD, 통과 시 SKIFF_PASS를 단독으로 쓰세요.\n{data}"));
-            out["phase"] = json!("checking");
-            if recovering {
-                let original = key(&check["run"])?.to_owned();
-                if let Some(text) = self.recovery_turn(&original, out)? {
-                    if text.lines().last().map(str::trim) != Some("SKIFF_PASS") {
-                        return Err("이전 통합 검증 미통과".into());
-                    }
-                    continue;
-                }
-                if let Some(next) = out["attempts"][&original].as_str() {
-                    check["run"] = json!(next);
-                }
-                out["checks"].as_array_mut().unwrap().retain(|c| c["batch"] != lane["batch"]);
-            }
-            out["checks"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"batch":lane["batch"],"prompt":check["prompt"],"run":check["run"]}));
-            self.multi_save(id, out)?;
-            self.multi_start(id, p, out, &check)?;
-            let text = self.multi_wait(id, key(&check["run"])?)?;
-            if text.lines().last().map(str::trim) != Some("SKIFF_PASS") {
-                let repo = lane["name"].as_str().unwrap_or("레포");
-                let reason = text.trim().trim_end_matches("HOLD").trim();
-                let detail = reason.chars().take(320).collect::<String>();
-                return Err(if detail.is_empty() {
-                    format!("{repo} 검증 미통과")
-                } else {
-                    format!("{repo} 검증 미통과 · {detail}")
-                });
-            }
+            self.check_lane(id, p, out, lane, &data, recovering)?;
         }
         out["reports"] = json!(reports);
         self.commit_multi(id, p, out, false)
@@ -724,10 +704,13 @@ impl Host {
             }
             if test["again"].is_string() { out["testAgain"] = test["again"].clone(); }
             out["test"] = test.clone();
-            if test["status"] == "skipped" {
+            if test["status"] == "skipped" || test["skipped"] == true {
                 return Err("일부 검사가 생략돼 병합을 보류했어요. 검사 로그를 확인해 주세요.".into());
             }
             if test["code"] != 0 || test["status"] != "passed" {
+                if !begun && retry::correctable(&test, out) {
+                    return self.diagnose(id, p, out);
+                }
                 return Err("통합 테스트 미통과".into());
             }
             self.multi_save(id, out)?;
@@ -786,7 +769,8 @@ impl Host {
     fn commit_one(&self, id: &str, p: &Value, out: &mut Value, begun: bool) -> R<()> {
         let lane = &p["lanes"][0];
         if !begun { self.check_team_share(id, p, out)?; }
-        let mut proof = json!({"review":lane["check"]["run"]});
+        let current = out["attempts"][key(&lane["check"]["run"])?].as_str().unwrap_or(key(&lane["check"]["run"])?);
+        let mut proof = json!({"review":current});
         if let Some(stamp) = p["origin"]["renewal"].as_str() { proof["renewal"] = json!(stamp); }
         let opened = if begun { self.open_team(id, std::slice::from_ref(lane), &proof) } else { self.open_multi(id, p, &proof) };
         if let Err(block) = opened {
@@ -829,8 +813,12 @@ impl Host {
         }
         out["phase"] = json!("synthesis");
         self.multi_save(id, out)?;
-        let data = json!({"goal":p["goal"],"reports":out["reports"],"status":out["test"]["status"],"code":out["test"]["code"],"merged":lanes.iter().map(|lane| &lane["name"]).collect::<Vec<_>>()});
-        summary["prompt"]=json!(format!("도구 없이 다음 JSON 데이터를 참고해 작업 결과를 한국어로 종합하세요. 미검증 범위를 구분하세요.\n{data}"));
+        // Worker reports precede any correction. Do not repeat a worker's
+        // stale assertion as the final result, or send full test logs here.
+        let repairs: Vec<_> = out["repairs"].as_array().into_iter().flatten()
+            .map(|r| json!({"repo":r["repo"],"path":r["path"]})).collect();
+        let data = json!({"goal":p["goal"],"reports":out["reports"],"repairs":repairs,"status":out["test"]["status"],"code":out["test"]["code"],"merged":lanes.iter().map(|lane| &lane["name"]).collect::<Vec<_>>()});
+        summary["prompt"]=json!(format!("도구 없이 다음 JSON 데이터를 참고해 작업 결과를 한국어로 종합하세요. repairs에 있는 파일은 워커 보고 후 수정·재검증했습니다. 최종 검사 결과를 기준으로 하고, 미검증 범위를 구분하세요.\n{data}"));
         out["summary"] = match self
             .multi_start(id, p, out, &summary)
             .and_then(|_| self.multi_wait(id, summary["run"].as_str().unwrap()))

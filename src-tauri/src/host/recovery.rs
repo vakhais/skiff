@@ -12,6 +12,7 @@ const MOST: i64 = 3;
 pub(super) fn mark(db: &Connection) -> rusqlite::Result<usize> {
     db.execute("UPDATE finales SET state='recovering',result=json_set(coalesce(result,'{}'),'$.recover',state)
         WHERE state IN ('integrating','checking','merging') AND json_type(plan,'$.lanes') IS NULL
+          AND coalesce(json_extract(result,'$.phase'),'')!='repairing'
           AND json_type(plan,'$.git')='object' AND json_type(plan,'$.check.run')='text'", [])
 }
 /// The check of a team is stopped by itself: the end of the team stops with it,
@@ -75,7 +76,7 @@ impl Host {
         if checked { return self.merge(id, &plan); }
         match self.check_left(id, &mut plan) {
             Err(e) => self.recovery_held(id, &plan, &e),
-            Ok(Some(done)) => if self.finale_goes_on(id, "merging", &json!({"prompt":out["prompt"]})) { self.check_over(id, &plan, &done) },
+            Ok(Some(done)) => if self.finale_goes_on(id, "merging", &json!({"prompt":out["prompt"],"checkedTip":out["checkedTip"]})) { self.check_over(id, &plan, &done) },
             // Full access ended with the host it was given to.
             Ok(None) if plan["check"]["workspace"]["tier"] == 5 => self.recovery_held(id, &plan, queue::FULL_ACCESS),
             Ok(None) => {

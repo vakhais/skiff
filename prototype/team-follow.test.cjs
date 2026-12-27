@@ -81,7 +81,7 @@ function lab(edges,isolated=false,more={}){
  page.connect(transport);
  const n=edges.length;
  if(more.saved)h.over=Promise.resolve();
- else if(more.plan){main.uid='main';h.over=page.dispatchMain(main,'목표')}
+ else if(more.plan){main.uid='main';main.draft=more.goal||main.draft;h.over=page.dispatchMain(main,main.draft)}
  else team=main.team={goal:'목표',phase:'starting',isolated,slots:Array(n).fill('codex'),models:Array(n).fill('m'),tasks:['하나','둘','셋'].slice(0,n),edges,repoIds:null};
  const over=h.over||page.runTeam(main,team,page.teamScope(main));
  return Object.assign(h,{page,given,main,team:team||main.team,sessions,over,w:i=>sessions[i+1],act:(...a)=>page.teamAction(...a),
@@ -627,6 +627,26 @@ test('steps of one repository that build on each other go on in one worktree',as
  assert.deepEqual([a.status,b.status,l.turns.length],['완료','완료',1],'the second one is sent by the host only')
 });
 
+test('a previous hold leaves the requested five workers isolated and one original prompt',async()=>{
+ const goal='이전에 병합 보류한 작업을 워커 5명으로 나눠 줘. 새 하위 워커는 만들지 마. 통과하면 자동 병합해.';
+ const plan=Array.from({length:5},()=>step(2,[]));
+ const l=lab(plan,true,{roots:two,goal,plan,start:trees});
+ await until(()=>l.turns.length===5);
+ assert.equal(l.team.isolated,true);
+ assert.equal(new Set(l.sessions.slice(1).map(w=>w.branch)).size,5);
+ assert.deepEqual(l.main.messages.filter(m=>m.me).map(m=>[m.text,m.sources]),[[goal,undefined]]);
+ assert.equal(l.main.messages.filter(m=>m.teamPlan).length,1);
+ assert.ok(l.turns.every(t=>t.workspace.worktree));
+ await through(l)
+});
+test('an explicit current hold takes priority over an isolated planner response',async()=>{
+ const goal='이전에 병합 보류한 작업을 워커 2명으로 나눠 줘. 이번에도 병합은 보류해.';
+ const l=lab([1,2],true,{roots:two,goal,plan:[step(2,[]),step(2,[])],start:trees});
+ await until(()=>l.turns.length+l.follows().length===2);
+ assert.equal(l.team.isolated,false);
+ assert.ok(!l.gits.some(g=>g.action==='start'));
+ await through(l)
+});
 test('independent workers keep a worktree of their own',async()=>{
  const l=lab([1,2],true,{roots:two,plan:[step(2,[]),step(2,[])],start:trees});
  await until(()=>l.turns.length===2);

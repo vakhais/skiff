@@ -817,7 +817,8 @@ pub(super) fn forbids(text: &str) -> bool {
     const DONT: [&str; 18] = ["지 마", "지마", "지 말", "지말", "지는 마", "지는 말", "말고", "말아", "금지", "보류", "나중", "전까지", "전에", "기다", "확인 후", "hold", "wait", "later"];
     // Up to there, whatever it says about applying.
     const ONLY: [&str; 6] = ["커밋만", "까지만", "commit only", "only commit", "only the commit", "just commit"];
-    let text = text.to_lowercase();
+    let outer = super::intent::outer_team(text);
+    let text = super::intent::current_merge(&outer).to_lowercase();
     let mut rest = text.as_str();
     while !rest.is_empty() {
         // A dot inside a file name ends no sentence.

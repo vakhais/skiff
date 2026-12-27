@@ -7,16 +7,10 @@ const gitView=(()=>{
  const choices=new Map(),positions=new Map();
  const roots=s=>projectFor(s)?.roots||[];
  const shared=()=>remoteUI.current();
- const sharedRepos=r=>{
-  const byRepo=new Map();
-  for(const x of remoteUI.rooms()){
-   if(x.peer!==r.peer||x.scope!==r.scope||!x.gitRead)continue;
-   const key=x.target||x.id;
-   if(!byRepo.has(key)||x.id===r.id)byRepo.set(key,{id:x.id,name:x.repo||x.name,start:x.start})
-  }
-  return [...byRepo.values()]
- };
- const scope=s=>shared()?JSON.stringify([shared().key,shared().host,sharedRepos(shared())]):
+ const sharedRepos=r=>gitSharedRepos(r,remoteUI.rooms());
+ const grant=(room,x)=>x&&JSON.stringify([room.key,room.start,x.id,x.target,x.start,room.crewId]);
+ const readGrant=(room,x)=>x&&JSON.stringify([grant(room,x),x.via]);
+ const scope=s=>shared()?JSON.stringify([shared().key,shared().host,shared().crewId,sharedRepos(shared())]):
   JSON.stringify([s.uid,s.localId,modeOf(s),roots(s).map(r=>[r.id,r.name,r.level]),ui.botPage]);
  const enabled=()=>!ui.botPage&&(shared()?shared().gitRead&&!shared().offline:!!cur()?.provider);
  const open=()=>!!document.querySelector('[data-git-slot]')||(!shared()&&desktop.gitOut);
@@ -25,7 +19,12 @@ const gitView=(()=>{
  function init(s){
   const room=shared(),uid=room?.key||s.uid;
   const repos=room?sharedRepos(room):roots(s).map(r=>({name:r.name,id:r.id,locked:r.level<2}));
-  const pref=choices.get(uid)||{},held=repos.some(r=>r.id===pref.id),id=held?pref.id:room?.id||s.localId;
+  const prior=choices.get(uid)||{},selected=repos.find(r=>r.id===prior.id);
+  const held=!!selected&&(!room||grant(room,selected)===prior.grant);
+  // The selected repository stays put across a merge. Its old checkout's
+  // search, branch, comparison and detail must not follow it into history.
+  const pref=held&&(!room||readGrant(room,selected)===prior.readGrant)?prior:{choice:prior.choice};
+  const id=held?selected.id:room?.id||s.localId;
   // `own`: the conversation whose folder is shown. The host finds it, and says
   // where that is. '' for a folder that was picked, which `worker` names.
   const own=room?'':held&&pref.own!=null?pref.own:id===s.localId?s.uid:'';
@@ -39,7 +38,9 @@ const gitView=(()=>{
  const files=v=>(v.choice==='changes'?v.base:v.detail)?.files||[];
  function saveChoice(v){
   const {id,own,worker,tied,choice,query,ref,refName,from,to}=v;
-  choices.set(v.uid,{id,own,worker,tied,choice,query,ref,refName,from,to,sought:v.commits[v.selected]?.id})
+  const selected=v.remote&&v.repos.find(x=>x.id===v.id),room=shared();
+  choices.set(v.uid,{id,own,worker,tied,choice,query,ref,refName,from,to,sought:v.commits[v.selected]?.id,
+   grant:grant(room,selected),readGrant:readGrant(room,selected)})
  }
  function currentView(v){return current===v&&enabled()&&v.key===scope(cur())}
  // The panel is a list. Its detail opens in the centre, except where the tool
@@ -77,11 +78,12 @@ const gitView=(()=>{
   if(branch&&!v.ref)v.refName=branch;
   v.tied=branch
  }
- function ask({id,own,worker},action,fields){
+ function ask({id,own,worker,grant:expected},action,fields){
   const request={action,...fields},room=shared();
   if(room){
    const root=sharedRepos(room).find(r=>r.id===id);
-   return remoteUI.rpc(room.peer,{op:'gitRead',session:id,start:root.start,request})
+   if(!root||expected&&readGrant(room,root)!==expected)throw Error('공유 범위가 변경됐습니다.');
+   return remoteUI.rpc(room.peer,{op:'gitRead',session:id,start:root.start,via:root.via,request})
   }
   // Whose files a reference from here would be taken from.
   const seat=action==='patch'&&id===cur().localId?seatOf(cur()):null;
@@ -169,6 +171,7 @@ const gitView=(()=>{
   v.problem=String(e);
   v.base=v.detail=v.patch=null;v.commits=[];v.selected=v.file=-1;v.page='list';
   v.offset=0;v.stale=false
+  if(v.remote&&centre.read()?.kind==='git')centre.action('close')
  }
  function reviewWorker(uid){
   const s=cur(),worker=state.sessions.find(t=>t.uid===uid);
@@ -477,12 +480,12 @@ const gitView=(()=>{
  function canRead(r){
   const room=shared();
   if(!enabled()||!!room!==r.remote)return false;
-  return room?sharedRepos(room).some(x=>x.id===r.id&&x.start===r.start):modeOf(cur())>=2&&roots(cur()).some(x=>x.id===r.id&&x.level>=2)
+  return room?sharedRepos(room).some(x=>x.id===r.id&&readGrant(room,x)===r.grant):modeOf(cur())>=2&&roots(cur()).some(x=>x.id===r.id&&x.level>=2)
  }
  function openRead(v,item){
-  const room=shared(),r={kind:'git',id:v.id,own:v.own||'',worker:v.worker,remote:!!room,start:room?sharedRepos(room).find(x=>x.id===v.id)?.start:0,
+  const room=shared(),r={kind:'git',id:v.id,own:v.own||'',worker:v.worker,remote:!!room,grant:room?readGrant(room,sharedRepos(room).find(x=>x.id===v.id)):null,
    patches:new Map(),open:new Map(),...item};
-  r.key=[r.id,r.own,r.worker,r.type,r.commit?.id||r.range?.from+'-'+r.range?.to,r.fileKind||''].join('|');
+  r.key=[r.id,r.own,r.worker,r.grant,r.type,r.commit?.id||r.range?.from+'-'+r.range?.to,r.fileKind||''].join('|');
   const old=centre.read();
   centre.open(old?.key===r.key&&!old.problem?Object.assign(old,{file:r.file}):r);
   if(r.file)aim(centre.read())
@@ -607,8 +610,11 @@ const gitView=(()=>{
    action=v.choice==='log'?'commit':'file'
   }
   if(action==='repo'&&v.repos[n]){
+   const old=centre.read();
    v.id=v.repos[n].id;v.own=!v.remote&&v.id===cur().localId?cur().uid:'';
-   v.worker=v.input=v.query=v.ref=v.refName=v.tied=v.from=v.to='';v.base=null;positions.clear();return load(v)
+   v.worker=v.input=v.query=v.ref=v.refName=v.tied=v.from=v.to=v.sought='';v.base=null;positions.clear();
+   if(old?.kind==='git'&&old.id!==v.id)centre.action('close');
+   return load(v)
   }
   if(['tree','root','home'].includes(action)){
    const tree=v.base?.trees[n];if(action==='tree'&&!tree?.uid||action==='home'&&!v.home)return;

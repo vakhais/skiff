@@ -154,7 +154,7 @@ pub(super) struct Remote {
     // Signed archive revision. Zero is a durable deletion tombstone.
     lifecycle: BTreeMap<String, i64>,
     generation: i64,
-    revision: AtomicU64,
+    pub(super) revision: Arc<AtomicU64>,
 }
 // A computer pairing grants the tools unless the owner opted out.
 // Earlier clients always saved gitRead on a scope edit, but omitted
@@ -1317,6 +1317,9 @@ struct GitScope {
     project: String,
     seat: Seat,
     worker_folder: bool,
+    // Owner session, crew, journal and primary repository. A finished lane
+    // is a separate history view, never a replacement for a worker's files.
+    merged: Option<(String, String, String, String)>,
 }
 
 fn git_scope(r: &Remote, a: &Value, device: &str) -> R<GitScope> {
@@ -1325,6 +1328,20 @@ fn git_scope(r: &Remote, a: &Value, device: &str) -> R<GitScope> {
         git_allowed(r,room,device) && a["start"].as_i64()==Some(sessions::access(r,room,device))
             && room["workspace"]["session"] == sid
     }).ok_or(DENY)?;
+    let via = &a["via"];
+    let merged = if !via.is_null() {
+        let owner = text(via, "session")?;
+        let crew = text(via, "crewId")?;
+        let main = r.rooms.get(owner).filter(|m|
+            a["op"] == "gitRead" && m["parent"].is_null() && git_allowed(r, m, device)
+            && m["workspace"]["session"] == owner && m["scope"] == room["scope"]
+            && via["start"].as_i64() == Some(sessions::access(r, m, device))
+            && m["crewId"] == crew && room["crewId"] == crew && room["parent"] == owner
+            && room["verification"] != true && room["target"].is_string() && room["target"] == via["target"]
+            && m["workspace"]["project"] != room["workspace"]["project"]
+        ).ok_or(DENY)?;
+        Some((owner.into(), crew.into(), text(main, "finaleId")?.into(), text(&main["workspace"], "project")?.into()))
+    } else { None };
     Ok(GitScope {
         epoch:r.epoch,
         ip:r.devices.get(device).and_then(|d| d["ip"].as_str()).map(String::from),
@@ -1333,6 +1350,7 @@ fn git_scope(r: &Remote, a: &Value, device: &str) -> R<GitScope> {
         project:text(&room["workspace"],"project")?.to_owned(),
         seat:seat(r,room),
         worker_folder:worker_folder(r, room),
+        merged,
     })
 }
 
@@ -1369,10 +1387,21 @@ fn git_read(h:&Arc<Host>, a:&Value, device:&str, scope:GitScope) -> R<Value> {
     let check=||->R<()>{
         let r=h.remote.lock().unwrap();
         if git_scope(&r,a,device)? != scope {return Err(DENY.into());}
-        sessions::registered(h,&r,&r.rooms[text(a,"session")?])
+        let sid = text(a,"session")?;
+        sessions::registered(h,&r,&r.rooms[sid])?;
+        if let Some((owner, _, id, _)) = &scope.merged {
+            if !sessions::merged_workers(h, owner, id)?.contains(&(scope.project.clone(),sid.to_owned())) {
+                return Err(DENY.into());
+            }
+        }
+        Ok(())
     };
     check()?;
-    let result=shared_read(&h.registry,&scope.project,&scope.seat,&a["request"]);
+    let result=if scope.merged.is_some() {
+        crate::project::history::shared_commits(&h.registry,&scope.project,&a["request"])
+    } else {
+        shared_read(&h.registry,&scope.project,&scope.seat,&a["request"])
+    };
     check()?;
     // Whether there is a folder goes by the grant. Any other reason stays here.
     let data=result.map_err(|e|if [GONE,KEPT].contains(&&*e) {e} else {"공유 Git을 조회하지 못했습니다. 권한과 레포 상태를 확인하세요.".to_owned()})?;
@@ -1774,29 +1803,9 @@ fn contains_word(haystack_lower: &str, word: &str) -> bool {
     false
 }
 
-/// Matches team.js `delegationIntent` for shared project rooms while respecting
-/// explicit opt-outs like "No workers" / "워커 없이".
-fn main_only(goal: &str) -> bool {
-    let words = goal.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    if ["no worker", "no workers", "without worker", "without workers", "do not delegate", "don't delegate"].iter().any(|w| {
-        words.match_indices(w).any(|(i,_)| {
-            let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-            !words[..i].ends_with(word) && !words[i+w.len()..].starts_with(word)
-        })
-    }) {
-        return true;
-    }
-    if words.match_indices("메인").any(|(i,_)| {
-        if words[..i].ends_with(|c: char| ('가'..='힣').contains(&c)) { return false; }
-        let tail = words[i+"메인".len()..].replace(' ', "");
-        ["만","세션만","에이전트만"].iter().any(|k| tail.starts_with(k))
-    }) { return true; }
-    let compact = words.replace(' ', "").replace("워커를", "워커").replace("워커는", "워커");
-    ["워커없이","워커쓰지","워커사용하지","워커만들지","혼자서",
-     "위임없이","위임하지마","분배없이","분배하지마"].iter().any(|w| compact.contains(w))
-}
+/// Matches team.js delegationIntent for shared project rooms.
 fn wants_delegation(goal: &str) -> bool {
-    if main_only(goal) { return false; }
+    if super::intent::main_only(goal) { return false; }
     let lower = goal.to_lowercase();
     for kw in [
         "워커",
@@ -2098,7 +2107,7 @@ fn acquire_checkout_lock(host: &Arc<Host>, project: &str, run: &str, cancelled: 
 /// already leads.
 pub(super) fn to_split(team: &Value, known: &str, prompt: &str) -> String {
     format!(
-        "Decide whether to delegate this user message. Return ONLY JSON. For ordinary conversation or a single task best done yourself return []. For explicit delegation (even one worker) or separable work return 1-5 objects in order as [{{\"task\":\"standalone instruction in user language\",\"provider\":null,\"model\":null,\"dependsOn\":[]}}]. Add a plan field to the FIRST object with a concise one or two sentence Korean explanation for the user of what you will do and in which order, without raw task prompts or internal details. Respect requested count and dependencies using 1-based task numbers in dependsOn. Keep all restrictions. Only if user explicitly assigns a provider use codex, claude or antigravity. Only for explicit model selection copy the literal model substring exactly from user, never invent it. Otherwise use null for both. {} Do not tell workers to commit, merge, or push. No tools. {}User message: {}",
+        "Decide whether to delegate this user message. Return ONLY JSON. For ordinary conversation or a single task best done yourself return []. For explicit delegation (even one worker) or separable work return 1-5 objects in order as [{{\"task\":\"standalone instruction in user language\",\"provider\":null,\"model\":null,\"dependsOn\":[]}}]. Add a plan field to the FIRST object with a concise one or two sentence Korean explanation for the user of what you will do and in which order, without raw task prompts or internal details. Respect requested count and dependencies using 1-based task numbers in dependsOn. Keep all restrictions. Distinguish requested first-level workers from a ban on further delegation. Treat previous merge holds as history and honor any current hold. Only if user explicitly assigns a provider use codex, claude or antigravity. Only for explicit model selection copy the literal model substring exactly from user, never invent it. Otherwise use null for both. {} Do not tell workers to commit, merge, or push. No tools. {}User message: {}",
         repositories::brief(team), known, json!(prompt)
     )
 }

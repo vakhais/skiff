@@ -681,6 +681,14 @@ test('a multi-repo greeting, overview or explicit solo request never needs a pla
  assert.deepEqual(t.host.texts(),[direct[2]]);
  assert.equal(submits(t.host)[0].window,undefined)
 });
+test('current team instructions distinguish the first level and past holds',()=>{
+ const {env,s}=setup({main:true});
+ for(const [route,text] of require('../tests/team-intent.json')){
+  assert.equal(env.needsPlanner(s,text),route!=='main',text);
+  assert.equal(env.delegationIntent(text),route!=='main',text);
+  if(route!=='main')assert.equal(env.holdTeamMerge(text),route==='hold',text)
+ }
+});
 test('a request to split is claimed once and its turn stays with the window',async()=>{
  const t=setup({main:true});await t.start();
  const taken=[];t.env.sendCodex=async(s,a,b,work)=>{taken.push(work.id);t.env.claimQueued(s,work);s.messages.push({me:true,runId:work.id});s.run={id:work.id,phase:'completed'}};
@@ -691,6 +699,26 @@ test('a request to split is claimed once and its turn stays with the window',asy
  assert.equal(taken.length,2);assert.equal(t.host.queue('s1').pause,null)
 });
 
+test('a pending team request is one transient question, not a second queued action',async()=>{
+ const t=setup({main:true});await t.start();
+ let release;
+ t.env.sendCodex=async(s,a,b,work)=>{
+  s.team={phase:'starting',requestId:work.id};
+  await new Promise(r=>release=r);
+  t.env.claimQueued(s,work);
+  s.team.members=['worker'];s.messages.push({me:true,text:work.text})
+ };
+ await t.say('작업을 나눠서 진행');await wait(20);
+ const claimed=()=>t.env.hq.claimed(t.s);
+ assert.equal(claimed()?.text,'작업을 나눠서 진행');
+ assert.deepEqual(t.rows(),[]);
+ t.host.rows.set('next',{session:'s1',state:'waiting',id:'next',version:1,rank:2,body:{text:'다음 지시'}});
+ t.host.bump('s1');await wait();
+ assert.deepEqual(t.rows().map(x=>x.text),['다음 지시']);
+ release();await wait(20);
+ assert.ok(!claimed());assert.equal(t.s.messages.filter(m=>m.me&&m.text==='작업을 나눠서 진행').length,1);
+ assert.ok(t.host.calls.some(([,a])=>a.action==='claimed'&&a.ok))
+});
 test('nothing to split goes back to the host, once',async()=>{
  const t=setup({main:true});await t.start();
  t.env.sendCodex=async(s,a,b,work)=>{work.direct=true};

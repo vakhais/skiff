@@ -3,6 +3,7 @@
 //! this on for the project. The other computer names no folder and no command.
 //! The work runs as the same durable team that a window starts here.
 use super::*;
+use crate::host::intent;
 
 const CHANGED: &str = "공유 범위나 실행 권한이 바뀌어 여러 레포 작업을 보류했습니다.";
 const DECLINED: &str = "통합 테스트 명령을 허용하지 않아 시작하지 않았습니다.";
@@ -64,14 +65,10 @@ fn named(prompt: &str, repos: &[Value]) -> Vec<usize> {
     }
     out
 }
-fn keeps_out(prompt: &str) -> bool {
-    let p = prompt.to_lowercase();
-    ["no merge", "do not merge", "don't merge", "병합하지", "병합은 하지", "병합 금지", "병합금지", "병합 보류", "병합 말고"].iter().any(|w| p.contains(w))
-}
 
 /// Whether this message is planned over several repositories.
 pub(super) fn plan(h: &Host, r: &Remote, room: &Value, sid: &str, device: &str, workspace: &Value, prompt: &str) -> Option<Value> {
-    if workspace["tier"].as_u64().unwrap_or(0) < 4 || workspace["plan"] == true || keeps_out(prompt) || super::main_only(prompt) {
+    if workspace["tier"].as_u64().unwrap_or(0) < 4 || workspace["plan"] == true || intent::hold_team_merge(prompt) || intent::main_only(prompt) {
         return None;
     }
     let mut team = scope(h, r, room, sid, device)?;

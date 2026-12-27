@@ -5,13 +5,14 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path');
 const scope=require('./test-scope.cjs'),{quiet}=scope;
 const source=fs.readFileSync(path.join(__dirname,'git.js'),'utf8');
+const gitSharedRepos=scope.page(fs.readFileSync(path.join(__dirname,'git-model.js'),'utf8')+'\nreturn gitSharedRepos',{});
 const GONE='이 대화의 작업 폴더와 브랜치가 없습니다.';
 
 // `place`: what the host says of the folder of a conversation, or throws.
 async function panel(place,me='main',room=null){
  const chat=(uid,more={})=>({uid,name:uid,provider:'codex',localId:'front',parent:0,parentUid:'main',...more});
  const sessions=[chat('main',{parent:null,parentUid:null}),chat('w1',{worktree:true}),chat('beside')],asked=[],root={id:'front',name:'front',level:4},other={id:'db',name:'db',level:4};let view;
- const x={asked,sessions,me,get view(){return view}},desktop=quiet({enabled:true,gitOut:!room,child:false,syncGit:v=>view=v||view});
+ const x={asked,sessions,me,rooms:room?[room]:[],detail:null,get view(){return view}},desktop=quiet({enabled:true,gitOut:!room,child:false,syncGit:v=>view=v||view});
  const answer=request=>{
   asked.push(request);
   if(request.action!=='status')return {commits:[],next:null};
@@ -23,7 +24,8 @@ async function panel(place,me='main',room=null){
  const git=scope.page(source+'\nreturn gitView',{state:{sessions,current:0},ui:{expanded:!!room},desktop,cur,modeOf:()=>4,localRoot:()=>root,projectFor:()=>({roots:[root,other]}),
   seatOf:s=>({session:s.uid,owner:s.uid==='beside'?'main':s.uid,worker:s.parent!=null,team:!!s.worktree}),reviewOf:({place:p},s)=>p.kind==='team'?tree(s):p.kind==='folder'?tree(s)?null:'':null,
   noFolder:p=>['kept','none'].includes(p?.kind),placeLabel:p=>'['+p.kind+']',btn:(go,label)=>'<'+go+' '+label+'>',
-  places:{tree,of:()=>null},remoteUI:quiet({current:()=>room,rooms:()=>room?[room]:[],rpc:async(_,{request})=>answer(request)}),reviewView:quiet({}),centre:quiet({}),tag:i=>'W'+i,esc:String,each:(a,f)=>a.map(f).join(''),selected:()=>'',gitLanes:()=>[],
+  places:{tree,of:()=>null},gitSharedRepos,remoteUI:quiet({current:()=>room,rooms:()=>x.rooms,rpc:async(_,req)=>x.handle?x.handle(req,answer):answer(req.request)}),
+  reviewView:quiet({}),centre:quiet({read:()=>x.detail,action:op=>{if(op==='close')x.detail=null}}),tag:i=>'W'+i,esc:String,each:(a,f)=>a.map(f).join(''),selected:()=>'',gitLanes:()=>[],
   document:{querySelector:()=>slot,querySelectorAll:()=>[slot],addEventListener(){},hidden:true},clearTimeout,setTimeout:()=>0,
   sourceApi:async(name,{request})=>answer(request)},'perform ib ic icon gitPage gitEndpoints');
  const settle=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r))};
@@ -85,4 +87,51 @@ test('a paired conversation names nobody and starts at the branch that was kept'
  assert.equal(x.last('log').ref,'id-skiff/w1');
  for(const a of x.asked)assert.ok(!('at' in a||'seat' in a||'worker' in a||'project' in a));
  assert.ok(x.slot.innerHTML.includes('[kept]'))
+});
+
+test('a broken sibling clears only Git detail and late responses cannot restore it',async()=>{
+ const room={key:'peer/r',id:'r',target:'app',peer:'peer',host:'Mac',scope:'p:x',name:'r',start:1,gitRead:true,crewId:'crew'};
+ const x=await panel(()=>null,'main',room);
+ const db={...room,id:'w',target:'db',parent:'r',start:2,name:'db'};
+ x.rooms.push(db);
+ await x.look();
+ let late,asked=[];
+ x.handle=async(req,answer)=>{
+  asked.push(req);
+  if(req.session==='w')throw GONE;
+  if(!late)return new Promise(r=>late=()=>r(answer(req.request)));
+  return answer(req.request)
+ };
+ x.detail={kind:'git',id:'r'};
+ await x.act('refresh');
+ x.git.act('repo',1);
+ assert.equal(x.detail,null);
+ await x.settle();
+ assert.match(x.slot.innerHTML,new RegExp(GONE));
+ late();await x.settle();
+ assert.deepEqual(asked.map(a=>a.session),['r','w']);
+ assert.ok(x.slot.innerHTML.includes(GONE));
+ x.detail={kind:'file',id:'r'};
+ await x.act('refresh');
+ assert.equal(x.detail.kind,'file');
+ db.gitRead=false;await x.look();
+ assert.equal(asked.at(-1).session,'r');
+ assert.ok(!x.slot.innerHTML.includes(GONE));
+});
+
+test('the selected target survives the transition to published commits without reusing a worker filter',async()=>{
+ const room={key:'peer/r',id:'r',target:'app',peer:'peer',host:'Mac',scope:'p:x',name:'app',start:1,gitRead:true,crewId:'crew'};
+ const x=await panel(()=>null,'main',room);
+ const api={...room,id:'w',target:'api',parent:'r',start:2,name:'api'};
+ x.rooms.push(api);
+ const calls=[];
+ x.handle=(req,answer)=>{calls.push(req);return answer(req.request)};
+ await x.look();await x.act('repo',1);await x.act('search',null,'worker filter');
+ assert.equal(calls.at(-1).request.query,'worker filter');
+ api.gitMerged=true;await x.look();
+ assert.equal(calls.at(-1).request.query,'');
+ assert.equal(calls.at(-1).session,'w');
+ assert.equal(calls.at(-1).via.session,room.id);
+ api.start++;await x.look();
+ assert.equal(calls.at(-1).session,room.id);
 });

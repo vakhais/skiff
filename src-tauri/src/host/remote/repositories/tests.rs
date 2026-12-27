@@ -104,6 +104,21 @@ impl Lab {
 }
 
 #[test]
+fn current_team_instructions_match_the_window_and_application_gate() {
+    let lab = Lab::new();
+    let cases: Vec<(String, String)> = serde_json::from_str(include_str!(
+        "../../../../../tests/team-intent.json"
+    )).unwrap();
+    for (route, text) in cases {
+        assert_eq!(wants_delegation(&text), route != "main", "{text}");
+        assert_eq!(lab.plan(PEER, 4, &text).is_some(), route == "team", "{text}");
+        if route != "main" {
+            assert_eq!(crate::host::queue::forbids(&text), route == "hold", "{text}");
+        }
+    }
+}
+
+#[test]
 fn only_repositories_the_owner_put_together_are_used() {
     let lab = Lab::new();
     let team = lab.plan(PEER, 4, "워커 5명에게 나눠서 맡겨 줘").unwrap();

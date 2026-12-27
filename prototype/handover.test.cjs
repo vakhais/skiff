@@ -457,6 +457,51 @@ function resumedTeam(){
  return {x,main,h}
 }
 
+function heldJournal(){
+ const lab=resumedTeam(),{main}=lab;
+ main.team.multi={id:'original',finished:true,command:'node t.js',testId:'b1',testRoot:'r',
+  jobs:['w1','w2'].map(uid=>({uid,run:'run-'+uid})),projects:{b1:'r',b2:'q'}};
+ return lab
+}
+
+test('a lost reply to manual resume rejoins exactly the host attempt and never starts a window merge',async()=>{
+ const {x,main,h}=heldJournal();
+ const calls=[];let token;
+ x.host.multiple=a=>{
+  calls.push(a);
+  if(a.resume){token=a.resume.token;throw Error('ack lost')}
+  return {state:'complete',result:{resumed:token,started:['run-w1','run-w2'],checks:[],
+   applied:['b1','b2'],merged:{b1:{result:'a',cleanup:{removed:[],retained:[]}},b2:{result:'b',cleanup:{removed:[],retained:[]}}},
+   test:{id:'final',code:0,status:'passed'},summary:'merged'}}
+ };
+ await x.resumeTeam(main);
+ assert.equal(main.team.phase,'done',main.team.error);
+ assert.equal(main.team.multi.resumeId,token);
+ assert.ok(calls.length>=2&&calls.every(c=>c.id==='original'&&!c.plan));
+ assert.ok(calls.slice(0,-1).every(c=>c.resume.token===token),'transport retries must have one identity');
+ assert.deepEqual(calls.at(-1),{id:'original'});
+ assert.deepEqual(calls[0].resume.jobs.map(j=>j.completed),['run-w1','run-w2']);
+ assert.equal(x.host.turns.length,0);
+ assert.equal(h.count('test')+h.count('advance')+h.count('integrate'),0);
+ assert.equal(main.messages.filter(m=>m.teamSummary).length,1)
+});
+
+test('a stale command or a host without resume support cannot silently fall back to the window',async()=>{
+ for(const changed of [true,false]){
+  const {x,main,h}=heldJournal();
+  if(changed)main.team.multi.command='node previous.js';
+  x.host.multi={state:'held',result:{reason:'old'}};
+  await x.resumeTeam(main);
+  assert.equal(main.team.phase,'interrupted');
+  assert.equal(main.team.multi.id,'original');
+  assert.equal(main.team.multi.finished,true);
+  assert.equal(h.count('authorizeTest'),changed?0:1);
+  assert.equal(h.count('test')+h.count('advance')+h.count('integrate'),0);
+  assert.equal(x.host.turns.length,0);
+  assert.equal(main.messages.filter(m=>m.teamSummary).length,0)
+ }
+});
+
 test('a team over several repositories can go on after its test or its merge was refused',async()=>{
  const {x,main,h}=resumedTeam();
  assert.ok(x.canResumeTeam(main));

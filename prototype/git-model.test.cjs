@@ -1,5 +1,27 @@
 const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 const context={};vm.runInNewContext(fs.readFileSync(__dirname+'/git-model.js','utf8'),context);
+{
+ const main={id:'main',peer:'paired',scope:'p:1',target:'infra',gitRead:true,crewId:'new',start:7};
+ const child=(id,target,more={})=>({...main,id,target,parent:main.id,repo:'same name',...more});
+ const api=child('current-api','api'),db=child('current-db','db',{gitMerged:true});
+ const others=[child('failed-api','api',{parent:'previous'}),child('stopped-db','db',{crewId:'old'}),
+  child('empty','db',{parent:null,crewId:null}),child('verification','api',{verification:true}),
+  child('other-peer','extra',{peer:'foreign'}),child('other-scope','extra',{scope:'p:2'}),
+  child('hidden','extra',{gitRead:false}),child('away','extra',{offline:true}),child('same','infra')];
+ const all=[...others,db,api,main];
+ const repos=(room,rows=all)=>JSON.parse(JSON.stringify(context.gitSharedRepos(room,rows)));
+ const list=repos(main);
+ assert.deepEqual(list,repos(main,[...all].reverse()));
+ assert.deepEqual(list.map(r=>r.id),['main','current-api','current-db']);
+ assert.deepEqual(list[2].via,{session:'main',start:7,crewId:'new',target:'db'});
+ assert.equal(list[1].via,undefined);
+ assert.equal(repos(db)[0].id,db.id);
+ assert.equal(repos(db)[0].via,undefined,'a worker never changes to the main’s merged history');
+ assert.equal(repos(main,all.filter(x=>x!==db)).some(x=>x.target==='db'),false);
+ assert.deepEqual(repos({...main,start:8}),[]);
+ assert.deepEqual(repos({...main,offline:true}),[]);
+ assert.deepEqual(repos(main,all.map(x=>x===main?{...x,gitRead:false}:x)),[]);
+}
 const lanes=context.gitLanes([{id:'m',parents:['a','b']},{id:'a',parents:['c']},{id:'b',parents:['c']},{id:'c',parents:[]}]);
 assert.equal(lanes[0].edges.length,2);
 assert.equal(lanes[2].index,1);

@@ -181,7 +181,8 @@ fn execute(
     let ((stdout,skip_out),(stderr,skip_err)) = (read(out)?, read(err)?);
     let mut result = json!({"status":status,"code":code,"stdout":stdout,"stderr":stderr,"ms":start.elapsed().as_millis()});
     // run_line uses an array; only integration checks use the repository map.
-    if paths.is_object() && (skip_out || skip_err) && status == "passed" {
+    if paths.is_object() && (skip_out || skip_err) { result["skipped"] = json!(true); }
+    if result["skipped"] == true && status == "passed" {
         result["status"] = json!("skipped");
         result["reason"] = json!("일부 검사가 생략돼 병합을 보류했어요. 검사 로그를 확인해 주세요.");
     }
@@ -397,7 +398,13 @@ pub(super) fn run(db: &Path, owner: &str, req: &Value, store: &Path) -> Result<V
         if flag.load(Ordering::SeqCst) {
             return Err("통합 테스트 중단".into());
         }
+        // Observe only a fresh, authorized build in its actual working tree.
+        // A result replayed from a checkpoint never adopts new files.
+        let build = if line == "npm run build" {
+            BuildOutput::begin(db, ids[0].0, &ids[0].2)
+        } else { None };
         let mut result = execute(cmd, &ids[0].2, &paths, &flag, Duration::from_secs(300))?;
+        if let Some(build) = build { build.suite(&result); }
         if let Some(review) = &review {
             result["edited"] = json!(edited);
             result["accepted"] = json!(review);

@@ -766,14 +766,26 @@ pub(crate) fn shared_read(
     seat: &workspace::Seat,
     request: &Value,
 ) -> Result<Value> {
+    shared_at(db, project, Some(seat), request)
+}
+
+/// The main's merged lane has no checkout of its own. It may read public
+/// commits, never pending changes in the owner's registered directory.
+pub(crate) fn shared_commits(db: &Path, project: &str, request: &Value) -> Result<Value> {
+    shared_at(db, project, None, request)
+}
+
+fn shared_at(db: &Path, project: &str, at: Option<&workspace::Seat>, request: &Value) -> Result<Value> {
     let mut r = request.clone();
     if !r.is_object() || ["project", "worker", "session", "at"].iter().any(|k| r.get(k).is_some()) {
         return Err("공유 호스트에서 선택한 레포만 조회할 수 있습니다.".into());
     }
     r["project"] = json!(project);
     // Whose state before a reply a review compares with.
+    let empty = workspace::Seat::default();
+    let seat = at.unwrap_or(&empty);
     r["session"] = json!(seat.session);
-    let mut view = read_scoped(db, &r, seat, Some(seat), true)?;
+    let mut view = read_scoped(db, &r, seat, at, true)?;
     if let Some(files) = view.get_mut("files").and_then(Value::as_array_mut) {
         files.retain(|f| f["locked"] == false);
     }
@@ -821,7 +833,7 @@ fn read_scoped(
         );
     }
     let view = at.map(|seat| workspace::view(db, project, seat)).transpose()?;
-    let kept = view.as_ref().and_then(|v| v.kept());
+    let mut kept = view.as_ref().and_then(|v| v.kept());
     let dir = match (&view, r["worker"].as_str()) {
         (Some(v), _) => v.dir().or(kept.map(|k| k.0)).ok_or(GONE)?.to_owned(),
         (None, Some(worker)) => workspace::checkout(db, &folder.path, worker)?,
@@ -829,6 +841,18 @@ fn read_scoped(
     };
     if !dir.join(".git").exists() {
         return Err("선택한 폴더는 Git 저장소 루트가 아닙니다.".into());
+    }
+    // Only shared_commits uses a shared view without a conversation seat.
+    // Use the same filtered log and committed-only patch rules as a kept branch.
+    let (head, branch);
+    if shared && at.is_none() {
+        let line = |args: &[&str]| -> Result<String> {
+            Ok(String::from_utf8_lossy(&git(&dir, args, 4096)?.data).trim().to_owned())
+        };
+        head = line(&["rev-parse", "--verify", "HEAD^{commit}"])?;
+        branch = line(&["branch", "--show-current"])?;
+        public_commit(&dir, &head)?;
+        kept = Some((&dir, &head, &branch));
     }
     if shared {
         let action = r["action"].as_str();
