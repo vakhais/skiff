@@ -180,6 +180,7 @@ mv .skiff-update-EXAMPLE/previous.app Skiff.app
 
 1. `src-tauri/Cargo.toml`의 skiff 패키지 버전과 `src-tauri/tauri.conf.json`의 버전을 같은 세 자리 숫자 형식으로 올린다. `cargo check --manifest-path src-tauri/Cargo.toml`로 잠금 파일을 동기화하고 변경 범위를 검토한다.
 2. 플랫폼별 네이티브 검사를 마친 후 깨끗한 작업 폴더에서 PowerShell 7로 `./desktop.ps1 -Package`를 실행한다. Windows는 NSIS 3.13을 해시 검증 후 캐싱한다. `SKIFF_MAKENSIS`로 컴파일러 경로를 지정할 수 있다. 두 플랫폼의 결과물은 `out/release`에 생성된다.
+   - 실행 중인 Windows 앱과 데몬이 `out/Skiff`에서 시작됐다면 그 위치는 실사용 설치 경로다. 별도 작업 폴더에서 빌드하고 설치 경로에는 앱 내 업데이트로 적용한다. 프리뷰가 열려 있으면 업데이트 전에 실행 경로와 기존 정식 ZIP의 파일을 먼저 대조한다.
 3. 승인된 커밋에 `vX.Y.Z` 형식의 주석 태그를 달고 해당 태그를 푸시한다. 같은 태그에 다른 바이너리를 덮어쓰지 않는다.
 4. 실기기에서 검증한 설치 파일과 해시를 GitHub Releases에 올린다. 또는 `gh workflow run release.yml --ref vX.Y.Z`로 해당 태그를 빌드해 비공개 초안을 만든다. 초안의 산출물도 직접 설치 검증한 뒤 공개한다. 플랫폼별 ZIP도 초안에 포함된다.
 5. Windows 서명 PC에서 검증한 ZIP을 한 폴더에 모은 뒤 아래 명령으로 서명한다. 생성된 두 `.zip.sig`를 같은 버전의 초안에 추가하고 버전, 설치 파일, ZIP, 체크섬, 서명을 대조한 뒤 공개한다.
