@@ -12,8 +12,62 @@ const {once}=require('node:events');
 const name=process.platform==='win32'?'skiffd.exe':'skiffd';
 const DOC='skiff-demo-v1';
 
+// Exercise real project settings without starting any CLI, registered MCP,
+// or setup command. The first owner is an older daemon that has no worker
+// option; enabling it in the candidate requires its own explicit edit.
+function projects(dir,project){
+ const prepare='node prepare.cjs',tag='probe'+randomUUID().replaceAll('-','').slice(0,8);
+ const skill=path.join(dir,'.codex','skills',tag);
+ fs.mkdirSync(skill,{recursive:true});
+ fs.writeFileSync(path.join(skill,'SKILL.md'),'---\nname: '+tag+'\ndescription: Demo\n---\nUse the fixture.');
+ fs.writeFileSync(path.join(dir,'prepare.cjs'),"require('node:fs').writeFileSync('unexpected','1')");
+ fs.writeFileSync(path.join(dir,'.mcp.json'),JSON.stringify({mcpServers:{[tag]:{command:process.execPath,args:['prepare.cjs']}}}));
+ const list=async(cmd,kind)=>(await cmd(kind,{op:'list',projects:[project]})).projects[0];
+ const snapshot=async cmd=>{
+  const env=await cmd('environment',{action:'view',project});
+  assert.ok(env.prepare===prepare&&env.approved&&env.workers);
+  const refs=[];
+  for(const kind of ['projectMcp','projectSkills']){
+   const row=await list(cmd,kind);
+   assert.ok(row.managed&&!row.shared&&row.pins.length===1);
+   refs.push([row.version,row.pins])
+  }
+  const roles=await list(cmd,'projectRoles');
+  assert.ok(!roles.shared&&roles.profiles.length===1);
+  assert.ok(!fs.existsSync(path.join(dir,'unexpected')));
+  return JSON.stringify([refs,roles.version,roles.profiles])
+ };
+ let saved;
+ return {
+  async seed(cmd){
+   assert.ok((await cmd('environment',{action:'set',project,prepare})).approved)
+  },
+  async edit(cmd){
+   const inherited=await cmd('environment',{action:'view',project});
+   assert.ok(inherited.prepare===prepare&&inherited.approved&&inherited.workers===false,'keep earlier approval limited to the main environment');
+   const pick=async kind=>{
+    const row=await list(cmd,kind);
+    assert.ok(!row.managed);
+    const item=row.catalog.entries.find(e=>e.name===tag&&e.scope==='project');
+    assert.ok(item&&!item.unavailable);
+    return [{project,version:row.version,managed:true,shared:false,picks:[{key:item.key,revision:item.revision,role:'worker'}]}]
+   };
+   const mcp=await pick('projectMcp'),skills=await pick('projectSkills');
+   const profile={name:'Review',task:'Code review',provider:'codex',instruction:'Review the example.',
+    mcp:[mcp[0].picks[0].key],skills:[skills[0].picks[0].key]};
+   await cmd('projectRoles',{op:'save',mcp,skills,projects:[{project,version:'',shared:false,profiles:[profile]}]});
+   await cmd('environment',{action:'set',project,prepare,workers:true});
+   saved=await snapshot(cmd)
+  },
+  async verify(cmd){
+   assert.ok(saved&&saved===await snapshot(cmd),'changed MCP, skills or worker role after rollback');
+   console.log('Legacy setup scope and new project settings survived rollback')
+  }
+ }
+}
+
 async function run(){
- const [before,after]=process.argv.slice(2).map(p=>fs.realpathSync.native(p));
+ const [before,after]=process.argv.slice(2,4).map(p=>fs.realpathSync.native(p));
  if(!after)throw Error('Pass the folders of the previous and the new skiffd');
  const x=fixture({daemonOnlyFrom:before});
  const exe=path.join(x.base,'bin',name),registry=path.join(x.base,'registry.json');
@@ -51,7 +105,9 @@ async function run(){
   const put=(cmd,key,value)=>cmd('put',{entries:[{key,value:JSON.stringify(value)}]});
   const store=(cmd,from,...messages)=>cmd('transcript',{op:'store',groups:[{session,from,messages,turns:[]}]});
   // Previous version: an ordinary profile.
+  const projectSettings=process.argv[4]==='--projects'?projects(dir,repo):null;
   let cmd=await open(before);const owner=link.owner;
+  await projectSettings?.seed(cmd);
   await put(cmd,DOC,doc);await put(cmd,DOC+'.draft.'+session,{text:'초안'});
   await store(cmd,0,{me:true,text:'질문',runId:'r1'},{text:'답변',runId:'r1'});
   await cmd('tools',{op:'save',owner,id:tool,revision:0,profile:{name:'Sample DB',driver:'postgres',environment:'development',enabled:true,repos:[repo],address:'127.0.0.1',port:55439,database:'sample',login:'reader'}});
@@ -81,6 +137,7 @@ async function run(){
   };
   // New version: opening alone changes nothing, then it adds its own data.
   cmd=await open(after);await check(cmd,2);assert.equal(dump(),base);
+  await projectSettings?.edit(cmd);
   await store(cmd,2,{me:true,text:'새 버전 질문',runId:'r2'},{text:'새 버전 답변',runId:'r2',steers:[{text:'추가 지시',at:1}]});
   await put(cmd,DOC,{...doc,laterSetting:{kept:true}});
   await close();
@@ -100,6 +157,7 @@ async function run(){
   // Upgraded again: nothing from any of the three sessions is missing.
   cmd=await open(after);
   const final=await check(cmd,6);
+  await projectSettings?.verify(cmd);
   assert.equal(final[3].steers[0].text,'추가 지시');assert.equal(final[5].text,'되돌린 뒤 답변');
   await close();
   db(d=>{

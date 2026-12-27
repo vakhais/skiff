@@ -32,13 +32,14 @@ const projectEnvironments=(()=>{
    esc([states[f.state]||f.state,f.why].filter(Boolean).join(' · '))+'</small></span>'+
    (f.folder?btn('environment:release:'+id+':'+f.folder,'사용 해제','softBtn',title(f)+' · 편집기 사용 해제'):'')+'</div>')+'</div>':''
  }
- const allows=id=>dirty(id,'prepare')||!views[id].approved;
+ const allows=id=>dirty(id,'prepare','workers')||!views[id].approved;
  function body(id,name){
   const v=views[id];
   return '<div class="row"><b>'+esc(name)+'</b><small class="gold" data-env-pending'+(edits[id]?'':' hidden')+'>저장하지 않은 변경</small></div>'+
    '<div class="repoFields"><label class="grow">준비 명령<input data-env="prepare" maxlength="1000" placeholder="npm ci" value="'+esc(value(id,'prepare'))+'"></label>'+
    btn('environment:command:'+id,'명령 저장·실행 허용','softBtn',name+'의 작업 폴더에서 이 명령과 지금의 스크립트를 자동 실행하도록 허용',allows(id)?'':'disabled')+'</div>'+
-   (v.approved?'':'<p class="small gold">명령이 부르는 스크립트가 바뀌었습니다. 확인한 뒤 다시 허용하세요.</p>')+
+   (typeof v.workers==='boolean'?'<div data-env-worker-scope'+(value(id,'prepare').trim()?'':' hidden')+'><label class="row"><input type="checkbox" data-env="workers"'+(value(id,'workers')?' checked':'')+'> 의존성이 필요한 워커 폴더도 준비</label></div>':'')+
+   (v.approved?'':'<p class="small gold">스크립트나 실행 도구가 바뀌었습니다. 확인한 뒤 다시 허용하세요.</p>')+
    '<label>함께 쓰는 포트·DB<input data-env="resources" maxlength="600" placeholder="port:5432, db:test" value="'+esc(value(id,'resources'))+'"></label>'+
    '<label class="row"><input type="checkbox" data-env="keep"'+(value(id,'keep')?' checked':'')+'> 완료된 작업 폴더를 자동 정리하지 않음</label>'+
    (hostQueue.reserves()?'<label class="row"><input type="checkbox" data-env="resume"'+(hostQueue.resumes(id)?' checked':'')+'> 한도가 풀리면 자동으로 이어서 진행</label>':'')+
@@ -85,7 +86,15 @@ const projectEnvironments=(()=>{
   const el=target.closest('[data-environment]'),id=el.dataset.environment;
   if(name==='resume')return void resume(id,target.checked);
   change(id,name,target.type==='checkbox'?target.checked:target.value);
+  // Erasing a new, unsaved command also removes its hidden scope edit.
+  if(name==='prepare'&&!target.value.trim()&&!views[id].prepare&&edits[id]?.workers!==undefined)change(id,'workers',views[id].workers);
   el.querySelector('[data-env-pending]').hidden=!edits[id];
+  const workers=el.querySelector('[data-env-worker-scope]');
+  if(name==='prepare'&&workers){
+   workers.hidden=!value(id,'prepare').trim();
+   const scope=el.querySelector('[data-env="workers"]');
+   if(scope)scope.checked=value(id,'workers')
+  }
   el.querySelector('[data-go^="environment:command:"]').disabled=!allows(id);
   el.querySelector('[data-go^="environment:save:"]').disabled=!dirty(id,'resources','keep')
  }
@@ -134,7 +143,8 @@ const projectEnvironments=(()=>{
   if(op==='tidy')return void await show(id,{action:'tidy'});
   if(op==='command'){
    const prepare=value(id,'prepare');
-   return send(id,{prepare},{prepare:prepare.trim()},prepare.trim()?'준비 명령의 실행을 허용했어요.':'준비 명령을 지웠어요.')
+   const scope=typeof views[id].workers==='boolean'?{workers:value(id,'workers')}:{};
+   return send(id,{prepare,...scope},{prepare:prepare.trim(),...scope},prepare.trim()?'준비 명령의 실행을 허용했어요.':'준비 명령을 지웠어요.')
   }
   const {keep,resources}=edits[id]||{},sent={},args={};
   if(keep!==undefined)args.keep=sent.keep=keep;

@@ -83,3 +83,40 @@ fn unknown_tables_and_fields_survive_reopening() {
     let after = read();
     assert!(after.contains(&"peer_queue:Text([113])|Text([119, 97, 105, 116, 105, 110, 103])".to_string()), "{after:?}");
 }
+
+/// Opt-in preflight on the executing computer. Never start a Host (which could
+/// resume real work), open the source for writes, or print a row or a path.
+#[test]
+#[ignore = "set SKIFF_COMPAT_DB to a local v0.4.4 host.db; verifies a disposable copy"]
+fn existing_profile_opens_on_a_copy() {
+    let source = std::env::var_os("SKIFF_COMPAT_DB").expect("supply a local profile");
+    let db = Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .expect("read-only source");
+    assert!(db.is_readonly(rusqlite::MAIN_DB).unwrap());
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("host.db");
+    db.execute("VACUUM main INTO ?1", [path.to_str().unwrap()]).expect("consistent snapshot");
+    drop(db);
+    let tables = ["docs", "session_history", "session_messages", "session_lifecycle", "tool_connections"];
+    let inspect = |db: &Connection| {
+        let check: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0)).unwrap();
+        assert!(check == "ok", "snapshot integrity");
+        let mut rows = dump(db, &tables);
+        rows.sort_unstable();
+        let peer: Option<String> = db.query_row("SELECT value FROM meta WHERE key='remote-v1'", [], |r| r.get(0)).optional().unwrap();
+        (rows, peer)
+    };
+    let before = {
+        let copy = Connection::open(&path).unwrap();
+        assert!(!copy.query_row("SELECT EXISTS(SELECT 1 FROM active_turns)", [], |r| r.get::<_,bool>(0)).unwrap(), "use an idle snapshot");
+        inspect(&copy)
+    };
+    for _ in 0..2 {
+        let store = Store::open(&path).unwrap_or_else(|_| panic!("candidate could not open the snapshot"));
+        let after = inspect(&store.db);
+        assert!(before.0 == after.0, "conversation, settings or tool rows changed");
+        assert!(before.1 == after.1, "pairing changed");
+    }
+    temp.close().expect("remove the disposable snapshot");
+}

@@ -66,6 +66,37 @@ test('only its own button sends the command, whatever else is saved',async()=>{
  assert.match(x.place('a').innerHTML,/data-env-pending hidden/)
 });
 
+test('worker scope belongs to the explicit command grant only and survives redraw',async()=>{
+ const x=setup();
+ x.host.a.workers=false;
+ x.host.b.workers=true;
+ await x.open();
+ assert.match(x.place('a').innerHTML,/data-env="workers">/);
+ assert.match(x.place('b').innerHTML,/data-env-worker-scope hidden/);
+ x.type('b','prepare','node setup.cjs');
+ assert.equal(x.place('b').querySelector('[data-env-worker-scope]').hidden,false);
+ x.type('b','workers',false);
+ x.type('b','prepare','');
+ assert.equal(x.env.pending(x.edit),false);
+ assert.equal(x.place('b').querySelector('[data-env="workers"]').checked,true);
+ x.type('b','prepare','node setup.cjs');
+ x.type('a','workers',true);
+ x.type('a','keep',true);
+ await x.env.act('save','a');
+ assert.deepEqual(x.sent.at(-1),{project:'a',action:'set',keep:true});
+ assert.equal(x.host.a.workers,false);
+ assert.match(x.place('a').innerHTML,/data-env="workers" checked/);
+ await x.env.act('command','a');
+ assert.deepEqual(x.sent.at(-1),{project:'a',action:'set',prepare:'npm ci',workers:true});
+ await x.env.act('command','b');
+ assert.deepEqual(x.sent.at(-1),{project:'b',action:'set',prepare:'node setup.cjs',workers:true});
+ assert.equal(x.env.pending(x.edit),false);
+ x.type('a','workers',false);
+ assert.equal(x.place('a').querySelector('[data-go^="environment:command:"]').disabled,false);
+ await x.env.act('command','a');
+ assert.equal(x.host.a.workers,false)
+});
+
 test('a changed script is allowed again without touching the command',async()=>{
  const x=setup();
  await x.open();

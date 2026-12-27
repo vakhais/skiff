@@ -301,6 +301,7 @@ function workerDetail(i){
  return `<div class="pad">
   ${pane(esc(t.name),`<div class="row">${logo(i)} <span>${esc(agentLabel(t))}</span><span class="end">${flag(flowState(i))}</span></div>
   <p class="small mono" style="margin:6px 0 8px">${ic('GitBranch',12)} ${esc(t.branch)}</p>
+  ${t.roleProfile?projectRoles.detail(t):''}
   <div class="row wrap">${failureMessage(t)?btn(failureLink(i),'오류 원문','flatBtn gold'):''}${btn('direct:'+i,tag(i)+'에게 지시 ↗','bevelBtn')+btn('refWorker:'+i,ic('AtSign',13)+'결과 참조','flatBtn')}</div>`,ib('backDetail','X','상세 닫기','flatIc',13))}
   ${pane('최근 응답',`<p>${esc(t.messages.filter(m=>!m.me).at(-1)?.text||'아직 응답이 없습니다.')}</p>`)}
   ${pane('실행 기록',runLog(workerEvents(i).length?workerEvents(i):[t.status]))}

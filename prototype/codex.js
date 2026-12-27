@@ -121,6 +121,36 @@ function usageRows(id){
  if(!u.windows.length)return '<small>'+esc(u.note||'표시할 한도 없음')+' · '+at+'</small>';
  return each(u.windows,w=>'<small>'+esc(w.label)+' · '+Math.round(w.used)+'% 사용'+(resetTime(w.resetsAt)?' · '+resetTime(w.resetsAt):'')+'</small>')+'<small>'+at+'</small>'
 }
+// This page belongs to the local host. A paired conversation must never
+// supply the project id of the local conversation underneath it.
+let agentInventory;
+async function discoverAgentInventory(){
+ if(!desktop.enabled||desktop.child)return;
+ const root=!ui.botPage&&!remoteUI.current()&&!projectHome()&&cur()?.localId?localRoot(cur()):null;
+ const view=agentInventory={repo:root?.name};
+ try{
+  const data=await localHost().command('agentInventory',root?{project:root.id}:{});
+  if(!Array.isArray(data.mcp)||!Array.isArray(data.skills))throw Error();
+  view.data=data
+ }catch{view.failed=true}
+ if(agentInventory===view)refreshSettings(4)
+}
+function inventoryRows(view){
+ if(!view)return '';
+ const title=esc(remoteUI.machine())+(view.repo?' · '+esc(view.repo):'');
+ if(!view.data)return setGroup(title,setLine(view.failed?'MCP와 스킬 목록을 읽지 못했어요.':'MCP와 스킬 확인 중…',''));
+ const {mcp,skills,warnings=[]}=view.data;
+ const label=source=>providerNames[source]||({'codex-system':'Codex 기본','claude-local':'Claude Code 로컬',shared:'Agent Skills'})[source]||source;
+ const group=(id,name,items)=>items.length?setMore('inventory-'+id,name+' · '+items.length,
+  each(items,item=>{
+   const origin=[label(item.source),item.scope==='project'?view.repo:'',item.package,item.transport].filter(Boolean).join(' · ');
+   return setLine(esc(item.name)+'<small>'+esc(origin)+'</small>',item.disabled?'<small>사용 안 함</small>':'')
+  })):'';
+ const issues={link:'연결된 경로 제외',size:'크기 제한 초과',parse:'설정 형식 확인',entry:'지원하지 않는 연결',name:'이름 확인',plugin:'플러그인 위치 확인',version:'플러그인 판본 확인',depth:'하위 폴더 제한',limit:'목록 제한'};
+ const warning=warnings.length?setMore('inventory-warnings','확인하지 못한 항목 · '+warnings.length,
+  each(warnings,([scope,source,reason])=>setLine(esc(label(source))+(scope==='project'?' · '+esc(view.repo):''),'<small>'+esc(issues[reason]||'읽기 실패')+'</small>'))):'';
+ return setGroup('발견한 항목 · '+title,group('mcp','MCP 서버',mcp)+group('skills','스킬',skills)+warning||setLine('발견된 MCP 서버와 스킬이 없어요.',''))
+}
 function agentSettings(){
  if(!desktop.enabled||desktop.child)return '<p class="small">데스크톱 앱에서 사용할 수 있습니다.</p>';
  const worker=state.workerDefaults?providerNames[state.workerDefaults.provider]+' · '+state.workerDefaults.model:'메인과 동일';
@@ -133,7 +163,7 @@ function agentSettings(){
    (absent?'':(p.ready&&a?.signedIn?ib('agentUsage:'+p.id,'Gauge',p.name+' 사용량 '+(busy?'확인 중':'확인'),'setIcon'+(busy?' busy':''),15):'')+
     (ask?btn('agentLogin:'+p.id,'로그인','flatBtn',p.name+' 로그인'):'')+
     ib('agentMore:'+p.id,'MoreHorizontal',p.name+' 관리','setIcon',16))+'</div>'
- }))+setGroup('워커',setLine('기본 모델',btn('team:settings',esc(worker)+ic('ChevronDown',13),'setPick','워커 기본 모델 · '+worker)))
+ }))+setGroup('워커',setLine('기본 모델',btn('team:settings',esc(worker)+ic('ChevronDown',13),'setPick','워커 기본 모델 · '+worker)))+inventoryRows(agentInventory)
 }
 // After a plan limit stops a turn: start the same work with another agent
 // in the same folder. The draft is filled, not sent, so the user decides.
@@ -258,6 +288,8 @@ function turnWorkspace(s){
  const files=pickedFiles.get(s.uid);
  if(!agentOn(s))return {session:s.uid,project:s.localId,token:files?.token,edit:modeOf(s)===1};
  const workspace={session:s.uid,project:s.localId,agent:true,toolRole:s.parent===null?'main':'worker',worktree:!!s.worktree,tier:modeOf(s),plan:planSessions.has(s.uid),startupRetries:s.parent===null?0:workerRetries()};
+ if(workspace.toolRole==='worker'&&s.roleProfile?.choice)workspace.roleChoice=s.roleProfile.choice;
+ if(workspace.toolRole==='worker'&&workspace.worktree&&s.needsEnvironment===true)workspace.needsEnvironment=true;
  const main=places.main(s);
  if(main)Object.assign(workspace,{shareWith:main.uid},main.uid===s.lead&&{lead:true});
  if(workspace.toolRole==='main'&&!workspace.plan){

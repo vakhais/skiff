@@ -89,13 +89,30 @@ async function run(){
   ].map(m=>JSON.stringify({jsonrpc:'2.0',...m})+'\n').join('');
   // MCP discovery must work over redirected stdio in the packaged GUI subsystem.
   // No tools/call or network access is required.
-  const io=cp.spawnSync(exe,['--tools-stdio'],{cwd:x.base,windowsHide:true,encoding:'utf8',input,timeout:10000,
-    env:{...env,SKIFF_LOOKUP_PORT:'1',SKIFF_LOOKUP_KEY:randomBytes(32).toString('hex')}});
-  assert.equal(io.status,0);
-  const replies=io.stdout.trim().split(/\r?\n/).map(line=>JSON.parse(line));
-  assert.equal(replies.length,2);
-  assert.equal(replies[0].result.serverInfo.name,'skiff_connections');
-  assert.deepEqual(replies[1].result.tools.map(t=>t.name).sort(),['check_connection','connection_status','database_schema','list_connections','postgres_schema','query_database','query_postgres','run_command']);
+  const links=['check_connection','connection_status','database_schema','list_connections','postgres_schema','query_database','query_postgres','run_command'];
+  function discover(flags,expected){
+   const grants=Object.fromEntries(flags.map(name=>['SKIFF_LOOKUP_'+name,'1']));
+   const io=cp.spawnSync(exe,['--tools-stdio'],{cwd:x.base,windowsHide:true,encoding:'utf8',input,timeout:10000,
+     env:{...env,...grants,SKIFF_LOOKUP_PORT:'1',SKIFF_LOOKUP_KEY:randomBytes(32).toString('hex')}});
+   assert.equal(io.status,0);
+   const replies=io.stdout.trim().split(/\r?\n/).map(line=>JSON.parse(line));
+   assert.equal(replies.length,2);
+   const server=replies[0].result.serverInfo;
+   assert.equal(server.name,'skiff_connections');
+   assert.deepEqual(replies[1].result.tools.map(t=>t.name).sort(),expected.slice().sort(),flags.join(',')||'no grants');
+   return server.version
+  }
+  const version=discover([],[]);
+  discover(['BROWSER'],[]);
+  discover(['LINKS'],links);
+  discover(['LINKS','BROWSER'],[...links,'browser_action']);
+  discover(['CONTEXT'],['search_context','read_context']);
+  discover(['CHANGES'],['select_changes','git_action']);
+  // The previous release has no skill reader. Do not let a new build
+  // silently pass by returning only the legacy connection catalog.
+  const skills=version==='0.4.4'?[]:['read_skill'];
+  discover(['SKILLS'],skills);
+  discover(['LINKS','SKILLS'],[...links,...skills]);
   console.log('Release skiffd passed: production DB, local check, restart, profile retained, health reset, MCP discovery')
  }finally{
   try{await stop()}finally{await x.cleanup()}

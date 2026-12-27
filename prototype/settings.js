@@ -169,6 +169,10 @@ function settings(tab=ui.settings){
   settingsFrom={el,id:el.id,go:el.dataset?.go,range:el.matches('textarea,input[type=text],input:not([type])')?[el.selectionStart,el.selectionEnd]:null};
   ui.settingsPage=true;ui.drawer=ui.botDrawer=false
  }
+ if(fresh||ui.settings!==tab){
+  agentInventory=null;
+  if(tab===4)discoverAgentInventory()
+ }
  ui.settings=tab;
  if(!fresh)return drawSettings();
  editors.load().then(changed=>changed&&refreshSettings(0));
@@ -182,7 +186,7 @@ function closeSettings(){
  if(!ui.settingsPage)return false;
  skiffMenus.close();
  if($('#hostPage'))hostTools.reset();
- ui.settingsPage=false;ui.record='';
+ ui.settingsPage=false;ui.record='';agentInventory=null;
  settingsBox.hidden=true;settingsBox.replaceChildren();
  document.body.classList.remove('settingsOpen','settingsStack');
  return true

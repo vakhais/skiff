@@ -486,6 +486,39 @@ pub(crate) fn exchange(
     exchange_with(DEFAULT_MODEL, prompt, &[], mode, prior, 0, cancelled, event, decide, || None)
 }
 /// Starts Codex App Server over stdio in `dir`, reading its lines on a thread.
+// A new working folder may be untrusted at config/read, then accepted when
+// the client opens a thread. Include such layers without activating them.
+// An override for a still-absent server must have a valid transport. Never
+// copy its actual command, arguments, URL or credentials back into the turn.
+fn limit_mcp(config: &mut Value, read: &Value, managed: bool) -> Result<(), String> {
+    let mut blocked = serde_json::Map::new();
+    if managed {
+        let layers = read["layers"].as_array().ok_or("Codex의 프로젝트 MCP 범위를 확인할 수 없어요.")?;
+        for layer in layers {
+            if let Some(entries) = layer["config"]["mcp_servers"].as_object() {
+                for (name, def) in entries {
+                    blocked.entry(name).or_insert_with(|| if def["url"].is_string() {
+                        json!({"enabled":false,"url":"https://disabled.invalid/"})
+                    } else {
+                        json!({"enabled":false,"command":"skiff-disabled-mcp"})
+                    });
+                }
+            }
+        }
+    }
+    if let Some(entries) = read["config"]["mcp_servers"].as_object() {
+        for name in entries.keys() {
+            blocked.insert(name.clone(), json!({"enabled":false}));
+        }
+    }
+    for (name, disabled) in blocked {
+        if managed && config["mcp_servers"].get(&name).is_some() {
+            return Err("Codex의 MCP 이름이 프로젝트 연결과 겹칩니다.".into());
+        }
+        config["mcp_servers"][name] = disabled;
+    }
+    Ok(())
+}
 fn server(dir: &Path, extra: &[&str], cancelled: &dyn Fn() -> bool) -> Result<(Process, std::process::ChildStdin, mpsc::Receiver<String>), String> {
     crate::agent::real()?;
     let mut cmd = app_server(&executable_unless(cancelled)?);
@@ -520,8 +553,7 @@ pub(crate) fn exchange_with(
             dir
         }
     };
-    // Agent runs use the user's Codex setup as it is (rules, hooks, plugins,
-    // MCP servers), as other Codex clients do. Text chat turns tools off.
+    // Only replace MCP on opt-in projects. Do not edit the user's CLI files.
     let extra: &[&str] = if agent.is_none() {
         &["-c", "features.apps=false", "-c", "web_search=\"disabled\"", "-c", "features.shell_tool=false"]
     } else {
@@ -641,8 +673,8 @@ pub(crate) fn exchange_with(
                 Some(_) if ours_mcp && method == "mcpServer/elicitation/request" => {
                     let id = uuid::Uuid::new_v4().to_string();
                     let report = match mcp_approval(p,&mcp_items) {
-                        Some(view) if mode.looks_up() && p["serverName"] == "skiff_connections"
-                            && view["tool"].as_str().is_some_and(Mode::is_lookup) => {
+                        Some(view) if p["serverName"] == "skiff_connections"
+                            && view["tool"].as_str().is_some_and(|name|mode.automatic_lookup(name)) => {
                             send(&mut input, json!({"id":rpc,"result":answer(&Ask::Mcp, &json!("accept")).0}))?;
                             continue;
                         }
@@ -741,29 +773,36 @@ pub(crate) fn exchange_with(
             }
             Some(2) => {
                 signed_in(r)?;
+                // Read the same layers as thread/start and thread/resume. A
+                // home-only read misses trusted .codex/config.toml servers.
+                let scope = if mode.managed_mcp() {
+                    json!({"cwd":plain(&dir),"includeLayers":true})
+                } else {
+                    json!({})
+                };
                 send(
                     &mut input,
-                    json!({"id":3,"method":"config/read","params":{}}),
+                    json!({"id":3,"method":"config/read","params":scope}),
                 )?;
             }
             Some(3) => {
                 let mut config = json!({});
-                if let Mode::Agent{tools:Some(server),..}=&mode {
+                for (name,server) in mode.servers().into_iter().flatten() {
                     let mut entry=server.clone();
-                    if mode.has_browser() {
+                    if name=="skiff_connections" && mode.has_browser() {
                         // This per-turn server starts under a fresh identity.
                         // Wait for it before presenting the first tool catalog.
                         // A consent + queued page can exceed 60 seconds.
                         entry["required"]=json!(true);
                         entry["tool_timeout_sec"]=json!(120);
                     }
-                    config["mcp_servers"]["skiff_connections"]=entry;
+                    config["mcp_servers"][name]=entry;
                 }
-                let servers = r["config"]["mcp_servers"].as_object().filter(|_| agent.is_none());
-                if let Some(servers) = servers {
-                    for name in servers.keys() {
-                        config["mcp_servers"][name]["enabled"] = json!(false)
-                    }
+                let ignore_user=agent.is_none() || mode.managed_mcp();
+                #[cfg(test)]
+                let ignore_user=ignore_user || mode.probe();
+                if ignore_user {
+                    limit_mcp(&mut config, r, mode.managed_mcp())?;
                 }
                 let mut params = match &agent {
                     // Approvals go to the user unless the step hands them to
@@ -1178,6 +1217,20 @@ fn live_chat() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn managed_servers_cover_layers_that_become_trusted_on_start() {
+        let mut config=json!({"mcp_servers":{"chosen":{"command":"keep"}}});
+        let read=json!({"config":{"mcp_servers":{"home":{"command":"sensitive"}}},
+            "layers":[{"name":{"type":"project"},"disabledReason":"untrusted",
+                       "config":{"mcp_servers":{"later":{"command":"sensitive"},"web":{"url":"https://example.com/sensitive"}}}}]});
+        limit_mcp(&mut config,&read,true).unwrap();
+        for k in ["home","later","web"] { assert_eq!(config["mcp_servers"][k]["enabled"],false); }
+        assert_eq!(config["mcp_servers"]["chosen"]["command"],"keep");
+        assert!(config["mcp_servers"]["web"]["url"].is_string());
+        assert!(!config.to_string().contains("sensitive"));
+        assert!(limit_mcp(&mut json!({}),&json!({}),true).is_err());
+        assert!(limit_mcp(&mut json!({"mcp_servers":{"later":{}}}),&read,true).is_err());
+    }
     use super::*;
     use crate::agent::os_path;
     use std::cell::{Cell, RefCell};

@@ -26,6 +26,8 @@ pub(crate) fn now() -> i64 {
 #[serde(default)]
 struct Setting {
     prepare: String,
+    /// Only newly and explicitly approved commands can extend to independent workers.
+    workers: bool,
     /// The commit, and the command, folder and tools it was allowed for.
     approved: Option<String>,
     /// Finished folders of this project are never removed by themselves.
@@ -73,18 +75,11 @@ fn under(at: &Path, name: &str) -> PathBuf {
 /// Files of the project the command names itself.
 fn named(at: &Path, command: &str) -> Vec<String> {
     argv(command).into_iter().map(|w| w.replace('\\', "/")).map(|w| w.strip_prefix("./").unwrap_or(&w).to_owned())
-        .filter(|w| !w.is_empty() && !w.starts_with(['-', '/']) && !w.contains("..") && !secret(w) && under(at, w).is_file())
+        .filter(|w| !w.is_empty() && !w.starts_with(['-', '/']) && !w.contains("..") && !w.contains(':') && !secret(w) && under(at, w).is_file())
         .collect()
 }
-/// What a folder is prepared for: the command, the files it names, and those
-/// that decide an install.
-fn print(at: &Path, s: &Setting) -> String {
-    let mut list: Vec<String> = INPUTS.iter().map(|s| (*s).to_owned()).chain(named(at, &s.prepare)).collect();
-    list.sort();
-    list.dedup();
-    let list: Vec<String> = list.into_iter().map(|n| { let b = content(&under(at, &n)).unwrap_or("-".into()); format!("{n}\0{b}") }).collect();
-    digest(&[&s.prepare, &list.join("\n")])
-}
+mod receipt;
+use receipt::Receipt;
 fn content(path: &Path) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
@@ -120,9 +115,9 @@ fn unclear(name: &str) -> String {
 fn inert(name: &str, named: &[String]) -> bool {
     let base = name.rsplit('/').next().unwrap_or("");
     let lower = base.to_lowercase();
-    LOCKS.contains(&base)
-        || !named.iter().any(|n| n.eq_ignore_ascii_case(name))
-            && (TEXTS.iter().any(|x| lower.ends_with(x)) || matches!(lower.as_str(), "license" | "notice" | "copying" | "changelog" | ".ds_store"))
+    !named.iter().any(|n| n.eq_ignore_ascii_case(name))
+        && (LOCKS.contains(&base) || TEXTS.iter().any(|x| lower.ends_with(x))
+            || matches!(lower.as_str(), "license" | "notice" | "copying" | "changelog" | ".ds_store"))
 }
 /// The programs that will run: where they are and which build. A package
 /// manager is itself a script of Node, named here when Node is started with it.
@@ -538,8 +533,14 @@ pub(crate) fn granted(scope: &str) -> bool {
 pub(super) fn consume(scope: &str) -> bool {
     accepted().remove(scope).is_some()
 }
-fn what(root: &Path, command: &str) -> String {
-    digest(&["2", command, &root.to_string_lossy(), &tool(command)])
+fn command_key(root: &Path, s: &Setting) -> String {
+    digest(&["2", &s.prepare, &root.to_string_lossy(), &tool(&s.prepare)])
+}
+fn what(root: &Path, s: &Setting) -> String {
+    // Granting the same command to workers changes the approval, not
+    // the dependencies of a previously prepared main folder.
+    let key = command_key(root, s);
+    if s.workers { digest(&["workers", &key]) } else { key }
 }
 fn hex(s: &str) -> bool {
     s.len() >= 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
@@ -549,13 +550,13 @@ fn tree(root: &Path) -> Option<String> {
 }
 /// Allows the command with the commit new work folders start from. A project
 /// without one has no work folders, so nothing will run for it.
-fn approve(root: &Path, command: &str) -> String {
-    format!("{}:{}", tree(root).unwrap_or("-".into()), what(root, command))
+fn approve(root: &Path, s: &Setting) -> String {
+    format!("{}:{}", tree(root).unwrap_or("-".into()), what(root, s))
 }
 /// Whether a folder made now could be prepared under this approval.
 fn current(root: &Path, s: &Setting) -> bool {
     let Some((base, rest)) = s.approved.as_deref().and_then(|a| a.split_once(':')) else { return false };
-    if rest != what(root, &s.prepare) {
+    if rest != what(root, s) {
         return false;
     }
     let Some(now) = tree(root) else { return base == "-" };
@@ -567,7 +568,7 @@ fn current(root: &Path, s: &Setting) -> bool {
 /// allowed. The reason names the first file that is not.
 fn allowed(root: &Path, at: &Path, s: &Setting) -> Result<()> {
     let (base, rest) = s.approved.as_deref().and_then(|a| a.split_once(':')).ok_or(AGAIN)?;
-    if rest != what(root, &s.prepare) || !hex(base) {
+    if rest != what(root, s) || !hex(base) {
         return Err(AGAIN.into());
     }
     match changed(at, base, &named(at, &s.prepare))? {
@@ -664,6 +665,13 @@ fn hashes(at: &Path, list: &[&str], filters: bool) -> Result<Vec<String>> {
     if list.is_empty() {
         return Ok(vec![]);
     }
+    // ls-tree reports paths relative to the registered subdirectory, but
+    // hash-object --stdin-paths resolves them from the checkout root.
+    let prefix = String::from_utf8(git(at, &["rev-parse", "--show-prefix"])?).map_err(|_| unclear("프로젝트 경로"))?;
+    let prefix = prefix.strip_suffix('\n').unwrap_or(&prefix);
+    if prefix.contains(['\n', '\r']) || prefix.starts_with('"') {
+        return Err(unclear("프로젝트 경로"));
+    }
     if let Some(odd) = list.iter().find(|n| n.contains(['\n', '\r']) || n.starts_with('"')) {
         return Err(unclear(&odd.escape_debug().to_string()));
     }
@@ -681,7 +689,8 @@ fn hashes(at: &Path, list: &[&str], filters: bool) -> Result<Vec<String>> {
         c.arg("--no-filters");
     }
     let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
-    let (mut input, text) = (child.stdin.take().ok_or("Git 입력 오류")?, list.join("\n") + "\n");
+    let mut input = child.stdin.take().ok_or("Git 입력 오류")?;
+    let text: String = list.iter().map(|name| format!("{prefix}{name}\n")).collect();
     let out = std::thread::scope(|s| {
         s.spawn(move || { let _ = input.write_all(text.as_bytes()); });
         child.wait_with_output()
@@ -694,7 +703,7 @@ fn hashes(at: &Path, list: &[&str], filters: bool) -> Result<Vec<String>> {
 }
 /// One value for everything Git ignores in a folder: what a run left there
 /// and the next one may load. Empty: there is nothing.
-fn leftovers(at: &Path) -> Result<String> {
+fn leftovers(at: &Path) -> Result<receipt::Files> {
     let list = names(&git(at, &["ls-files", "-z", "--others", "--ignored", "--exclude-per-directory=.gitignore"])?)?;
     if list.len() > LEFT_FILES {
         return Err(MANY.into());
@@ -733,7 +742,7 @@ fn leftovers(at: &Path) -> Result<String> {
     for part in done {
         rows.extend(part?);
     }
-    Ok(if rows.is_empty() { String::new() } else { digest(&rows.iter().map(String::as_str).collect::<Vec<_>>()) })
+    Ok(receipt::Files::from_rows(&rows))
 }
 /// The command for a message others may read: no values, addresses or folders
 /// of this computer.
@@ -757,11 +766,19 @@ fn shown(command: &str) -> String {
     words.join(" ").chars().take(200).collect()
 }
 
+/// The main gets repository numbers, never commands, scripts or machine paths.
+pub(crate) fn planned(db: &Path, repos: &[String]) -> Vec<usize> {
+    let Ok(all) = settings(db) else { return vec![] };
+    repos.iter().enumerate().filter_map(|(n, id)| {
+        all.projects.get(id).filter(|s| s.workers && !s.prepare.is_empty()).map(|_| n+1)
+    }).collect()
+}
+
 pub(crate) fn view(db: &Path, project: &str) -> Result<Value> {
     let all = settings(db)?;
     let s = all.projects.get(project).cloned().unwrap_or_default();
     let root = root(db, project)?;
-    Ok(json!({"prepare":s.prepare,"keep":s.keep,"resources":s.resources,"remove":all.remove,
+    Ok(json!({"prepare":s.prepare,"workers":s.prepare.is_empty() || s.workers,"keep":s.keep,"resources":s.resources,"remove":all.remove,
         "approved":s.prepare.is_empty() || current(&root, &s)}))
 }
 /// Saving the command at this computer allows it as it is now. A repository
@@ -772,6 +789,9 @@ pub(crate) fn set(db: &Path, project: &str, a: &Value) -> Result<Value> {
         let mut all = settings(db)?;
         let e = entry(db, project)?;
         let s = all.projects.entry(project.to_owned()).or_default();
+        if a.get("workers").is_some() && (!a["workers"].is_boolean() || !a["prepare"].is_string()) {
+            return Err("워커 적용 범위는 준비 명령과 함께 저장하세요.".into());
+        }
         if let Some(command) = a["prepare"].as_str() {
             let command = command.trim();
             if !command.is_empty() {
@@ -784,7 +804,8 @@ pub(crate) fn set(db: &Path, project: &str, a: &Value) -> Result<Value> {
                 team::known(command)?;
             }
             s.prepare = command.to_owned();
-            s.approved = (!command.is_empty()).then(|| approve(&e.path, command));
+            s.workers = !command.is_empty() && a["workers"] == true;
+            s.approved = (!command.is_empty()).then(|| approve(&e.path, s));
         }
         if let Some(keep) = a["keep"].as_bool() {
             s.keep = keep;
@@ -836,97 +857,104 @@ pub(crate) fn reserve(db: &Path, projects: &[&str], cancel: &(dyn Fn() -> bool +
     }
 }
 
-/// Makes the folder of this turn ready, once for as long as nothing that
-/// decides it changes. `true`: the command ran. Turns that only read, and the
-/// registered folder itself, are left alone.
+/// Prepares just the managed folder a turn will use, before the provider runs.
+/// A planner can request the saved setup, never supply a program or a folder.
 pub(crate) fn prepare(db: &Path, w: &Value, cancel: &(dyn Fn() -> bool + Sync)) -> Result<bool> {
+    prepare_if(db, w, cancel, &|| Ok(()))
+}
+
+pub(crate) fn prepare_if(db: &Path, w: &Value, cancel: &(dyn Fn() -> bool + Sync), permitted: &dyn Fn() -> Result<()>) -> Result<bool> {
     let project = w["project"].as_str().unwrap_or("");
-    if w["agent"] != true || w["worktree"] == true || !w["candidate"].is_string() && !workspace::writes(w) {
+    if w["agent"] != true || w["plan"] == true {
         return Ok(false);
     }
     let mine = || Ok::<_, String>(settings(db)?.projects.remove(project).filter(|s| !s.prepare.is_empty()));
     let Some(s) = mine()? else { return Ok(false) };
-    let (root, _) = agent_root_from(db, w)?;
+    let (root, tier) = agent_root_from(db, w)?;
+    if tier == 2 { return Ok(false); }
+    let worker = w["worktree"] == true;
+    let session = w["session"].as_str().unwrap_or("");
+    let worker_file = if worker {
+        if !s.workers || tier < 4 || w["toolRole"] != "worker" || w["candidate"].is_string() {
+            return Ok(false);
+        }
+        let Some(file) = team::preparation(db, session)? else { return Ok(false) };
+        if w["needsEnvironment"] != true && !file.try_exists().map_err(|e| e.to_string())? {
+            return Ok(false);
+        }
+        Some(file)
+    } else { None };
+    let folder = || {
+        if worker { team::existing(db, &root, session) }
+        else { agent_root(db, w).map(|pair|pair.0) }
+    };
+    // Worker folders are normally open; this also recreates a retired one
+    // on an explicit follow-up. Never recreate it while checking a wait.
     let (at, _) = agent_root(db, w)?;
-    if at == root || mark(db, &root, w)?.0 == print(&at, &s) {
-        return Ok(false);
-    }
+    if at == root { return Ok(false); }
+    let file = worker_file.as_deref();
+    let key = receipt::identity(db, &root, &at, &s)?;
+    let read = || receipt::read(db, &root, w, file);
+    if read()?.ready(&at, &s, &key)? { return Ok(false); }
+
     let _held = reserve(db, &[project], cancel)?;
-    // Waiting can take as long as another command. Everything that allows this
-    // one is asked again, with nothing left to wait for before it starts.
-    let moved = || "기다리는 동안 개발 환경 설정이나 작업 폴더가 바뀌어 준비 명령을 실행하지 않았습니다. 다시 시도하세요.".to_string();
-    let now = mine()?.ok_or_else(moved)?;
-    if (&now.prepare, &now.approved, &now.resources) != (&s.prepare, &s.approved, &s.resources)
-        || agent_root_from(db, w)?.0 != root || agent_root(db, w)?.0 != at
-    {
-        return Err(moved());
-    }
-    let (ready, before) = mark(db, &root, w)?;
-    if ready == print(&at, &s) {
-        return Ok(false);
-    }
+    let moved = || "개발 환경 설정이나 작업 폴더가 바뀌었습니다. 다시 시도하세요.".to_owned();
+    // Waiting can take as long as another command. Revalidate the grant,
+    // checkout and installed tools before starting, and before crediting it.
+    let valid = || -> Result<bool> {
+        let now = mine()?.ok_or_else(moved)?;
+        Ok((&now.prepare, &now.approved, &now.resources, now.workers) == (&s.prepare, &s.approved, &s.resources, s.workers)
+            && agent_root_from(db, w)?.0 == root && folder()? == at
+            && (!worker || team::preparation(db, session)?.as_deref() == file)
+            && receipt::identity(db, &root, &at, &s)? == key)
+    };
+    if !valid()? { return Err(format!("기다리는 동안 {}", moved())); }
+    let previous = read()?;
+    if previous.ready(&at, &s, &key)? { return Ok(false); }
     if entry(db, project)?.level < 4 {
         return Err("준비 명령은 실행 권한이 있는 프로젝트에서만 실행할 수 있습니다.".into());
     }
+    if tier < 4 { return Ok(false); }
     let left = leftovers(&at)?;
-    if !left.is_empty() && left != before {
+    if !previous.accepts(&left) {
         return Err("Git이 무시하는 파일이 마지막 준비 뒤에 생기거나 바뀌어 준비 명령을 실행하지 않았습니다. 작업 폴더에서 그 파일을 정리한 뒤 다시 시도하세요.".into());
     }
     allowed(&root, &at, &s)?;
-    if cancel() {
-        return Err("stopped".into());
-    }
-    // What the command changes in tracked files is neither the turn's nor the
-    // user's.
-    let session = w["shareWith"].as_str().or(w["session"].as_str()).unwrap_or("");
-    let note = workspace::record(db, project, session)?.and_then(|r| r.active()).filter(|_| !w["candidate"].is_string()).and_then(|x| {
-        checkpoint::start(db, &at, checkpoint::Source {
-            session: session.to_owned(), run: format!("prepare-{}", uid()), kind: "prepare", project: w["project"].clone(),
-            work: json!({"id":x.id,"generation":x.generation}), own: false,
-        })
+    if cancel() { return Err("stopped".into()); }
+    // Invalidate the previous success first, even if the host dies mid-run.
+    let save = |r: Receipt| receipt::save(db, &root, w, file, r);
+    save(Receipt::failed(left))?;
+    let owner = if worker { session } else { w["shareWith"].as_str().unwrap_or(session) };
+    let work = if worker { Some(json!({"id":team::home(db, session)})) }
+        else if w["candidate"].is_string() { None }
+        else { workspace::record(db, project, owner)?.and_then(|r| r.active())
+            .map(|x|json!({"id":x.id,"generation":x.generation})) };
+    let note = work.and_then(|work| checkpoint::start(db, &at, checkpoint::Source {
+        session: owner.to_owned(), run: format!("prepare-{}", uid()), kind: "prepare",
+        project: w["project"].clone(), work, own: false,
+    }));
+    let result = permitted().and_then(|()| {
+        if !valid()? { return Err(moved()); }
+        if cancel() { return Err("stopped".into()); }
+        team::run_line(&s.prepare, &at, cancel, LIMIT)
     });
-    let result = team::run_line(&s.prepare, &at, cancel, LIMIT);
-    if let Some(n) = note {
-        n.finish(if result.is_ok() { "done" } else { "failed" });
-    }
-    let passed = result.as_ref().is_ok_and(|r| r["status"] == "passed");
-    // The command may write its own lock file. That is what it is ready for.
-    // What a failed run left is remembered too, so it can be tried again.
-    let left = leftovers(&at).unwrap_or("?".into());
-    keep_mark(db, &root, w, format!("{}:{left}", if passed { print(&at, &s) } else { String::new() }))?;
-    let result = result?;
-    if result["status"] == "cancelled" {
-        return Err("stopped".into());
-    }
+    let passed = result.as_ref().is_ok_and(|r| r["status"] == "passed") && !cancel();
+    if let Some(n) = note { n.finish(if passed { "done" } else { "failed" }); }
+    if !valid()? { return Err(moved()); }
+    let left = leftovers(&at)?;
     if !passed {
+        save(Receipt::failed(left))?;
+        let result = result?;
+        if result["status"] == "cancelled" || cancel() {
+            return Err("stopped".into());
+        }
         // Its output can hold anything, and this text reaches paired computers.
         let code = result["code"].as_i64().map_or("종료 상태 없음".into(), |c| format!("종료 코드 {c}"));
         return Err(format!("개발 환경 준비에 실패해 이 작업만 멈췄습니다. 원본은 바꾸지 않았습니다 · {} · {code}", shown(&s.prepare)));
     }
+    // A successful install may have generated its own lock file.
+    save(Receipt::success(&at, &s, &key, left)?)?;
     Ok(true)
-}
-/// `print:leftovers` of the last preparation of a folder. No print: that run
-/// failed.
-fn mark(db: &Path, root: &Path, w: &Value) -> Result<(String, String)> {
-    let mark = match w["candidate"].as_str() {
-        Some(id) => candidate::load(db, id)?.env,
-        None => workspace::env(db, root, w, None)?,
-    }.unwrap_or_default();
-    Ok(match mark.split_once(':') {
-        Some((print, left)) => (print.to_owned(), left.to_owned()),
-        None => (mark, String::new()),
-    })
-}
-fn keep_mark(db: &Path, root: &Path, w: &Value, mark: String) -> Result<()> {
-    match w["candidate"].as_str() {
-        Some(id) => {
-            let mut c = candidate::load(db, id)?;
-            c.env = Some(mark);
-            candidate::save(db, &c)?;
-        }
-        None => { workspace::env(db, root, w, Some(mark))?; }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1169,5 +1197,7 @@ pub(crate) fn remove(common: &Path, path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod cleanup_tests;
+#[cfg(test)]
+mod preparation_tests;
 #[cfg(test)]
 mod tests;

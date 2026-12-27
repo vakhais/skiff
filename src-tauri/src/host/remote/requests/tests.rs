@@ -296,8 +296,15 @@ fn archive_keeps_requests_and_delete_never_brings_them_back() {
     // One waits because its folder is in use elsewhere.
     lab.h.checkout_locks.lock().unwrap().insert("app".into(), "elsewhere".into());
     let (kept, _) = lab.send("peer", &sid, "보관 전 지시");
+    {
+        let store=lab.h.store.lock().unwrap();
+        store.db.execute("INSERT INTO skill_editions VALUES('fixture','original edition')",[]).unwrap();
+        store.db.execute("INSERT INTO session_skills VALUES(?1,?1,'app','root',0,'guide','fixture')",[&sid]).unwrap();
+    }
+    let editions=||lab.h.store.lock().unwrap().db.query_row("SELECT count(*) FROM skill_editions",[],|r|r.get::<_,i32>(0)).unwrap();
     assert!(manage("preview", json!({})).is_err());
     manage("archive", json!({})).unwrap();
+    assert_eq!(editions(),1);
     lab.h.checkout_locks.lock().unwrap().clear();
     lab.quiet();
     assert_eq!(lab.state(&kept), "waiting");
@@ -320,6 +327,7 @@ fn archive_keeps_requests_and_delete_never_brings_them_back() {
     }
     let stamp = manage("preview", json!({})).unwrap()["stamp"].clone();
     manage("delete", json!({"confirm":sid,"stamp":stamp})).unwrap();
+    assert_eq!(editions(),0);
     // Neither the message nor the creation comes back, also after a restart.
     assert_eq!(lab.op("peer", first.clone()).unwrap_err(), queue::GONE);
     let mut r = lab.h.remote.lock().unwrap();
@@ -327,6 +335,42 @@ fn archive_keeps_requests_and_delete_never_brings_them_back() {
     drop(r);
     assert_eq!(lab.op("peer", first).unwrap_err(), queue::GONE);
     assert_eq!(lab.calls().len(), 1);
+}
+
+#[test]
+fn paired_planner_only_assigns_opted_in_profiles_and_scoped_worker_skills() {
+    let lab = Lab::new();
+    let h=&lab.h;
+    let path=lab.dir.path().join("app/.agents/skills/assigned");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("SKILL.md"),"SCOPED-WORKER-BODY").unwrap();
+    let skills=h.command(&id(),"projectSkills",json!({"op":"list","projects":["app"]}),"local");
+    let skill=skills["projects"][0]["catalog"]["entries"].as_array().unwrap().iter()
+        .find(|e|e["name"]=="assigned"&&e["scope"]=="project").unwrap();
+    let profile=json!({"name":"Reviewer","provider":"claude","task":"code review","instruction":"ROLE-ONLY",
+        "skills":[skill["key"]],"mcp":[]});
+    let saved=h.command(&id(),"projectRoles",json!({"op":"save","projects":[{
+        "project":"app","version":"","shared":true,"profiles":[profile]
+    }],"skills":[{"project":"app","version":"","managed":true,"shared":true,"picks":[
+        {"role":"worker","key":skill["key"],"revision":skill["revision"]}
+    ]}]}),"local");
+    assert!(saved["versions"]["app"].is_string(),"{saved}");
+    let response=json!([{"task":"review here","profile":1}]).to_string();
+    std::fs::write(lab.dir.path().join("projects.fake/say.json"),json!({"Decide whether to delegate":response}).to_string()).unwrap();
+    let one=id();
+    let sid=lab.op("peer",lab.first(&id(),&one,"워커에게 검토를 맡겨 줘")).unwrap()["room"]["id"].as_str().unwrap().to_owned();
+    lab.done(&one);
+    let calls=lab.calls();
+    let guide=calls[0]["prompt"].as_str().unwrap();
+    assert!(guide.contains("Reviewer") && guide.contains("assigned") && !guide.contains("ROLE-ONLY") && !guide.contains("SCOPED-WORKER-BODY"));
+    let workers:Vec<_>=calls.iter().filter(|c|c["provider"]=="claude").collect();
+    assert_eq!(workers.len(),1);
+    let assigned=workers[0]["prompt"].as_str().unwrap();
+    assert!(assigned.contains("ROLE-ONLY")&&assigned.contains("SCOPED-WORKER-BODY"));
+    let sync=lab.on("peer",&sid,json!({"op":"sync","from":0,"historyAfter":0}));
+    let events=dispatch(h,&h.remote.lock().unwrap(),&sync, "peer");
+    let events=events.unwrap().to_string();
+    assert!(!events.contains("ROLE-ONLY")&&!events.contains("SCOPED-WORKER-BODY"));
 }
 
 #[test]

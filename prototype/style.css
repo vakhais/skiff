@@ -708,6 +708,21 @@ summary>.end,.traceRow>.end{white-space:nowrap;flex-shrink:0}
 .repoEditor input:not([type=checkbox]),.repoEditor textarea,.repoEditor select{width:100%;min-width:0}
 .repoEditor textarea{resize:vertical}
 .repoEditor details label{margin:10px 0 4px}
+.repoEditor details .mcpChoice{grid-template-columns:minmax(0,1fr) minmax(0,36%);gap:12px;align-items:center;margin:0;padding:8px 0;border-bottom:1px solid var(--border-sub)}
+.mcpChoice>span{min-width:0;overflow-wrap:anywhere;color:var(--fg)}
+.mcpChoice small{display:block;color:var(--fg3);font-size:12px}
+.mcpChoice select{text-overflow:ellipsis}
+.mcpSettings [role=status]:not(:empty){display:block;margin-top:8px}
+.mcpSettings{container-type:inline-size}
+.workerRole{overflow-wrap:anywhere}
+.workerRole [data-role-receipt]:not(:empty){display:block;margin-top:6px}
+.mcpSettings [data-skill-search]{margin-top:8px}
+.skillList{max-height:min(340px,40vh);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.repoEditor .skillList label[hidden]{display:none}
+.repoEditor .mcpSettings label.row{align-items:flex-start;white-space:normal}
+.mcpSettings :is(label.row,small.fg3){word-break:keep-all;overflow-wrap:anywhere;text-wrap:pretty}
+.mcpSettings input[type=checkbox]{flex:none;margin-top:3px}
+@container (width < 360px){.repoEditor details .mcpChoice{grid-template-columns:minmax(0,1fr);gap:4px}}
 .repoDefault{gap:4px;color:var(--fg2);font-size:12px}
 .repoEntry{display:grid;gap:6px;padding:11px 0;border-top:1px solid var(--border-sub)}
 .repoPath{font-size:12px;overflow-wrap:anywhere}
@@ -1530,7 +1545,7 @@ body.tiled .settingsNav,body.tiled .settingsBody{border:1px solid var(--border);
  .computerRow button{grid-column:3;grid-row:1 / span 2}
 }
 .setGroup{margin:0 0 22px}
-.setGroup>h3{margin:0;font-size:12px;font-weight:400;line-height:28px;color:var(--fg3)}
+.setGroup>h3{margin:0;font-size:12px;font-weight:400;line-height:28px;color:var(--fg3);overflow-wrap:anywhere}
 .setLine{min-height:40px;padding:4px 0;gap:6px;border-top:1px solid var(--border)}
 .setLine:last-child{border-bottom:1px solid var(--border)}
 .setLine>.grow{min-width:0;overflow-wrap:anywhere}

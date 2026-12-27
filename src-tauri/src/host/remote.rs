@@ -1239,6 +1239,14 @@ impl Remote {
         self.permits_tools(room) && self.rooms.get(&room.session).is_some_and(|v|
             v["session"]!=true || sessions::check_root(h,self,v).is_ok())
     }
+    // Only for children of this host's planner. Require the conversation's
+    // current execution mode as well as a still-valid tool grant. A paired
+    // client cannot supply the role choice or change the execution mode here.
+    pub(super) fn permits_profile(&self,h:&Host,g:&ToolRoom,tier:&Value)->bool {
+        !g.worker && self.permits_tools_on(h,g) && self.rooms.get(&g.session).is_some_and(|r|
+            r["composer"]["plan"]!=true && r["composer"]["mode"]==*tier
+            && matches!(tier.as_u64(),Some(4|5)))
+    }
 }
 /// Also while the conversation works: that is when its files are looked at.
 fn file_allowed(r: &Remote, room: &Value, device: &str) -> bool {
@@ -1779,6 +1787,8 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
 #[derive(Debug, PartialEq, Eq)]
 struct RemoteWorkerSpec {
     task: String,
+    role_choice: Value,
+    needs_environment: bool,
     provider: String,
     model: Option<String>,
     after: Vec<usize>,
@@ -2039,6 +2049,8 @@ where
         };
         specs.push(RemoteWorkerSpec {
             task,
+            role_choice: Value::Null,
+            needs_environment: row["needsEnvironment"] == true,
             provider,
             model,
             after: Vec::new(),
@@ -2103,8 +2115,56 @@ fn acquire_checkout_lock(host: &Arc<Host>, project: &str, run: &str, cancelled: 
     }
 }
 
+/// Resolve on the executing host, never in a peer-supplied workspace.
+fn assign_profiles(
+    specs: &mut [RemoteWorkerSpec], menu: &super::roles::Menu, raw: &str, team: &Value,
+    project: &str, main: (&str, &str), models: impl Fn(&str) -> R<Vec<(String,String)>>,
+) -> R<()> {
+    let (default_provider, goal) = main;
+    let goal_lower = goal.to_lowercase();
+    let rows: Value = serde_json::from_str(strip_code_fence(raw)).map_err(|_| DENY)?;
+    let mut cache = std::collections::HashMap::new();
+    for spec in specs {
+        // Dependencies may have reordered the tasks since planning.
+        let row = &rows[spec.row];
+        let repo = if let Some(repos) = team["repos"].as_array() {
+            let index = row["repo"].as_u64().and_then(|n| usize::try_from(n).ok())
+                .and_then(|n| n.checked_sub(1)).ok_or("워커가 작업할 레포를 확인하세요.")?;
+            repos.get(index).and_then(|r| r["project"].as_str()).ok_or(DENY)?
+        } else { project };
+        let Some(role) = menu.select(repo, row)? else { continue };
+        spec.role_choice = role.choice;
+        // parse_remote_plan already checked explicit targets against the user's words.
+        let explicit = |key:&str| row[key].as_str().is_some_and(|v| !v.trim().is_empty());
+        // Naming only the effective provider still leaves the role's model in
+        // place. A planner repeating the default is not an explicit override.
+        let changed_provider = explicit("provider")
+            && provider_mentioned(&spec.provider, &goal_lower)
+            && role.provider.as_deref().unwrap_or(default_provider) != spec.provider;
+        if explicit("model") || changed_provider {
+            continue;
+        }
+        if let Some(provider) = role.provider {
+            if spec.provider != provider {
+                spec.provider = provider;
+                spec.model = None;
+            }
+        }
+        if let Some(model) = role.model {
+            if !cache.contains_key(&spec.provider) {
+                cache.insert(spec.provider.clone(), models(&spec.provider)?);
+            }
+            if !cache[&spec.provider].iter().any(|(id,_)| id == &model) {
+                return Err("워커 역할에 지정한 모델을 사용할 수 없어요. 프로젝트 설정을 확인하세요.".into());
+            }
+            spec.model = Some(model);
+        }
+    }
+    Ok(())
+}
+
 /// Asks a main whether it splits the message up. `known`: the workers it
-/// already leads.
+/// already leads and the menu of roles available for this project.
 pub(super) fn to_split(team: &Value, known: &str, prompt: &str) -> String {
     format!(
         "Decide whether to delegate this user message. Return ONLY JSON. For ordinary conversation or a single task best done yourself return []. For explicit delegation (even one worker) or separable work return 1-5 objects in order as [{{\"task\":\"standalone instruction in user language\",\"provider\":null,\"model\":null,\"dependsOn\":[]}}]. Add a plan field to the FIRST object with a concise one or two sentence Korean explanation for the user of what you will do and in which order, without raw task prompts or internal details. Respect requested count and dependencies using 1-based task numbers in dependsOn. Keep all restrictions. Distinguish requested first-level workers from a ban on further delegation. Treat previous merge holds as history and honor any current hold. Only if user explicitly assigns a provider use codex, claude or antigravity. Only for explicit model selection copy the literal model substring exactly from user, never invent it. Otherwise use null for both. {} Do not tell workers to commit, merge, or push. No tools. {}User message: {}",
@@ -2136,6 +2196,17 @@ pub(super) fn delegate_turn(
     let tier = room["workspace"]["tier"].as_u64().ok_or(DENY)?;
     let pinned_workspace = json!({"session": sid, "project": project, "agent": true, "tier": tier, "worktree": false, "plan": false});
     crate::project::agent_root(&h.registry, &pinned_workspace)?;
+    // room_tools is minted for the validated parent by requests::plan. The
+    // command may still hold the remote lock. Check it again in the runner.
+    let menu = if room_tools.as_ref().is_some_and(|g| g.session == sid && !g.worker && g.project == project)
+        && matches!(tier,2|4|5) {
+        let repos = match team["repos"].as_array() {
+            Some(repos) => repos.iter().map(|r| text(r,"project").map(str::to_owned)).collect::<R<Vec<_>>>()?,
+            None => vec![project.clone()],
+        };
+        super::roles::Menu::load(h, &repos, true)?
+    } else { super::roles::Menu::empty() };
+    let role_brief = menu.brief()?;
     let queued = request.is_some();
     let main_run = request.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     {
@@ -2200,7 +2271,7 @@ pub(super) fn delegate_turn(
     let device = device.to_owned();
     std::thread::spawn(move || {
         let is_cancelled = || host.cancelled_workers.lock().unwrap().contains(&run_id);
-        let plan_prompt = to_split(&team, &known, &prompt);
+        let plan_prompt = to_split(&team, &format!("{role_brief}{known}"), &prompt);
         let plan_run = uuid::Uuid::new_v4().to_string();
         host.delegated_active
             .lock()
@@ -2216,10 +2287,15 @@ pub(super) fn delegate_turn(
             model: model.clone(),
         };
         // Planning is the first thing that is sent for this request.
-        let plan_res = agent::chat_with_images(&host.registry, plan_req, None,&images,&|v| {
+        let plan_res = if !role_brief.is_empty() && !room_tools.as_ref().is_some_and(|g| {
+            let r=host.remote.lock().unwrap();
+            if tier==2 {r.permits_tools_on(&host,g)} else {r.permits_profile(&host,g,&pinned_workspace["tier"])}
+        }) {
+            Err(DENY.into())
+        } else { agent::chat_with_images(&host.registry, plan_req, None,&images,&|v| {
             let note = v["sending"].is_boolean() || v["retryAfter"].is_i64() || v["limit"].is_object();
             (!note || host.publish(&session, &run_id, v)) && !is_cancelled()
-        });
+        }) };
         // It came back, and nobody has been given the work yet.
         if plan_res.is_ok() { host.publish(&session, &run_id, json!({"sending":false})); }
         host.delegated_active
@@ -2249,6 +2325,12 @@ pub(super) fn delegate_turn(
         } else {
             match plan_res
                 .and_then(|_| parse_remote_plan(&raw, &prompt, &provider, model.as_deref(), list_provider_models))
+                .and_then(|mut specs| {
+                    if !role_brief.is_empty() {
+                        assign_profiles(&mut specs, &menu, &raw, &team, &project, (&provider, &prompt), list_provider_models)?;
+                    }
+                    Ok(specs)
+                })
                 // Several repositories work in folders of their own.
                 .and_then(|specs| if spans { Ok(specs) } else { settle().map(|_| specs) }) {
                 Err(e) => json!({"done":{"error":e}}),
@@ -2273,7 +2355,7 @@ pub(super) fn delegate_turn(
                         let tools = super::tools::bind_shared(&host, &direct_req, room_tools.as_ref(), None);
                         let res = host.noted(&pinned_workspace, &run_id, || {
                             host.tell(&pinned_workspace, &session, &run_id, &device, &mut direct_req.prompt);
-                            agent::chat_with_images(&host.registry, direct_req, tools.as_ref().map(|t| t.config()), &images,&|v| {
+                            super::mcp::chat(&host, direct_req, super::mcp::Origin::Peer(room_tools.as_ref(),false), tools.as_ref(), &images,&|v| {
                                 let asks = super::approvals::asks(&v);
                                 (host.publish(&session, &run_id, v) || !asks) && !is_cancelled()
                             })
@@ -2382,7 +2464,7 @@ pub(super) fn delegate_turn(
                                 &worker_run,
                                 json!({"prompt": spec.task, "provider": doing.0, "remote": true, "worker": worker_meta}),
                             );
-                            let worker_workspace = json!({
+                            let mut worker_workspace = json!({
                                 "session": worker_sid,
                                 "shareWith": session,
                                 "project": project,
@@ -2392,6 +2474,7 @@ pub(super) fn delegate_turn(
                                 "plan": false,
                                 "startupRetries": worker_starts,
                             });
+                            if !spec.role_choice.is_null() { worker_workspace["roleChoice"] = spec.role_choice.clone(); }
                             let w_req = ChatRequest {
                                 provider: doing.0.clone(),
                                 run: worker_run.clone(),
@@ -2403,7 +2486,7 @@ pub(super) fn delegate_turn(
                                 model: Some(doing.1.clone()).filter(|m| !m.is_empty()),
                             };
                             let tools = super::tools::bind_shared(&host, &w_req, room_tools.as_ref(), Some(&run_id));
-                            let w_res = host.noted(&worker_workspace, &worker_run, || agent::chat_with_tools(&host.registry, w_req, tools.as_ref().map(|t| t.config()), &|mut v| {
+                            let w_res = host.noted(&worker_workspace, &worker_run, || super::mcp::chat(&host, w_req, super::mcp::Origin::Peer(room_tools.as_ref(),true), tools.as_ref(), &[],&|mut v| {
                                 // The desktop observes the parent run. Route only requests and
                                 // their resolution to it, leaving every reply, thread id and
                                 // delta on the worker. The child still owns the decision.

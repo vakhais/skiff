@@ -44,7 +44,21 @@ fn bridge() -> Result<PathBuf, String> {
     if let Some(m) = missing() {
         return Err(format!("Claude Code를 실행할 수 없습니다: {m}. 연결 안내 문서를 확인하세요."));
     }
-    let path = tools_dir().unwrap().join("skiff-claude-bridge.mjs");
+    let dir=tools_dir().unwrap();
+    #[cfg(any(test, feature = "smoke"))]
+    if std::env::var("SKIFF_INVENTORY_LIVE").as_deref()==Ok("1") {
+        // Let Node find the installed SDK without overwriting a released app's bridge.
+        thread_local! {static TEMP:std::cell::OnceCell<tempfile::TempDir>=const { std::cell::OnceCell::new() };}
+        let path = TEMP.with(|cell| {
+            if cell.get().is_none() {
+                let _=cell.set(tempfile::tempdir_in(&dir).map_err(|_|"temporary bridge directory")?);
+            }
+            Ok::<_,String>(cell.get().unwrap().path().join("bridge.mjs"))
+        })?;
+        std::fs::write(&path,BRIDGE).map_err(|_|"temporary bridge")?;
+        return Ok(path)
+    }
+    let path = dir.join("skiff-claude-bridge.mjs");
     if std::fs::read_to_string(&path).ok().as_deref() != Some(BRIDGE) {
         std::fs::write(&path, BRIDGE).map_err(|_| "Claude 연결 파일을 쓰지 못했습니다.")?;
     }
@@ -387,8 +401,11 @@ pub(crate) fn exchange(
     };
     let root = matches!(mode, Mode::Agent { .. }).then(|| dir.clone());
     let mut start = start;
-    if let Mode::Agent{tools:Some(server),..}=&mode {
-        start["skiffTools"]=server.clone();
+    if mode.managed_mcp() {start["projectMcp"]=json!(true);}
+    #[cfg(test)]
+    if mode.probe() {start["isolated"]=json!(true);}
+    if let Some(servers)=mode.servers() {
+        start["mcpServers"]=json!(servers);
     }
     start["prompt"] = crate::agent::prompt_content(crate::agent::ImageFormat::Claude, &prompt, images);
     start["cwd"] = json!(plain(&dir));
@@ -492,7 +509,7 @@ pub(crate) fn exchange(
                     send(&mut input, json!({"answer":{"id":bridge_id,"result":{"behavior":"deny","message":PLAN_STOP}}}))?;
                     continue;
                 }
-                (Some(_), tool) if mode.looks_up() && tool.strip_prefix("mcp__skiff_connections__").is_some_and(Mode::is_lookup) => {
+                (Some(_), tool) if tool.strip_prefix("mcp__skiff_connections__").is_some_and(|name|mode.automatic_lookup(name)) => {
                     let (result, _) = answer(&Ask::Tool(ask["input"].clone()), &json!("accept"));
                     send(&mut input, json!({"answer":{"id":bridge_id,"result":result}}))?;
                     continue;

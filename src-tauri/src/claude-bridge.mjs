@@ -57,11 +57,12 @@ function options(s,extra={}){
 async function start(s){
  let finish;const done=new Promise(r=>finish=r);
  const extra=s.mode==='agent'?{
-  // The user's own Claude Code settings, hooks and MCP servers apply, as in other ADEs.
-  settingSources:['user','project','local'],permissionMode:s.permissionMode,canUseTool,includePartialMessages:true,
+  // A project may replace only MCP discovery. Keep CLI hooks, rules and permissions.
+  settingSources:s.isolated?[]:['user','project','local'],permissionMode:s.permissionMode,canUseTool,includePartialMessages:true,
+  ...(s.isolated||s.projectMcp?{strictMcpConfig:true}:{}),
   // Claude Code repeats a user message when it reads it.
   extraArgs:{'replay-user-messages':null},
-  ...(s.skiffTools?{mcpServers:{skiff_connections:s.skiffTools}}:{}),
+  ...(s.mcpServers||s.projectMcp?{mcpServers:s.mcpServers||{}}:s.skiffTools?{mcpServers:{skiff_connections:s.skiffTools}}:{}),
   ...(s.permissionMode==='bypassPermissions'?{allowDangerouslySkipPermissions:true}:{}),
   ...(s.rules?{appendSystemPrompt:s.rules}:{})}:{
   // Text only: no tools, no settings, no MCP servers.

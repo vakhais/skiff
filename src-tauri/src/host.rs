@@ -27,6 +27,10 @@ mod queue;
 mod environment;
 mod editor;
 mod project_notes;
+mod assignments;
+mod roles;
+mod skills;
+mod mcp;
 mod apply;
 mod approvals;
 mod effects;
@@ -104,6 +108,9 @@ impl Store {
         queue::tables(&db).map_err(|e| e.to_string())?;
         environment::tables(&db).map_err(|e| e.to_string())?;
         project_notes::tables(&db).map_err(|e| e.to_string())?;
+        assignments::tables(&db).map_err(|e| e.to_string())?;
+        roles::tables(&db).map_err(|e| e.to_string())?;
+        skills::tables(&db).map_err(|e| e.to_string())?;
         remote::cites::tables(&db).map_err(|e| e.to_string())?;
         remote::material::tables(&db).map_err(|e| e.to_string())?;
         apply::tables(&db).map_err(|e| e.to_string())?;
@@ -768,6 +775,36 @@ impl Host {
         if kind=="transcript" && device=="local" {
             return transcript::local(&self.store, &args)
                 .unwrap_or_else(|e|json!({"error":e}));
+        }
+        // Only the local project editor can grant access. Keep the catalog
+        // out of sync, event streams and the general command history.
+        if kind=="projectMcp" {
+            if device!="local" {return json!({"error":"실행 컴퓨터에서만 MCP를 관리할 수 있어요."})}
+            return mcp::command(self,id,args).unwrap_or_else(|error|json!({"error":error}))
+        }
+        if kind=="projectSkills" {
+            if device!="local" {return json!({"error":"실행 컴퓨터에서만 스킬을 관리할 수 있어요."})}
+            return assignments::command(self,id,args,assignments::Kind::Skills)
+                .unwrap_or_else(|error|json!({"error":error}))
+        }
+        if kind=="projectRoles" {
+            if device!="local" {return json!({"error":"실행 컴퓨터에서만 역할을 관리할 수 있어요."})}
+            return roles::command(self,id,args).unwrap_or_else(|error|json!({"error":error}))
+        }
+        // Reads only. Do not persist the inventory to the command journal,
+        // expose it over pairing, or accept a path supplied by the renderer.
+        if kind=="agentInventory" {
+            if device!="local" {return json!({"error":"이 컴퓨터에서만 확인할 수 있습니다."})}
+            let root = match args.get("project") {
+                None => None,
+                Some(id) => match id.as_str().and_then(|key|crate::project::root(&self.registry,key).ok()) {
+                    Some(path)=>Some(path),
+                    None=>return json!({"error":"등록된 프로젝트를 확인하세요."}),
+                },
+            };
+            return match agent::inventory::discover(root.as_deref()) {
+                Ok(items)=>json!(items), Err(e)=>json!({"error":e})
+            }
         }
         // Profiles and connection details stay out of documents, event
         // streams and replay logs. Only the host workspace manages them.
@@ -1552,6 +1589,9 @@ impl Host {
     /// Runs a provider in the folder settled for it, and keeps what it changed
     /// there. When `call` returns the provider process is gone, however it ended.
     fn noted(&self, workspace: &Value, run: &str, call: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+        self.noted_from(workspace, run, None, call)
+    }
+    fn noted_from(&self, workspace: &Value, run: &str, team: Option<&Value>, call: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
         use crate::project::{checkpoint, hooks, workspace::joined};
         #[cfg(test)]
         agent::slow_start(&self.registry);
@@ -1560,7 +1600,7 @@ impl Host {
         let check = workspace["candidate"].as_str();
         if check.is_some() { crate::project::candidate::enter(&self.registry, workspace)?; }
         // Not part of what the turn changes, and nothing was sent yet if it fails.
-        if let Err(e) = self.prepared(workspace, run) {
+        if let Err(e) = self.prepare_for(workspace, run, team) {
             if let Some(id) = check { crate::project::candidate::closed(&self.registry, id); }
             return Err(e);
         }
@@ -1662,6 +1702,14 @@ impl Host {
         let queued = device == "queue";
         let run = args["run"].as_str().unwrap_or("").to_owned();
         let remote = args["remote"]==true;
+        let peer_team = if device == "multi" && args["_peerTeam"].is_string() {
+            let raw: String = self.store.lock().unwrap().db.query_row(
+                "SELECT json_extract(plan,'$.origin') FROM finales WHERE id=?1",
+                [args["_peerTeam"].as_str().unwrap_or_default()], |row| row.get(0)
+            ).map_err(|_| "공유 팀의 작업 권한을 확인할 수 없어요.")?;
+            let origin: Value = serde_json::from_str(&raw).map_err(|_| "공유 팀 설정을 확인하세요.")?;
+            Some(json!({"origin":origin}))
+        } else { None };
         let display=args["display"].as_str().map(str::to_owned);
         let side=args["side"]==true;
         let slot=args["slot"]==true;
@@ -1782,7 +1830,7 @@ impl Host {
                 if let Some(tools) = tools.as_ref().filter(|_| !cites.is_empty()) { tools.refer(&cites, &by); }
                 let workspace = request.workspace.clone().unwrap_or_default();
                 if opening.stopped() { Err("stopped".into()) } else {
-                    host.noted(&workspace, &run, || {
+                    host.noted_from(&workspace, &run, peer_team.as_ref(), || {
                         request.prompt.insert_str(0, &known);
                         // Preparing the folder can take minutes. What was picked
                         // is read only now, if it still may be and is the same.
@@ -1796,7 +1844,12 @@ impl Host {
                         let ended = std::sync::OnceLock::new();
                         let output = root.as_deref().filter(|_| workspace["worktree"] == true)
                             .and_then(|p| crate::project::team::BuildOutput::begin(&host.registry, &session, p));
-                        let said = agent::chat_with_images(&host.registry, request, tools.as_ref().map(|v|v.config()), &images, &|v| {
+                        let origin = if let Some(plan) = &peer_team {
+                            mcp::Origin::Team(plan)
+                        } else if remote || by!="local" || room.as_ref().is_some_and(|g|g.device!="local") {
+                            mcp::Origin::Peer(room.as_ref(),false)
+                        } else {mcp::Origin::Local};
+                        let said = mcp::chat(&host, request, origin, tools.as_ref(), &images, &|v| {
                             // A lost piece of text is a gap. A lost request would
                             // leave the run waiting for nobody.
                             let asks = approvals::asks(&v);
@@ -2038,6 +2091,18 @@ mod tests {
         host.publish("s", "r", json!({"delta":"d"}));
         let again: Vec<Value> = rx.try_iter().map(|t| serde_json::from_str(&t).unwrap()).collect();
         assert_eq!(again.iter().map(|v| v["event"]["body"]["delta"].as_str().unwrap()).collect::<Vec<_>>(), ["c", "d"]);
+    }
+
+    #[test]
+    fn agent_inventory_is_local_unjournaled_and_only_accepts_registered_roots() {
+        let (_dir,host)=host();
+        let id=uuid::Uuid::new_v4().to_string();
+        let ask=|args,device|host.command(&id,"agentInventory",args,device);
+        assert!(ask(json!({}),"peer")["error"].is_string());
+        assert!(ask(json!({"project":"../other"}),"local")["error"].is_string());
+        assert!(ask(json!({"project":false}),"local")["error"].is_string());
+        let count:i64=host.store.lock().unwrap().db.query_row("SELECT COUNT(*) FROM commands WHERE id=?1",[id],|r|r.get(0)).unwrap();
+        assert_eq!(count,0);
     }
 
     #[test]

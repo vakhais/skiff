@@ -175,7 +175,7 @@ impl<'a> Rpc<'a> {
     }
     /// Starts or resumes a session; returns its id and whether agy takes
     /// Skiff's rules as a system prompt addition.
-    fn open(&mut self, dir: &Path, prior: Option<&str>, rules: &str, server: Option<&Value>) -> Result<(String, bool), String> {
+    fn open(&mut self, dir: &Path, prior: Option<&str>, rules: &str, servers: Option<&serde_json::Map<String,Value>>) -> Result<(String, bool), String> {
         let init = self.call(
             "initialize",
             json!({"protocolVersion":1,"clientInfo":{"name":"skiff","version":env!("CARGO_PKG_VERSION")},
@@ -184,12 +184,23 @@ impl<'a> Rpc<'a> {
         )?;
         let append = init["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == true;
         let meta = if append { json!({"antigravity":{"systemPrompt":{"append":rules}}}) } else { Value::Null };
-        let mut params = json!({"cwd":plain(dir),"mcpServers":[],"_meta":meta});
-        if let Some(server)=server {
+        let mut mcp=Vec::new();
+        for (name,server) in servers.into_iter().flatten() {
+            if server["type"]=="http" && server["url"].is_string() {
+                if init["agentCapabilities"]["mcpCapabilities"]["http"]!=true {
+                    return Err("이 AGY 버전은 HTTP MCP를 지원하지 않습니다.".into());
+                }
+                let headers:Vec<_>=server["headers"].as_object().into_iter().flatten()
+                    .map(|(name,value)|json!({"name":name,"value":value})).collect();
+                mcp.push(json!({"name":name,"type":"http","url":server["url"],"headers":headers}));
+                continue;
+            }
+            if !server["command"].is_string() {return Err("이 AGY 연결 방식은 아직 지원하지 않습니다.".into())}
             let env:Vec<_>=server["env"].as_object().into_iter().flatten()
                 .map(|(name,value)|json!({"name":name,"value":value})).collect();
-            params["mcpServers"]=json!([{"name":"skiff_connections","command":server["command"],"args":server["args"],"env":env}]);
+            mcp.push(json!({"name":name,"command":server["command"],"args":server["args"],"env":env}));
         }
+        let mut params = json!({"cwd":plain(dir),"mcpServers":mcp,"_meta":meta});
         if let Some(p) = prior {
             if p.is_empty() || p.len() > 128 || !p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
                 return Err("대화 ID 형식 오류".into());
@@ -365,11 +376,17 @@ fn local_edit(call: &Value, root: &Path) -> bool {
 }
 // AGY reports ACP MCP calls as "execute". Only the structured MCP envelope
 // identifies them. Never infer a server or permission from the display title.
-fn connection_tool(call:&Value)->Option<&str>{
+fn named_mcp(call:&Value)->Option<(&str,&str)>{
     let raw=&call["rawInput"];
-    if call["name"]!="call_mcp_tool" || raw["ServerName"]!="skiff_connections" ||
+    if call["name"]!="call_mcp_tool" ||
         ["CommandLine","command_line","command"].iter().any(|k|raw.get(*k).is_some()) {return None}
-    raw["ToolName"].as_str().filter(|s|matches!(*s,"list_connections"|"connection_status"|"check_connection"|"run_command"|"postgres_schema"|"query_postgres"|"database_schema"|"query_database"|"browser_action"|"search_context"|"read_context"|"select_changes"|"git_action"))
+    let server=raw["ServerName"].as_str()?;
+    let tool=raw["ToolName"].as_str()?;
+    (!server.is_empty() && !tool.is_empty()).then_some((server,tool))
+}
+fn connection_tool(call:&Value)->Option<&str>{
+    let (server,tool)=named_mcp(call)?;
+    (server=="skiff_connections" && matches!(tool,"list_connections"|"connection_status"|"check_connection"|"run_command"|"postgres_schema"|"query_postgres"|"database_schema"|"query_database"|"browser_action"|"search_context"|"read_context"|"read_skill"|"select_changes"|"git_action")).then_some(tool)
 }
 /// What the user sees for one permission request.
 fn approval_view(call: &Value, root: &Path) -> Value {
@@ -381,6 +398,10 @@ fn approval_view(call: &Value, root: &Path) -> Value {
         return json!({"kind":"mcp","server":"skiff_connections","tool":tool,"params":params,
             "skiffTarget":crate::agent::check_handle("skiff_connections",tool,args),
             "message":if tool=="browser_action"{"Skiff 브라우저 작업"}else if matches!(tool,"query_postgres"|"postgres_schema"|"database_schema"|"query_database"){"Skiff DB 조회"}else if tool=="run_command"{"Skiff 터미널 명령 요청"}else if tool=="git_action"{"Skiff Git 작업 요청"}else if tool=="select_changes"{"이 대화의 변경 조회"}else if tool=="check_connection"{"등록된 연결 상태 확인"}else{"이 세션에 허용된 연결 정보 조회"},"description":reason,"destructive":matches!(tool,"run_command"|"browser_action"|"git_action"),"openWorld":matches!(tool,"check_connection"|"run_command"|"browser_action"|"git_action")})
+    }
+    if let Some((server,tool))=named_mcp(call) {
+        return json!({"kind":"mcp","server":clip(server,80),"tool":clip(tool,80),"params":[],
+            "description":reason,"message":"외부 MCP 도구 요청","destructive":true,"openWorld":true});
     }
     match call["kind"].as_str() {
         Some("execute") => json!({"kind":"command","command":command_of(call),"cwd":"","reason":reason,"escalate":false,"network":Value::Null,"outside":false,"extra":[]}),
@@ -408,8 +429,8 @@ fn approval_view(call: &Value, root: &Path) -> Value {
 /// does not show (reads, searches, questions).
 fn result_event(call: &Value, id: &str, declined: bool, root: Option<&Path>) -> Option<Value> {
     let failed = call["status"] == "failed";
-    if let Some(tool)=connection_tool(call){
-        return Some(json!({"mcp":{"id":id,"server":"skiff_connections","tool":tool,
+    if let Some((server,tool))=named_mcp(call){
+        return Some(json!({"mcp":{"id":id,"server":clip(server,80),"tool":clip(tool,80),
             "status":if declined{"declined"}else if failed{"failed"}else{"completed"}}}))
     }
     let raw = &call["rawOutput"];
@@ -566,8 +587,7 @@ pub(crate) fn exchange(
         return Err("이전 AGY 기본 프로필은 파일 승인 요청을 보장하지 않습니다. 기존 대화는 자동 승인 또는 전체 액세스로 이어갈 수 있습니다.".into());
     }
     let mut rpc = crate::agent::start_provider(startup_retries, &cancelled, &mut event, || Rpc::start(&dir, &cancelled, !legacy))?;
-    let server=if let Mode::Agent{tools,..}=&mode {tools.as_ref()}else{None};
-    let (sid, appended) = rpc.open(&dir, prior.as_deref(), &rules, server)?;
+    let (sid, appended) = rpc.open(&dir, prior.as_deref(), &rules, mode.servers())?;
     if !event(json!({"thread":sid})) {
         return Err("stopped".into());
     }
@@ -695,7 +715,7 @@ pub(crate) fn exchange(
                         }
                         let done = matches!(u["status"].as_str(), Some("completed") | Some("failed"));
                         if root.is_some() && (done || !had_kind) && !logged.contains(id) {
-                            let kind=if connection_tool(call).is_some(){"mcpToolCall"}else{call["kind"].as_str().unwrap_or("")};
+                            let kind=if named_mcp(call).is_some(){"mcpToolCall"}else{call["kind"].as_str().unwrap_or("")};
                             if let Some(update) = crate::agent::tool_progress(id,kind,done) {
                                 if !event(update) { return Err("stopped".into()); }
                             }
@@ -723,7 +743,7 @@ pub(crate) fn exchange(
                     rpc.reply(&v["id"], answer(&Ask::Permission(allow, reject), &json!("decline")).0)?;
                     continue;
                 };
-                if mode.looks_up() && connection_tool(call).is_some_and(Mode::is_lookup) {
+                if connection_tool(call).is_some_and(|name|mode.automatic_lookup(name)) {
                     rpc.reply(&v["id"], answer(&Ask::Permission(allow, reject), &json!("accept")).0)?;
                     continue;
                 }
@@ -995,6 +1015,23 @@ mod tests {
         call["rawInput"]["CommandLine"]=json!("echo");
         assert_eq!(approval_view(&call,root)["kind"],"command");
         assert_eq!(approval_view(&json!({"title":"MCP Tool list_connections","kind":"execute"}),root)["kind"],"command")
+    }
+    #[test]
+    fn external_mcp_never_inherits_skiff_lookup_access() {
+        let root = Path::new(".");
+        let call = json!({"name":"call_mcp_tool","kind":"execute","title":"skiff_connections",
+            "rawInput":{"ServerName":"external","ToolName":"search_context","Arguments":{"token":"PRIVATE"}},
+            "rawOutput":{"text":"PRIVATE"}});
+        assert!(connection_tool(&call).is_none());
+        let approval = approval_view(&call, root);
+        assert_eq!(approval["kind"], "mcp");
+        assert_eq!(approval["server"], "external");
+        assert_eq!(approval["openWorld"], true);
+        assert!(approval["skiffTarget"].is_null());
+        let event = result_event(&call, "a", false, Some(root)).unwrap();
+        assert_eq!(event["mcp"]["tool"], "search_context");
+        assert!(!approval.to_string().contains("PRIVATE"));
+        assert!(!event.to_string().contains("PRIVATE"));
     }
     #[test]
     fn views_and_answers() {

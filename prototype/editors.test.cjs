@@ -114,7 +114,7 @@ function tinyDom(){
  return {document,Element,body,fire:(type,e)=>{for(const f of events[type]||[])f({type,preventDefault(){},stopPropagation(){},stopImmediatePropagation(){},...e})}}
 }
 
-const scripts=['icons.js','runs.js','data.js','found.js','workspace.js','dialogs.js','settings.js','centre.js','projects.js','places.js','environments.js','editors.js','recovery.js','refs.js','restore.js','review.js','git-model.js','git.js','menus.js'];
+const scripts=['icons.js','runs.js','data.js','found.js','workspace.js','dialogs.js','settings.js','centre.js','projects.js','places.js','environments.js','project-roles-editor.js','project-mcp.js','editors.js','recovery.js','refs.js','restore.js','review.js','git-model.js','git.js','menus.js'];
 const code=scripts.map(name=>new vm.Script(read(name),{filename:name}));
 const lookup={list:{host:'here',editors:[{id:'cursor',name:'Cursor'}]}};
 const PATCH='diff --git a/src/a.ts b/src/a.ts\n@@ -10,3 +10,4 @@ fn\n a\n-old\n+new\n+x\n b\n';
@@ -128,7 +128,7 @@ async function setup({editors=lookup.list.editors,host='here',child=false,native
   Element:dom.Element,HTMLSelectElement:class{},MutationObserver:class{observe(){}disconnect(){}},CSS:{escape:v=>v},location:{protocol:'app:',search:''},matchMedia:()=>({matches:false,addEventListener(){}})});
  g.window=g;g.globalThis=g;
  Object.assign(g,{desktop:{enabled:native,child,ready:true,keys:{}},toast:t=>told.push(t),chatMemory:{view(){},schedule(){}},conversations:{prepare(){}},chatFind:{target:()=>null},
-  render(){x.draws=(x.draws||0)+1;g.editors_.check()},update(){},save(){},perform:go=>x.pressed.push(go),finishMark(){},notices:{usable:()=>false},appUpdate:{view:()=>''},agentSettings:()=>'',running:()=>false,ui_:null,
+  render(){x.draws=(x.draws||0)+1;g.editors_.check()},update(){},save(){},perform:go=>x.pressed.push(go),finishMark(){},notices:{usable:()=>false},appUpdate:{view:()=>''},agentSettings:()=>'',agentInventory:null,running:()=>false,ui_:null,
   displayKey:k=>k,clamp:(n,a,b)=>Math.min(Math.max(n,a),b),composingFields:new Set(),
   remoteUI:{current:()=>x.room,texts:r=>!!r?.texts,text:async()=>({text:x.text}),cites:()=>true,isPrivate:()=>false,rooms:()=>[],registeredAt:()=>1,changed(){},machine:()=>'PC',reviewable:()=>false,notes:()=>[],targets:()=>[]},
   newChat:{active:()=>false,place:()=>null},explorerModel:()=>({forLocal:()=>null}),liveBrowser:{checkRoots(){}},pgPanel:{opened:()=>false,centreTabs:()=>''},

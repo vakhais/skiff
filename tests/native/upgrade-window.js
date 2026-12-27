@@ -2,6 +2,7 @@
 // The old and new windows use the same profile. Only the old one seeds it.
 (async()=>{
  if(desktop.child)return;
+ /*versions*/
  const check=(ok,label)=>{if(!ok)throw Error(label)};
  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
  const wait=async(test,label,ms=30000)=>{
@@ -30,7 +31,7 @@
   await chatMemory.ensure(s,400)
  };
  const configure=async()=>{
-  check(version==='0.4.2'&&!local().length&&!localStorage.getItem(marker),'old profile was not empty');
+  check(version===oldVersion&&!local().length&&!localStorage.getItem(marker),'old profile was not empty');
   check(localRoots.length===3,'project registration');
   const find=n=>localRoots.find(r=>r.name===n);
   const api=find('api'),web=find('web'),solo=find('solo');
@@ -127,10 +128,10 @@
    else if(op==='snapshot')result=await snapshot();
    else if(op==='paired')result=await paired();
    else if(op==='update'){
-    check(version==='0.4.2','unexpected version');
+    check(version===oldVersion,'unexpected version');
     settings(5);await wait(()=>$('#updateVersion')?.textContent.includes(version),'old version display');
     $('#updateAction').click();
-    await wait(()=>$('#updateAction')?.dataset.go==='upgrade:apply'&&$('#updateVersion').textContent.includes('0.4.3'),'update detected');
+    await wait(()=>$('#updateAction')?.dataset.go==='upgrade:apply'&&$('#updateVersion').textContent.includes(nextVersion),'update detected');
     await report('installing',{seq});
     $('#updateAction').click();
     await sleep(45000);

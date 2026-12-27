@@ -189,7 +189,17 @@
     devices:{keyA:{name:'Alias'},keyC:{name:'A',ip:'example'}}
    });
    if(connections.length!==3||connections[0].device.name!=='Alias'||connections[1].device||connections[2].peer)throw Error('device identity');
-   click('settings:1');click('settings:7');
+   click('settings:1');click('settings:4');
+   await until('agent inventory',()=>agentInventory?.data||agentInventory?.failed);
+   if(agentInventory.failed||!Array.isArray(agentInventory.data.skills)||!Array.isArray(agentInventory.data.mcp))throw Error('local inventory unavailable');
+   const inventory=$('#settings [data-part^="inventory-"]');
+   if(inventory){
+    if(inventory.open)throw Error('inventory opened without request');
+    inventory.querySelector('summary').click();refreshSettings(4);
+    if(!$('#settings [data-part^="inventory-"]')?.open)throw Error('inventory closed on status refresh')
+   }
+   click('settings:7');
+   if(agentInventory||$('#settings [data-part^="inventory-"]'))throw Error('inventory left the settings page');
    await until('computer settings',()=>$('#computerPage .computerRow'));
    click('peer:add');fill($('#peerCode'),'sample');
    refreshSettings();
@@ -456,6 +466,7 @@
     const mock={id:'preview',name:'workspace',path:'example/workspace',registered:false,level:4};
     addProjectFolders(projectEdit,{picked:[mock.id],repos:[mock],name:mock.name,token:'preview'});
     if($('#projectTitle')?.value!==mock.name||document.activeElement!==$('#projectTitle'))throw Error('project name from folder');
+    if($('#projectPage [data-mcp],#projectPage [data-skills],#projectPage [data-roles]'))throw Error('new projects should not require role or tool setup');
     $('#projectTitle').value='my project';render();
     if($('#projectTitle')?.value!=='my project'||!$('#projectPage [data-go="localSave"]'))throw Error('project form lost on render');
     const second={...mock,id:'other',name:'other',path:'example/other'};
@@ -475,6 +486,75 @@
     if($('#projectPage')||cur()!==chatBefore)throw Error('back to conversation');
     $('.projectTab [data-go=localCancel]').click();
     if($('.projectTab')||registrationDraft)throw Error('close background registration');
+    {
+     const host=localHost(),command=host.command,requests=[],grants=[];
+     host.command=async(kind,args)=>{
+      if(kind==='environment'){
+       grants.push(args);
+       return {prepare:'',approved:true,workers:true,keep:false,resources:[],folders:[],...args}
+      }
+      if(!['projectMcp','projectSkills','projectRoles'].includes(kind))return command(kind,args);
+      requests.push(args);
+      if(args.op==='save')return {versions:{[rid]:'next'},mcpVersions:{[rid]:'server'},skillVersions:{[rid]:'skill'}};
+      if(kind==='projectRoles')return {projects:[{project:rid,version:'',shared:false,profiles:[],mcp:[],skills:[]}]};
+      if(kind==='projectSkills')return {projects:[{project:rid,version:'',managed:false,shared:false,pins:[],catalog:{
+       entries:Array.from({length:12},(_,i)=>({key:'doc'+i,revision:'one',name:i===6?'코드 검토':'Skill '+i,source:'shared',scope:'user'}))}}]};
+      return {projects:[{project:rid,version:'',managed:false,shared:false,pins:[],catalog:{
+       entries:[{key:'demo',revision:'one',name:'Example',target:'node',source:'claude',scope:'project',transport:'stdio'}]}}]}
+     };
+     try{
+      projectEdit={editing:true,id:rid,name:'Sample',ids:[rid],caps:{},roles:{}};
+      projectEditor();
+      const panel=$('#projectPage [data-mcp]');
+      if(!panel||panel.open||requests.length)throw Error('MCP settings should be lazy');
+      panel.querySelector('summary').click();
+      const field=name=>panel.querySelector('[data-mcp-field="'+name+'"]');
+      await until('MCP settings',()=>field('mode'));
+      const change=(name,value)=>{const el=field(name);el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}))};
+      change('mode','pick');change('role0','worker');
+      if(field('role0')!==document.activeElement||panel.scrollWidth>panel.clientWidth+1)throw Error('MCP role focus or width');
+      const skills=$('#projectPage [data-skills]');
+      if(!skills||skills.open||requests.length!==1)throw Error('skills must load independently');
+      skills.querySelector('summary').click();
+      await until('skills search',()=>skills.querySelector('[data-skill-search]'));
+      const search=skills.querySelector('[data-skill-search]');
+      const shown=()=>[...skills.querySelectorAll('.skillList label')].filter(el=>!el.hidden);
+      search.focus();search.value='없는 항목';search.dispatchEvent(new Event('input',{bubbles:true}));
+      if(shown().length||!skills.querySelector('[data-no-skills]').textContent)throw Error('empty skill search');
+      search.value='검토';search.dispatchEvent(new Event('input',{bubbles:true}));
+      if(search!==document.activeElement||shown().length!==1||!shown()[0].offsetHeight||skills.querySelector('[data-no-skills]').textContent)throw Error('skills search or focus');
+      const role=shown()[0].querySelector('select');
+      role.value='both';role.dispatchEvent(new Event('change',{bubbles:true}));
+      if(shown().length!==1||document.activeElement!==shown()[0].querySelector('select')||skills.scrollWidth>skills.clientWidth+1)throw Error('skill role or width');
+      const profiles=$('#projectPage [data-roles]');
+      if(!profiles||profiles.open||requests.length!==2)throw Error('role settings should be lazy');
+      profiles.querySelector('summary').click();
+      const add=()=>profiles.querySelector('[data-role-action=add]'),entry=k=>profiles.querySelector('[data-role-field="'+k+'"]');
+      await until('worker role',add);add().click();
+      if(entry('name')!==document.activeElement)throw Error('role focus');
+      fill(entry('name'),'검토');fill(entry('task'),'회귀 확인');
+      for(const k of ['mcp','skills']){
+       entry(k).value='pick';entry(k).dispatchEvent(new Event('change',{bubbles:true}));
+       entry(k+'0').click()
+      }
+      if(profiles.scrollWidth>profiles.clientWidth+1)throw Error('profile width');
+      await projectAssignments.save(projectEdit);
+      const saved=requests.at(-1).mcp[0],guide=requests.at(-1).skills[0],profile=requests.at(-1).projects[0].profiles[0];
+      if(requests.length!==4||!saved.managed||saved.shared||saved.picks[0].role!=='worker'||projectAssignments.pending(projectEdit))throw Error('MCP settings assignment');
+      if(guide.shared||guide.picks[0].key!=='doc6'||guide.picks[0].role!=='both')throw Error('skill assignment');
+      if(profile.name!=='검토'||profile.task!=='회귀 확인'||profile.mcp.join()!=='demo'||profile.skills.join()!=='doc6')throw Error('profile and grants');
+      const env=$('#projectPage [data-environments]'),fieldOf=name=>env.querySelector('[data-env="'+name+'"]');
+      if(!env||env.open||grants.length)throw Error('environment settings must be lazy');
+      env.querySelector('summary').click();
+      await until('environment',()=>fieldOf('prepare'));
+      if(fieldOf('workers').offsetHeight)throw Error('empty setup should have no worker switch');
+      fill(fieldOf('prepare'),'node prepare.cjs');
+      if(!fieldOf('workers').checked||!fieldOf('workers').offsetHeight||env.scrollWidth>env.clientWidth+1)throw Error('worker scope display');
+      fieldOf('workers').click();
+      await projectEnvironments.act('command',rid);
+      if(grants.length!==2||grants[1].workers!==false||grants[1].prepare!=='node prepare.cjs'||projectEnvironments.pending(projectEdit))throw Error('worker setup scope');
+     }finally{host.command=command;closeProjectPage();render()}
+    }
     // Replies without a change count neither as rows nor as pages.
     t.messages=[...Array.from({length:25},(_,n)=>[{runId:'prev'+n,text:'change',workspaceChanges:changed(1)},{...none,runId:'none'+n}]).flat(),
      {me:true,text:'Request '.repeat(30)},...Array.from({length:8},(_,n)=>({teamPlan:true,text:'plan',time:'12:0'+n}))];

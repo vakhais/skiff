@@ -185,12 +185,13 @@ function projectEditor(){
   (empty?'':'<details class="group" '+(g.testsOpen??!!g.integration?'open':'')+' data-project-tests><summary>'+ic('ChevronRight',13,'caret')+'통합 테스트 설정</summary><label>기본 레포에서 실행할 명령<input id="projectCommand" maxlength="1200" placeholder="node scripts/integration.js" value="'+esc(g.testCommand)+'"></label><small class="fg3">멀티 레포 자동 병합에 필요합니다. PATH의 실행 파일을 직접 실행합니다. 인수에 공백이 있으면 JSON 배열을 사용하세요. SKIFF_REPOS에 레포별 경로가 전달됩니다. 첫 실행 시 로컬 실행 권한을 확인합니다.</small>'+
   (g.ids.length>1?'<label class="row"><input type="checkbox" id="projectRemote" '+(g.remoteTeam?'checked':'')+'>연결된 컴퓨터의 요청도 여러 레포에서 실행</label>':'')+
   (g.integration?'<p class="small">이전 지침 (자동 실행 안 함)</p><div class="repoPath">'+esc(g.integration)+'</div>':'')+'</details>'+
-  (g.editing?projectEnvironments.group(g.ids.map(id=>localRoots.find(r=>r.id===id)).filter(Boolean),g)+projectNotes.group(g):'')+
+  (g.editing?projectEnvironments.group(g.ids.map(id=>localRoots.find(r=>r.id===id)).filter(Boolean),g)+projectAssignments.group(g)+projectNotes.group(g):'')+
   (g.ids.length>1?'<div class="row wrap fg3">권한 상한 <span data-cap-all>'+esc(projectCaps(g))+'</span></div>':'')+
   (g.editing?'<small class="fg3">폴더 등록과 권한 변경은 즉시 적용됩니다.</small>':'<small class="fg3">자동 승인에서는 에이전트가 파일을 수정하고 명령을 실행할 수 있습니다.</small>')+
   '<div class="row repoFooter">'+btn('localCancel',g.editing?'닫기':'취소','flatBtn')+btn('localSave',g.editing?'변경 저장':'저장 후 새 대화','primary act end')+'</div>')+'</div>');
  projectEnvironments.mount(page);
  projectNotes.mount(page,g);
+ projectAssignments.mount(page,g);
  for(const el of $('.repoEditor').querySelectorAll('[data-cap]'))el.onchange=()=>{
   const root=projectRepo(g,el.dataset.cap),entry=el.closest('.repoEntry'),apply=entry.querySelector('[data-go^="localCap:"]');
   g.caps[root.id]=Number(el.value);
@@ -685,7 +686,7 @@ function agentActivity(m){
   const ask=askOf.get(a.id);
   if(a.kind){
    count[{permissions:'권한',mcp:'MCP',command:'명령',tool:'도구'}[a.kind]||'파일']++;
-   const path=a.kind==='permissions'?(a.lines||[]).join(', '):a.kind==='tool'?a.tool+' · '+(a.summary||''):a.kind==='mcp'?a.server+' · '+a.tool:a.kind==='command'?a.command:(a.changes||[]).map(c=>c.path).join(', ');
+   const path=a.kind==='permissions'?(a.lines||[]).join(', '):a.kind==='tool'?a.tool+' · '+(a.summary||''):a.kind==='mcp'?(a.serverLabel||a.server)+' · '+a.tool:a.kind==='command'?a.command:(a.changes||[]).map(c=>c.path).join(', ');
    rows.push(row(granted(a)?'ok':'warn',a.id,a.kind==='permissions'?'권한':a.kind==='tool'?'도구':a.kind==='mcp'?'MCP':a.kind==='command'?'명령':'파일 변경',path,a.status||'',approvalFlags(a)+decided(a)));continue
   }
   if(a.browserStep){
@@ -699,7 +700,7 @@ function agentActivity(m){
    // MCP row. Keep errors and separate provider authorization details.
    if(a.server==='skiff_connections'&&a.tool==='browser_action'&&a.status==='completed'&&!ask&&count.브라우저)continue;
    count.MCP++;
-   rows.push(row(a.status==='completed'?'ok':'err',a.id,'MCP',a.server+' · '+a.tool,a.status==='completed'?'완료':'실패',
+   rows.push(row(a.status==='completed'?'ok':'err',a.id,'MCP',(a.serverLabel||a.server)+' · '+a.tool,a.status==='completed'?'완료':'실패',
     decided(ask)+(ask?.params?.length?each(ask.params,x=>'<div>'+esc(x.name)+' '+esc(x.value)+'</div>'):'')+(a.error?'<div class="red">'+esc(a.error)+'</div>':'')));continue
   }
   if(a.command!=null){
@@ -781,7 +782,7 @@ function approvalCard(a,remoteIndex=null,{who='',host='',git=true}={}){
   // or every file of a commit.
   (a.commits?.length||a.files?.length?lines(each(a.commits||a.files,x=>'<div>'+(a.commits?'<span class="fg3">'+esc(String(x[0]).slice(0,7))+'</span> '+esc(x[1]):esc(x))+'</div>')+(a.more?'<div class="fg3">외 '+a.more+'개</div>':'')):''):
   a.kind==='permissions'?lines(each(a.lines||[],x=>'<div>'+esc(x)+'</div>')):
-  a.kind==='mcp'?lines(esc(a.server+' · '+a.tool))+(a.description?'<small class="askNote">'+esc(a.description)+'</small>':'')+
+  a.kind==='mcp'?lines(esc((a.serverLabel||a.server)+' · '+a.tool))+(a.description?'<small class="askNote">'+esc(a.description)+'</small>':'')+
   (unread||(a.params?.length?lines(each(a.params,x=>'<div><span class="fg3">'+esc(x.name)+'</span> '+esc(x.value)+'</div>')):'')):
   a.kind==='command'?lines('<span class="fg3">$ </span>'+esc(a.command)):
   each(a.changes||[],c=>'<div class="patch"><div class="codeHeader row"><span class="cut mono">'+esc(c.path)+'</span><span class="end">'+esc(fileKinds[c.kind]||c.kind)+'</span></div>'+
@@ -1235,6 +1236,10 @@ async function localAction(action,key,repoId){
      Object.assign(edit,{name,testCommand,remoteTeam,roles});
      if(edit.ids.some(id=>!localRoots.some(r=>r.id===id)))throw Error('등록한 레포를 확인할 수 없습니다.');
      if(overlaps())throw Error('다른 프로젝트와 레포가 겹칩니다.')
+    }
+    if(edit.editing&&projectAssignments.pending(edit)){
+     edit.busy=true;
+     try{await projectAssignments.save(edit)}finally{edit.busy=false}
     }
     const open=projectOpen(edit);
     const saved={id:prior&&prior.id===prior.roots[0].id&&!edit.ids.includes(prior.id)?crypto.randomUUID():edit.id,name:edit.name,ids:edit.ids,roles:edit.roles,testCommand:edit.testCommand,integration:edit.integration};

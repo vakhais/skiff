@@ -189,7 +189,16 @@ pub(super) fn launch(h: &Arc<Host>, team: &Value, specs: &[RemoteWorkerSpec], a:
         lanes.push(json!({"name":repos[i]["name"],"batch":batch,"git":git,"trees":made["trees"],"check":turn(&batch, a.provider, a.model, "", space(&batch, project))}));
     }
     let turns: Vec<Value> = specs.iter().enumerate()
-        .map(|(n, s)| turn(&ids[n], &s.provider, s.model.as_deref(), &format!("{}{}", s.task, if first[n] == n { "" } else { GOES_ON }), space(&ids[n], &repos[picked[n]]["project"]))).collect();
+        .map(|(n, s)| {
+            let mut workspace = space(&ids[n], &repos[picked[n]]["project"]);
+            if !s.role_choice.is_null() { workspace["roleChoice"] = s.role_choice.clone(); }
+            // Prepare before the first edit, even if the build comes later
+            // in a chain of workers using a single checkout.
+            if specs.iter().enumerate().any(|(i, job)| first[i] == first[n] && job.needs_environment) {
+                workspace["needsEnvironment"] = json!(true);
+            }
+            turn(&ids[n], &s.provider, s.model.as_deref(), &format!("{}{}", s.task, if first[n] == n { "" } else { GOES_ON }), workspace)
+        }).collect();
     let workers: Vec<Value> = after.iter().enumerate()
         .map(|(n, after)| json!({"turn":turns[n],"after":after.iter().map(|&d| &turns[d]["run"]).collect::<Vec<_>>()})).collect();
     let summary = turn(&uuid::Uuid::new_v4().to_string(), a.provider, a.model, "", Value::Null);

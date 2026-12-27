@@ -40,7 +40,6 @@ use policy::{Actor, Driver, Policy, Profile};
 mod tests;
 #[cfg(test)]
 mod effect_tests;
-#[cfg(test)]
 pub(super) use bridge::Binding;
 type Result<T> = std::result::Result<T, String>;
 const INVALID: &str = "연결 설정을 확인하세요.";

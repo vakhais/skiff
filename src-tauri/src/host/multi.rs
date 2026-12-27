@@ -289,10 +289,16 @@ impl Host {
         {
             return Err("대기 워커 취소".into());
         }
+        let mut request = turn.clone();
+        // Multi-repository workers run locally even for a paired request.
+        // Resolve their authority from the durable plan, never from the client.
+        if p["origin"].is_object() && turn["workspace"]["agent"] == true {
+            request["_peerTeam"] = json!(id);
+        }
         let r = self.command(
             &uuid::Uuid::new_v4().to_string(),
             "turn",
-            turn.clone(),
+            request,
             "multi",
         );
         if let Some(e) = r["error"].as_str() {

@@ -16,6 +16,7 @@ const folder=win?'Skiff':'Skiff.app',dest=here('install',folder);
 const main=win?'Skiff.exe':'Contents/MacOS/Skiff',service=win?'skiffd.exe':'Contents/MacOS/skiffd';
 const exe=path.join(dest,main),endpoint=here('registry.daemon.json'),verified=here('registry.verified');
 const read=p=>JSON.parse(fs.readFileSync(p,'utf8')),sha=p=>createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+const {old:oldVersion,next:nextVersion}=read(file('versions.json'));
 const sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=(...a)=>console.log(role,...a);
 const opts={windowsHide:true,encoding:'utf8',timeout:20000,stdio:['pipe','pipe','pipe']};
 const ssh=(command,input)=>cp.execFileSync('ssh',['-o','BatchMode=yes','-o','ConnectTimeout=6','skiff-mac',command],{...opts,input});
@@ -167,7 +168,7 @@ async function identify(version,previous){
  for(const pid of Object.values(info))seen.add(pid);
  if(previous)await wait(()=>!live(previous.app)&&!live(previous.daemon),'old processes',12000);
  const r=await ready(r=>r.stage==='ready'&&r.version===version,'webview '+version);
- check(r.stored===(version!=='0.4.2'),'WebView storage continuity');
+ check(r.stored===(version!==oldVersion),'WebView storage continuity');
  log(version,'window and daemon started',info.app,info.daemon);
  return info
 }
@@ -245,7 +246,7 @@ async function pair(){
 }
 async function update(old){
  await op('update');
- const now=await identify('0.4.3',old);
+ const now=await identify(nextVersion,old);
  installed('current');
  await wait(()=>fs.readdirSync(here('install')).length===1,'installer stage cleanup',15000);
  const entries=fs.readFileSync(here('update.jsonl'),'utf8').trim().split(/\r?\n/).map(s=>JSON.parse(s));
@@ -266,7 +267,7 @@ async function shutdown(old){
  fs.unlinkSync(verified)
 }
 async function reopen(old){
- const child=launch(),now=await identify('0.4.3',old);
+ const child=launch(),now=await identify(nextVersion,old);
  check(child.pid===now.app,'cold process');return now
 }
 async function run(){
@@ -275,7 +276,7 @@ async function run(){
  let child;
  try{
   files();child=launch();
-  let instance=await identify('0.4.2');
+  let instance=await identify(oldVersion);
   check(child.pid===instance.app,'starting old');
   await op('seed');await seedTools();await pair();
   const other=await op('paired'),before=await op('snapshot'),original=disk();

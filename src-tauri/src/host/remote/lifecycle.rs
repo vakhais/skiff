@@ -280,6 +280,8 @@ fn purge(db: &Connection, r: &Remote, f: &Family) -> R<()> {
     let images:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='browser_images')",[],|r|r.get(0)).map_err(err)?;
     for uid in f.ids.iter().chain(&f.batches) {
         queue::purge(db, uid)?;
+        skills::purge(db,uid).map_err(err)?;
+        crate::host::roles::purge(db,uid).map_err(err)?;
         // The id that made this conversation must not make it again.
         if let Some(key) = r.rooms.get(uid).and_then(|v| v["createKey"].as_str()) {
             write(db, key, 0)?;

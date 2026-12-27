@@ -270,6 +270,25 @@ fn shared(store: &Path, id: &str) -> String {
     let said = Uuid::parse_str(id).ok().and_then(|u| fs::read_to_string(store.join(format!("{u}.home"))).ok());
     said.and_then(|t| Uuid::parse_str(t.trim()).ok()).map_or_else(|| id.to_owned(), |u| u.to_string())
 }
+/// The integration checkout is used for validation and conflict resolution.
+/// It is not an independent worker even though a verifier also has a turn.
+pub(super) fn preparation(db: &Path, id: &str) -> Result<Option<PathBuf>> {
+    let store = storage(db)?;
+    let at = path(&store, &shared(&store, id))?;
+    if at.with_extension("json").try_exists().map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    Ok(Some(at.with_extension("prepared")))
+}
+pub(super) fn existing(db: &Path, root: &Path, id: &str) -> Result<PathBuf> {
+    tree(&storage(db)?, root, id)
+}
+fn clear_preparation(at: &Path) -> Result<()> {
+    match fs::remove_file(at.with_extension("prepared")) {
+        Err(e) if e.kind()!=std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
 pub(super) fn worker(db: &Path, root: &Path, id: &str) -> Result<PathBuf> {
     // Only a lookup most of the time: nothing is asked then.
     reopen(&storage(db)?, root, &home(db, id), |to| roots(db).map_or(true, |all| {
@@ -345,6 +364,7 @@ fn reopen(store: &Path, root: &Path, id: &str, unseen: impl FnOnce(&str) -> bool
             &["show-ref", "--verify", &format!("refs/heads/{name}")],
         )?;
         let run = if unseen(&name) { quiet } else { git };
+        clear_preparation(&p)?;
         workspace::alone(root, || run(root, &["worktree", "add", &crate::agent::plain(&p), &name]))?;
     }
     tree(store, root, id)
@@ -477,7 +497,7 @@ impl Batch {
                 {
                     return Err("워크트리 등록과 작업 폴더를 확인하세요.".into());
                 }
-                Ok(())
+                clear_preparation(&p)
             };
             if self.finished && !p.try_exists().map_err(|e| e.to_string())? {
                 return gone(); // Restart after removal, before saving its result.

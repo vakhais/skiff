@@ -262,12 +262,27 @@ impl Host {
         });
     }
     /// Prepares the folder of a turn on its own thread, before the provider.
+    #[cfg(test)]
     pub(super) fn prepared(&self, w: &Value, run: &str) -> Result<(), String> {
+        self.prepare_for(w, run, None)
+    }
+    pub(super) fn prepare_for(&self, w: &Value, run: &str, team: Option<&Value>) -> Result<(), String> {
+        // An owner may revoke project access while the worker waits for a
+        // shared database, or during setup. Check again before both launches.
+        let permitted = || {
+            if let Some(plan) = team.filter(|_| w["worktree"] == true) {
+                if super::mcp::Origin::Team(plan).worker(self, w, true) != Some(true) {
+                    return Err("공유 팀의 작업 권한을 확인할 수 없어요.".to_owned());
+                }
+            }
+            Ok(())
+        };
+        permitted()?;
         self.preparing.lock().unwrap().insert(run.to_owned(), false);
         // Also one that was stopped before it got here.
         let stopped = || crate::agent::stopping(run) || self.preparing.lock().unwrap().get(run).copied().unwrap_or(false);
-        let done = rules::prepare(&self.registry, w, &stopped);
+        let done = rules::prepare_if(&self.registry, w, &stopped, &permitted);
         let late = self.preparing.lock().unwrap().remove(run) == Some(true) || crate::agent::stopping(run);
-        if late { Err("stopped".into()) } else { done.map(|_| ()) }
+        if late { Err("stopped".into()) } else { done.and_then(|_| permitted()) }
     }
 }

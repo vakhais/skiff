@@ -352,6 +352,92 @@ fn a_retry_and_a_team_know_what_the_request_named() {
 }
 
 #[test]
+fn project_skills_obey_the_owner_room_and_child_role() {
+    use crate::host::{skills,assignments::Origin};
+    let (tmp,h)=setup();
+    share(&h,0);
+    let grant=h.remote.lock().unwrap().tool_room("s","mac").unwrap();
+    let id=||uuid::Uuid::new_v4().to_string();
+    for role in ["main","worker"] {
+        let dir=tmp.path().join(format!("app/.agents/skills/{role}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"),format!("INTERNAL-{role}")).unwrap();
+    }
+    let save=|shared| {
+        let view=h.command(&id(),"projectSkills",json!({"op":"list","projects":["app"]}),"local");
+        let row=&view["projects"][0];
+        let picks:Vec<_>=row["catalog"]["entries"].as_array().unwrap().iter()
+            .filter(|e|e["scope"]=="project")
+            .map(|e|json!({"key":e["key"],"revision":e["revision"],"role":e["name"]})).collect();
+        let response=h.command(&id(),"projectSkills",json!({"op":"save","projects":[{
+            "project":"app","version":row["version"],"managed":true,"shared":shared,"picks":picks
+        }]}),"local");
+        assert!(response["versions"]["app"].is_string())
+    };
+    let chosen=|sid:&str,child:bool,tier:u8| {
+        let mut w=json!({"session":sid,"project":"app","tier":tier,"agent":true,"toolRole":if child{"main"}else{"worker"}});
+        if child {w["shareWith"]=json!("s")}
+        let q:ChatRequest=serde_json::from_value(json!({"provider":"codex","run":id(),"prompt":"test","session":sid,"workspace":w})).unwrap();
+        skills::prepare(&h,&q,Origin::Peer(Some(&grant),child)).unwrap().map(|s|s.prompt(4).unwrap().0)
+    };
+    save(false);
+    assert!(chosen("s",false,2).is_none());
+    save(true);
+    let main=chosen("s",false,2).unwrap();
+    let worker=chosen("child",true,2).unwrap();
+    assert!(main.contains("INTERNAL-main")&&!main.contains("INTERNAL-worker"));
+    assert!(worker.contains("INTERNAL-worker")&&!worker.contains("INTERNAL-main"));
+    assert!(chosen("s",false,4).is_none()&&chosen("other",false,2).is_none());
+    private(&h,"s",true);
+    assert!(chosen("s",false,2).is_none());
+    let store=h.store.lock().unwrap();
+    skills::purge(&store.db,"s").unwrap();
+    assert_eq!(store.db.query_row("SELECT count(*) FROM session_skills",[],|r|r.get::<_,i32>(0)).unwrap(),0);
+}
+
+#[test]
+fn project_mcp_needs_both_a_verified_room_and_explicit_host_selection() {
+    use crate::host::mcp::{command,prepare,Origin};
+    let (tmp,h)=setup();
+    share(&h,0);
+    let grant=h.remote.lock().unwrap().tool_room("s","mac").unwrap();
+    std::fs::write(tmp.path().join("app/.mcp.json"),json!({"mcpServers":{
+        "mainFixture":{"command":"reader"},"childFixture":{"command":"other"}
+    }}).to_string()).unwrap();
+    let save=|shared:bool|{
+        let id=||uuid::Uuid::new_v4().to_string();
+        let view=command(&h,&id(),json!({"op":"list","projects":["app"]})).unwrap();
+        let row=&view["projects"][0];
+        let items:Vec<_>=row["catalog"]["entries"].as_array().unwrap().iter()
+            .filter(|e|e["scope"]=="project").map(|e|json!({"key":e["key"],"revision":e["revision"],
+            "role":if e["name"]=="mainFixture"{"main"}else{"worker"}})).collect();
+        command(&h,&id(),json!({"op":"save","projects":[{"project":"app","managed":true,
+            "version":row["version"],"shared":shared,"picks":items}]})).unwrap();
+    };
+    let selected=|sid:&str,child:bool,tier:u8,plan:bool|{
+        // A workspace's self-reported role must not override the paired room.
+        let mut ws=json!({"agent":true,"session":sid,"project":"app","tier":tier,"plan":plan,
+            "toolRole":if child{"main"}else{"worker"}});
+        if child {ws["shareWith"]=json!("s");}
+        let request:ChatRequest=serde_json::from_value(json!({"provider":"codex","run":"run",
+            "session":sid,"prompt":"test","workspace":ws})).unwrap();
+        let tools=prepare(&h,&request,Origin::Peer(Some(&grant),child),None).unwrap().unwrap();
+        assert!(tools.managed);
+        tools.mcp_labels.into_values().collect::<Vec<_>>()
+    };
+    save(false);
+    assert!(selected("s",false,2,false).is_empty());
+    save(true);
+    assert_eq!(selected("s",false,2,false),["mainFixture"]);
+    assert_eq!(selected("child",true,2,false),["childFixture"]);
+    assert!(selected("other",false,2,false).is_empty());
+    assert!(selected("s",false,4,false).is_empty());
+    assert!(selected("s",false,2,true).is_empty());
+    private(&h,"s",true);
+    assert!(selected("s",false,2,false).is_empty());
+}
+
+#[test]
 fn a_paired_turn_can_look_up_in_each_mode_and_gets_no_connection_with_it() {
     let (tmp, h) = setup();
     let path = tmp.path().join("app").canonicalize().unwrap();

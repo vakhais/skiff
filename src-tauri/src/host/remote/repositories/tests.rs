@@ -83,7 +83,7 @@ impl Lab {
     }
     fn launch(&self, team: &Value, repos: &[usize]) -> (String, R<String>) {
         let specs: Vec<_> = repos.iter().enumerate().map(|(n, _)| RemoteWorkerSpec { task: format!("task {n}"), provider: "codex".into(),
-            model: None, after: vec![], plan: None, row: n }).collect();
+            model: None, after: vec![], plan: None, row: n, role_choice: Value::Null, needs_environment: false }).collect();
         let raw = json!(repos.iter().map(|n| json!({"task":"t","repo":n})).collect::<Vec<_>>()).to_string();
         let run = id();
         let out = launch(&self.h, team, &specs, Launch { session: &self.sid, run: &run, goal: "goal", provider: "codex", model: None, raw: &raw, starts: json!(0) });
@@ -137,6 +137,117 @@ fn only_repositories_the_owner_put_together_are_used() {
     // The setting of the project is off, as with every older window.
     lab.share(false, 4);
     assert!(lab.plan(PEER, 4, "워커에게 나눠서 맡겨 줘").is_none());
+}
+
+#[test]
+fn approved_roles_follow_their_original_rows_and_paired_team_grant() {
+    use crate::host::{mcp::Origin, roles};
+    let lab = Lab::new();
+    let h = &lab.h;
+    let team = lab.plan(PEER, 4, "워커에게 나눠서 맡겨 줘").unwrap();
+    let projects = Lab::projects(&team);
+    let mut changes = vec![];
+    for (repo,name,provider,model) in [
+        (&projects[0],"Layout","claude","haiku"), (&projects[1],"API","codex","model-a"),
+        (&projects[2],"Private","claude","sonnet")
+    ] {
+        changes.push(json!({"project":repo,"version":"","shared":name!="Private",
+           "profiles":[{"name":name,"task":name,"provider":provider,"model":model,"instruction":"HIDDEN-GUIDE"}]}));
+    }
+    let result=h.command(&id(),"projectRoles",json!({"op":"save","projects":changes}),"local");
+    assert!(result["versions"].is_object(),"{result}");
+    let menu=roles::Menu::load(h,&projects,true).unwrap();
+    let brief=menu.brief().unwrap();
+    assert!(brief.contains("Layout") && brief.contains("API"));
+    assert!(!brief.contains("Private") && !brief.contains("HIDDEN-GUIDE"));
+    let raw=r#"[{"task":"view","repo":1,"profile":1,"dependsOn":[2]},{"task":"api","repo":2,"profile":1}]"#;
+    let models=|provider:&str|Ok(vec![(if provider=="claude"{"haiku"}else{"model-a"}.to_owned(),"test".to_owned())]);
+    let mut specs=parse_remote_plan(raw,"two workers","codex",None,models).unwrap();
+    assert!(assign_profiles(&mut specs,&menu,raw,&team,&projects[0],("codex","two workers"),|_|Ok(vec![])).is_err());
+    assign_profiles(&mut specs,&menu,raw,&team,&projects[0],("codex","two workers"),models).unwrap();
+    assert_eq!((specs[0].task.as_str(),specs[0].model.as_deref()),("api",Some("model-a")));
+    assert_eq!((specs[1].task.as_str(),specs[1].model.as_deref()),("view",Some("haiku")));
+    let run=id();
+    let result=launch(h,&team,&specs,Launch{session:&lab.sid,run:&run,goal:"goal",provider:"codex",model:None,raw,starts:json!(0)});
+    assert!(result.unwrap().contains("실행 컴퓨터에서 허용"));
+    let raw_plan:String=h.store.lock().unwrap().db.query_row("SELECT plan FROM finales WHERE id=?1",[&run],|r|r.get(0)).unwrap();
+    let plan:Value=serde_json::from_str(&raw_plan).unwrap();
+    assert!(!raw_plan.contains("HIDDEN-GUIDE"));
+    let mut requests=vec![];
+    for (i,repo) in [1,0].iter().enumerate() {
+        let t=&plan["workers"][i]["turn"];
+        assert_eq!(t["workspace"]["project"],projects[*repo]);
+        assert_eq!(t["workspace"]["roleChoice"],specs[i].role_choice);
+        let request:ChatRequest=serde_json::from_value(t.clone()).unwrap();
+        assert!(roles::for_turn(h,&request,Origin::Team(&plan)).unwrap().unwrap().guide().contains("HIDDEN-GUIDE"));
+        requests.push(request);
+    }
+    assert!(plan["lanes"][0]["check"]["workspace"]["roleChoice"].is_null());
+    assert!(plan["summary"]["workspace"].is_null());
+    lab.share(false,4);
+    assert!(roles::for_turn(h,&requests[0],Origin::Team(&plan)).is_err());
+}
+
+#[test]
+fn paired_model_only_profiles_respect_the_users_provider() {
+    use crate::host::roles;
+    let lab = Lab::new();
+    let h = &lab.h;
+    let projects = vec![lab.repos[0].clone()];
+    let out = h.command(&id(), "projectRoles", json!({"op":"save","projects":[{
+        "project":projects[0],"shared":true,"version":"","profiles":[
+            {"name":"Check","model":"haiku"},
+            {"name":"Review","provider":"claude","model":"haiku"}
+        ]
+    }]}), "local");
+    assert!(out["versions"].is_object());
+    let menu = roles::Menu::load(h,&projects,true).unwrap();
+    let models = |_:&str| Ok(vec![("haiku".to_owned(), "Haiku".to_owned())]);
+    for (profile,default,hint,goal,expected) in [
+        (1,"claude","claude","use claude",("claude",Some("haiku"))),
+        (1,"claude","codex","use codex",("codex",None)),
+        (2,"codex","codex","review this",("claude",Some("haiku"))),
+        (2,"codex","codex","use codex",("codex",Some("main-model"))),
+    ] {
+        let raw = json!([{"task":"check","provider":hint,"profile":profile}]).to_string();
+        let mut specs = parse_remote_plan(&raw,goal,default,Some("main-model"),models).unwrap();
+        assign_profiles(&mut specs,&menu,&raw,&Value::Null,&projects[0],(default,goal),models).unwrap();
+        assert_eq!((specs[0].provider.as_str(),specs[0].model.as_deref()),expected);
+    }
+}
+
+#[test]
+fn paired_role_requires_a_current_parent_and_explicit_share() {
+    use crate::host::{mcp::Origin,roles};
+    let lab=Lab::new();
+    let h=&lab.h;
+    let projects=vec![lab.repos[0].clone()];
+    let parent=&lab.sid;
+    let save=|shared,version:&str|h.command(&id(),"projectRoles",json!({"op":"save","projects":[{
+        "project":projects[0],"shared":shared,"version":version,"profiles":[{"name":"Review","provider":"claude"}]
+    }]}),"local");
+    let first=save(true,"");
+    let grant=h.remote.lock().unwrap().tool_room(parent,PEER).unwrap();
+    let menu=roles::Menu::load(h,&projects,true).unwrap();
+    let raw=r#"[{"task":"review","provider":"antigravity","profile":1}]"#;
+    let mut specs=parse_remote_plan(raw,"use antigravity","codex",None,|_|Ok(vec![])).unwrap();
+    assign_profiles(&mut specs,&menu,raw,&Value::Null,&projects[0],("codex","use antigravity"),|_|Ok(vec![])).unwrap();
+    assert_eq!(specs[0].provider,"antigravity");
+    let child=|tier:u8|{
+        let sid=id();
+        serde_json::from_value::<ChatRequest>(json!({"run":id(),"session":sid,"provider":"antigravity","prompt":"review",
+            "workspace":{"agent":true,"project":projects[0],"session":sid,"shareWith":parent,"tier":tier,
+                "roleChoice":specs[0].role_choice}})).unwrap()
+    };
+    let allowed=Origin::Peer(Some(&grant),true);
+    let req=child(4);
+    assert!(roles::for_turn(h,&req,Origin::Peer(Some(&grant),false)).is_err());
+    assert!(roles::for_turn(h,&child(5),allowed).is_err());
+    assert!(roles::for_turn(h,&req,allowed).unwrap().is_some());
+    let next=save(false,first["versions"][&projects[0]].as_str().unwrap());
+    assert!(next["versions"].is_object());
+    assert!(roles::for_turn(h,&req,allowed).is_err());
+    assert!(roles::Menu::load(h,&projects,true).unwrap().brief().unwrap().is_empty());
 }
 
 #[test]
@@ -387,6 +498,45 @@ impl Lab {
 }
 
 #[test]
+fn only_the_planned_checkouts_inherit_a_paired_setup_request() {
+    use crate::project::environment;
+    let lab=Lab::new();
+    let team=lab.plan(PEER,4,"워커에게 나눠서 맡겨 줘").unwrap();
+    let repos=Lab::projects(&team);
+    environment::set(&lab.h.registry,&repos[1],&json!({"prepare":"git tag -f local-only-command","workers":true})).unwrap();
+    let brief=crate::host::roles::Menu::load(&lab.h,&repos,true).unwrap().brief().unwrap();
+    assert!(brief.contains("needsEnvironment")&&brief.contains("[2]")&&!brief.contains("local-only-command"));
+    let raw=r#"[{"task":"build","repo":2,"dependsOn":[3],"needsEnvironment":true},{"task":"independent","repo":1,"needsEnvironment":"true"},{"task":"edit","repo":2},{"task":"docs","repo":2}]"#;
+    let specs=parse_remote_plan(raw,"goal","codex",Some("m"),|_|Ok(vec![])).unwrap();
+    let run=id();
+    let _=launch(&lab.h,&team,&specs,Launch{session:&lab.sid,run:&run,goal:"goal",provider:"codex",model:Some("m"),raw,starts:json!(0)}).unwrap();
+    let (plan,_)=lab.stored(&run);
+    for job in plan["workers"].as_array().unwrap() {
+        let first=job["turn"]["prompt"].as_str().unwrap().split_whitespace().next().unwrap();
+        assert_eq!(job["turn"]["workspace"]["needsEnvironment"]==true,matches!(first,"build"|"edit"));
+    }
+    assert!(plan["lanes"].as_array().unwrap().iter().all(|l|l["check"]["workspace"]["needsEnvironment"].is_null()));
+    assert!(!plan.to_string().contains("local-only-command"));
+    let chosen=plan["workers"].as_array().unwrap().iter().find(|job|job["turn"]["workspace"]["needsEnvironment"]==true).unwrap();
+    let w=&chosen["turn"]["workspace"];
+    let at=crate::project::agent_root(&lab.h.registry,w).unwrap().0;
+    let held=environment::reserve(&lab.h.registry,&[&repos[1]],&||false).unwrap();
+    let run=id();
+    std::thread::scope(|scope| {
+        let handle=scope.spawn(||lab.h.prepare_for(w,&run,Some(&plan)));
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        while !lab.h.preparing.lock().unwrap().contains_key(&run) && !handle.is_finished() {
+            assert!(std::time::Instant::now()<deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        lab.share(false,4);
+        drop(held);
+        assert!(handle.join().unwrap().unwrap_err().contains("권한"));
+    });
+    assert_eq!(git(&at,&["tag","-l","local-only-command"]),"");
+}
+
+#[test]
 fn who_shares_a_folder_is_planned_as_in_the_window() {
     // As in `prototype/scheduler.test.cjs`, in the order they run.
     for (edges, repos, first, turns) in [
@@ -398,7 +548,7 @@ fn who_shares_a_folder_is_planned_as_in_the_window() {
         (vec![vec![], vec![], vec![0, 1]], vec![1, 1, 1], vec![0, 0, 0], vec![vec![], vec![0], vec![0, 1]]),
         (vec![vec![], vec![0], vec![1]], vec![1, 0, 1], vec![0, 1, 0], vec![vec![], vec![0], vec![1, 0]]),
     ] {
-        let specs: Vec<_> = edges.iter().enumerate().map(|(n, after)| RemoteWorkerSpec { task: "t".into(), provider: "codex".into(), model: None, after: after.clone(), plan: None, row: n }).collect();
+        let specs: Vec<_> = edges.iter().enumerate().map(|(n, after)| RemoteWorkerSpec { task: "t".into(), provider: "codex".into(), model: None, after: after.clone(), plan: None, row: n, role_choice: Value::Null, needs_environment: false }).collect();
         assert_eq!(folders(&specs, &repos), (first, turns), "{edges:?} {repos:?}");
     }
 }

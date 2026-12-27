@@ -12,7 +12,13 @@ const read=file=>fs.readFileSync(file,'utf8');
 const file=(...parts)=>path.join(home,...parts);
 const mkdir=dir=>fs.mkdirSync(dir,{recursive:true,mode:0o700});
 const signer=file('sign','packaging','sign-update.cjs'),key=file('sign','test.pem');
-const old='0.4.2',next='0.4.3';
+const old=JSON.parse(read(file('old','src-tauri','tauri.conf.json'))).version;
+const next=process.argv[2]||(old==='0.4.2'?'0.4.3':null);
+for(const v of [old,next])assert.match(v,/^\d+\.\d+\.\d+$/);
+assert.ok(next.localeCompare(old,'en',{numeric:true})>0,'Expected a newer candidate');
+const versions=JSON.stringify({old,next});
+mkdir(file('packages'));
+fs.writeFileSync(file('packages','versions.json'),versions);
 for(const slot of ['old','current']){
  const src=file(slot),tauri=path.join(src,'src-tauri');
  assert.equal(fs.realpathSync(src),src);
@@ -20,15 +26,18 @@ for(const slot of ['old','current']){
  if(slot==='current'){
   for(const name of ['tauri.conf.json','Cargo.toml','Cargo.lock']){
    const f=path.join(tauri,name),before=read(f).replaceAll('\r\n','\n');
-   const pattern=name==='Cargo.lock'?/name = "skiff"\nversion = "0\.4\.[23]"/:name==='Cargo.toml'?/^version = "0\.4\.[23]"/m:/"version":\s*"0\.4\.[23]"/;
-   assert.match(before,pattern);
-   if(before.match(pattern)[0].includes(old))fs.writeFileSync(f,before.replace(pattern,s=>s.replace(old,next)))
+   const pattern=name==='Cargo.lock'?/name = "skiff"\nversion = "(\d+\.\d+\.\d+)"/:name==='Cargo.toml'?/^version = "(\d+\.\d+\.\d+)"/m:/"version":\s*"(\d+\.\d+\.\d+)"/;
+   const version=before.match(pattern)?.[1];
+   assert.ok(version===old||version===next,'Unexpected version in '+name);
+   if(version===old)fs.writeFileSync(f,before.replace(pattern,s=>s.replace(old,next)))
   }
  }
  const version=slot==='old'?old:next;
  assert.equal(JSON.parse(read(path.join(tauri,'tauri.conf.json'))).version,version);
  // Both releases already have the same update smoke entry point.
- fs.copyFileSync(file('upgrade-window.js'),path.join(src,'prototype','update-smoke.js'));
+ const probe=read(file('upgrade-window.js'));
+ assert.ok(probe.includes('/*versions*/'));
+ fs.writeFileSync(path.join(src,'prototype','update-smoke.js'),probe.replace('/*versions*/','const {oldVersion,nextVersion}='+JSON.stringify({oldVersion:old,nextVersion:next})+';'));
  mkdir(path.dirname(signer));mkdir(file('sign','src-tauri'));
  fs.copyFileSync(path.join(src,'packaging','sign-update.cjs'),signer);
  if(!fs.existsSync(key))run(process.execPath,[signer,key,'--init']);
