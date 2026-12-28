@@ -6,7 +6,7 @@
 
 ### v0.5.1 · 에이전트 설치와 로그인 · 2026-12-28
 
-- **정식 배포** · [v0.5.1](https://github.com/vakhais/skiff/releases/tag/v0.5.1) 공개 완료. 주석 태그는 [7323036](https://github.com/vakhais/skiff/commit/7323036788574a90b5a34ae9da6e5a4a5cfda004)이다. Windows와 Mac에서 앱의 공개 업데이트 목록, ZIP, 서명과 [이전 버전 왕복 복원](48-update-validation.md#release-051)을 확인했다. 실사용 설치본 교체는 수행하지 않았다.
+- **정식 배포** · [v0.5.1](https://github.com/vakhais/skiff/releases/tag/v0.5.1) 공개 완료. 주석 태그는 [7323036](https://github.com/vakhais/skiff/commit/7323036788574a90b5a34ae9da6e5a4a5cfda004)이다. Windows와 Mac에서 앱의 공개 업데이트 목록, ZIP, 서명과 [이전 버전 왕복 복원](48-update-validation.md#release-051)을 확인했다. 배포 후 두 기기의 실사용 앱에서도 0.5.0 → 0.5.1 업데이트와 재시작이 완료됐다. 실행 중인 앱·데몬 파일을 공개 ZIP과 대조했다.
 - [연결 방법](17-agent-connections.md#설정에서-에이전트-연결하기) · **설정 → 에이전트**에서 작업을 실행할 컴퓨터 이름과 필요한 다음 동작을 표시한다. Codex와 Claude Code를 처음 설치하거나 기존 Claude Code에 SDK만 추가할 수 있다. 새 대화의 초안을 유지한다. 공급자 인증은 사용자 기기에서 진행하며 닫았던 설정을 다시 열어도 로그인 여부를 확인한다.
 - [설치 처리](../src-tauri/src/agent/setup.rs) · 메인 창의 명시적 요청만 처리한다. Windows x64와 Apple Silicon Mac에서 필요한 경우 전용 Node.js를 준비한다. 고정한 의존성과 런타임을 검증한 뒤 도구별로 분리해 저장한다. 기존 전역 설치와 프로젝트 설정은 유지한다. Codex 로그인 상태는 표준 출력과 표준 오류 양쪽에서 판독한다.
 - **검사** · 양쪽에서 프런트엔드 679건씩, 공급자 관련 Rust 기본 검사 Windows 62건과 Mac 63건, 설치 경로·실다운로드 검사 9건과 8건, `./desktop.ps1 -Test` 통과. Windows의 [빈 프로필 검사](../tests/native/agent-setup.cjs)로 설치, 로그인 동작 표시, 재탐색, 키보드와 초안 보존을 확인했다. 1366×820, 1440×900, 1920×1080, 2560×1440, 390×844에서 설정 행을 확인했다.
