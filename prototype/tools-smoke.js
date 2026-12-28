@@ -69,6 +69,34 @@
    return
   }
   const phase=await sourceApi('local_projects',{action:'restartPhase'});
+  if(phase==='agent-setup-live'){
+   const ids=['codex','claude'];
+   await loadProviders('settings');
+   check(ids.every(id=>providerOf({provider:id}).need==='cli'),'expected blank fixture');
+   settings(4);
+   for(const id of ids)click('agentSetup:'+id);
+   await wait(()=>ids.every(id=>!setupState.get(id)?.busy),'install',390);
+   for(const id of ids){
+    check(providerOf({provider:id}).ready,id+' not installed '+(setupState.get(id)?.error||''));
+    await wait(()=>agentAuth[id]&&agentAuth[id]!=='loading',id+' CLI sign-in',35);
+    check(agentAuth[id].signedIn,id+' requires login on this computer');
+    await emit('smoke-progress',{provider:id,installed:true,signedIn:true})
+   }
+   leaveSettings();
+   for(const id of ids){
+    newAgentChat(id);
+    const s=cur(),token='SKIFF_'+crypto.randomUUID().slice(0,8);
+    check(s.provider===id&&!s.localId&&!s.messages.length,id+' expected blank chat');
+    const draft=$('#draft');
+    draft.value='Reply with exactly '+token+'. Do not use tools.';
+    draft.dispatchEvent(new Event('input',{bubbles:true}));
+    click('send');
+    await wait(()=>s.messages.length>=2&&!running(s),id+' conversation',180);
+    check(s.run.providerSessionId&&s.status==='완료'&&s.messages.at(-1)?.text?.includes(token)&&$('#history')?.textContent.includes(token),id+' missing response ('+s.status+')');
+    await emit('smoke-progress',{provider:id,replyInConversation:true})
+   }
+   return emit('smoke-result','passed')
+  }
   const shots=new Set(),bus=new BroadcastChannel('skiff-git-test');
   bus.onmessage=e=>shots.add(e.data);
   const shot=async stage=>{

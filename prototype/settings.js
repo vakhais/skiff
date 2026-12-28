@@ -112,6 +112,7 @@ function drawSettings(){
  const active=document.activeElement,held=settingsBox.contains(active);
  const key=held&&['go','select','theme','notice'].find(k=>active.dataset[k]);
  const part=held&&active.matches('summary')&&active.parentElement.dataset.part;
+ const provider=held&&same&&tab===4&&active.closest('.agentLine')?.dataset.provider;
  const at=key?'[data-'+key+'="'+CSS.escape(active.dataset[key])+'"]':part?'[data-part="'+part+'"]>summary':'';
  const y=same?old.scrollTop:0;
  settingsBox.innerHTML='<nav class="settingsNav" aria-label="설정 카테고리"><div class="panelTitle sideHead row"'+(desktop.enabled?' data-tauri-drag-region':'')+'><h2>설정</h2></div>'+
@@ -126,7 +127,11 @@ function drawSettings(){
  if($('#accentHelp'))paint();
  placeSettings();
  if(y)$('.settingsBody',settingsBox).scrollTop=y;
- if(at)($(at,settingsBox)||part&&$('.settingsNav .selected'))?.focus({preventScroll:true})
+ if(at){
+  const target=$(at,settingsBox);
+  const fallback=provider&&$('.agentLine[data-provider="'+CSS.escape(provider)+'"] button:not(:disabled)',settingsBox);
+  (target&&!target.disabled?target:fallback||part&&$('.settingsNav .selected'))?.focus({preventScroll:true})
+ }
 }
 // Redraw only while that page is on screen. A dialog above it stays open.
 function refreshSettings(tab){
@@ -171,7 +176,7 @@ function settings(tab=ui.settings){
  }
  if(fresh||ui.settings!==tab){
   agentInventory=null;
-  if(tab===4)discoverAgentInventory()
+  if(tab===4){discoverAgentInventory();loadProviders('settings')}
  }
  ui.settings=tab;
  if(!fresh)return drawSettings();

@@ -4,6 +4,7 @@
 //! (`thread`, `delta`, `approval`, `question`, `resolved`, `command`,
 //! `fileChange`, `mcp`, `review`, `note`, `usage`, `progress`).
 pub(crate) mod inventory;
+pub(crate) mod setup;
 #[cfg(test)]
 mod inventory_live;
 use serde_json::{json, Value};
@@ -685,12 +686,12 @@ struct Provider {
     name: &'static str,
     default_model: &'static str,
     connected: bool,
-    missing: fn() -> Option<&'static str>,
+    missing: fn() -> Option<setup::Need>,
 }
 const PROVIDERS: &[Provider] = &[
-    Provider { id: "codex", name: "Codex", default_model: crate::codex::DEFAULT_MODEL, connected: true, missing: || (!crate::codex::installed()).then_some("설치 안 됨") },
+    Provider { id: "codex", name: "Codex", default_model: crate::codex::DEFAULT_MODEL, connected: true, missing: || (!crate::codex::installed()).then_some(setup::Need::Cli) },
     Provider { id: "claude", name: "Claude Code", default_model: crate::claude::DEFAULT_MODEL, connected: true, missing: crate::claude::missing },
-    Provider { id: "antigravity", name: "Antigravity", default_model: crate::antigravity::DEFAULT_MODEL, connected: true, missing: || crate::antigravity::executable().is_none().then_some("설치 안 됨") },
+    Provider { id: "antigravity", name: "Antigravity", default_model: crate::antigravity::DEFAULT_MODEL, connected: true, missing: || crate::antigravity::executable().is_none().then_some(setup::Need::Cli) },
 ];
 /// Id, name and default model of those that can run here now. Under a script
 /// that is all of them. Only looks for their files.
@@ -706,6 +707,12 @@ fn provider(id: &str) -> Result<&'static Provider, String> {
 /// ~/Library/Application Support/Skiff/tools on macOS, and
 /// $XDG_DATA_HOME (or ~/.local/share)/Skiff/tools elsewhere.
 pub(crate) fn tools_dir() -> Option<PathBuf> {
+    #[cfg(feature = "smoke")]
+    if setup::clean_test() {
+        let key = uuid::Uuid::parse_str(&std::env::var("SKIFF_RESTART_TEST").ok()?).ok()?;
+        let root = std::env::temp_dir().join(format!("skiff-restart-{key}"));
+        return root.join("registry.json").is_file().then(|| root.join("tools"));
+    }
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = if cfg!(windows) {
         var("LOCALAPPDATA")
@@ -738,8 +745,9 @@ pub async fn agent_providers(window: tauri::WebviewWindow) -> Result<Value, Stri
             .iter()
             .map(|p| {
                 let missing = (p.missing)();
-                let note = missing.or((!p.connected).then_some("설치됨 · 연결 전"));
-                json!({"id":p.id,"name":p.name,"model":p.default_model,"ready":note.is_none(),"note":note})
+                let note = missing.map(setup::Need::note).or((!p.connected).then_some("설치됨 · 연결 전"));
+                json!({"id":p.id,"name":p.name,"model":p.default_model,"ready":note.is_none(),"note":note,
+                    "need":missing.map(setup::Need::key),"setup":missing.and_then(|need| setup::action(p.id, need))})
             })
             .collect::<Vec<_>>())
     })
@@ -778,26 +786,47 @@ fn auth_view(id: &str, ok: bool, out: &str) -> Value {
         _ => json!({"signedIn":ok,"method":Value::Null}),
     }
 }
+// Return only the normalized result. Never put a CLI diagnostic, a path
+// or account JSON in the settings page or logs.
+fn auth_result(id: &str, ok: bool, stdout: &[u8], stderr: &[u8]) -> Result<Value, String> {
+    let out = String::from_utf8_lossy(stdout);
+    if id == "codex" {
+        let err = String::from_utf8_lossy(stderr);
+        for line in out.lines().chain(err.lines()).map(str::trim) {
+            if line.eq_ignore_ascii_case("Not logged in") { return Ok(auth_view(id, false, "")); }
+            if ok && (line == "Logged in" || line.starts_with("Logged in using ")) { return Ok(auth_view(id, true, line)); }
+        }
+        if err.contains("CODEX_HOME") && err.contains("does not exist") {
+            return Err("CODEX_HOME에 지정된 폴더가 없어요. 경로를 확인하고 상태를 새로 고치세요.".into());
+        }
+        return Err("Codex 로그인 상태를 확인하지 못했어요. CLI 버전을 확인하세요.".into());
+    }
+    if id == "claude" && !serde_json::from_str::<Value>(&out).is_ok_and(|v|v["loggedIn"].is_boolean()) {
+        return Err("Claude Code 로그인 상태를 확인하지 못했어요.".into());
+    }
+    Ok(auth_view(id, ok, &out))
+}
+fn read_auth(provider: &str) -> Result<Value, String> {
+    let (exe, _, status) = auth_commands(provider)?;
+    let mut cmd = Command::new(exe);
+    if provider == "antigravity" { crate::antigravity::no_self_update(&mut cmd); }
+    cmd.args(status).stdin(Stdio::null());
+    // Codex sends "Logged in using ChatGPT" to stderr on current CLI builds.
+    if provider != "codex" { cmd.stderr(Stdio::null()); }
+    crate::claude::clean_env(&mut cmd);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let out = cmd.output().map_err(|_| "로그인 상태를 확인하지 못했습니다.")?;
+    auth_result(provider, out.status.success(), &out.stdout, &out.stderr)
+}
 #[tauri::command]
 pub async fn agent_auth(window: tauri::WebviewWindow, provider: String) -> Result<Value, String> {
     main_window(&window)?;
     scripted_only(&window)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let (exe, _, status) = auth_commands(&provider)?;
-        let mut cmd = Command::new(exe);
-        if provider == "antigravity" {
-            crate::antigravity::no_self_update(&mut cmd);
-        }
-        cmd.args(status).stdin(Stdio::null()).stderr(Stdio::null());
-        crate::claude::clean_env(&mut cmd);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
-        let out = cmd.output().map_err(|_| "로그인 상태를 확인하지 못했습니다.")?;
-        Ok(auth_view(&provider, out.status.success(), &String::from_utf8_lossy(&out.stdout)))
-    })
+    tauri::async_runtime::spawn_blocking(move || read_auth(&provider))
     .await
     .map_err(|_| "에이전트 확인 오류")?
 }

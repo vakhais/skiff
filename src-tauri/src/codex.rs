@@ -17,29 +17,74 @@ const PROBE_LIMIT: Duration = Duration::from_secs(4);
 /// How long to wait before asking the ones again that did not answer.
 const PROBE_AGAIN: Duration = Duration::from_secs(60);
 
+// npm may place the native optional package under the CLI or hoist it to
+// the prefix. Pre-0.17x builds put the executable under codex/ instead of bin/.
+#[cfg(windows)]
+fn npm_candidates(modules: &Path, out: &mut Vec<PathBuf>) {
+    let (package, target) = if cfg!(target_arch = "aarch64") {
+        ("@openai/codex-win32-arm64", "aarch64-pc-windows-msvc")
+    } else {
+        ("@openai/codex-win32-x64", "x86_64-pc-windows-msvc")
+    };
+    for root in [modules.to_owned(), modules.join("@openai/codex/node_modules")] {
+        let vendor = root.join(package).join("vendor").join(target);
+        out.push(vendor.join("bin/codex.exe"));
+        out.push(vendor.join("codex/codex.exe"));
+    }
+}
+
+pub(crate) fn in_prefix(prefix: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut paths = Vec::new();
+        npm_candidates(&prefix.join("node_modules"), &mut paths);
+        paths.into_iter().find(|p| p.is_file())
+    }
+    #[cfg(not(windows))]
+    {
+        // The managed CLI must also work without a Node interpreter on PATH.
+        #[cfg(target_os = "macos")]
+        {
+            let (arch, target) = if cfg!(target_arch = "aarch64") {
+                ("arm64", "aarch64")
+            } else {
+                ("x64", "x86_64")
+            };
+            let native = prefix.join(format!("node_modules/@openai/codex-darwin-{arch}/vendor/{target}-apple-darwin/bin/codex"));
+            if native.is_file() { return Some(native); }
+        }
+        let exe = prefix.join("node_modules/.bin/codex");
+        exe.is_file().then_some(exe)
+    }
+}
+
 /// Where Codex may be, the preferred place first.
 fn candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(tools) = crate::agent::tools_dir() {
-        let modules = tools.join("node_modules");
-        #[cfg(windows)]
-        candidates.extend([
-            modules.join("@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe"),
-            modules.join("@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"),
-        ]);
-        #[cfg(not(windows))]
-        candidates.push(modules.join(".bin/codex"));
+        candidates.extend(in_prefix(&tools));
+        candidates.extend(in_prefix(&crate::agent::setup::codex_dir(&tools)));
     }
+    #[cfg(feature = "smoke")]
+    if crate::agent::setup::clean_test() {return candidates;}
     #[cfg(windows)]
-    if let Some(root) = std::env::var_os("APPDATA") {
-        candidates.push(PathBuf::from(root).join("npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe"));
+    {
+        if let Some(root) = std::env::var_os("APPDATA").map(PathBuf::from).filter(|p|p.is_absolute()) {
+            candidates.extend(in_prefix(&root.join("npm")));
+        }
+        if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from).filter(|p|p.is_absolute()) {
+            candidates.push(home.join(".local/bin/codex.exe"));
+        }
     }
     if let Some(path) = std::env::var_os("PATH") {
-        candidates.extend(
-            std::env::split_paths(&path)
-                .filter(|d| d.is_absolute())
-                .map(|d| d.join(if cfg!(windows) { "codex.exe" } else { "codex" })),
-        );
+        for dir in std::env::split_paths(&path).filter(|p| p.is_absolute()) {
+            candidates.push(dir.join(if cfg!(windows) { "codex.exe" } else { "codex" }));
+            // Only look next to a launcher. Do not parse or execute a batch or PS wrapper.
+            #[cfg(windows)]
+            if dir.join("codex.cmd").is_file() || dir.join("codex.ps1").is_file() {
+                candidates.extend(in_prefix(&dir));
+            }
+        }
     }
     if cfg!(target_os = "macos") {
         candidates.push(CHATGPT_APP.into());

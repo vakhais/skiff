@@ -389,7 +389,10 @@ const newChat=(()=>{
   if(go==='send')return create(true);
   if(sending||!anchor)return;
   if(go==='private'){st.hidden=!st.hidden;rememberPrivacy(st.hidden);return refresh()}
-  if(go==='agents')return skiffMenus.list(anchor,v.providers.map(p=>({label:p.name,description:p.ready?'':p.note||'',disabled:!p.ready,icon:'Bot',run:()=>choose('agent',p.id)})),{name:'에이전트',width:260,selected:v.providers.findIndex(p=>p.id===v.provider)});
+  if(go==='agents')return skiffMenus.list(anchor,v.providers.map(p=>p.ready?
+   {label:p.name,icon:'Bot',run:()=>choose('agent',p.id)}:
+   {label:p.name,description:agentSetupHint(p),icon:'Settings',run:()=>settings(4)}
+  ),{name:'에이전트',width:260,selected:v.providers.findIndex(p=>p.id===v.provider)});
   if(!v.first)return;
   const mine=st,valid=()=>st===mine&&!sending&&view().root?.id===v.root.id&&view().member?.id===v.member.id&&view().provider===v.provider;
   if(go==='modes')return liveModeMenu(anchor,v.first.mode,v.cap??0,{host:hostName(v.member),select:n=>{

@@ -753,7 +753,8 @@ function perform(go,locked=false){
  if(go.startsWith('cite:'))return pickedRefs.act(go);
  if(go.startsWith('local'))return localAction(...go.split(':'));
  if(go.startsWith('codexModel'))return codexModelAction(...go.split(':'));
- if(go.startsWith('agentMore:')||go.startsWith('agentAuth')||go.startsWith('agentLogin')||go.startsWith('agentUsage'))return agentAuthAction(...go.split(':'));
+ if(go==='agentRescan')return loadProviders('settings');
+ if(/^agent(More|Auth|Setup|Login|Usage):/.test(go))return agentAuthAction(...go.split(':'));
  if(remoteUI.current()&&/^(?:term|db|tool:|links|editLink|useLink|addLink|linkToggle|detach|tear:)/.test(go))return toast('공유 대화의 도구는 해당 컴퓨터에서 열어 주세요.');
  if(desktop.route(go))return;
  const [a,v,b]=go.split(':'),i=Number(v),s=cur(),l=lay(),q=queueOf(s);

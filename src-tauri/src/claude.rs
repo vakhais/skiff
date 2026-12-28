@@ -21,30 +21,35 @@ const AGENT_RULES: &str = "You are working in the user's local project folder th
 const CHAT_RULES: &str = "Text chat only. Do not use tools, access files, or execute commands.";
 const PLAN_STOP: &str = "The user reviews this plan in Skiff. Stop here and make no changes.";
 
-use crate::agent::tools_dir;
+use crate::agent::{setup, tools_dir};
 use crate::agent::find_on_path as find;
 pub(crate) fn executable() -> Option<PathBuf> {
+    #[cfg(feature = "smoke")]
+    if setup::clean_test() {return tools_dir().and_then(|t| setup::claude_in(&setup::claude_dir(&t)));}
     find("claude", &[".local/bin"])
+        .or_else(|| tools_dir().and_then(|t| setup::claude_in(&setup::claude_dir(&t))))
 }
 /// What is missing before Claude Code can run here, if anything.
-pub(crate) fn missing() -> Option<&'static str> {
-    if executable().is_none() {
-        return Some("설치 안 됨");
-    }
-    if find("node", &[]).is_none() {
-        return Some("Node.js 필요");
-    }
-    if !tools_dir().is_some_and(|t| t.join("node_modules").join(SDK).join("package.json").is_file()) {
-        return Some("Agent SDK 설치 필요");
-    }
+pub(crate) fn missing() -> Option<setup::Need> {
+    if executable().is_none() { return Some(setup::Need::Cli); }
+    if setup::node().is_none() { return Some(setup::Need::Node); }
+    if tools_dir().and_then(|p| sdk_dir(&p)).is_none() { return Some(setup::Need::Sdk); }
     None
+}
+pub(crate) fn sdk_dir(tools: &Path) -> Option<PathBuf> {
+    // Keep the SDK already installed by the owner. A partial installation
+    // with just package.json cannot run the bridge.
+    [tools.to_owned(), setup::sdk_dir(tools)].into_iter().find(|dir| {
+        let sdk = dir.join("node_modules").join(SDK);
+        sdk.join("package.json").is_file() && sdk.join("sdk.mjs").is_file()
+    })
 }
 /// Writes the bridge next to the SDK so Node resolves the import there.
 fn bridge() -> Result<PathBuf, String> {
     if let Some(m) = missing() {
-        return Err(format!("Claude Code를 실행할 수 없습니다: {m}. 연결 안내 문서를 확인하세요."));
+        return Err(format!("Claude Code를 실행할 수 없습니다. {} · 설정 → 에이전트에서 확인하세요.",m.note()));
     }
-    let dir=tools_dir().unwrap();
+    let dir=tools_dir().and_then(|p| sdk_dir(&p)).ok_or("Claude Agent SDK를 찾지 못했습니다.")?;
     #[cfg(any(test, feature = "smoke"))]
     if std::env::var("SKIFF_INVENTORY_LIVE").as_deref()==Ok("1") {
         // Let Node find the installed SDK without overwriting a released app's bridge.
@@ -66,7 +71,7 @@ fn bridge() -> Result<PathBuf, String> {
 }
 fn spawn(dir: &Path) -> Result<(Process, std::process::ChildStdin, mpsc::Receiver<String>), String> {
     crate::agent::real()?;
-    let mut cmd = Command::new(find("node", &[]).ok_or("Node.js를 찾지 못했습니다.")?);
+    let mut cmd = Command::new(setup::node().ok_or("Node.js를 찾지 못했습니다.")?);
     cmd.arg(bridge()?);
     clean_env(&mut cmd);
     spawn_lines(cmd, dir).map_err(|_| "Claude 연결 시작 실패".into())

@@ -175,16 +175,32 @@ try { ./desktop.ps1 -Test } finally { Remove-Item Env:SKIFF_AGENT_TEST }
 
 탐색기에서 등록한 프로젝트는 별도 세션으로 연다. [파일 권한](13-permissions.md)은 projects.js와 src-tauri/src/project.rs에서 처리한다. Codex에는 선택한 파일을 요청 문맥으로 전달한다. 변경 제안 모드는 turn/start의 outputSchema로 수정·생성·삭제 제안(`op`)을 받아 검증 후 표시한다. 실제 경로에 대한 쓰기는 Skiff가 담당한다.
 
+## 설정에서 에이전트 연결하기
+
+에이전트는 **작업을 실행할 컴퓨터**에 준비한다. 기기를 페어링해도 다른 컴퓨터의 CLI, 로그인, SDK가 복사되지는 않는다. v0.5.0이라면 먼저 **설정 → 업데이트 → 업데이트 확인 → 설치 후 재시작**으로 v0.5.1 이상으로 올린다.
+
+1. **설정 → 에이전트**의 컴퓨터 이름을 확인한다. 새 대화에서 설치가 필요한 로컬 에이전트를 골라도 이 화면을 연다. 초안은 남는다.
+2. Codex 또는 Claude Code가 없으면 해당 행의 **CLI 설치**를 누른다. Claude Code를 처음 설치할 때는 Agent SDK도 준비한다. 이미 로그인된 Claude Code에 SDK만 빠진 경우 **SDK 설치**를 누른다. 실행 환경이 빠진 경우 **연결 준비**를 누른다.
+3. 설치가 끝나면 목록이 갱신된다. **로그인**이 표시되면 눌러서 공급자 인증을 마친다. 설치와 로그인은 각각 한 번만 진행하며 기존 로그인은 그대로 쓴다. 로그인 중 설정을 닫았다면 다시 열어 확인할 수 있다.
+4. 새 대화에서 연결한 에이전트를 고르고 메시지를 보낸다. 따로 설치한 CLI가 감지되지 않으면 **⋯ → 다시 찾기**를 누른다. [Antigravity CLI](https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli)는 기존 설치 안내를 사용한다.
+
+Windows x64와 Apple Silicon Mac에서 Node.js와 npm을 쓸 수 없으면 Skiff 전용 [런타임](../src-tauri/src/agent/setup/runtime.rs)을 준비한다. Node.js v24.24.0의 플랫폼별 SHA-256을 대조한 뒤 푼다. 시스템 PATH를 바꾸지 않는다. 관리 대상 버전은 Codex CLI 0.179.0, Claude Code 2.1.358, Claude Agent SDK 0.3.352다. 네트워크 정책으로 설치할 수 없으면 [Codex](https://developers.openai.com/codex/cli/), [Claude Code](https://code.claude.com/docs/en/setup), [Node.js](https://nodejs.org/en/download)의 지원 설치 경로를 확인한다.
+
+[로컬 설치 처리](../src-tauri/src/agent/setup.rs)는 사용자가 메인 창에서 설치를 요청할 때만 실행한다. 버전과 무결성 값이 고정된 패키지 목록을 받아 Skiff 도구 폴더 아래의 독립적인 임시 폴더에서 [npm ci](https://docs.npmjs.com/cli/v11/commands/npm-ci/)를 실행한다. 설치 스크립트를 끄고 각 CLI의 버전 조회 또는 Claude SDK 모듈 로드를 확인한 뒤 `managed` 아래에 게시한다. 기존 도구 폴더와 전역 패키지, 프로젝트 의존성을 덮어쓰지 않는다. npm 출력이나 인증 응답 원문은 화면에 보내지 않는다.
+
 ## Windows에서 Codex 연결 준비
 
-이 PC에서 검증한 조합은 Windows x64, Codex CLI 0.179.0, ChatGPT 로그인과 gpt-5.6-sol이다. 전역 CLI 0.130.0은 모델 버전 요구 사항을 충족하지 못했다. 입력창의 모델 드롭다운은 Codex `model/list`의 숨기지 않은 모델을 보여 주고, 고른 모델을 `thread/start`·`thread/resume`과 계획 모드 설정에 보낸다. 기본값 gpt-5.6-sol은 0.179.0 목록에서 숨김 모델이라 목록 맨 위에 '현재 대화의 모델'로 따로 보인다. 컨텍스트 게이지는 `thread/tokenUsage/updated`의 `last.totalTokens`를 `modelContextWindow`로 나눈 값이다. 다른 PC에서 재현하려면 PowerShell에서 아래 명령으로 Skiff 전용 도구를 설치한다.
+이 PC에서 검증한 조합은 Windows x64, Codex CLI 0.179.0, ChatGPT 로그인과 gpt-5.6-sol이다. 전역 CLI 0.130.0은 모델 버전 요구 사항을 충족하지 못했다. 입력창의 모델 드롭다운은 Codex `model/list`의 숨기지 않은 모델을 보여 주고, 고른 모델을 `thread/start`·`thread/resume`과 계획 모드 설정에 보낸다. 기본값 gpt-5.6-sol은 0.179.0 목록에서 숨김 모델이라 목록 맨 위에 '현재 대화의 모델'로 따로 보인다. 컨텍스트 게이지는 `thread/tokenUsage/updated`의 `last.totalTokens`를 `modelContextWindow`로 나눈 값이다.
+
+**v0.5.0에서 Codex와 Claude SDK가 둘 다 없는 경우** Windows x64의 PowerShell에서 아래 명령을 실행한다. Claude Code CLI가 이미 있고 Node.js와 npm을 쓸 수 있어야 한다. Skiff 창을 닫고 다시 연다.
 
 ~~~powershell
-npm install --prefix "$env:LOCALAPPDATA/Skiff/tools" --no-audit --no-fund --ignore-scripts @openai/codex@0.179.0
-& "$env:LOCALAPPDATA/Skiff/tools/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe" login
+npm.cmd install --prefix "$env:LOCALAPPDATA\Skiff\tools" --no-audit --no-fund --omit=optional --ignore-scripts --save-exact "@anthropic-ai/claude-agent-sdk@0.3.352" "@openai/codex-win32-x64@npm:@openai/codex@0.179.0-win32-x64"
+$codex = "$env:LOCALAPPDATA\Skiff\tools\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe"
+& $codex login status
 ~~~
 
-기존 ChatGPT 로그인이 유효하면 다시 로그인할 필요가 없다. 에이전트 메뉴의 **새 Codex 대화 · 실제 연결**에서 시작한다. 모델과 CLI 경로 선택은 [Rust 어댑터](../src-tauri/src/codex.rs), 대화 UI는 [codex.js](../prototype/codex.js)를 참조한다.
+`Not logged in`이 나오면 `& $codex login`으로 로그인한다. v0.5.0은 표준 오류로 전달된 로그인 상태를 놓칠 수 있다. CLI가 `Logged in`을 표시하면 다시 로그인할 필요 없이 새 대화에서 Codex를 선택한다. v0.5.1부터 두 출력 채널을 모두 확인한다.
 
 - 메인 창이 요청별로 App Server 프로세스를 시작한다. stdio에서 account/read로 ChatGPT 계정 유형을 확인하고 thread/start 또는 thread/resume 후 turn/start를 보낸다. 응답 조각은 Tauri 채널로 보내고 완료 후 프로세스를 정리한다.
 - 대화 메시지와 공급자 스레드 ID는 로컬에 남는다. Skiff가 파일이나 프로젝트 대화를 자동 첨부하지 않는다. 임시 작업 폴더와 읽기 전용 정책을 사용하며 도구 호출 요청은 허용하지 않는다. 이 설정이 완전한 OS 격리를 보장하지는 않는다.
@@ -195,10 +211,7 @@ npm install --prefix "$env:LOCALAPPDATA/Skiff/tools" --no-audit --no-fund --igno
 
 Skiff는 사용자가 설치하고 직접 로그인한, 수정하지 않은 Claude Code CLI를 공식 Claude Agent SDK로 실행한다(Paseo·T3 Code·Orca와 같은 방식). Skiff는 Claude 로그인 화면을 띄우지 않고 인증 정보나 토큰을 읽거나 저장하지 않는다. 사용량은 그 CLI의 로그인 방식(구독 또는 API 키)에 따라 차감된다. 구독 로그인의 사용 조건은 [Anthropic 법률·준수 문서](https://code.claude.com/docs/en/legal-and-compliance)를 따른다(2026-12-18 확인: SDK 제품에는 API 키를 권장하고, 사용자가 수정하지 않은 CLI에 자기 구독으로 로그인하는 것은 허용).
 
-~~~powershell
-npm install --prefix "$env:LOCALAPPDATA/Skiff/tools" --no-audit --no-fund --omit=optional @anthropic-ai/claude-agent-sdk@0.3.352
-claude
-~~~
+이미 로그인한 뒤 **Agent SDK 설치 필요**로 표시되면 v0.5.1의 **SDK 설치**를 사용한다. Windows x64의 v0.5.0에서는 위의 수동 절차로 Codex와 SDK를 한 번에 설치할 수 있다.
 
 AGY 1.6.1부터 계획 모드는 답을 자기 대화 폴더의 Markdown 노트(`brain/<대화 ID>/*.md`)로 쓴다. Skiff는 계획 모드에서 그 노트 쓰기만 허용하고 답 텍스트가 비면 노트 내용을 답으로 보여 준다([antigravity.rs](../src-tauri/src/antigravity.rs) `plan_note`).
 
@@ -208,8 +221,8 @@ macOS에서는 도구 폴더가 `~/Library/Application Support/Skiff/tools`다(�
 npm install --prefix "$HOME/Library/Application Support/Skiff/tools" --no-audit --no-fund --omit=optional @anthropic-ai/claude-agent-sdk@0.3.352
 ~~~
 
-- 로그인은 **설정 › 에이전트**에서 한다. 공급자마다 각 CLI의 상태 명령(`codex login status`, `claude auth status --json`, `agy login --status`)으로 로그인 여부와 방식을 보여 주고, '로그인'을 누르면 그 CLI의 로그인 명령(`codex login`, `claude auth login`, `agy login`)을 수정 없이 별도 콘솔 창에서 연다. 사용자는 그 창과 공급자 페이지에서 로그인을 마치고, Skiff는 상태만 3초마다(최대 5분) 다시 읽는다. 인증 코드나 토큰은 Skiff를 거치지 않는다(T3 Code도 CLI 로그인 명령을 그대로 실행한다. 다만 Windows에서는 일회용 코드를 앱에 붙여 넣게 하는데, Skiff는 코드도 다루지 않도록 CLI 창에서 마치게 했다). 터미널에서 `claude`를 실행해 로그인해도 된다. Node.js가 PATH에 있어야 한다.
-- `--omit=optional`은 SDK에 딸린 Claude 실행 파일(약 320 MB)을 받지 않는다. Skiff는 사용자 CLI 경로(`pathToClaudeCodeExecutable`)를 넘긴다. 같은 폴더에서 이 옵션을 쓰면 Codex의 Windows 실행 파일도 빠지므로, 처음 설치했다면 `npm install --prefix "$env:LOCALAPPDATA/Skiff/tools" --omit=optional "@openai/codex-win32-x64@npm:@openai/codex@0.179.0-win32-x64"`로 다시 넣는다.
+- 로그인은 **설정 › 에이전트**에서 한다. 공급자마다 각 CLI의 상태 명령(`codex login status`, `claude auth status --json`, `agy login --status`)으로 로그인 여부와 방식을 보여 주고, '로그인'을 누르면 그 CLI의 로그인 명령(`codex login`, `claude auth login`, `agy login`)을 수정 없이 별도 콘솔 창에서 연다. 사용자는 그 창과 공급자 페이지에서 로그인을 마치고, Skiff는 상태만 3초마다(최대 5분) 다시 읽는다. 인증 코드나 토큰은 Skiff를 거치지 않는다(T3 Code도 CLI 로그인 명령을 그대로 실행한다. 다만 Windows에서는 일회용 코드를 앱에 붙여 넣게 하는데, Skiff는 코드도 다루지 않도록 CLI 창에서 마치게 했다). 터미널에서 `claude`를 실행해 로그인해도 된다. Skiff 전용 Node.js도 사용할 수 있다.
+- `--omit=optional`은 SDK에 딸린 Claude 실행 파일을 받지 않는다. Skiff는 사용자 CLI 경로(`pathToClaudeCodeExecutable`)를 넘긴다. 같은 폴더에 설치된 Codex 선택 패키지까지 제외될 수 있어 v0.5.0 수동 명령에는 Windows 실행 파일도 명시했다. v0.5.1부터 공급자와 구성 요소별 설치 폴더를 분리했다.
 - [연결 파일](../src-tauri/src/claude-bridge.mjs)은 실행 시 tools 폴더에 `skiff-claude-bridge.mjs`로 쓰고 Node로 실행한다. 한 줄에 JSON 하나로 시작·응답·중단을 주고받는다. [Rust 어댑터](../src-tauri/src/claude.rs)가 SDK 메시지와 권한 요청을 Skiff 이벤트로 바꾼다.
 - 텍스트 대화(단계 0·1)는 임시 폴더에서 도구·설정·MCP 없이(`tools: []`, `settingSources: []`, `strictMcpConfig`), 변경 제안은 `outputFormat` JSON 스키마로 받는다. 에이전트 실행은 프로젝트 폴더에서 사용자 설정(`user`·`project`·`local`)을 그대로 쓰고 `canUseTool`로 모든 권한 요청을 승인 카드로 보낸다. 단계 2~5는 `default`·`acceptEdits`·`auto`·`bypassPermissions`, 계획 먼저는 `plan`이다. `AskUserQuestion`은 질문 패널로, `ExitPlanMode`는 거절하고 계획을 답변으로 쓴다.
 - 명령·파일 편집·MCP 호출 결과는 작업 기록에 남기고, 읽기·검색 도구는 남기지 않는다. 그 밖의 도구 승인(웹 가져오기 등)은 '도구 사용 승인' 카드다. 컨텍스트 게이지는 턴 뒤 `getContextUsage`, 모델 목록은 `supportedModels`(모델 턴 없음).

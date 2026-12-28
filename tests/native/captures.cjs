@@ -8,7 +8,7 @@ const widths=[[1366,820],[1440,900],[1920,1080],[2560,1440]];
 // The test owns an isolated WebView2 directory and ephemeral port. Never
 // attach to a running user's browser or expose the inspector to the network.
 async function captureNative(dir,mode,postgres){
- const preview=mode==='browser',matrix=mode==='sql-matrix',ux=mode==='ux',tools=preview||ux||mode==='tools';
+ const setup=mode==='agent-setup',preview=mode==='browser',matrix=mode==='sql-matrix',ux=setup||mode==='ux',tools=preview||ux||mode==='tools';
  fs.mkdirSync(dir,{recursive:true});
  const run=postgres?.fixture||fixture();
  let browser,job,child;
@@ -19,6 +19,7 @@ async function captureNative(dir,mode,postgres){
    else{run.register();prepare(root)}
   }
   const extra={SKIFF_TEST_BACKGROUND:'1',WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-address=127.0.0.1 --remote-debugging-port=0 --disable-background-timer-throttling'};
+  if(setup)Object.assign(extra,require('./agent-setup.cjs').environment(run.base));
   const stages=[];
   if(preview){
    extra.SKIFF_BROWSER_PORT=process.env.SKIFF_BROWSER_PORT||'5179';
@@ -121,7 +122,7 @@ async function captureNative(dir,mode,postgres){
    for(let i=0;i<180&&!stages.some(e=>e.stage===stage);i++)await sleep(100);
    assert.ok(stages.some(e=>e.stage===stage),'Missing '+stage+' checkpoint');
    const suite=require('./ux.cjs');
-   await (postgres?suite.database:suite.exercise)({page,resize,capture,widths});
+   await (postgres?suite.database:setup?require('./agent-setup.cjs').exercise:suite.exercise)({page,resize,capture,widths});
    await page.evaluate(stage=>{const bus=new BroadcastChannel('skiff-git-test');bus.postMessage(stage);bus.close()},stage);
    return await app
   }

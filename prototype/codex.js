@@ -31,21 +31,52 @@ const spoke=(s,m)=>s.handed&&providerOrder[m?.model]||s.provider;
 const agentMark=(s,m)=>providerMark(spoke(s,m)||providerOrder[m?.model??s.model]);
 const agentLabel=(s,m)=>s.provider?providerOf({provider:spoke(s,m)}).name:models[m?.model??s.model];
 const providerOf=s=>agentProviders.find(p=>p.id===s?.provider)||{id:s?.provider,name:providerNames[s?.provider]||s?.provider||'',model:'',ready:false};
-function loadProviders(){
+// Do not mix a paired project's choices with this computer's installation.
+// Serialize scans so a slow settings refresh cannot undo a completed install.
+let providerScan=Promise.resolve(),providerScanFailed=false;
+const setupState=new Map(),authRequests=new Map();
+const cliMissing=p=>p.need==='cli'||(!p.need&&p.note==='설치 안 됨');
+function loadProviders(refresh){
  if(!desktop.enabled||desktop.child)return;
- window.__TAURI__.core.invoke('agent_providers').then(list=>{if(Array.isArray(list)&&list.length)agentProviders=list;
-  remoteUI.changed();
-  // Usage in the status bar, one provider at a time so CLIs do not start together.
-  for(const p of agentProviders)if(p.ready)requestUsage(p.id)}).catch(()=>{})
+ providerScan=providerScan.then(async()=>{
+  const list=await window.__TAURI__.core.invoke('agent_providers');
+  if(!Array.isArray(list)||!list.length)throw Error('providers');
+  const prev=agentProviders;
+  agentProviders=list;providerScanFailed=false;
+  for(const p of list){
+   const old=prev.find(q=>q.id===p.id);
+   const changed=old?.ready!==p.ready||old?.setup!==p.setup||old?.need!==p.need;
+   // Login can finish in the browser after the user leaves this tab and polling stops.
+   const auth=agentAuth[p.id];
+   if(changed||refresh===p.id||refresh==='settings'&&(auth?.error||auth?.signedIn===false)){
+    authRequests.delete(p.id);delete agentAuth[p.id];delete agentModels[p.id];
+    if(!setupState.get(p.id)?.busy)setupState.delete(p.id)
+   }
+   if(!p.ready){quotaRequests.delete(p.id);delete agentUsage[p.id]}
+   else if(!refresh||changed)requestUsage(p.id)
+  }
+  if(!refresh||list.some(p=>prev.find(q=>q.id===p.id)?.ready!==p.ready)){
+   remoteUI.changed();
+   if(!ui.settingsPage&&newChat.active())newChat.refresh()
+  }
+  refreshSettings(4);
+  return true
+ }).catch(()=>{providerScanFailed=true;refreshSettings(4);return false});
+ return providerScan
 }
 // Sign-in state per provider, read from each CLI's own status command.
 // Signing in runs the CLI's own login in its own window; Skiff never sees
 // credentials.
 const agentAuth={};
-let authPoll=null;
+const authPoll=new Map();
 async function checkAuth(id){
- agentAuth[id]='loading';
- try{agentAuth[id]=await window.__TAURI__.core.invoke('agent_auth',{provider:id})}catch(e){agentAuth[id]={error:String(e)}}
+ const p=agentProviders.find(q=>q.id===id);
+ if(!p||cliMissing(p)||authRequests.has(id))return;
+ const request={};authRequests.set(id,request);agentAuth[id]='loading';
+ let result;
+ try{result=await window.__TAURI__.core.invoke('agent_auth',{provider:id})}catch(e){result={error:String(e)}}
+ if(authRequests.get(id)!==request)return;
+ authRequests.delete(id);agentAuth[id]=result;
  refreshSettings(4)
 }
 // Plan usage per provider, read only when the user asks (it refreshes the
@@ -151,19 +182,29 @@ function inventoryRows(view){
   each(warnings,([scope,source,reason])=>setLine(esc(label(source))+(scope==='project'?' · '+esc(view.repo):''),'<small>'+esc(issues[reason]||'읽기 실패')+'</small>'))):'';
  return setGroup('발견한 항목 · '+title,group('mcp','MCP 서버',mcp)+group('skills','스킬',skills)+warning||setLine('발견된 MCP 서버와 스킬이 없어요.',''))
 }
+const setupLabels={installCodex:'CLI 설치',installClaude:'CLI 설치',installSdk:'SDK 설치',installRuntime:'연결 준비',getNode:'Node.js 받기',getCodex:'설치 안내',getClaude:'설치 안내',getAgy:'설치 안내'};
+function providerRow(p){
+ const {id,name,setup,ready}=p,a=agentAuth[id],absent=cliMissing(p),job=setupState.get(id);
+ if(a===undefined&&!absent)queueMicrotask(()=>checkAuth(id));
+ const auth=!a||a==='loading'?'확인 중…':a.error||(!a.signedIn?'로그인 필요':'로그인됨'+(a.method?' · '+a.method:''));
+ const need=absent?'CLI를 찾지 못했어요':setup==='getNode'?'Node.js와 npm 필요':p.note;
+ const status=[!absent&&auth,need,job?.error||job?.hint].filter(Boolean).join(' · ');
+ const ask=ready&&a?.signedIn===false&&!a.error,usage=ready&&a?.signedIn;
+ const gauge=usageLoading.has(id),label=setupLabels[setup];
+ const primary=job?.busy?btn('agentSetup:'+id,'설치 중…','flatBtn',name+' 설치 중','disabled aria-busy="true"'):
+  !ready&&label?btn('agentSetup:'+id,label,'flatBtn',name+' '+label):
+  ask?btn('agentLogin:'+id,'로그인','flatBtn',name+' 로그인'):'';
+ return '<div class="setLine agentLine row" data-provider="'+esc(id)+'">'+providerMark(id)+'<span class="grow">'+esc(name)+
+  '<small aria-live="polite"'+(ask||job?.error||a?.error?' class="gold"':'')+'>'+esc(status)+'</small>'+(usage?usageRows(id):'')+'</span>'+
+  (usage?ib('agentUsage:'+id,'Gauge',name+' 사용량 '+(gauge?'확인 중':'확인'),'setIcon'+(gauge?' busy':''),15):'')+primary+
+  ib('agentMore:'+id,'MoreHorizontal',name+' 관리','setIcon',16)+'</div>'
+}
 function agentSettings(){
  if(!desktop.enabled||desktop.child)return '<p class="small">데스크톱 앱에서 사용할 수 있습니다.</p>';
  const worker=state.workerDefaults?providerNames[state.workerDefaults.provider]+' · '+state.workerDefaults.model:'메인과 동일';
- return setGroup('',each(agentProviders,p=>{
-  const a=agentAuth[p.id],absent=p.note==='설치 안 됨';
-  if(a===undefined&&!absent)queueMicrotask(()=>checkAuth(p.id));
-  const status=absent?p.note:!a||a==='loading'?'확인 중…':a.error?a.error:a.signedIn?'로그인됨'+(a.method?' · '+a.method:''):'로그인 필요';
-  const ask=a&&a!=='loading'&&!a.error&&!a.signedIn,busy=usageLoading.has(p.id);
-  return '<div class="setLine agentLine row">'+providerMark(p.id)+'<span class="grow">'+esc(p.name)+'<small'+(ask||a?.error?' class="gold"':'')+'>'+esc(status)+(p.note&&!absent&&p.note!==status?' · '+esc(p.note):'')+'</small>'+usageRows(p.id)+'</span>'+
-   (absent?'':(p.ready&&a?.signedIn?ib('agentUsage:'+p.id,'Gauge',p.name+' 사용량 '+(busy?'확인 중':'확인'),'setIcon'+(busy?' busy':''),15):'')+
-    (ask?btn('agentLogin:'+p.id,'로그인','flatBtn',p.name+' 로그인'):'')+
-    ib('agentMore:'+p.id,'MoreHorizontal',p.name+' 관리','setIcon',16))+'</div>'
- }))+setGroup('워커',setLine('기본 모델',btn('team:settings',esc(worker)+ic('ChevronDown',13),'setPick','워커 기본 모델 · '+worker)))+inventoryRows(agentInventory)
+ const retry=providerScanFailed?setLine('에이전트 목록을 불러오지 못했어요.',btn('agentRescan','다시 찾기','flatBtn')):'';
+ return setGroup(esc(remoteUI.machine()),retry+each(agentProviders,providerRow))+
+  setGroup('워커',setLine('기본 모델',btn('team:settings',esc(worker)+ic('ChevronDown',13),'setPick','워커 기본 모델 · '+worker)))+inventoryRows(agentInventory)
 }
 // After a plan limit stops a turn: start the same work with another agent
 // in the same folder. The draft is filled, not sent, so the user decides.
@@ -191,33 +232,57 @@ function takeOver(s,provider,model){
  if(model)s.agentModel=model;else delete s.agentModel;
  delete s.codexModel;delete s.context
 }
+async function setupProvider(p){
+ const {id,setup}=p;
+ if(p.ready||!setupLabels[setup]||setupState.get(id)?.busy)return;
+ const install=setup.startsWith('install');
+ setupState.set(id,{busy:true});
+ if(install)refreshSettings(4);
+ let error;
+ try{
+  await window.__TAURI__.core.invoke('agent_setup',{provider:id,action:setup})
+ }catch(e){error=String(e)}
+ await loadProviders(id);
+ const current=agentProviders.find(q=>q.id===id);
+ if(!current||current.ready||!error&&current.setup!==setup)setupState.delete(id);
+ else if(error||install)setupState.set(id,{error:error||'설치 상태를 다시 확인하세요.'});
+ else setupState.set(id,{hint:'설치 후 ⋯에서 다시 찾기'});
+ refreshSettings(4)
+}
 async function agentAuthAction(action,id){
- if(!desktop.enabled||desktop.child||!agentProviders.some(p=>p.id===id))return;
+ const p=agentProviders.find(q=>q.id===id);
+ if(!desktop.enabled||desktop.child||!p)return;
  if(action==='agentMore')return skiffMenus.list($('[data-go="agentMore:'+id+'"]'),[
-  {go:'agentAuth:'+id,label:'상태 새로 고침',icon:'RefreshCw'},
-  ...(agentAuth[id]?.signedIn||agentAuth[id]?.error?[{go:'agentLogin:'+id,label:agentAuth[id].signedIn?'다시 로그인':'로그인',icon:'LogIn'}]:[])
+  {go:'agentAuth:'+id,label:p.ready?'상태 새로 고침':'다시 찾기',icon:'RefreshCw'},
+  ...(p.ready&&(agentAuth[id]?.signedIn||agentAuth[id]?.error)?[{go:'agentLogin:'+id,label:agentAuth[id].signedIn?'다시 로그인':'로그인',icon:'LogIn'}]:[])
  ],{name:'에이전트 관리',choice:true,end:true});
- if(action==='agentAuth')return checkAuth(id);
+ if(action==='agentAuth')return loadProviders(id);
+ if(action==='agentSetup')return setupProvider(p);
+ if(!p.ready)return;
  if(action==='agentUsage')return checkUsage(id);
+ if(action!=='agentLogin')return;
  try{await window.__TAURI__.core.invoke('agent_login',{provider:id})}catch(e){return toast(String(e))}
  toast('로그인 창에서 계속하세요.');
  // Watch for the sign-in to finish while the tab is open, for up to 5 minutes.
- clearInterval(authPoll);let n=0;
- authPoll=setInterval(async()=>{
-  if(++n>100||!settingsAt(4)){clearInterval(authPoll);return}
+ clearInterval(authPoll.get(id));let n=0;
+ const stop=()=>{clearInterval(timer);if(authPoll.get(id)===timer)authPoll.delete(id)};
+ const timer=setInterval(async()=>{
+  if(++n>100||!settingsAt(4)||!providerOf({provider:id}).ready)return stop();
   await checkAuth(id);
-  if(agentAuth[id]?.signedIn)clearInterval(authPoll)
- },3000)
+  if(agentAuth[id]?.signedIn){stop();requestUsage(id)}
+ },3000);
+ authPoll.set(id,timer)
 }
 // One entry per provider for the new-conversation menu.
 function agentChoices(root){
  if(!desktop.enabled||desktop.child)return '';
  return each(agentProviders,p=>{
-  const sub=p.ready?root?.name:p.note;
-  return btn('agentNew:'+p.id,providerMark(p.id)+'<div class="grow">'+esc(p.ready?'새 '+p.name+' 대화':p.name)+
-   (sub?'<small>'+esc(sub)+'</small>':'')+'</div>','menuItem','',p.ready?'':'disabled')
+  const sub=p.ready?root?.name:agentSetupHint(p);
+  return btn(p.ready?'agentNew:'+p.id:'settings:4',providerMark(p.id)+'<div class="grow">'+esc(p.ready?'새 '+p.name+' 대화':p.name)+
+   (sub?'<small>'+esc(sub)+'</small>':'')+'</div>','menuItem')
  })
 }
+function agentSetupHint(p){return [p.note,'설정 열기'].filter(Boolean).join(' · ')}
 function agentSession(id,root=null,uid=crypto.randomUUID()){
  const p=agentProviders.find(x=>x.id===id);
  const s={...newSession(p.name+' · 새 대화',providerIndex(p.id),null,cur().p,0,'로컬 대화'),
