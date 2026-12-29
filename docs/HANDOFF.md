@@ -14,7 +14,8 @@
 - **Windows·macOS 검증** · 격리 프로필로 `node --test --test-concurrency=5 prototype/*.test.cjs`(Mac은 동시 실행 수 4) 각 710건과 `./desktop.ps1 -Test`를 통과했다. 양쪽 `node tests/native/build.cjs REMOTE` 후 `SKIFF_REAL_PROVIDERS=0`에서 `node remote-test.cjs claude groups` 및 `node remote-test.cjs claude git`을 실행했다. 실제 두 기기에서 양방향 페어링, 메인 발화 누적과 워커 5명의 한 줄 진행 표본, 기기 선택, 초안, 패널 복귀, Git 비교와 권한 회수를 확인했다. 에이전트 출력은 시험용이다.
 - **Windows 추가 검증** · `tests/native/captures.cjs`의 `ux` 30건, `bot-ux` 13건, `tools` 23건, `git` 19건, `agent-setup` 6건에서 레이아웃 검사 오류 0건. 너비 390~2560px, 좁은 패널과 배율 모사를 포함했다. `agent-setup`은 `SKIFF_TEST_PROVIDER_SETUP=1`로 임시 프로필에 Codex·Claude Code를 설치하고 로그인 동작 노출, 모델 선택과 초안 복귀까지 확인했다. `tests/native/browser.cjs`로 격리 Lab의 주소 입력·화면 첨부·전송 대기열·재시작 후 마킹 복원을, `tests/native/peer-browser-input.cjs`로 원격 브라우저 입력과 숨김·다시 열기를 확인했다. 빌드 종류를 바꿀 때는 같은 출력 경로에서 순차 실행한다.
 - **정리** · 검증용 앱·데몬과 격리 Lab을 종료하고 패키징 폴더를 정리했다. 로컬 확인용 예시 화면 8개는 Git에서 제외되는 `out/charcoal-review/index.html`에 모았다. 검증한 배포 파일 10개는 `out/release`에 보관했다.
-- **실사용 앱과 다음 작업** · 배포 시점에 Windows는 새 UI의 프리뷰가 기존 데몬에 연결돼 있고 양쪽 정식 설치본은 v0.5.2다. **Windows에서는 프리뷰를 닫고 원래 정식 앱의 설정에서 업데이트한다.** 이번에는 실사용 앱 교체·재시작, 구독 계정 로그인과 실제 에이전트 응답, Mac 화면별 캡처와 물리 모니터 혼합 DPI를 검사하지 않았다. 다음 개발은 [봇과 루틴](06-bot-routine.md) v0.6.0 2단계의 시간 기반 실행이다.
+- **실사용 앱 업데이트 완료** · Windows와 Mac 모두 정식 설치 경로에서 v0.5.3으로 재시작했다. 두 기기의 설치 파일을 공개 ZIP과 대조했다. 기존 대화·프로젝트·페어링·설정을 확인했고 양쪽 데몬이 다시 연결됐다. Mac에서 재시작 후 도구 패널 너비와 워커 상세의 펼침 상태가 바뀌었다. [검증 방법과 범위](48-update-validation.md#v053-실사용-앱-업데이트-결과)를 참조한다. 구버전과 검증용 프로세스는 남지 않았다.
+- **다음 작업** · [봇과 루틴](06-bot-routine.md) v0.6.0 2단계의 시간 기반 실행이다. 이번 UI 배포에서는 실사용 계정으로 새 에이전트 응답을 받는 검사, Mac 화면별 캡처와 물리 모니터 혼합 DPI 검사를 수행하지 않았다.
 
 ### v0.5.2 정식 배포 · 2026-12-29
 
