@@ -497,6 +497,7 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
     return
    }
    if(e.steer)return steerEvent(s,pending,e.steer);
+   if(e.browserPanel&&cur()===s&&!remoteUI.current())browserComputer.showLocal(s).catch(()=>{});
    if(e.browserStep||e.browserSnapshot){
     const ref=e.browserSnapshot;
     if(ref?.session===s.uid&&ref.repo===s.localId&&ref.browserImage&&

@@ -5,15 +5,15 @@ const pickedFiles=new Map(),reviewIds=new Set(),planSessions=new Set(),approvalI
 // Numeric IDs remain the native wire format. Only agent modes belong in the composer.
 const executionModes=[2,4,5],sessionModes=new Map();
 const capChoices=cap=>cap===3?[0,1,2,3,4,5]:[0,1,...executionModes];
-const defaultMode=cap=>cap>=4?4:cap>=2?2:cap;
+const defaultMode=cap=>cap>=5?5:cap>=4?4:cap>=2?2:cap;
 function modeOf(s){
- const cap=localRoot(s)?.level||0,n=sessionModes.get(s.uid)??([0,1,2].includes(s.restrictedMode)?s.restrictedMode:null);
+ const cap=localRoot(s)?.level||0,n=sessionModes.get(s.uid)??([0,1,2,4].includes(s.restrictedMode)?s.restrictedMode:null);
  return n==null||n>cap?defaultMode(cap):n
 }
 function setMode(s,n){
  sessionModes.set(s.uid,n);
- // Persist only restrictive choices. Full access always requires a fresh selection.
- if(n<=2)s.restrictedMode=n;else delete s.restrictedMode
+ // A lower mode chosen for a conversation survives closing the app.
+ if(n<=2||n===4)s.restrictedMode=n;else delete s.restrictedMode
 }
 const agentOn=s=>!!s.localId&&modeOf(s)>=2;
 const sourceApi=(name,args)=>window.__TAURI__.core.invoke(name,args);
@@ -193,7 +193,7 @@ function projectEditor(){
   (g.integration?'<p class="small">이전 지침 (자동 실행 안 함)</p><div class="repoPath">'+esc(g.integration)+'</div>':'')+'</details>'+
   (g.editing?projectEnvironments.group(g.ids.map(id=>localRoots.find(r=>r.id===id)).filter(Boolean),g)+projectAssignments.group(g)+projectNotes.group(g):'')+
   (g.ids.length>1?'<div class="row wrap fg3">권한 상한 <span data-cap-all>'+esc(projectCaps(g))+'</span></div>':'')+
-  (g.editing?'<small class="fg3">폴더 등록과 권한 변경은 즉시 적용됩니다.</small>':'<small class="fg3">자동 승인에서는 에이전트가 파일을 수정하고 명령을 실행할 수 있습니다.</small>')+
+  (g.editing?'<small class="fg3">폴더 등록과 권한 변경은 즉시 적용됩니다.</small>':'<small class="fg3">새 폴더는 전체 액세스로 시작합니다. 별도 승인 없이 폴더 밖 파일도 수정하고 명령을 실행할 수 있습니다.</small>')+
   '<div class="row repoFooter">'+btn('localCancel',g.editing?'닫기':'취소','flatBtn')+btn('localSave',g.editing?'변경 저장':'저장 후 새 대화','primary act end')+'</div>')+'</div>');
  projectEnvironments.mount(page);
  projectNotes.mount(page,g);

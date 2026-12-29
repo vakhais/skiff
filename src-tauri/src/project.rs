@@ -80,6 +80,9 @@ struct Entry {
 type Roots = std::collections::BTreeMap<String, Entry>;
 const VERSION: u64 = 2;
 const MAX_LEVEL: u8 = 5;
+// Both the project preview and the direct folder picker use the same default.
+// Existing entries and older registries retain their own cap.
+const NEW_FOLDER_LEVEL: u8 = 5;
 /// Reads projects.json. Version 1 was a bare id→path map; its folders start
 /// read only and are rewritten as version 2 on the next save.
 fn roots(db: &Path) -> Result<Roots> {
@@ -446,7 +449,7 @@ pub async fn local_projects(
                 continue;
             }
             let key = uid();
-            let entry = Entry { path, level: 4 };
+            let entry = Entry { path, level: NEW_FOLDER_LEVEL };
             result.push(describe(&key, &entry));
             list.insert(key, entry);
         }

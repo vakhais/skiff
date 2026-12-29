@@ -68,13 +68,16 @@ const peerBrowser=(()=>{
    if(image&&s.page)image.alt=screenTitle(name,s.page);
    if(surface&&s.page)surface.setAttribute('aria-label',screenTitle(name,s.page)+controlHint)
   }
+  // A URL entered on demand has no saved environment. Do not label an
+  // arbitrary site as the user's development environment.
+  const siteEnv=p=>p.connection==='@browser'?'':env[p.environment];
   const bar=p=>'<div class="pageBar row peerPageHead"><span class="grow cut" title="'+esc(pageTitle(r.host,p))+'">'+
-   ic('Globe',13)+' '+esc(p?p.name+' · '+env[p.environment]:'새 탭')+'</span>'+
+   ic('Globe',13)+' '+esc(p?[p.name,siteEnv(p)].filter(Boolean).join(' · '):'새 탭')+'</span>'+
    (p&&p.actor!=='user'?'<small data-page-actor>'+esc(who[p.actor])+'</small>':'')+
    (p?'':icon('reload','RefreshCw','다시 확인'))+(r.local||r.borrowed?'':icon('wide',panel.classList.contains('peerWide')?'Minimize2':'Maximize2',panel.classList.contains('peerWide')?'대화와 나란히 보기':'패널 확대'))+'</div>';
   const address=p=>'<div class="row pageBar webAddressBar">'+(p?icon('back','ArrowLeft','뒤로')+icon('forward','ArrowRight','앞으로')+icon('refreshPage','RefreshCw','새로고침'):'')+
    '<input class="grow" data-web-address aria-label="웹 연결 주소" autocomplete="off" spellcheck="false" placeholder="'+(p?'경로 입력':'URL 또는 연결 이름')+'">'+
-   (p&&r.attach&&p.capture!=='deny'?icon('mark','SquareMousePointer','화면 선택 및 마킹'):'')+'</div>';
+   (p&&r.attach&&p.connection!=='@browser'&&p.capture!=='deny'?icon('mark','SquareMousePointer','화면 선택 및 마킹'):'')+'</div>';
   function picker(note=''){
    s.page=null;controls=[];selected=null;content='';listData=[];
    box.innerHTML=bar()+address(null)+'<div class="scroll peerPages pad"></div><div class="small peerWebNote" role="status"></div>';
@@ -137,7 +140,7 @@ const peerBrowser=(()=>{
      const denied=!p.page&&p.navigate==='deny';
      const status=denied?'열기 제한':p.held?(p.actor==='user'?'연결 종료 대기':'다른 기기에서 입력 중'):p.offered?'입력 대기':p.page?'실행 중':'';
      const label=p.page?'보기':'새로 열기';
-     const meta=[env[p.environment],who[p.actor],status].filter(Boolean).join(' · ');
+     const meta=[siteEnv(p),who[p.actor],status].filter(Boolean).join(' · ');
      return button('show-'+(offset+i),webEntry(p.name,meta,p.page,p.offered),'webEntry toolRow start',
       'title="'+esc(p.name+' · '+(denied||p.held?status:label))+'" aria-label="'+esc([p.name,label,meta].join(' · '))+'" data-open="'+(p.page?'view':'new')+'" '+(denied||p.held?'disabled':''))
     }).join('');
@@ -146,7 +149,7 @@ const peerBrowser=(()=>{
    const rows=el('.peerPages');
    if(!rows)return;
    const html=section('열린 탭',data.pages,0)+section('웹 연결',data.connections,data.pages.length)||
-    '<p class="small">사용할 수 있는 웹 연결이 없습니다. '+computerLabel(r.peer,r.host)+(r.independent?'에서 기기 단위 웹 연결을 확인하세요.':'에서 이 레포의 웹 연결을 확인하세요.')+'</p>';
+    (data.acceptsUrl?'':'<p class="small">사용할 수 있는 웹 연결이 없습니다. '+computerLabel(r.peer,r.host)+(r.independent?'에서 기기 단위 웹 연결을 확인하세요.':'에서 이 레포의 웹 연결을 확인하세요.')+'</p>');
    if(rows.rendered!==html){
     const focus=rows.contains(document.activeElement)?document.activeElement.getAttribute('aria-label'):null;
     rows.innerHTML=html;rows.rendered=html;
@@ -154,10 +157,10 @@ const peerBrowser=(()=>{
    }
    listData=entries;
    const filter=el('[data-web-address]');if(filter?.value)filter.dispatchEvent(new Event('input',{bubbles:true}));
-   if(r.local){
+   if(r.local||r.follow&&!s.followed){
     const i=data.pages.findIndex(p=>p.page===r.tab);
-    if(i>=0&&!data.pages[i].held){s.page={...data.pages[i]};show();await frame()}
-    else r.closed()
+    if(i>=0&&!data.pages[i].held){s.followed=true;s.page={...data.pages[i]};show();await frame()}
+    else if(r.local)r.closed()
    }
   }
   function pageChrome(){
@@ -214,6 +217,18 @@ const peerBrowser=(()=>{
     pending=null;show();return frame()
    }
    if(v.busy){message('작업 중 · 다음 화면을 기다리고 있어요.');return}
+   if(v.finished&&p.interact!=='deny'&&!p.control){
+    // The main turn ended. Keep its exact document and start the normal
+    // user-tab heartbeat instead of navigating a second time.
+    const seat=await call('take',{confirmed:true});
+    if(seat.busy||!seat.control||s.page!==p)return;
+    Object.assign(p,seat,{actor:'user',lastInput:Date.now()});
+    if(!valid()||hidden())return;
+    show();return frame()
+   }
+   if(v.finished&&p.actor!=='user'){
+    p.actor='user';el('[data-page-actor]')?.remove();pageChrome()
+   }
    if(!v.width||!v.height||(!content&&!v.jpeg))throw Error('실행 컴퓨터에서 화면을 받지 못했어요.');
    const img=el('.peerImage img');
    if(v.jpeg){
@@ -449,6 +464,13 @@ const peerBrowser=(()=>{
    if(key==='mark')return annotate();
    const p=s.page;
    if(!p){
+    if(key==='openAddress'){
+     const {browser,...v}=await call('open',{connection:'@browser',revision:0,url:intent,confirmed:true});
+     if(!valid())return;
+     s.page={...browser,...v,actor:'user'};
+     if(!hidden()){show();await frame()}
+     return
+    }
     if(!key.startsWith('show-'))return list();
     const next=listData[+key.slice(5)];
     if(!next||next.held)return;
@@ -623,7 +645,10 @@ const peerBrowser=(()=>{
    const text=field.value.trim(),p=s.page;
    if(!text||field.readOnly)return;
    if(loading){
-    if(loading==='poll'&&!pending)pending={button:field,address:field.value};
+    // The new address field is editable while the previous tab closes and
+    // the host lists connections. Use the same one-shot intent as a poll.
+    const listing=!p&&['close','list','resume','reload'].includes(loading);
+    if((loading==='poll'||listing)&&(!pending||pending.button===field))pending={button:field,address:field.value};
     else message('잠시 후 다시 시도하세요.',true);
     return
    }
@@ -639,12 +664,17 @@ const peerBrowser=(()=>{
    }
    const {url,path,implicit}=webLocation(text);
    const target=field.value;
-   const resolve=async origin=>(await rpc({action:'resolve',origin})).matches;
-   let matches=await resolve(url.origin);
-   if(!matches.length&&implicit)matches=await resolve(new URL((url.protocol==='http:'?'https':'http')+'://'+text).origin);
+   if(p?.connection==='@browser'&&url.origin===p.base)return go(path);
+   const resolve=origin=>rpc({action:'resolve',origin});
+   let {matches,acceptsUrl}=await resolve(url.origin);
+   if(!matches.length&&implicit)matches=(await resolve(new URL((url.protocol==='http:'?'https':'http')+'://'+text).origin)).matches;
    if(!valid()||hidden()||s.page!==p||!box.contains(field)||target!==field.value)return;
    if(loading==='poll'&&!pending){pending={button:field,address:target};return}
    if(loading||field.readOnly)throw Error('화면 갱신 후 다시 시도하세요.');
+   if(!matches.length&&acceptsUrl){
+    if(p)throw Error('다른 사이트는 현재 탭을 닫고 열어 주세요.');
+    return run('openAddress',url.href)
+   }
    if(matches.length!==1)throw Error(matches.length?'같은 주소의 연결이 여러 개예요. 목록에서 선택하세요.':'실행 컴퓨터에서 공유한 웹 연결 주소를 입력하세요.');
    const same=row=>row.connection===matches[0].connection&&row.revision===matches[0].revision;
    if(p){

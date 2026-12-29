@@ -182,7 +182,7 @@ fn a_surviving_window_cannot_republish_stale_full_access_after_daemon_restart() 
     let mut r = h.remote.lock().unwrap();
     catalog(&h, &mut r, &c).unwrap();
     let reset = &r.rooms[&sid];
-    assert_eq!(reset["composer"]["mode"], 4);
+    assert_eq!(reset["composer"]["mode"], 5);
     assert_eq!(reset["pendingComposer"], true);
     assert!(composer::turn_workspace(&h, &r, reset, &full).is_err());
 
@@ -190,6 +190,7 @@ fn a_surviving_window_cannot_republish_stale_full_access_after_daemon_restart() 
     c["items"][0]["mode"] = json!(4);
     catalog(&h, &mut r, &c).unwrap();
     assert!(r.rooms[&sid]["pendingComposer"].is_null());
+    assert_eq!(r.rooms[&sid]["composer"]["mode"], 4);
     let fresh = request(&r, &sid, "mode", json!(5));
     assert!(composer::change(&h, &mut r, &fresh, "peer").is_ok());
 }
@@ -271,7 +272,7 @@ fn a_first_message_brings_its_settings_until_the_owner_has_them() {
 }
 
 #[test]
-fn new_session_defaults_to_auto_and_full_access_does_not_survive_restart() {
+fn new_session_defaults_to_full_within_cap_and_renews_the_revision_on_restart() {
     let (tmp, h, c) = fixture();
     configure(&h, tmp.path(), 5);
     let mut r = h.remote.lock().unwrap();
@@ -279,7 +280,7 @@ fn new_session_defaults_to_auto_and_full_access_does_not_survive_restart() {
     let a = json!({"id":id(),"target":c["targets"][0]["id"],"provider":"codex","composer":true});
     let created = create(&h, &mut r, &a, "peer").unwrap();
     let sid = text(&created, "id").unwrap();
-    assert_eq!(created["composer"]["mode"], 4);
+    assert_eq!(created["composer"]["mode"], 5);
     let full = request(&r, sid, "mode", json!(5));
     let selected = composer::change(&h, &mut r, &full, "peer").unwrap();
     assert_eq!(selected["mode"], 5);
@@ -292,6 +293,6 @@ fn new_session_defaults_to_auto_and_full_access_does_not_survive_restart() {
     drop(h);
     let h = host(tmp.path());
     let r = h.remote.lock().unwrap();
-    assert_eq!(r.rooms[sid]["composer"]["mode"], 4);
+    assert_eq!(r.rooms[sid]["composer"]["mode"], 5);
     assert!(composer::turn_workspace(&h, &r, &r.rooms[sid], &turn).is_err());
 }

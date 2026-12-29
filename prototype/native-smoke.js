@@ -16,13 +16,13 @@
    const root={id:'smoke-mode-fixture',level:5},s={uid:'mode-a',localId:root.id,run:{providerSessionId:'same'}};
    localRoots.push(root);
    try{
-    if(executionModes.join()!=='2,4,5'||[0,1,2,3,4,5].map(defaultMode).join()!=='0,1,2,2,4,4')throw Error('mode defaults');
+    if(executionModes.join()!=='2,4,5'||[0,1,2,3,4,5].map(defaultMode).join()!=='0,1,2,2,4,5')throw Error('mode defaults');
     planSessions.add(s.uid);
     for(const n of executionModes){
      setMode(s,n);
-     if(modeOf(s)!==n||modeOf({uid:'mode-b',localId:root.id})!==4||!planSessions.has(s.uid)||s.run.providerSessionId!=='same')throw Error('mode isolation');
+     if(modeOf(s)!==n||modeOf({uid:'mode-b',localId:root.id})!==5||!planSessions.has(s.uid)||s.run.providerSessionId!=='same')throw Error('mode isolation');
      sessionModes.delete(s.uid);
-     if(modeOf(s)!==(n===2?2:4))throw Error('mode restart')
+     if(modeOf(s)!==n)throw Error('mode restart')
     }
    }finally{localRoots=localRoots.filter(r=>r!==root);sessionModes.delete(s.uid);planSessions.delete(s.uid)}
    // The host: a turn ends with its done event; a repeated command id gets the first reply.
@@ -210,6 +210,20 @@
    click('hostTools:new');
    if(dialog.open||!$('#hostConnection')||$('#peerCode'))throw Error('inline connection form');
    if(!$('#hostConnection').elements.enabled.checked||$('#hostAdvanced').open)throw Error('tool defaults');
+    {
+     const form=$('#hostConnection').elements;
+     const use=driver=>{form.driver.value=driver;form.driver.dispatchEvent(new Event('change',{bubbles:true}))};
+     if(!['main','workers','shared','computerWide'].every(k=>form[k].checked))throw Error('new connection roles');
+     use('http');
+     if(!form.automation.checked||!form.peerBrowser.checked)throw Error('new browser unavailable');
+     form.automation.click();form.shared.click();form.computerWide.click();
+     use('postgres');
+     if(!form.queries.checked||!form.peerUser.checked)throw Error('new database unavailable');
+     use('local');
+     if(!form.commands.checked||!form.peerUser.checked)throw Error('new shell unavailable');
+     use('http');
+     if(form.automation.checked||form.shared.checked||form.computerWide.checked)throw Error('connection opt-out lost')
+    }
    click('settings:0');
    if($('#hostConnection'))throw Error('closed connection form retained');
    document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));

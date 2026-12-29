@@ -5,6 +5,7 @@ use super::*;
 use crate::host::remote::ToolRoom;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use uuid::Uuid;
+pub(in crate::host) mod panel;
 
 pub(super) const BUSY_FRAME: &str = "화면 갱신 중입니다. 잠시 후 다시 시도하세요.";
 const HELD: &str = "사용자가 조작 중입니다. 입력이 끝나면 화면을 다시 읽으세요.";
@@ -76,6 +77,7 @@ pub(super) struct Access {
     offered: bool,
     resume_label: Option<String>,
     seat: Option<Seat>,
+    display: Option<panel::Display>,
 }
 impl Access {
     pub(super) fn new(permit: &Permit) -> Self {
@@ -95,6 +97,7 @@ impl Access {
             offered: false,
             resume_label: None,
             seat,
+            display: None,
         }
     }
     fn stamp(&self) -> Stamp {
@@ -132,7 +135,7 @@ impl Pool {
                 };
             };
             let access = &mut slot.access;
-            if access.personal {
+            if access.personal || access.display.as_ref().is_some_and(|d| d.finished.is_some()) {
                 return Err(DENIED.into());
             }
             if access.seat.is_none() && (!request || access.needs_read) {
@@ -250,6 +253,7 @@ impl Pool {
     }
 
     pub(in crate::host::tools) fn finish_turn(&self, h: &Arc<Host>, key: &str) {
+        if self.keep_display(key) { return; }
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut pages = self.pages.lock().unwrap();
         while pages
@@ -331,8 +335,17 @@ struct Info {
     owner: Option<ToolRoom>,
     offered: bool,
     document: u64,
+    display: Option<panel::Display>,
 }
 impl Info {
+    // A user-opened default tab belongs to its seat. The tab handed off by
+    // the main agent stays bound to the original display grant as well.
+    fn default_for(&self, grant: &ToolRoom) -> bool {
+        self.id == builtin::BROWSER && match &self.display {
+            Some(d) => &d.owner == grant,
+            None => self.personal && self.owner.as_ref() == Some(grant),
+        }
+    }
     fn from(key: &str, slot: &Slot) -> Self {
         let a = &slot.access;
         Self {
@@ -345,6 +358,7 @@ impl Info {
             owner: a.seat.as_ref().map(|s| s.owner.clone()),
             offered: a.offered,
             document: slot.document.load(std::sync::atomic::Ordering::Acquire),
+            display: a.display.clone(),
         }
     }
     fn permitted(&self, h: &Host, grant: &ToolRoom, c: &Connection) -> Option<&'static str> {
@@ -353,6 +367,10 @@ impl Info {
         }
         if self.lender.as_ref().is_some_and(|owner| owner != grant) {
             return None;
+        }
+        if let Some(d) = &self.display {
+            return (d.owner == *grant && d.current(h, &self.stamp.0))
+                .then_some(if d.finished.is_some() { "user" } else { "main" });
         }
         if self.personal {
             return (self.owner.as_ref() == Some(grant)).then_some("user");
@@ -487,6 +505,12 @@ fn row(c: &Connection, scope: &Scope) -> Value {
            "inspect":decide(Op::Inspect),"capture":decide(Op::Capture)})
 }
 
+fn displayed_browser(h: &Host, scope: &Scope, p: &Info) -> Result<Connection> {
+    let mut c = builtin::connection(scope, builtin::BROWSER)?;
+    builtin::browser_args(h, &p.key, &mut c, &json!({"action":"inspect"}))?;
+    Ok(c)
+}
+
 pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -> Result<Value> {
     let action = field(a, "action")?;
     let scope = Scope {
@@ -503,6 +527,8 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
     }
     let pool = &h.tools.browsers;
     let confirmed = a["confirmed"] == true;
+    let accepts_url = || grant.project == "@computer" || !grant.local_view()
+        && h.remote.lock().unwrap().project_tools(Some(&grant)).web;
     if matches!(action, "list" | "resolve") {
         let connections: Vec<_> = list(h)?
             .into_iter()
@@ -519,7 +545,7 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
             if !current(h, a, &grant) {
                 return Err(STALE.into());
             }
-            return Ok(json!({"matches":matches}));
+            return Ok(json!({"matches":matches,"acceptsUrl":accepts_url()}));
         }
         let snapshots: Vec<_> = pool
             .pages
@@ -531,9 +557,19 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
         let pages: Vec<_> = snapshots
             .iter()
             .filter_map(|p| {
-                let c = connections.iter().find(|c| c.id == p.id)?;
+                let preview;
+                let c = if p.id == builtin::BROWSER {
+                    if !p.default_for(&grant) { return None; }
+                    preview = displayed_browser(h, &scope, p).ok()?;
+                    &preview
+                } else {
+                    connections.iter().find(|c| c.id == p.id)?
+                };
                 let actor = p.permitted(h, &grant, c)?;
                 let mut item = row(c, &scope);
+                if p.id == builtin::BROWSER {
+                    item["base"] = json!(builtin::origin(c).ok()?);
+                }
                 item["page"] = json!(p.stamp.0);
                 item["actor"] = json!(actor);
                 item["held"] = json!(p.owner.is_some());
@@ -545,14 +581,33 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
         if !current(h, a, &grant) {
             return Err(STALE.into());
         }
-        return Ok(json!({"connections":profiles,"pages":pages}));
+        return Ok(json!({"connections":profiles,"pages":pages,"acceptsUrl":accepts_url()}));
     }
-    let c = get(
-        h,
-        field(a, "connection")?,
-        a["revision"].as_i64().ok_or(STALE)?,
-    )?;
-    let valid = || current(h, a, &grant) && get(h, &c.id, c.revision).is_ok();
+    let id = field(a, "connection")?;
+    let revision = a["revision"].as_i64().ok_or(STALE)?;
+    let mut new_tab = None;
+    let c = if id == builtin::BROWSER && action == "open" {
+        // Address bar navigation starts a separate user tab. A stale panel
+        // hint, a page id or an existing seat cannot be used to open it.
+        if !confirmed || revision != 0 || !accepts_url() || a.get("page").is_some()
+            || a.get("control").is_some() || !a["url"].is_string() {
+            return Err(DENIED.into());
+        }
+        let key = Uuid::new_v4().to_string();
+        let mut c = builtin::connection(&scope, id)?;
+        let normalized = builtin::browser_args(h, &key, &mut c, a)?;
+        new_tab = Some((key, normalized));
+        c
+    } else if id == builtin::BROWSER {
+        // Always recover the origin from the existing tab, never the viewer.
+        if revision != 0 { return Err(DENIED.into()); }
+        let page = field(a, "page")?;
+        let info = pool.pages.lock().unwrap().iter()
+            .find_map(|(key, s)| (s.access.id == page && s.id == id).then(|| Info::from(key,s)))
+            .filter(|p| p.default_for(&grant)).ok_or(GONE)?;
+        displayed_browser(h, &scope, &info)?
+    } else { get(h, id, revision)? };
+    let valid = || current(h, a, &grant) && builtin::current(h, &c);
     if !can_view(&c, &scope, grant.local_view()) || !valid() {
         return Err(DENIED.into());
     }
@@ -561,12 +616,12 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
             return Err(DENIED.into());
         }
         // A relative path uses the same validator and origin lock as navigation.
-        let path = a["path"].as_str().unwrap_or("/");
+        let (key, request) = new_tab.unwrap_or_else(|| (Uuid::new_v4().to_string(), a.clone()));
+        let path = request["path"].as_str().unwrap_or("/");
         if path != "/" && !grant.local_view() && c.profile.decision(&scope, Op::Interact) == Policy::Deny {
             return Err(DENIED.into());
         }
         let seat = Seat::new(&grant);
-        let key = Uuid::new_v4().to_string();
         let task =
             Action::parse(&json!({"action":"open","width":a["width"],"height":a["height"],
                 "path":path}))?;
@@ -577,7 +632,12 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
         }
         let p = pool.info(&key).ok_or(GONE)?;
         watch(h, &key, &a["start"], &seat)?;
-        return Ok(json!({"page":p.stamp.0,"control":seat.token,"version":p.stamp.1}));
+        let mut result = json!({"page":p.stamp.0,"control":seat.token,"version":p.stamp.1});
+        if id == builtin::BROWSER {
+            result["browser"] = row(&c, &scope);
+            result["browser"]["base"] = json!(builtin::origin(&c)?);
+        }
+        return Ok(result);
     }
     let page = field(a, "page")?;
     let p = pool
@@ -616,6 +676,9 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
             }
             let seat = Seat::new(&grant);
             state.version += 1;
+            if state.display.as_ref().is_some_and(|d| d.finished.is_some()) {
+                state.personal = true;
+            }
             state.seat = Some(seat.clone());
             slot.controls = Value::Null;
             let version = state.version;
@@ -652,7 +715,7 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
         if state.busy {
             return Ok(json!({"busy":true}));
         }
-        if action == "release" && mine && !p.personal && confirmed {
+        if action == "release" && mine && !state.personal && confirmed {
             if state.secret {
                 return Err("비밀번호 입력을 마친 후 다시 확인하세요.".into());
             }
@@ -704,6 +767,9 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
         }
         frame["content"] = json!(content);
         frame["actor"] = json!(actor);
+        if p.display.as_ref().is_some_and(|d| d.finished.is_some()) {
+            frame["finished"] = json!(true);
+        }
         frame["version"] = json!(stamp.1);
         frame["offered"] = json!(p.offered);
         if mine {

@@ -7,7 +7,7 @@
 ## 사용 방법
 
 1. 실행할 컴퓨터에서 Chrome 또는 Edge를 설치하고 웹 앱을 시작한다. Skiff Lab의 웹 주소는 기본 설정에서 `http://127.0.0.1:5179`다. 다른 컴퓨터의 같은 포트로 대체하지 않는다.
-2. 로컬 대화에서 **브라우저 → 웹 연결 관리**로 이동한다. 해당 컴퓨터의 웹 연결을 새로 등록하거나 기존 연결을 편집한다. 실제 작업을 수행할 레포를 모두 선택한다.
+2. 일반 프로젝트에서 [컴퓨터를 연결한 경우](19-remote.md#메인-대화에서-다른-컴퓨터의-도구-사용) 메인 대화에 기기 별칭과 HTTP(S) 주소를 요청하면 된다. 메인 탭은 요청 기기의 패널에서 이어서 쓸 수 있다. 아래 설정은 사이트별로 웹 연결을 따로 저장할 때 적용한다.
 3. **에이전트 접근**에서 원하는 **메인**, **워커**를 고른 뒤 **브라우저 조작**을 켜고 저장한다. 역할만 선택하면 연결 정보만 보인다. 기존 프로필에도 이 원칙을 적용한다. 변경된 범위는 새 실행부터 쓴다.
 4. **작업별 권한**을 확인한다. 개발 환경의 기본값은 읽기·이동·캡처는 자동, 클릭·입력과 제출은 승인 요청이다. 승인 요청 모드에서는 이동에도 확인이 필요하다. 로그인 버튼도 제출에 해당할 수 있다. 운영 환경에서는 제출이 기본 차단된다. 계획 모드에서는 브라우저 조작을 제공하지 않는다.
 5. 예를 들어 “Skiff Lab 테스트 계정으로 로그인해 업무 보드에서 릴리스를 검색하고 화면을 첨부해 줘. 워커는 390px 폭에서 배송을 검색해서 결과를 확인해 줘”라고 지시할 수 있다. 분배는 메인이 결정한다. 같은 체크아웃의 동시 실행 제한은 기존과 같다. 독립 레포 또는 워크트리에서 병렬 실행할 수 있다.
@@ -17,9 +17,9 @@
 
 ## 실행과 권한
 
-- [연결 정책](../src-tauri/src/host/tools/policy.rs)과 [MCP 연결](../src-tauri/src/host/tools/bridge.rs)은 프로젝트 레포, 실행 세션·역할, 현재 실행 모드와 연결 버전을 확인한다. 사용자와 에이전트는 서로의 페이지 핸들을 받지 않는다. 기존 공유 프로젝트 대화는 연결별 공유 허용도 필요하다. 공유 대화로 로컬 캡처 ID나 이미지를 동기화하지 않는다.
+- [연결 정책](../src-tauri/src/host/tools/policy.rs)과 [MCP 연결](../src-tauri/src/host/tools/bridge.rs)은 프로젝트 레포, 실행 세션·역할, 현재 실행 모드와 연결 버전을 확인한다. 에이전트에는 사용자 조작용 키를 주지 않는다. [요청 기기](29-phase6-remote.md)만 표시할 탭의 식별자를 받는다. 기존 공유 프로젝트 대화는 연결별 공유 허용도 필요하다. 공유 대화로 로컬 캡처 ID나 이미지를 동기화하지 않는다.
 - [실행 풀](../src-tauri/src/host/tools/automation.rs)은 첫 `open`에서만 [브라우저 프로세스](../src-tauri/src/host/tools/automation/engine.rs)를 시작한다. 데몬당 동시에 두 페이지를 두며 각 실행은 임시 브라우저 컨텍스트 하나를 소유한다. 추가 요청은 최대 32초 대기한다. 마지막 페이지가 닫히면 엔진과 임시 프로필을 회수한다. 세션 전환과 사용자 웹뷰 닫기는 이 수명에 영향을 주지 않는다.
-- [페이지 제어](../src-tauri/src/host/tools/automation/cdp.rs)는 등록된 HTTP(S) 출처에 대해 [CDP Target](https://github.com/ChromeDevTools/devtools-protocol/blob/master/pdl/domains/Target.pdl)과 [Fetch](https://github.com/ChromeDevTools/devtools-protocol/blob/master/pdl/domains/Fetch.pdl)를 사용한다. 에이전트가 임의 JS, 임의 주소나 CSS 선택자를 넘길 수 없다. [고정된 페이지 코드](../src-tauri/src/host/tools/automation/page.js)는 보이는 텍스트 최대 1,200자와 컨트롤 최대 40개를 반환한다. 입력값, 쿠키, 원시 콘솔 로그를 조회하는 동작은 없다.
+- [페이지 제어](../src-tauri/src/host/tools/automation/cdp.rs)는 탭을 열 때 정해진 HTTP(S) 출처에 대해 [CDP Target](https://github.com/ChromeDevTools/devtools-protocol/blob/master/pdl/domains/Target.pdl)과 [Fetch](https://github.com/ChromeDevTools/devtools-protocol/blob/master/pdl/domains/Fetch.pdl)를 사용한다. 에이전트가 임의 JS, 임의 주소나 CSS 선택자를 넘길 수 없다. [고정된 페이지 코드](../src-tauri/src/host/tools/automation/page.js)는 보이는 텍스트 최대 1,200자와 컨트롤 최대 40개를 반환한다. 입력값, 쿠키, 원시 콘솔 로그를 조회하는 동작은 없다.
 - `skiff_connections`의 `list_connections`에서 `browserActions: true`인 핸들을 찾고 `browser_action`을 사용한다. 허용된 웹 연결이 없으면 조작 도구를 모델에 광고하지 않는다. `connection_status`에서 현재 역할의 정책을 볼 수 있다. 권한은 도구를 실제 호출할 때 다시 검사한다.
 - 브라우저 조작이 허용된 실행에만 세 공급자에게 탐색 순서를 안내한다. [Codex](../src-tauri/src/codex.rs)는 해당 실행의 Skiff 서버에만 [MCP 시작 필수 설정](https://developers.openai.com/codex/mcp)과 120초 호출 제한을 적용한다. 사용자의 전역 설정은 바꾸지 않는다.
 

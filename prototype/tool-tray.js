@@ -96,5 +96,5 @@ const toolTray=typeof document==='undefined'?null:(()=>{
   rememberHistory();syncExpansion();centre.resized();restoreHistory();
   b?.focus({preventScroll:true})
  }
- return {local,peer,select,mode,restore,visible,header,close,sync,hide}
+ return {local,peer,select,reveal(){temporary=true},mode,restore,visible,header,close,sync,hide}
 })();

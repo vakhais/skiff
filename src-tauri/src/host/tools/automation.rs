@@ -41,9 +41,10 @@ pub(super) fn available(c: &Connection, scope: &Scope) -> bool {
 
 pub(super) fn schema() -> Value {
     json!({"type":"object","properties":{
-        "connection":{"type":"string","description":"HTTP(S) handle from list_connections."},
+        "connection":{"type":"string","description":"Browser handle for the exact computer from list_connections."},
         "action":{"type":"string","enum":["open","attach","inspect","click","fill","select","scroll","wait","submit","capture","handoff","close"]},
-        "path":{"type":"string","description":"open only. Relative to this connection, starts with /."},
+        "url":{"type":"string","description":"For acceptsUrl=true, open the requested full HTTP(S) URL. Omit on subsequent actions."},
+        "path":{"type":"string","description":"open only. Relative to a registered site, starts with /."},
         "width":{"type":"integer","minimum":320,"maximum":1920},
         "height":{"type":"integer","minimum":300,"maximum":1200},
         "ref":{"type":"string","description":"Use the exact ref returned for this control."},
@@ -230,6 +231,7 @@ pub(super) fn settle(effect: Option<Effect>, result: &Result<Value>) {
 struct Slot {
     id: String,
     revision: i64,
+    origin: Url,
     stop: Arc<AtomicBool>,
     send: mpsc::SyncSender<Job>,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -257,6 +259,9 @@ pub(super) struct Pool {
     pages: Mutex<HashMap<String, Slot>>,
 }
 impl Pool {
+    pub(super) fn origin(&self, key: &str, id: &str) -> Option<Url> {
+        self.pages.lock().unwrap().get(key).filter(|p| p.id == id).map(|p| p.origin.clone())
+    }
     pub(super) fn active(&self) -> bool {
         !self.pages.lock().unwrap().is_empty()
     }
@@ -378,6 +383,7 @@ impl Pool {
                     continue;
                 }
                 let url = Url::parse(&browser::origin(&c.profile)?).map_err(|_| BAD)?;
+                let origin = url.clone();
                 let (send, receive) = mpsc::sync_channel(1);
                 let stop = Arc::new(AtomicBool::new(false));
                 let cancel = stop.clone();
@@ -393,6 +399,7 @@ impl Pool {
                     Slot {
                         id: c.id.clone(),
                         revision: c.revision,
+                        origin,
                         stop,
                         send,
                         worker: Some(worker),
@@ -405,6 +412,9 @@ impl Pool {
             let slot = pages.get_mut(key).ok_or(GONE)?;
             if slot.id != c.id || slot.revision != c.revision {
                 return Err(STALE.into());
+            }
+            if c.id == builtin::BROWSER && slot.origin.as_str().trim_end_matches('/') != builtin::origin(c)? {
+                return Err(builtin::OTHER_ORIGIN.into());
             }
             permit.check(&slot.access)?;
             if slot.access.busy {

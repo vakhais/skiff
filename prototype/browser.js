@@ -687,6 +687,28 @@ const browserComputer=(()=>{
  function devices(){
   return [['',remoteUI.machine()],...Object.entries(remoteUI.peers()).map(([id,p])=>[id,p.name])]
  }
+ // A user asked to see an actual page. Follow its id once in that conversation
+ // only. Never save this as a project preference or fall back to a local URL.
+ const followed=new Map();
+ function follow(hint,room){
+  if(!source()||desktop.child||room&&(!room.browserAccess||room!==remoteUI.current()))return false;
+  const {target,tab}=hint||{};
+  if(typeof tab!=='string'||!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(tab)||!target)return false;
+  const at=pinKey('browser');
+  if(followed.get(at)===tab)return false;
+  const peer=target==='project'?room?.peer||'':target==='viewer'?'':target;
+  const entry=devices().find(([id])=>id===peer);
+  if(!entry)return false;
+  const id='@computer:'+tab;
+  pins.set(at,{...devicePin('browser',peer,entry[1]),id,key:peer+'/'+id,tab,follow:true});
+  followed.set(at,tab);
+  return true
+ }
+ async function showLocal(session){
+  const hint=await localHost().command('tools',{op:'browserPanel',session:session.uid});
+  if(!hint||cur()!==session||remoteUI.current()||ui.botPage||ui.settingsPage||dialog.open)return;
+  if(follow(hint,null))tool(2,true)
+ }
  function choices(kind='browser'){
   const active=remoteUI.current();
   const model=explorerModel(),group=active?model.forRoom(active):model.forLocal(projectFor(cur())?.id);
@@ -819,5 +841,5 @@ const browserComputer=(()=>{
   const gone=$('[data-computer-gone]'),back=gone&&selected(gone.dataset.computerGone);
   if((pin&&$('[data-linked-web]')&&!resolve(pin))||(direct&&!resolve(direct))||(back&&resolve(back))){peerBrowser.unmount();render()}
  }
- return {selected,button,action,panel,reconcile,renamed}
+ return {selected,button,action,panel,reconcile,renamed,follow,showLocal}
 })();

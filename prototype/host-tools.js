@@ -174,6 +174,12 @@ const hostTools=(()=>{
     el.caPem.value=pem;tlsOptions();feedback('')
    }catch{feedback('32KB 이하의 공개 CA 인증서(PEM)를 선택하세요.')}
   };
+  // Defaults apply once. Choosing a different driver must not re-enable a
+  // role, a scope or an operation already turned off in this form.
+  const choicesMade=new Map();
+  for(const name of ['commands','queries','automation','peerUser','peerBrowser']){
+   el[name].addEventListener('change',()=>choicesMade.set(name,el[name].checked))
+  }
   const sync=reset=>{
    const spec=driver(el.driver.value);
    const sql=supportsSQL(spec.id);
@@ -181,6 +187,7 @@ const hostTools=(()=>{
    $('#loginCaption').textContent='사용자 이름'+requirement;
    $('#databaseCaption').textContent='데이터베이스'+requirement;
    $('#hostAdvanced').open=false;
+   if(!p&&!reset)el.computerWide.checked=el.main.checked=el.workers.checked=el.shared.checked=true;
    $('#hostScope').open=!!missing.length||(!el.computerWide.checked&&!$('input[name=repo]:checked',f));
    el.address.placeholder=sql?'db.example.com 또는 127.0.0.1':'localhost';
    $('#connectionHint').textContent=sql?'':
@@ -193,13 +200,20 @@ const hostTools=(()=>{
    display($('#commandAccess'),shell);$('#commandNote').hidden=!shell;
    display($('#webAccess'),spec.kind==='browser');
    display($('#peerBrowserAccess'),spec.kind==='browser');$('#peerBrowserNote').hidden=spec.kind!=='browser';
-   if(reset||!p||spec.kind!=='browser')el.peerBrowser.checked=spec.kind==='browser';
+   if(reset||!p||spec.kind!=='browser')el.peerBrowser.checked=spec.kind==='browser'&&choicesMade.get('peerBrowser')!==false;
    display($('#pgAccess'),sql);display($('#dbAccess'),sql);
    display($('#peerAccess'),shell||sql);$('#peerNote').hidden=!shell&&!sql;
    if(reset){secret.value='';el.caPem.value='';el.clearPassword.checked=false;el.tls.dataset.choice='no'}
-   if(reset||!p||!(shell||sql))el.peerUser.checked=shell||sql;
-   if(reset)el.commands.checked=el.queries.checked=el.automation.checked=false;
-   if(reset){el.port.value=spec.port||'';el.main.checked=el.workers.checked=el.shared.checked=false}
+   if(reset||!p||!(shell||sql))el.peerUser.checked=(shell||sql)&&choicesMade.get('peerUser')!==false;
+   if(!p){
+    el.commands.checked=shell&&choicesMade.get('commands')!==false;
+    el.queries.checked=sql&&choicesMade.get('queries')!==false;
+    el.automation.checked=spec.kind==='browser'&&choicesMade.get('automation')!==false
+   }else if(reset){
+    el.commands.checked=el.queries.checked=el.automation.checked=false;
+    el.main.checked=el.workers.checked=el.shared.checked=false
+   }
+   if(reset)el.port.value=spec.port||'';
    tlsOptions();audience();
    accessForm(f,reset?null:p)
   };

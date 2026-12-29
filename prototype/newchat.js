@@ -88,14 +88,13 @@ const newChat=(()=>{
   pickedRefs.settle(started);
   if(ids.saved(at,s.uid))ids.drop(at)
  }
- // The rights it was sent with, never wider ones. Full access ends with the
- // app, and what the folder no longer allows is for the user to choose.
+ // Restore the exact choice. A narrower cap or an unknown mode needs a new choice.
  function resume(s){
   const x=pending(),cap=localRoot(s)?.level||0;
   if(!x||x.id!==s.uid||x.text!==text.trim())return;
   if(x.plan)planSessions.add(s.uid);
   if(x.model)selectModel(s,x.model,x.effort);
-  st.choose=!Number.isInteger(x.mode)||x.mode===5||x.mode>cap;
+  st.choose=![0,1,2,4,5].includes(x.mode)||x.mode>cap;
   setMode(s,st.choose?Math.min(2,cap):x.mode)
  }
  // Who gets what is picked here: the conversation this screen would start.
@@ -171,7 +170,7 @@ const newChat=(()=>{
     // Local recovery belongs to resume(), including selected-file modes.
     if(x.peer){
      st.plan=!!x.plan;
-     if(![2,4].includes(x.mode))st.choose=true;else st.mode=x.mode;
+     if(!executionModes.includes(x.mode))st.choose=true;else st.mode=x.mode;
      if(x.model){st.models.set(x.provider,x.model);if(x.effort)st.efforts.set(x.provider,{[x.model]:x.effort})}
     }
    }
@@ -408,8 +407,7 @@ const newChat=(()=>{
   if(sending)return;
   const prev=view();
   if(id!=='agent'&&prev.first){
-   if(prev.first.mode===5){st.choose=true;delete st.mode}
-   if(prev.first.mode<=2)st.mode=prev.first.mode;
+   if(prev.first.mode<=4)st.mode=prev.first.mode;
    st.plan=prev.first.plan
   }
   if(id==='startProject'){const g=groups().find(g=>g.id===value);if(g)Object.assign(st,{project:g.id,key:g.key,filter:null,member:null,repo:null})}

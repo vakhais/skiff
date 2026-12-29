@@ -1,0 +1,333 @@
+'use strict';
+// Opt-in. In two disposable Windows/macOS checkouts, build.cjs REMOTE,
+// supply playwright-core and CHROME_PATH, then run both halves with the same
+// private exchange and test port. Use --panel for a real two-way browser
+// check with staged room hints. Add SKIFF_BROWSER_LIVE=1 and --live only
+// for real provider turns. No real project, browser profile or existing room.
+// SKIFF_BROWSER_THREE=1 adds a second identity on Windows. Only the execution
+// host has a project. The viewer and the Mac have empty project registries.
+// SKIFF_BROWSER_UPGRADE=1 runs one extra turn on each host with a previous
+// REMOTE test build named previous-skiffd[.exe] in each disposable checkout.
+// SKIFF_BROWSER_IDLE=1 with --panel checks active and ignored tabs after 60s.
+const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process'),http=require('node:http');
+const {randomUUID:uid,randomBytes}=require('node:crypto'),{once}=require('node:events');
+const {pathToFileURL}=require('node:url'),assert=require('node:assert/strict');
+const {fixture,sleep}=require('./fixture.cjs'),{connect}=require('./host-client.cjs');
+const {chromium}=require('playwright-core');
+const win=process.platform==='win32';
+const [exchange,port,flag,which]=process.argv.slice(2),live=flag==='--live';
+const panel=flag==='--panel';
+const idle=process.env.SKIFF_BROWSER_IDLE==='1';
+const three=process.env.SKIFF_BROWSER_THREE==='1';
+const upgrade=process.env.SKIFF_BROWSER_UPGRADE==='1';
+assert.ok(!three||!panel);
+assert.ok(!idle||panel);
+assert.ok(!upgrade||!panel&&!three);
+const {here,other,barrier,publish}=require('./peer-exchange.cjs').exchangeAt(exchange);
+assert.ok(/^45\d{3}$/.test(port)&&(!flag||panel||live&&process.env.SKIFF_BROWSER_LIVE==='1'));
+const models={antigravity:'gemini-4-neon-high',codex:'gpt-6.2-sol',claude:'haiku'};
+const provider=which||(win?'antigravity':'claude'),model=models[provider];
+assert.ok(Object.hasOwn(models,provider));
+let stage='start';
+const alias=win?'Desk':'Notebook',peerAlias=win?'Notebook':'Desk';
+
+async function main(){
+ const build=path.resolve(process.env.CARGO_TARGET_DIR||'src-tauri/target','debug');
+ const x=fixture({daemonOnlyFrom:build});
+ const at=(...paths)=>path.join(x.base,...paths),registry=at('registry.json'),repo=at('fixture');
+ const env={...process.env,SKIFF_DAEMON_TEST:'1',SKIFF_TEST_PEER_PORT:port,SKIFF_RESTART_TEST:x.id,SKIFF_REAL_PROVIDERS:live?'1':'0'};
+ let server,host,browser,page,viewer,client,clicked=0,loads=0;
+ const code={one:randomBytes(8).toString('hex'),two:randomBytes(8).toString('hex')};
+ try{
+  stage='fixture';
+  const toolOnly=three&&!win;
+  if(toolOnly)x.register([]);
+  else{
+   fs.mkdirSync(repo);
+   const git=(...args)=>cp.execFileSync('git',['-c','core.hooksPath='+at('no-hooks'),'-c','commit.gpgsign=false',
+    '-c','user.name=Fixture','-c','user.email=dev@example.invalid',...args],{cwd:repo,windowsHide:true,stdio:'ignore'});
+   git('init','-b','main');git('commit','--allow-empty','-m','test');
+   x.register([repo],5)
+  }
+  const [root]=Object.keys(JSON.parse(fs.readFileSync(registry,'utf8')).projects);
+  assert.equal(!!root,!toolOnly);
+  const exe=win?'skiffd.exe':'skiffd';
+  async function replaceDaemon(src){
+   // Replace the directory entry like an updater. In-place writes to the
+   // previous executable can be blocked on Windows or invalidate its code
+   // signature on macOS. Both versions are smoke builds in this fixture.
+   const prepared=at('bin',uid());
+   fs.copyFileSync(src,prepared,fs.constants.COPYFILE_EXCL);
+   for(let n=0;;n++){
+    try{fs.renameSync(prepared,at('bin',exe));return}
+    catch(e){
+     if(!win||!['EBUSY','EPERM','EACCES'].includes(e.code)||n>=80)throw e;
+     await sleep(200)
+    }
+   }
+  }
+  const boot=async()=>{
+   const daemon=cp.spawn(at('bin',exe),[registry],{cwd:x.base,env,windowsHide:true,stdio:'ignore'});
+   await once(daemon,'spawn');host=await connect(x.base,daemon.pid,{daemon,reasons:true});
+   return daemon.pid
+  };
+  if(upgrade)await replaceDaemon('previous-'+exe);
+  let pid=await boot();
+  // Only the selected computer can serve these random pages. Do not pass the
+  // marker, the origin of the other sample, or a browser handle in a prompt.
+  if(!win||panel){
+   server=http.createServer((req,res)=>{
+    if(req.url==='/clicked'){clicked++;return res.writeHead(204).end()}
+    if(!/^\/(one|two)(-manual)?$/.test(req.url))return res.writeHead(404).end();
+    loads++;
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
+    res.end('<title>Sample</title><main>Check code '+code[req.url.slice(1).split('-')[0]]+'</main>'+
+     '<button type="button" onclick="this.textContent=&quot;Confirmed&quot;;fetch(&quot;/clicked&quot;)">Confirm</button>')
+   });
+   server.listen(0,'127.0.0.1');await once(server,'listening')
+  }
+  const remote=a=>host.cmd('remote',a),sid=uid(),scope='p:'+uid(),target=uid();
+  await remote({op:'alias',name:alias});
+  await remote({op:'catalog',version:2,enable:true,history:[],
+   targets:toolOnly?[]:[{id:target,scope,root,name:'sample',group:'Demo',repoOrder:0,repoKey:'git/sample',repoCount:1,choices:[{provider,model}]}],
+   items:toolOnly?[]:[{id:sid,scope,target,name:'Example',mode:5,provider,model,parent:null,prior:null}]});
+  stage='pair';
+  const {token}=await remote({op:'invite'});
+  const peer=await barrier('invite',{token,live,panel,three,upgrade,idle,session:sid,port:server?.address().port});
+  assert.equal(peer.idle,idle);
+  assert.equal(peer.upgrade,upgrade);
+  assert.equal(peer.three,three);
+  assert.equal(peer.live,live);
+  assert.equal(peer.panel,panel);
+  let {id}=await remote({op:'join',token:peer.token,name:peerAlias,device:alias});
+  let send=remote,display=x.base,destination;
+  await barrier('joined',true);
+  if(!win)for(const who of [here,other])fs.unlinkSync(exchange+'/'+who+'-invite');
+  if(three){
+   stage='third';
+   const own=await remote({op:'invite'});
+   const ticket=await barrier('target',win?true:{token:own.token});
+   if(!win){
+    await barrier('ready',true);
+    for(const who of [here,other])fs.unlinkSync(exchange+'/'+who+'-target');
+    if(live){
+     await barrier('proof',{code},undefined,290);
+     assert.equal(loads,1);assert.equal(clicked,1);
+     console.log('Mac PASS received one browser navigation and one user click')
+    }
+    await barrier('finished',true);return
+   }
+   viewer=fixture({daemonOnlyFrom:path.resolve(process.env.CARGO_TARGET_DIR||'src-tauri/target','debug')});
+   viewer.register([]);
+   display=viewer.base;
+   const proc=cp.spawn(path.join(display,'bin','skiffd.exe'),[path.join(display,'registry.json')],
+    {cwd:display,env:{...env,SKIFF_RESTART_TEST:viewer.id,SKIFF_REAL_PROVIDERS:'0'},windowsHide:true,stdio:'ignore'});
+   await once(proc,'spawn');pid=proc.pid;
+   client=await connect(display,pid,{daemon:proc,reasons:true});
+   send=a=>client.cmd('remote',a);
+   await send({op:'alias',name:'Viewer'});
+   id=(await send({op:'join',token:own.token,name:'Desk',device:'Viewer'})).id;
+   destination=(await send({op:'join',token:ticket.token,name:'Notebook',device:'Viewer'})).id;
+   assert.ok(id&&destination&&id!==destination);
+   peer.session=sid;
+   await barrier('ready',true)
+  }
+  const rpc=async request=>{
+   const r=await send({op:'rpc',id,request});
+   if(r.error)throw Error(r.error);
+   return r
+  };
+  const currentRoom=async()=>(await rpc({op:'list'})).rooms.find(r=>r.id===peer.session);
+  let room=await currentRoom(),from=0;
+  assert.ok(room&&room.session&&room.browserAccess&&room.composer?.rev&&room.composer.mode===5);
+  console.log(here,'paired, remote room ready',room.provider);
+  const turn=async prompt=>{
+   const command={op:'queue',action:'submit',start:room.start,session:room.id,id:uid(),prompt,
+    composerRevision:room.composer.rev,chat:room.chatRevision,age:0};
+   const sent=await rpc(command);
+   assert.ok(sent.id===command.id&&sent.state!=='unknown');
+   let hint,result,replies=0;
+   for(let i=0;i<300&&!result;i++){
+    const sync=await rpc({op:'sync',session:room.id,start:room.start,from});
+    from=sync.next??from;
+    if(sync.browserPanel)hint=sync.browserPanel;
+    for(const e of sync.events){
+     if(e.body?.toolLookup)console.log(here,'tool',e.body.toolLookup.name);
+     if(e.body?.approval&&!e.body.approval.status)throw Error('unexpected approval');
+     if(e.body?.done){
+      replies++;result=e.body.done;
+      console.log(here,'completed',room.provider,'hint',!!hint,'answer',!!result.result?.text,'error',!!result.error);
+      if(result.error)console.error(here,'failure category',
+       /auth|login|로그인/i.test(result.error)?'sign-in':/limit|quota|한도/i.test(result.error)?'quota':'other')
+     }
+    }
+    if(!result)await sleep(480)
+   }
+   assert.ok(result&&!result.error&&replies===1);
+   return {hint,result}
+  };
+  const word=randomBytes(6).toString('hex');
+  if(upgrade){
+   stage='previous';
+   if(live){
+    const first=await turn('확인 단어 '+word+' 를 이 대화에서 기억해 줘. 도구 사용과 파일 저장 없이 지금은 준비됐다고만 답해 줘.');
+    assert.ok(from>0);
+    assert.ok(!first.hint&&first.result.result?.text);
+    // Some CLIs echo the token even when asked for a short acknowledgement.
+    // The proof is recalling it in another turn after replacement. The second
+    // request contains neither the word nor a browser handle.
+    console.log(here,'prior turn saved, token echoed',first.result.result.text.includes(word));
+   }
+   await barrier('prior',true);
+   stage='upgrade';
+   const oldRevision=room.composer.rev;
+   host.socket.close();
+   await x.stopDaemon();
+   await replaceDaemon(path.join(build,exe));
+   pid=await boot();
+   await barrier('restarted',true);
+   room=await currentRoom();
+   assert.ok(room?.browserAccess&&room.id===peer.session&&room.composer.mode===5&&room.composer.rev!==oldRevision);
+   console.log(here,'same paired room after daemon replacement')
+  }
+  stage='renderer';
+  browser=await chromium.launch({executablePath:process.env.CHROME_PATH,headless:true});
+  page=await browser.newPage({viewport:{width:1390,height:800}});
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.name));
+  let staged;
+  page.setDefaultTimeout(13000);
+  await page.route(/^https?:/,route=>route.abort());
+  await page.goto(pathToFileURL(path.resolve(__dirname,'../../prototype/index.html')).href);
+  // Use the shipping room, sync, tray, browser and input code with this test
+  // daemon as the transport. Do not publish the web demo's own sample rooms.
+  await page.exposeFunction('qaHost',async (kind,args)=>{
+   if(kind!=='remote')throw Error('unexpected host command');
+   if(args.op==='status'){
+    const st=await send(args);
+    return {...st,computer:false,rooms:[],sessionSync:0,botSync:0}
+   }
+   if(!['rpc','localTool'].includes(args.op)||args.op==='rpc'&&args.id!==id&&args.id!==destination)throw Error('unexpected RPC');
+   const req=args.request||args.args;
+   if(three&&req.op==='browser')assert.equal(args.id,destination);
+   // Native daemon::send opens a separate local connection for each request.
+   // Do not serialize browser frames behind the catalog and chat long polls.
+   const channel=await connect(display,pid,{reasons:true});
+   let v;
+   try{v=await channel.cmd('remote',args)}
+   finally{channel.socket.close()}
+   if(staged&&req.op==='sync')v.browserPanel=staged;
+   return v
+  });
+  await page.evaluate(async sid=>{
+   localHostConnection={command:qaHost};
+   await remoteUI.refresh();
+   const r=remoteUI.rooms().find(r=>r.id===sid);
+   if(!r)throw Error('missing test room');
+   await remoteUI.view(r)
+  },peer.session);
+  await page.locator('#peerLog').waitFor({state:'attached'});
+  assert.equal(await page.locator('[data-linked-web]').count(),0);
+  console.log(here,'room open, no pinned browser');
+  if(!three)await barrier('opened',true);
+  if(!live&&!panel){await barrier('finished',true);return}
+  stage='send';
+  const url='http://127.0.0.1:'+(panel||win?peer.port:server.address().port)+(win?'/one':'/two');
+  async function openSample(){
+   const visit={op:'agentTool',session:'@computer:'+uid(),visit:uid(),start:0,projectMode:5};
+   const tool=(await rpc({...visit,method:'list'})).items.find(i=>i.id==='@browser');
+   const opened=await rpc({...visit,id:tool.id,revision:tool.revision,generation:tool.generation,
+    call:uid(),method:'browser_action',arguments:{action:'open',url}});
+   assert.ok(opened.tab);
+   await rpc({...visit,method:'finish'});
+   return opened
+  }
+  let result,hint;
+  if(panel){
+   // Fast panel regression with a real, disposable browser and the agent
+   // protocol, no provider turn. Only the room's display hint is staged.
+   const opened=await openSample();
+   hint=staged={target:'project',tab:opened.tab};
+   result={result:{text:opened.data.text}}
+  }else{
+   const prompt='Notebook 브라우저로 '+url+' 열어서 Check code 값 확인해 줘.'+(upgrade?' 화면에서 읽은 Check code와 지난 대화에서 기억한 확인 단어를 각각 알려줘.':'');
+   ({result,hint}=await turn(prompt));
+   if(upgrade)assert.ok(result.result.text.includes(word),'missing previous context');
+   if(!hint)console.log(here,'missing hint, mentioned',
+    ['list_connections','browser_action','MCP','브라우저','연결','권한','오류','실패'].filter(v=>result.result.text.includes(v)));
+   assert.ok(hint?.tab&&hint.target===(three?destination:win?'project':'viewer'));
+  }
+  stage='preview';
+  // A visible layout box is created before the very first frame is decoded.
+  await page.waitForFunction(()=>document.querySelector('[data-linked-web] .peerImage img')?.naturalWidth>0);
+  const actual=await page.evaluate(()=>({page:browserComputer.selected()?.tab,host:browserComputer.selected()?.host,
+   width:document.querySelector('.peerImage img')?.naturalWidth,tool:remoteUI.current()?.tool}));
+  assert.ok(actual.page===hint.tab&&actual.host===(panel?peerAlias:'Notebook')&&actual.width>0&&actual.tool==='browser');
+  const field=page.locator('[data-linked-web] [data-web-address]');
+  const choice=page.locator('.peerTarget[aria-label="Confirm"]');
+  await choice.waitFor();
+  assert.equal(await field.inputValue(),url);
+  if(idle){
+   stage='idle';
+   const ignored=await openSample();
+   const present=async tab=>(await rpc({op:'browser',action:'list',session:'@computer:'+tab,start:0}))
+    .pages.some(p=>p.page===tab);
+   assert.notEqual(ignored.tab,hint.tab);
+   assert.ok(await present(ignored.tab)&&await present(hint.tab));
+   await sleep(64000);
+   assert.equal(await present(ignored.tab),false);
+   assert.equal(await present(hint.tab),true);
+   console.log(here,'ignored tab expired, visible tab alive')
+  }
+  stage='click';
+  await choice.click();
+  // Use the ordinary click, never grant a form submission to the test page.
+  await page.locator('.peerInput [data-web=input]').click();
+  await page.locator('.peerTarget[aria-label="Confirmed"]').waitFor();
+  await page.locator('[data-linked-web] [data-web=close]').click();
+  await page.locator('.peerImage').waitFor({state:'detached'});
+  if(panel){
+   stage='address';
+   await field.fill(url+'-manual');
+   await field.press('Enter');
+   await choice.waitFor();
+   assert.equal(await field.inputValue(),url+'-manual');
+   await page.locator('[data-linked-web] [data-web=close]').click();
+   await page.locator('.peerImage').waitFor({state:'detached'})
+  }
+  const proof=await barrier('proof',win&&!panel?{}:{code},undefined,290);
+  stage='proof';
+  const expectedCode=(panel||win?proof.code:code)[win?'one':'two'];
+  const answer=result.result.text;
+  if(!answer.includes(expectedCode))console.error(here,'sample mismatch, observed hex groups',
+   [...answer.matchAll(/[0-9a-f]{10,}/ig)].map(m=>m[0].length));
+  assert.ok(answer.includes(expectedCode));
+  if(!win||panel){
+   const expected=panel?1:2;
+   for(let n=0;n<20&&clicked<expected;n++)await sleep(100);
+   assert.equal(clicked,expected);assert.equal(loads,expected+Number(panel)+Number(idle))
+  }
+  assert.deepEqual(errors,[]);
+  await barrier('finished',true);
+  console.log(here,'PASS',panel?'staged hint':room.provider,'correct page, automatic panel, same tab after reply, real click and close')
+ }catch(e){
+  if(page)try{
+   const debug=await page.evaluate(()=>({visible:!!document.querySelector('#peerLog'),selected:remoteUI.current()?.tool,
+    tab:!!browserComputer.selected(),image:!!document.querySelector('.peerImage img')?.naturalWidth,controls:document.querySelectorAll('.peerTarget').length,
+    note:document.querySelector('.peerWebNote')?.textContent?.slice(0,70)}));
+   console.error(here,JSON.stringify(debug))
+  }catch{}
+  publish('error',true);throw e
+ }finally{
+  await browser?.close();client?.socket.close();host?.socket.close();
+  if(server){server.close();server.closeAllConnections()}
+  await viewer?.cleanup();
+  await x.cleanup()
+ }
+}
+main().catch(e=>{
+ const line=e.stack?.split('\n').find(s=>s.includes('paired-browser.cjs'))?.match(/\.cjs:(\d+)/)?.[1];
+ console.error('Failed',stage,e.code||e.name,'line',line);
+ if(panel||!live||/^Test daemon |^Fixture daemon |^local daemon /.test(e.message))console.error(String(e.message).slice(0,150));
+ process.exitCode=1
+});

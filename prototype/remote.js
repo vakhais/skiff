@@ -1468,7 +1468,9 @@ const remoteUI=(()=>{
     network('연결됨');
     const retry=room.offline;
     room.offline=false;room.synced=now();
-    if(retry)updateTools();
+    if(room.browserPanel&&!dialog.open&&browserComputer.follow(room.browserPanel,room)){
+     toolTray.reveal();room.tool='browser';ui.mobileTool=true;toolTray.sync();updateTools()
+    }else if(retry)updateTools();
     if(retry||prev!==room.seq||wasWaiting!==room.browserWaiting||prevHistory!==room.historyAfter||!room.pending||!$('#peerLog').childElementCount)paint(room,rows);
     if(paired(room)){queue.advance(room);peerTeam.tick(room);restores.sync(room)}
    }catch(e){connectionFailure(room,e)}

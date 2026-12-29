@@ -13,6 +13,7 @@ use std::{
 mod automation;
 mod bridge;
 mod browser;
+mod builtin;
 mod credentials;
 pub(super) use automation::handoff::{browser_peer,check_capture};
 pub(super) use browser::{turn_images,inline_images};
@@ -52,6 +53,7 @@ const UNANSWERED: &str = "승인 요청이 만료되었거나 실행 범위가 �
 /// here: it can name a path, an address or a setting.
 pub(super) fn told(error: &str) -> &str {
     match error {
+        builtin::NEED_URL | builtin::NEED_SITE | builtin::OTHER_ORIGIN => error,
         super::remote::material::GONE | super::remote::material::WRONG => error,
         effects::HELD | effects::DECLINED | effects::NOT_SAVED | effects::UNSURE | effects::NO_REPLY | UNANSWERED => error,
         _ => "연결 범위가 변경됐거나 권한이 없습니다.",
@@ -63,6 +65,7 @@ pub(super) struct Runtime {
     sessions: terminal::Sessions,
     visits: delegation::Visits,
     browsers: automation::Pool,
+    pub(super) panel: automation::handoff::panel::Hints,
     queries: database::Queries,
     results: shown::Results,
     tabs: browser::Tabs,
@@ -538,6 +541,7 @@ pub(super) fn command(h: &Arc<Host>, id: &str, mut a: Value) -> Result<Value> {
         _ => return Err(INVALID.into()),
     };
     match field(&a, "op")? {
+        "browserPanel" => Ok(h.tools.panel.get(field(&a,"session")?, "local", None, None).unwrap_or(Value::Null)),
         "catalog" => catalog(h),
         "terminal" => terminal::dispatch(h, &a),
         "browser" => browser::dispatch(h, &a),

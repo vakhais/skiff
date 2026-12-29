@@ -99,7 +99,12 @@ impl Pair {
     }
     fn list(&self) {
         let rows = tools::call(&self.source, &json!({"key":self.key,"name":"list_connections","arguments":{}})).unwrap();
-        assert_eq!(rows["connections"][0]["connection"], "r1", "{rows}");
+        let mut remote = rows["connections"].as_array().unwrap().iter().filter(|v| v["remote"] == true);
+        let shell = remote.next().expect("target shell");
+        assert_eq!(shell["connection"], "r1");
+        assert_eq!(shell["computer"], "Lab computer");
+        assert_eq!(shell["name"], "Lab shell");
+        assert!(remote.next().is_none());
     }
     /// One call of the agent. The user answers what it asks.
     fn command(&self, line: &str, decision: &str) -> R<Value> {

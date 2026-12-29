@@ -17,7 +17,7 @@ static PREVIEW: Mutex<Option<Pending>> = Mutex::new(None);
 fn known(registered: &Roots, path: PathBuf) -> Choice {
     match registered.iter().find(|(_, e)| e.path == path) {
         Some((key, entry)) => (key.clone(), entry.clone(), true),
-        None => (uid(), Entry { path, level: 4 }, false),
+        None => (uid(), Entry { path, level: NEW_FOLDER_LEVEL }, false),
     }
 }
 fn row((key, entry, existed): &Choice, role: String) -> Value {
@@ -201,7 +201,7 @@ mod tests {
         let first = select(&db, None, &[a.clone(), web.clone(), a.clone(), old.clone()]).unwrap();
         assert_eq!((first["name"].as_str(), first["repos"].as_array().unwrap().len()), (Some("one"), 3));
         assert_eq!((&first["repos"][2]["id"], &first["repos"][2]["registered"], &first["repos"][2]["level"]), (&json!("previous"), &json!(true), &json!(1)));
-        assert_eq!((&first["repos"][0]["registered"], &first["repos"][0]["level"]), (&json!(false), &json!(4)));
+        assert_eq!((&first["repos"][0]["registered"], &first["repos"][0]["level"]), (&json!(false), &json!(5)));
         // Another folder of the same name is another repository.
         let next = select(&db, first["token"].as_str(), &[b.clone(), web.clone()]).unwrap();
         assert_eq!(next["repos"].as_array().unwrap().len(), 4);
@@ -215,7 +215,7 @@ mod tests {
 
         let last = select(&db, None, &[a.clone(), b.clone(), web, old]).unwrap();
         let (token, id) = (last["token"].as_str(), |i: usize| last["repos"][i]["id"].as_str().unwrap().to_owned());
-        for wrong in [Kept::new(), Kept::from([("other".into(), None)]), Kept::from([(id(0), Some(5))]), Kept::from([(id(0), None), ("previous".into(), Some(0))])] {
+        for wrong in [Kept::new(), Kept::from([("other".into(), None)]), Kept::from([(id(0), Some(6))]), Kept::from([(id(0), None), ("previous".into(), Some(0))])] {
             assert!(register(&db, token, Some(&wrong)).is_err());
         }
         assert_eq!(fs::read(&db).unwrap(), bytes, "a refused save registers nothing");
@@ -224,7 +224,7 @@ mod tests {
         let list = roots(&db).unwrap();
         assert_eq!(list.len(), 3, "the folder left out is not registered");
         assert_eq!(list[&id(0)], Entry { path: a, level: 2 });
-        assert_eq!(list[&id(1)], Entry { path: b, level: 4 });
+        assert_eq!(list[&id(1)], Entry { path: b, level: 5 });
         assert_eq!(list["previous"], before);
         assert!(register(&db, token, Some(&kept)).is_err(), "one save");
     }
@@ -267,6 +267,7 @@ mod tests {
         }
         write("api");
         let preview = prepare(&db, &file).unwrap();
+        assert_eq!(preview["repos"][0]["level"], 5);
         assert_eq!(preview["repos"][1]["level"], 0);
         assert_eq!(roots(&db).unwrap().len(), 1);
         assert!(register(&db, Some("bad"), None).is_err());

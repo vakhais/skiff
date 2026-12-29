@@ -1,5 +1,5 @@
-//! Local turns discover paired hosts. Shared turns can only call back their
-//! authenticated requester. Worker RPCs fail closed on a main-only host.
+//! Project turns use directly paired hosts. A third host checks both computers.
+//! Bot turns still call back only their requester and use registered profiles.
 use super::*;
 use crate::host::effects::{Call, Effect, Side};
 use crate::host::remote::{agent_deliver, agent_peer, agent_request};
@@ -11,6 +11,8 @@ struct Target {
     peer: Value,
     request: Value,
     repo: Value,
+    web: bool,
+    direct: bool,
 }
 struct Handle {
     target: usize,
@@ -25,14 +27,31 @@ pub(super) struct Routes {
     captures: Mutex<u8>,
 }
 impl Routes {
-    pub(super) fn new(h: &Host, w: &Value, enabled: bool, requester:Option<&str>, worker: bool) -> Self {
+    pub(super) fn new(h: &Host, w: &Value, enabled: bool, requester:Option<&str>, worker: bool,
+        project: Option<&super::super::remote::ProjectTools>) -> Self {
         let mut routes = Self::default();
         if enabled {
             let peers=h.remote.lock().unwrap().peers.clone();
-            for peer in peers.into_values().filter(|p|requester.is_none_or(|key|p["pk"]==key)).take(12){
-                let op = if worker { "agentWorkerTool" } else { "agentTool" };
-                let request=json!({"op":op,"session":format!("@computer:{}",uuid::Uuid::new_v4()),"start":0,"visit":uuid::Uuid::new_v4().to_string(),"method":"list"});
-                routes.targets.push(Target{peer,request,repo:Value::Null});
+            for peer in peers.into_values().take(12) {
+                let via = requester.filter(|key| peer["pk"] != *key);
+                if via.is_some() && project.is_none() { continue; }
+                let (web, direct) = project.map_or((true, true), |p| (p.web, p.direct));
+                if !web && !direct { continue; }
+                // A distinct op prevents an older host from dropping the viewer
+                // and treating this as a two-computer request.
+                let op = match (via.is_some(), worker) {
+                    (true, true) => "pairedWorkerTool",
+                    (true, false) => "pairedTool",
+                    (false, true) => "agentWorkerTool",
+                    (false, false) => "agentTool",
+                };
+                let mut request=json!({"op":op,"session":format!("@computer:{}",uuid::Uuid::new_v4()),"start":0,"visit":uuid::Uuid::new_v4().to_string(),"method":"list"});
+                if let Some(viewer) = via { request["viewer"] = json!(viewer); }
+                if project.is_some() && requester.is_some() && via.is_none() {
+                    request["viewerHere"] = json!(true);
+                }
+                if project.is_some() { request["projectMode"] = w["tier"].clone(); }
+                routes.targets.push(Target{peer,request,repo:Value::Null,web,direct});
             }
             if requester.is_some() || worker {return routes}
             for v in w["peerTools"].as_array().into_iter().flatten().take(12) {
@@ -44,6 +63,8 @@ impl Routes {
                     peer,
                     request,
                     repo: v["repo"].clone(),
+                    web: true,
+                    direct: true,
                 });
             }
         }
@@ -66,6 +87,7 @@ impl Routes {
                     let t = &self.targets[target];
                     let Ok(Ok(reply)) = job.join() else { continue };
                     for v in reply["items"].as_array().into_iter().flatten() {
+                        if !(if v["browserActions"] == true { t.web } else { t.direct }) { continue; }
                         if out.len() >= LIMIT {
                             break;
                         }
@@ -74,11 +96,15 @@ impl Routes {
                         for field in ["id", "revision", "generation"] {
                             request[field] = v[field].clone()
                         }
-                        let row = json!({
+                        let mut row = json!({
                             "connection":format!("r{}",out.len()+1),"computer":t.peer["name"],
                             "repository":t.repo,"remote":true,"name":v["name"],"driver":v["driver"],
                             "environment":v["environment"],"browserActions":v["browserActions"]
                         });
+                        if v["id"] == builtin::BROWSER { row["acceptsUrl"] = json!(true); }
+                        if t.peer["sharedName"].is_string() && t.peer["sharedName"] != t.peer["name"] {
+                            row["sharedName"] = t.peer["sharedName"].clone();
+                        }
                         out.push(Handle {
                             target,
                             row,
@@ -101,7 +127,7 @@ impl Routes {
         args: &Value,
         valid: impl Fn() -> bool,
         confirm: impl FnOnce(Effect<'a>, Value) -> Result<Effect<'a>>,
-    ) -> Result<(Value, Value)> {
+    ) -> Result<(Value, Value, Option<Value>)> {
         let handle = self
             .handles
             .get()
@@ -210,7 +236,15 @@ impl Routes {
         if let Some(count) = capture.as_mut() {
             **count += 1
         }
-        Ok((t.peer["name"].clone(), reply["data"].take()))
+        // Derive the destination locally. A target may return a page id,
+        // never choose a different computer for the user's panel.
+        let hint = if method == "browser_action" && args["action"] == "open"
+            && t.request["projectMode"].is_number() && actor(&t.request) == Actor::Main {
+            let target = if t.request["viewerHere"] == true { json!("viewer") } else { t.peer["id"].clone() };
+            reply["tab"].as_str().and_then(|s| uuid::Uuid::parse_str(s).ok())
+                .map(|tab| json!({"tab":tab.to_string(),"target":target}))
+        } else { None };
+        Ok((t.peer["name"].clone(), reply["data"].take(), hint))
     }
     pub(super) fn finish(&self, h: &Host) {
         for &i in self.opened.lock().unwrap().iter() {
@@ -306,7 +340,7 @@ fn call_id(a: &Value) -> Result<Option<&str>> {
 // The operation is chosen by the execution host from its lease. Never take
 // an actor from the arguments sent by an MCP client.
 fn actor(a: &Value) -> Actor {
-    if a["op"] == "agentWorkerTool" { Actor::Worker } else { Actor::Main }
+    if matches!(a["op"].as_str(), Some("agentWorkerTool" | "pairedWorkerTool")) { Actor::Worker } else { Actor::Main }
 }
 
 pub(in crate::host) fn serve(h: &Arc<Host>, a: &Value, device: &str) -> Result<Value> {
@@ -319,21 +353,27 @@ pub(in crate::host) fn serve(h: &Arc<Host>, a: &Value, device: &str) -> Result<V
     let visit = uuid::Uuid::parse_str(field(a, "visit")?).map_err(|_| INVALID)?;
     let session = field(a, "session")?;
     let worker = actor(a) == Actor::Worker;
-    if worker && !session.starts_with("@computer:") {
+    let via = matches!(a["op"].as_str(), Some("pairedTool" | "pairedWorkerTool"));
+    let device_tool = session.starts_with("@computer:");
+    if (worker || via) && !device_tool || via != a.get("viewer").is_some() {
         return Err(INVALID.into());
     }
+    let mode = a["projectMode"].as_u64().filter(|n| matches!(n, 2 | 4 | 5) && device_tool);
+    if via && mode.is_none() { return Err(INVALID.into()); }
     let key = format!(
         "peer:{}",
-        json!([device, session, a["start"], a["browserGeneration"], visit, worker])
+        json!([device, session, a["start"], a["browserGeneration"], visit, worker, a["viewer"], mode])
     );
     if method == "finish" {
         h.tools.visits.0.lock().unwrap().remove(&key);
-        h.tools.browsers.close(&key);
+        h.tools.browsers.finish_turn(h, &key);
         return Ok(json!({}));
     }
     let grant = |web: bool| {
         let r = h.remote.lock().unwrap();
-        if web {
+        if via {
+            r.paired_tool(a, device, web)
+        } else if web {
             r.browser_room(h, a, device)
         } else {
             r.direct_room(h, a, device)
@@ -347,7 +387,7 @@ pub(in crate::host) fn serve(h: &Arc<Host>, a: &Value, device: &str) -> Result<V
     let scope = Scope {
         actor: actor(a),
         repo: room.project.clone(),
-        tier: 2,
+        tier: mode.unwrap_or(2) as u8,
         plan: false,
     };
     let root = || {
@@ -372,28 +412,45 @@ pub(in crate::host) fn serve(h: &Arc<Host>, a: &Value, device: &str) -> Result<V
             }
     };
     if method == "list" {
-        let items:Vec<_>=list(h)?.iter().filter(|c|allowed(c)).map(|c|json!({"id":c.id,"revision":c.revision,"name":c.profile.name,"environment":c.profile.environment,"driver":c.profile.driver,"browserActions":c.profile.web(),"generation":if c.profile.web(){web.as_ref()}else{direct.as_ref()}.map(|g|g.generation())})).collect();
+        let mut rows = list(h)?;
+        if mode.is_some() {
+            if web.is_some() { rows.push(builtin::connection(&scope, builtin::BROWSER)?); }
+            if direct.is_some() && builtin::shell_available(&rows, &scope) {
+                rows.push(builtin::connection(&scope, builtin::TERMINAL)?);
+            }
+        }
+        let items:Vec<_>=rows.iter().filter(|c|allowed(c)).map(|c|json!({"id":c.id,"revision":c.revision,"name":c.profile.name,"environment":c.profile.environment,"driver":c.profile.driver,"browserActions":c.profile.web(),"generation":if c.profile.web(){web.as_ref()}else{direct.as_ref()}.map(|g|g.generation())})).collect();
         if grant(false) != direct || grant(true) != web {
             return Err(STALE.into());
         }
         return Ok(json!({"items":items}));
     }
-    let c = get(h, field(a, "id")?, a["revision"].as_i64().ok_or(INVALID)?)?;
+    let id = field(a, "id")?;
+    let revision = a["revision"].as_i64().ok_or(INVALID)?;
+    let mut c = if builtin::is_builtin(id) {
+        if mode.is_none() || revision != 0 { return Err(INVALID.into()); }
+        builtin::connection(&scope, id)?
+    } else { get(h, id, revision)? };
     if !allowed(&c) {
         return Err(INVALID.into());
     }
     let browser = c.profile.web();
     let g = if browser { web } else { direct }.ok_or(STALE)?;
+    if *g.generation() != a["generation"] { return Err(STALE.into()); }
+    let normalized;
+    let args = if method == "browser_action" && browser {
+        normalized = builtin::browser_args(h, &key, &mut c, &a["arguments"])?;
+        &normalized
+    } else { &a["arguments"] };
     let valid = || {
         grant(browser).as_ref() == Some(&g)
             && *g.generation() == a["generation"]
-            && get(h, &c.id, c.revision).is_ok()
+            && (method == "connection_status" && c.id == builtin::BROWSER || builtin::current(h, &c))
             && root().is_ok_and(|p| p == path)
     };
     if !valid() {
         return Err(STALE.into());
     }
-    let args = &a["arguments"];
     let confirmed = a["confirmed"] == true;
     // Whether the policy, as it is now, wants a confirmation.
     let consent = |policy: Policy| match policy {
@@ -412,7 +469,7 @@ pub(in crate::host) fn serve(h: &Arc<Host>, a: &Value, device: &str) -> Result<V
         if !external && !needs && !confirmed {
             return Ok(None);
         }
-        let mut request = args.clone();
+        let mut request = a["arguments"].clone();
         request.as_object_mut().ok_or(INVALID)?.remove("connection");
         h.effect(Call {
             id: named.map_or_else(|| uuid::Uuid::new_v4().to_string(), String::from),
@@ -434,6 +491,7 @@ pub(in crate::host) fn serve(h: &Arc<Host>, a: &Value, device: &str) -> Result<V
         effect.ok_or(INVALID)?.wait()?;
         Ok(json!({"approval":text}))
     };
+    let mut shown = None;
     let data = match method {
         "connection_status" => describe(h, &scope, &c)?["operations"].clone(),
         "run_command"
@@ -506,6 +564,10 @@ pub(in crate::host) fn serve(h: &Arc<Host>, a: &Value, device: &str) -> Result<V
             automation::settle(effect, &result);
             let mut result = result?;
             result["action"] = args["action"].clone();
+            if args["action"] == "open" && mode.is_some() && !worker && builtin::presentable(&c) {
+                let viewer = if via { field(a,"viewer")? } else if a["viewerHere"] == true { "local" } else { device };
+                shown = pool.present(h, &key, viewer, Some(device));
+            }
             result
         }
         _ => return Err(INVALID.into()),
@@ -513,5 +575,7 @@ pub(in crate::host) fn serve(h: &Arc<Host>, a: &Value, device: &str) -> Result<V
     if !valid() {
         return Err(STALE.into());
     }
-    Ok(json!({"data":data}))
+    let mut reply = json!({"data":data});
+    if let Some(tab) = shown { reply["tab"] = json!(tab); }
+    Ok(reply)
 }

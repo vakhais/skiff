@@ -89,7 +89,9 @@ fn revision() -> Value {
 }
 
 fn default_mode(cap: u64) -> u64 {
-    if cap >= 4 {
+    if cap >= 5 {
+        5
+    } else if cap >= 4 {
         4
     } else {
         2
@@ -97,13 +99,13 @@ fn default_mode(cap: u64) -> u64 {
 }
 
 pub(super) fn on_restart(room: &mut Value) {
-    // The local composer also treats full access as a temporary selection.
+    // Keep the mode within the cap, but invalidate commands from the old daemon.
     if room["composer"]["mode"] == 5 {
         room["composer"]["mode"] =
             json!(default_mode(room["composer"]["cap"].as_u64().unwrap_or(2)));
         room["composer"]["rev"] = revision();
         // A surviving desktop may replay its pre-restart catalog. Have it
-        // acknowledge the reset before accepting another full-access snapshot.
+        // acknowledge the new revision before accepting another snapshot.
         room["pendingComposer"] = json!(true);
     }
 }

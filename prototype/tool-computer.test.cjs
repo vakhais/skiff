@@ -11,7 +11,10 @@ const esc=v=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"
 
 function setup({store=new Map(),peers={mac:{name:'Mac'},lab:{name:'Lab'}},rooms=[],child=false,save}={}){
  const at={session:{uid:'a',project:'one'},room:null,shown:'',peers,rooms,offline:new Set(),renders:0,notes:[],found:{}};
+ at.ui={};at.dialog={open:false};at.reveals=[];
  const tool=page(source+'\nreturn browserComputer',{
+  ui:at.ui,dialog:at.dialog,tool:(index,automatic)=>at.reveals.push([index,automatic]),
+  localHost:()=>({command:(kind,request)=>{at.call=[kind,request];return at.hint}}),
   crypto:{randomUUID:()=>require('node:crypto').randomUUID()},
   storageKey:'test',localStorage:{getItem:k=>store.get(k)??null,setItem:save||((k,v)=>store.set(k,v))},
   desktop:{child},cur:()=>at.session,projectFor:s=>s?.project&&{id:s.project},
@@ -30,6 +33,61 @@ function setup({store=new Map(),peers={mac:{name:'Mac'},lab:{name:'Lab'}},rooms=
 }
 const mac=(id,more={})=>({peer:'mac',host:'Mac',id,start:1,session:true,scope:'p:x',target:'t1',repo:'api',name:id,directTools:true,browserAccess:true,browserGeneration:1,...more});
 
+test('a browser handoff follows only the live page requested by this conversation',()=>{
+ const {tool,at,store}=setup(),uuid=require('node:crypto').randomUUID;
+ const room=at.room=mac('source',{key:'mac/source/1'});
+ const show=(target,tab=uuid())=>tool.follow({target,tab},room);
+ const tab=uuid();
+ assert.equal(show('lab',tab),true);
+ assert.equal(tool.selected().host,'Lab');
+ assert.equal(tool.selected().id,'@computer:'+tab);
+ assert.equal(tool.selected().tab,tab);
+ assert.equal(tool.selected('shell'),undefined);
+ tool.action('default:browser');
+ assert.equal(show('lab',tab),false);
+ assert.equal(tool.selected(),undefined);
+ assert.equal(show('project'),true);
+ assert.equal(tool.selected().peer,'mac');
+ assert.equal(show('viewer'),true);
+ assert.equal(tool.selected().peer,'');
+ assert.equal(show('unknown'),false);
+ assert.equal(show('lab','not-a-tab'),false);
+ room.browserAccess=false;
+ assert.equal(show('mac'),false);
+ room.browserAccess=true;
+ at.room=null;
+ assert.equal(show('lab'),false);
+ assert.equal(tool.selected(),undefined);
+ assert.equal(tool.follow({target:'mac',tab},null),true);
+ assert.equal(tool.selected().host,'Mac');
+ assert.equal(store.size,0)
+});
+
+test('a local request reveals the remote tab once and never takes focus from another conversation or settings',async()=>{
+ const {tool,at,store}=setup(),uuid=require('node:crypto').randomUUID;
+ const session=at.session;
+ at.hint={target:'mac',tab:uuid()};
+ const pending=tool.showLocal(session);
+ at.session={uid:'b',project:'one'};
+ await pending;
+ assert.deepEqual(at.call,['tools',{op:'browserPanel',session:'a'}]);
+ assert.equal(tool.selected(),undefined);
+ at.session=session;
+ for(const [o,k] of [[at.ui,'settingsPage'],[at.ui,'botPage'],[at.dialog,'open']]){
+  o[k]=true;await tool.showLocal(session);o[k]=false
+ }
+ at.room=mac('source',{key:'mac/source/1'});
+ await tool.showLocal(session);
+ at.room=null;
+ assert.equal(tool.selected(),undefined);
+ assert.deepEqual(at.reveals,[]);
+ await tool.showLocal(session);
+ await tool.showLocal(session);
+ assert.deepEqual(at.reveals,[[2,true]]);
+ assert.equal(tool.selected().peer,'mac');
+ assert.equal(tool.selected().tab,at.hint.tab);
+ assert.equal(store.size,0)
+});
 test('the computer of the conversation is the default, other sessions are folded',()=>{
  const t=setup({rooms:[mac('chat')]});
  for(const kind of ['browser','shell','sql']){

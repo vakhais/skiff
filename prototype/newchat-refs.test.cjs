@@ -19,7 +19,7 @@ function screen(disk={},{hosts={mac:true},sessions=[]}={}){
   document:{addEventListener:(type,f)=>(p.on[type]||=[]).push(f),createElement:()=>({}),activeElement:null},
   $:()=>null,$$:()=>[],esc:String,ic:()=>'',ib:()=>'',btn:()=>'',each:(a,f)=>a.map(f).join(''),toast:m=>toasts.push(String(m)),
   storageKey:'t',state:{sessions},ui:{},desktop:{enabled:true},knownOwners:{},providerNames:{},
-  modelOf:s=>s.agentModel||'m1',defaultMode:cap=>cap>=4?4:2,liveDockBar:()=>'',dockModelLabel:String,
+  modelOf:s=>s.agentModel||'m1',executionModes:[2,4,5],defaultMode:cap=>cap>=5?5:cap>=4?4:2,liveDockBar:()=>'',dockModelLabel:String,
   agentProviders:[{id:'codex',ready:true},{id:'claude',ready:true}],cur:()=>({provider:'codex'}),
   localRoot:s=>p.roots.find(r=>r.id===s.localId),modeOf:s=>p.sessionModes.get(s.uid)??2,setMode:(s,mode)=>p.sessionModes.set(s.uid,mode),
   save:async()=>{disk.t=JSON.stringify(p.state.sessions.map(s=>s.uid))},closeModal(){p.ui.modal=''},
@@ -140,7 +140,7 @@ test('changing computer keeps private intent and blocks both send and empty crea
  assert.deepEqual(received,{mode:2,plan:false,model:'m1'})
 });
 
-test('switching to another local repository cannot silently carry over full access',async()=>{
+test('switching keeps full access only when the new repository permits it',async()=>{
  const x=withField(screen()),{p}=x;
  for(const r of p.roots)r.level=5;
  p.document.querySelector=()=>({});
@@ -149,6 +149,9 @@ test('switching to another local repository cannot silently carry over full acce
  await p.newChat.action('modes');
  assert.equal(p.newChat.view().first.mode,5);
  p.newChat.choose('startRepo','api');
+ assert.equal(p.newChat.view().block,'');
+ assert.equal(p.newChat.view().first.mode,5);
+ for(const r of p.roots)r.level=4;
  assert.match(p.newChat.view().block,/실행 모드/);
  await p.newChat.create(true);
  assert.equal(x.sent.length,0);
@@ -398,7 +401,7 @@ test('a request that comes back has the rights it was sent with, never wider one
  const same=await start(1,true);
  assert.deepEqual([same.y.p.sessionModes.get(same.s.uid),same.y.p.planSessions.has(same.s.uid)],[1,true]);
  await same.y.p.newChat.create(true);assert.equal(same.y.sent.length,1);
- // Full access ended with the app. What is unknown is not guessed.
+ // This folder now has a lower cap. What is unknown is not guessed.
  const unknown=disk=>{const v=JSON.parse(disk[SENT]);delete v.mode;disk[SENT]=JSON.stringify(v)};
  for(const [mode,change] of [[5],[1,unknown]]){
   const {y,s}=await start(mode,false,change);

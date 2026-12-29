@@ -492,7 +492,7 @@ function finishMark(){
  }
  ui.mark=false
 }
-function tool(i){
+function tool(i,automatic=false){
  if(remoteUI.current())return toast('이 공유 대화에서는 해당 컴퓨터의 도구를 열 수 없어요.');
  pgPanel.remember();
  if(desktop.enabled&&desktop.redirect(i))return;
@@ -501,14 +501,14 @@ function tool(i){
  const partial=!closeSettings()&&!ui.botPage&&!ui.drawer&&$('.work')&&$('.pair')&&!$('.multiDock')&&!$('.chat.duo');
  if(lay().mode===4)leaveCompare();
  ui.botPage=false;
- toolTray.select(i);
+ if(automatic)toolTray.reveal();else toolTray.select(i);
  lay().tool=i;lay().closed=false;ui.mobileTool=true;ui.drawer=false;ui.detail=null;
  if(!partial){update();const panel=$('.workBody');if(panel)panel.scrollTop=0;return}
  closeModal();closePop();
  const focused=document.activeElement.closest('.work');
  const pair=$('.pair');
  pair.classList.add('showTools');
- if(pair.classList.contains('trayClosed')&&$('.work',pair)?.dataset.active===String(i)){
+ if(!automatic&&pair.classList.contains('trayClosed')&&$('.work',pair)?.dataset.active===String(i)){
   // Closing the tray only hides its existing editor. Re-open it in place.
   syncExpansion();centre.resized();gitView.mount();
   $('.toolShelf .selected')?.focus({preventScroll:true});

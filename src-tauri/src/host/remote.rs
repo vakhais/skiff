@@ -574,7 +574,7 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
                 return Err(DENY.into());
             }
         }
-        if matches!(a["op"].as_str(), Some("agentTool" | "agentWorkerTool")) {
+        if agent_tool(a) {
             drop(r);
             return super::tools::delegation::serve(&h, a, client);
         }
@@ -720,7 +720,7 @@ fn converse(sock: TcpStream, (ip, id, pk): (Ipv4Addr, &str, &str), link: &Value,
     if args["op"]=="startPreview" || args["op"]=="gitRead" || args["op"]=="fileText" || args["op"]=="restore" || args["op"]=="cite" || args["op"]=="queue" && args["action"]=="handoff" {
         wait_for(ws.get_ref(), 25)?;
     }
-    if matches!(args["op"].as_str(), Some("agentTool" | "agentWorkerTool")) && args["method"]!="outcome" || args["op"]=="projectTool" {
+    if agent_tool(&args) && args["method"]!="outcome" || args["op"]=="projectTool" {
         wait_for(ws.get_ref(), 70)?;
     }
     let reply = verify(pk, &read(&mut ws)?)?;
@@ -730,6 +730,9 @@ fn converse(sock: TcpStream, (ip, id, pk): (Ipv4Addr, &str, &str), link: &Value,
     Ok(reply[2].clone())
 }
 
+fn agent_tool(request: &Value) -> bool {
+    matches!(request["op"].as_str(), Some("agentTool" | "agentWorkerTool" | "pairedTool" | "pairedWorkerTool"))
+}
 pub(super) fn agent_peer(h:&Host, id:&str) -> R<Value> {
     h.remote.lock().unwrap().peers.get(id).cloned().ok_or_else(||DENY.into())
 }
@@ -1176,9 +1179,53 @@ impl ToolRoom {
         self.device.is_empty() && self.peer.is_null()
     }
 }
+/// What a project turn can request through its authenticated viewer. Keep the
+/// grants for the turn so an off/on cycle also invalidates old handles.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct ProjectTools {
+    pub web: bool,
+    pub direct: bool,
+    stamp: Value,
+}
 impl Remote {
-    fn display_name(&self)->String {
+    pub(super) fn display_name(&self)->String {
         if self.alias.is_empty(){machine()}else{self.alias.clone()}
+    }
+    pub(super) fn project_tools(&self, room: Option<&ToolRoom>) -> ProjectTools {
+        let Some(viewer) = room.filter(|g| g.device != "local") else {
+            // A local turn needs no inbound grant to use its own computer.
+            let paired = !self.peers.is_empty() || self.computer && !self.devices.is_empty();
+            return ProjectTools { web: paired, direct: paired, stamp: Value::Null };
+        };
+        let Some(d) = self.devices.get(&viewer.device).filter(|d| d["computer"] == true) else {
+            return ProjectTools::default();
+        };
+        ProjectTools {
+            web: d["browserAccess"] == true,
+            direct: d["directTools"] == true,
+            stamp: json!([d["browserGeneration"],d["directGeneration"],d["link"]]),
+        }
+    }
+    pub(super) fn allows_project_tool(&self, room: &ToolRoom, web: bool) -> bool {
+        self.devices.get(&room.device).is_some_and(|d|
+            d[if web { "browserAccess" } else { "directTools" }] != false)
+    }
+    /// The project host is the only sender. For an instruction from a third
+    /// computer the target must also know and allow the original viewer.
+    pub(super) fn paired_tool(&self, a: &Value, sender: &str, web: bool) -> Option<ToolRoom> {
+        let viewer = a["viewer"].as_str().filter(|v| !v.is_empty() && *v != "local" && *v != sender)?;
+        let mut grant = self.computer_tool(a, sender, web)?;
+        let other = self.computer_tool(a, viewer, web)?;
+        let stamp = json!([grant.peer, other.peer, viewer]);
+        grant.peer = json!([Value::Null,stamp]);
+        Some(grant)
+    }
+    // A live tab is reached directly from the viewer, even when a third
+    // computer is running the project. The page id grants no access by itself.
+    pub(super) fn panel_viewer(&self, page: &str, device: &str) -> Option<ToolRoom> {
+        let mut g = self.computer_tool(&json!({"session":format!("@computer:{page}"),"start":0}),device,true)?;
+        if device == "local" { g.device.clear(); }
+        Some(g)
     }
     // Independent grants never enter rooms, file access, git or project execution.
     fn computer_tool(&self,a:&Value,device:&str,web:bool)->Option<ToolRoom>{
@@ -1674,6 +1721,9 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
         }
         if let Some(grant) = r.browser_allowed(sid,device) {
             result["browserWaiting"]=json!(super::tools::browser_waiting(h,&grant));
+            if let Some(page) = h.tools.panel.get(sid,device,Some(&grant),Some(&r.project_tools(Some(&grant)))) {
+                result["browserPanel"] = page;
+            }
         }
         return Ok(result);
     }
@@ -2688,6 +2738,8 @@ mod effect_tests;
 #[cfg(test)]
 mod pairing_tests;
 
+#[cfg(test)]
+mod paired_tools_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

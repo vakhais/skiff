@@ -315,7 +315,8 @@ impl Profile {
         };
         self.enabled
             && allowed
-            && (if scope.repo=="@computer" {self.computer_wide} else {self.repos.contains(&scope.repo)})
+            && (if scope.repo=="@computer" {self.computer_wide}
+                else {self.repos.contains(&scope.repo) || self.computer_wide && scope.actor != Actor::User})
             && (scope.actor == Actor::User || scope.tier >= 2)
     }
     /// Which of the layers of `decision` makes it ask: what the user set for
