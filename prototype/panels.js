@@ -437,7 +437,7 @@ function toolMachine(host='',offline=false,peer=''){
  const name=host||remoteUI.machine(),title='실행 컴퓨터 · '+name+(offline?' · 연결 끊김':'');
  return '<span class="toolMachine row '+(offline?'gold':'')+'" data-peer="'+esc(peer)+'"'+(offline?' data-offline':'')+' title="'+esc(title)+'" aria-label="'+esc(title)+'">'+ic(offline?'Wifi':(host||!mac?'Monitor':'Laptop'),14)+'<span class="cut">'+esc(name)+'</span></span>'
 }
-// Tools that run somewhere else say so in a row of their own. This computer needs none.
+// An independently selected computer keeps its own place above the tool.
 function toolPlace({host='',offline=false,peer='',synced='',go=''}){
  const body=toolMachine(host,offline,peer)+(offline?'<small class="end cut">연결 끊김'+(synced?' · 마지막 동기화 '+esc(synced):'')+'</small>':'')+(go?ic('ChevronDown',12,offline?'':'end'):'');
  return go?btn(go,body,'toolPlace browserComputer'+(offline?' gold':''),'실행 컴퓨터 바꾸기'):'<div class="toolPlace row'+(offline?' gold':'')+'">'+body+'</div>'
@@ -461,19 +461,20 @@ function toolMore(){
 }
 function toolTab(i,action,on,attrs='',reason=''){
  return btn(action,ic(toolIcons[i],13)+'<span>'+toolNames[i]+'</span>',selected(on),reason||toolNames[i],
-  'aria-label="'+toolNames[i]+'" aria-pressed="'+on+'" '+attrs+(reason?' disabled':''))
+  'data-tool-index="'+i+'" aria-pressed="'+on+'" '+attrs+(reason?' disabled':''))
 }
 function toolsPanel(tabs=lay().order,active=lay().tool,side=''){
  const l=lay(),kind=toolKind(active),pin=cur().provider&&kind&&browserComputer.selected(kind);
  return `<aside class="work col" data-zone="tools" data-side="${side}" data-active="${active}">
   <div class="toolHead row">
   <div class="toolContext row">${ic('Folder',14,'accent')}<b class="cut">${esc(workspaceLabel(cur()))}</b><span class="small cut">${esc(cur().provider?'':toolHost())}</span></div>
-  ${cur().provider?toolMachine(pin?.host,false,pin?.peer||''):''}
+  <span class="toolCaption row">${ic(toolIcons[active],14)}${toolNames[active]}</span>
+  ${cur().provider&&!pin?(kind?browserComputer.button('',false,kind):toolMachine()):''}
   <span class="grip" draggable="true" data-grip="tools" title="끌어서 패널 이동">${ic('GripVertical',13,'dim')}</span>
   <div class="tools row">${each(tabs,i=>toolTab(i,'tool:'+i,active===i,'draggable="'+!desktop.enabled+'" data-tab="'+i+'"'))}</div>
   ${btn('toolList',ic('LayoutList',13),'flatIc toolList','탭 목록','aria-haspopup="listbox"')}
   ${!desktop.child&&(cur().provider||desktop.enabled)?btn('toolMore',ic('Ellipsis',15),'flatIc','패널 메뉴','aria-haspopup="menu" aria-expanded="false"'):''}
-  ${btn('expandTool','','expandTool flatIc','도구 전체 화면')}</div>
+  ${btn('expandTool','','expandTool flatIc','도구 전체 화면')}${toolTray.close()}</div>
   ${pin?browserComputer.button('',false,kind):''}
   <div class="scroll workBody">${cur().provider&&kind&&active!==2&&browserComputer.selected(kind)?browserComputer.panel(kind):cur().provider&&active===1?(lay().mode===3&&!desktop.child&&!ui.expanded?reviewView.side():gitView.slot()):cur().localId&&active===5?projectFiles(cur()):cur().provider&&active===0?'<div class="pad liveInspector"></div>':ui.detail!==null&&active===0?workerDetail(ui.detail):[[summaryPanel,tilesPanel,summaryPanel,summaryPanel,summaryPanel,compactPanel][l.mode],l.mode===3&&!ui.showHistory?reviewPanel:gitPanel,webPanel,termPanel,dbPanel,filesPanel][active]()}</div>
  </aside>`

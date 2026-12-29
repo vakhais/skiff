@@ -122,8 +122,48 @@ const reviewView=(()=>{
  const files=v=>v.data?.files||[];
  // The parts of a file that can be chosen.
  const free=f=>f.why?[]:(f.blocks||[]).filter(b=>!b.why).map(b=>b.id);
+ const readRun=(s,run,worker)=>restores.of(s).call({action:'blocks',of:{run},...(worker?{worker}:{})});
+ // Answer previews use the recorded run, never a diff of today's checkout.
+ // Ask only on disclosure. Keep source out of the transcript and its caches.
+ async function previewFile(el){
+  const body=el.lastElementChild,{run,path}=el.firstElementChild.dataset;
+  const request=el.preview=(el.preview||0)+1;
+  body.replaceChildren();
+  if(!el.open||!el.isConnected||!run||!path)return;
+  const s=subject(),start=s.peer?.start,history=el.closest('.historyInner');
+  const pending=()=>el.isConnected&&el.open&&el.preview===request;
+  const valid=()=>pending()&&restores.able(s)&&!problem(s)&&
+   (s.peer?history?.id==='peerLog'&&remoteUI.current()===s.peer&&s.peer.start===start:
+    !remoteUI.current()&&s===cur()&&history?.dataset.session===s.uid);
+  const message=t=>{const note=document.createElement('small');note.setAttribute('role','status');note.textContent=t;body.replaceChildren(note)};
+  const unavailable=()=>{if(pending())message('지금은 변경 내용을 볼 수 없어요.')};
+  if(!valid())return unavailable();
+  message('변경 내용을 읽는 중…');
+  try{
+   const got=await readRun(s,run);
+   if(!valid())return unavailable();
+   const files=got.files?.filter(f=>f.path===path);
+   // A multi-repository run can contain the same relative path more than once.
+   const f=files?.length===1&&files[0];
+   if(!f||got.why||f.why||!f.text||f.text.length>65536)
+    return message('변경 검토에서 파일 상태를 확인하세요.');
+   const patch=reviewRows({text:f.text,clipped:f.clipped});
+   if(!patch.rows.length)return message('표시할 코드 차이가 없어요.');
+   const rest=patch.more||patch.rows.length>16;
+   body.innerHTML='<div class="rvCode">'+reviewCode(patch.rows.slice(0,16),false)+'</div>'+
+    (rest?'<small>일부만 표시 · 전체 내용은 변경 검토에서 확인하세요.</small>':'')
+  }catch{
+   if(valid())message('변경을 불러오지 못했어요. 다시 펼쳐 보세요.');
+   else unavailable()
+  }
+ }
+ document.addEventListener('toggle',e=>{
+  if(e.target.classList?.contains('turnFile'))previewFile(e.target);
+  else if(!e.target.open&&e.target.classList?.contains('changeSummary'))
+   for(const file of e.target.querySelectorAll('.turnFile[open]'))file.open=false
+ },true);
  async function runData(v){
-  const s=subject(),got=await restores.of(s).call({action:'blocks',of:{run:v.run},...(v.only?{worker:v.only}:{})}),ids=new Map();
+  const s=subject(),got=await readRun(s,v.run,v.only),ids=new Map();
   const list=got.files.map(f=>{
    const id=[f.project,f.worker||'',f.path].join('|'),n=ids.get(id)||0,sum=sign=>f.text?f.text.split('\n').filter(x=>x[0]===sign).length:null;
    ids.set(id,n+1);

@@ -23,7 +23,7 @@ function paired(room={},{files=[],queued={},given={},found={},more=[],setting}={
  const menus=[],calls=[],notes=[],told=[],moved=[];
  const row={id:'s',start:1,session:true,scope:'p:x',name:'대화',repo:'repo',provider:'codex',gitRead:true,
   composer:{rev:1,mode:2,cap:4,model:'m'},place:{location:'auto',kind:'folder',git:true},...room};
- const dock={querySelector:()=>({})},foot={get shown(){return dock.head}},list={contains:()=>false};
+ const foot={get shown(){return this.rendered}},dock={querySelector:q=>q==='.compFoot'?foot:{}},list={contains:()=>false};
  const draft={value:'쓰던 글',closest:()=>dock,setAttribute(){},focus(){}};
  const find=q=>found[q]||(q==='#peerDraft'?draft:['#peerTeam','#pendingQueue','#peerEdit','#peerNotes','#peerCites'].includes(q)?list:
   q.startsWith('[data-go=')&&foot.shown?.includes(q.slice(1,-1))?{go:q}:null);
@@ -48,7 +48,7 @@ function paired(room={},{files=[],queued={},given={},found={},more=[],setting}={
  };
  return {openForTest,catalog,peerCrews,changeSetting,keeps,`;
  const remote=page([read('places.js'),...files.map(read),source.slice(0,end)+open+source.slice(end+' return {keeps,'.length)],{...base(),
-  $:find,composerContext:ctx=>ctx.location,
+  $:find,liveDockBar:bar=>bar.tools,
   createPeerQueue:()=>queue,createPeerTeam:()=>({progress:()=>null,bar:()=>'',tick(){},stop(){}}),localHost:()=>host,state:{sessions:[]},cur:()=>null,desktop:{enabled:true},executionModes:[2,4,5],
   browserDrafts:quiet({}),chatFind:quiet({}),peerSearch:quiet({}),pickedRefs:quiet({chips:()=>''}),providerNames:{codex:'Codex'},toast:v=>notes.push(v),
   recoverMoved:(reply,go)=>moved.push(go),

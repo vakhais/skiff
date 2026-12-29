@@ -36,7 +36,7 @@ function paired({tool='sql',cites=1,answer,find=()=>null}={}){
  return {openForTest,updateTools,keeps,`;
  const remote=page(source.slice(0,end)+open+source.slice(end+' return {keeps,'.length)+'\nreturn remoteUI',{
   $:find,$$:()=>[],esc,ic:n=>'['+n+']',ib:()=>'',ui:{},dialog:{},mac:false,lay:()=>({mode:0,order:[]}),centre:{active:()=>null},
-  btn:(go,html)=>`<button data-go="${go}">${html}</button>`,toolNames:[],toolTab:()=>'',
+  btn:(go,html)=>`<button data-go="${go}">${html}</button>`,toolNames:[],toolIcons:[],toolTray:quiet({}),toolTab:()=>'',
   window:{setInterval(){},addEventListener(){}},document:{querySelector:()=>null,addEventListener(){},createElement:element,activeElement:null},
   createPeerQueue:()=>quiet({items:()=>[],unmade:()=>[],status:()=>({}),recovery:()=>[]}),createPeerTeam:()=>quiet({}),
   state:{sessions:[]},cur:()=>null,desktop:{enabled:true},executionModes:[2,4,5],providerNames:{codex:'Codex'},

@@ -7,7 +7,6 @@ function webEntry(name,meta,page=false,attention=false){
 }
 const peerBrowser=(()=>{
  const sessions=new Map();
- const hidden=()=>document.hidden;
  const offline=e=>String(e?.message??e).startsWith('remote_offline:');
  let mounted=null;
  const env={development:'개발',staging:'스테이징',production:'운영'};
@@ -49,6 +48,8 @@ const peerBrowser=(()=>{
   let stopped=false,timer=0,loading=null,pending=null,selected=null,content='',controls=[],listData=[],zoom=false,mark=null;
   const valid=()=>!stopped&&box.isConnected&&r.start===start&&r.browserAccess&&!r.offline&&(r.local||scope===browserDrafts.remote(r));
   const panel=box.closest('.sharedPair')||box.parentElement;
+  const tray=box.closest('.pair');
+  const hidden=()=>document.hidden||tray?.classList.contains('trayClosed');
   const el=sel=>box.querySelector(sel);
   const message=(text,error=false)=>{
    const m=el('[role=status]');if(m){if(m.textContent!==text)m.textContent=text;m.classList.toggle('gold',error)}
@@ -90,8 +91,20 @@ const peerBrowser=(()=>{
    mark=null;box.replaceChildren()
   }
   // Observe only ancestors being replaced, not every streaming text edit.
-  const observer=new MutationObserver(()=>{if(!box.isConnected&&mounted?.room===r)unmount()});
-  for(let node=box.parentElement;node;node=node.parentElement)observer.observe(node,{childList:true});
+  let closed=!!tray?.classList.contains('trayClosed');
+  const observer=new MutationObserver(()=>{
+   if(!box.isConnected){if(mounted?.room===r)unmount();return}
+   if(!tray||closed===tray.classList.contains('trayClosed'))return;
+   closed=!closed;
+   if(closed){clearTimeout(timer);pending=null}
+   else if(!hidden()&&valid()&&!loading){
+    // Retain the address draft or drawing, but never replay a click after reopening.
+    if(!el(mark?'.peerMark':s.page?'.peerScreen':'.peerPages'))resume();
+    else run('poll')
+   }
+  });
+  for(let node=box.parentElement;node;node=node.parentElement)
+   observer.observe(node,node===tray?{childList:true,attributeFilter:['class']}:{childList:true});
   mounted={room:r,setLabel,stop(){
    observer.disconnect();
    stopped=true;pause();big(false);
@@ -661,7 +674,7 @@ const peerBrowser=(()=>{
     if(!e.repeat)el('[data-web=input]')?.click()
    }
   };
-  resume()
+  if(!hidden())resume()
  }
  return {mount,leave,unmount,renamed,canContinue,opened}
 })();

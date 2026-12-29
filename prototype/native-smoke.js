@@ -79,8 +79,7 @@
    else{click('dockMenu');click(n===4?'dock:left':'dock:bottom')}
   }else{
    if(!projectHome()||!$('#history [data-go=localCreate]')||$('#draft')||inboxCount()||$('.stage').textContent.includes('Harbor'))throw Error('native landing');
-   const homeTasks=$('.work[data-active="home"]');
-   if(!homeTasks?.querySelector('.empty')||homeTasks.querySelector('[data-go="inbox"]')||homeTasks.textContent.includes('확인할 대화'))throw Error('duplicate inbox in empty task panel');
+   if($('.stage .work,.stage [data-go="inbox"]')||$$('.tree [data-go="inbox"]').length!==1)throw Error('landing should have only the explorer inbox');
    $('.tree .navRow.waiting').click();
    if(!dialog.open||!$('#realRequests'))throw Error('inbox from explorer');
    closeModal();
@@ -110,7 +109,7 @@
    click('parent');
    if(cur().parent!==null||$('.workerSwitch'))throw Error('main conversation');
    click('viewMenu');click('mode:5');
-   if(!$('.work')||!$('#draft')||$('[data-go="collapse"]'))throw Error('pinned focus layout');
+   if(!$('.trayClosed')||$('.work').getClientRects().length||!$('#draft')||$('[data-go="collapse"]'))throw Error('focus layout');
    click('mode:3');
    if(!$('.gitPanel')||!$('.reviewCenter'))throw Error('review layout');
    click('viewMenu');click('layouts');dialog.querySelector('[data-go="mode:0"]').click();ui.repo=0;ui.commit=0;ui.db='harbor-dev';click('tool:4');
@@ -263,10 +262,10 @@
     t.team={phase:'done',members:[w.uid],goal:'Review'};
     t.messages=[{me:true,text:'Review',time:'12:01'},{teamPlan:true,text:'Plan',time:'12:02'}];
     localRoots.push(root);state.current=state.sessions.length;state.sessions.push(t,w);
-    lay().tool=0;lay().closed=true;render();
+    toolTray.select(0);lay().tool=0;lay().closed=true;render();
     {
      if(!$('.liveInspector .taskStep')||$('.sideBody .fileTree')||!$('.sessionEntry.selected')||
-      !$('.compDock .dockLocation')?.textContent.includes('main'))throw Error('live layout');
+      !$('.compDock .dockLocation')?.textContent.includes('main'))throw Error('live layout '+[$('.work')?.dataset.active,!!$('.liveInspector .taskStep'),!!$('.sessionEntry.selected'),$('.compDock .dockLocation')?.textContent].join('/'));
      // Native WebView, fixture catalog, no CLI launch. Exercise the shipped
      // picker rather than directly changing the saved conversation.
      const initial=agentModels.codex;
@@ -325,7 +324,7 @@
      if(!$('.activeProject .sessionEntry.selected')||!$('[data-go="closeSession"]'))throw Error('active project unfold');
      click('closeSession');
      if(hostStore.mirrored(closedViewKey))throw Error('closed session is a local view preference');
-     if(!projectHome()||$('#draft')||$('.tree [aria-current="true"]')||!$('.work[data-active="home"]')||
+     if(!projectHome()||$('#draft')||$('.tree [aria-current="true"]')||$('.stage .work')||!$('.welcomeActions')||
         cur()!==t||state.sessions.length!==count||localStorage.getItem(closedViewKey)!==uid)throw Error('close session view');
      render();
      if(!projectHome()||t.run!==run||t.status!=='실행 중'||t.messages!==history||t.draft!=='draft')throw Error('closed session run');
@@ -483,7 +482,7 @@
     if($('.liveInspector [data-go^="localModeSet:"]'))throw Error('duplicated permission controls');
     const chatBefore=cur(),draftBefore=chatBefore.draft,groupsBefore=JSON.stringify(state.repoGroups);
     $('.projectHeading [data-go="localCreate"]').click();
-    if(!$('.chat>#projectPage [data-go="localAdd"]')||!$('.projectTab.selected')||ui.settingsPage||dialog.open||!$('.tree').offsetWidth||!$('.work').offsetWidth)throw Error('project tab from explorer');
+    if(!$('.chat>#projectPage [data-go="localAdd"]')||!$('.projectTab.selected')||ui.settingsPage||dialog.open||!$('.tree').offsetWidth||$('.work'))throw Error('project tab from explorer');
     if(!$('#projectPage [data-go="localManifest"]')||$('#projectPage #projectTitle')||$('#projectPage [data-go="localSave"]'))throw Error('choose repositories before details');
     const mock={id:'preview',name:'workspace',path:'example/workspace',registered:false,level:4};
     addProjectFolders(projectEdit,{picked:[mock.id],repos:[mock],name:mock.name,token:'preview'});
@@ -603,7 +602,7 @@
     await until('file docking',()=>!desktop.out&&$('.work[data-active="5"]'));
     if(!$('#draft').value.startsWith('draft @')||w.draft)throw Error('reference destination');
     forgetTrees(rid);localRoots=localRoots.filter(x=>x!==root);
-    state.current=original;state.sessions.splice(-2);lay().tool=0;render()
+    state.current=original;state.sessions.splice(-2);toolTray.select(0);lay().tool=0;render()
    }
    // The native store must survive cold reads and an old snapshot arriving
    // after a family is permanently removed. Only use this disposable fixture.

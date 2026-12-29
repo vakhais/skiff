@@ -25,6 +25,8 @@ async function main(){
    ctx.fillStyle='#337';ctx.fillRect(270,160,300,200);
    const image=canvas.toDataURL('image/jpeg').split(',')[1];
    window.testMount=(mode,width)=>{
+     stage.classList.toggle('pair',mode==='tray');
+     stage.classList.toggle('trayClosed',mode==='tray');
     stage.style.width=width+'px';
     window.requests=[];
     let owner=false,busy=mode==='busy',version=4;
@@ -71,7 +73,7 @@ async function main(){
       return rpc(args)
      };
      const local=Function('toolSurface','cur','localHost','webPanel',window.liveSource+';return liveBrowser')(
-       {live:()=>true,repo:()=>'r',settings:()=>'',entries:()=>rows},()=>({uid:'s'}),()=>({command}),()=>local.panel(rows));
+       {live:()=>true,repo:()=>'r',heading:()=>'',entries:()=>rows},()=>({uid:'s'}),()=>({command}),()=>local.panel(rows));
      stage.onclick=e=>{
       const go=e.target.closest('[data-go]')?.dataset.go;
       if(go){e.stopPropagation();local.action(...go.split(':').slice(1))}
@@ -98,6 +100,23 @@ async function main(){
     nodes.filter(n=>n.clientWidth&&n.scrollWidth>n.clientWidth+1).map(n=>n.className));
    assert.deepEqual(overflowing,[])
   }
+  // The last tool can be a remote browser even while the tray is hidden.
+  // No background read or replay of an input, and no lost address draft.
+  const closeTray=hidden=>page.locator('#peerBrowser').evaluate((b,h)=>b.parentElement.classList.toggle('trayClosed',h),hidden);
+  await page.evaluate(()=>testMount('tray',440));
+  await page.waitForTimeout(60);
+  assert.equal(await page.evaluate(()=>requests.length),0);
+  await closeTray(false);await tool('show-0').waitFor();await ready();
+  const address=page.locator('#peerBrowser [data-web-address]');
+  await address.fill('localhost:4123/work');
+  await closeTray(true);
+  const reads=await page.evaluate(()=>requests.length);
+  await page.waitForTimeout(1650);
+  assert.equal(await page.evaluate(()=>requests.length),reads);
+  await closeTray(false);
+  await page.waitForFunction(n=>requests.length>n,reads);await ready();
+  assert.equal(await address.inputValue(),'localhost:4123/work');
+  assert.deepEqual(await actions(),[]);
   for(const [i,width] of [220,240,326,659,1140].entries()){
    await open('link'+i,width);await fits();
    await tool('mark').click();await ready();await fits();

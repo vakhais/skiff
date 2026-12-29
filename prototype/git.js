@@ -13,7 +13,10 @@ const gitView=(()=>{
  const scope=s=>shared()?JSON.stringify([shared().key,shared().host,shared().crewId,sharedRepos(shared())]):
   JSON.stringify([s.uid,s.localId,modeOf(s),roots(s).map(r=>[r.id,r.name,r.level]),ui.botPage]);
  const enabled=()=>!ui.botPage&&(shared()?shared().gitRead&&!shared().offline:!!cur()?.provider);
- const open=()=>!!document.querySelector('[data-git-slot]')||(!shared()&&desktop.gitOut);
+ const open=()=>{
+  const slot=document.querySelector('[data-git-slot]');
+  return !!slot&&!slot.closest?.('.trayClosed')||(!shared()&&desktop.gitOut)
+ };
  const empty=label=>'<div class="gitNote">'+esc(label)+'</div>';
  const slot=()=>'<section class="gitLive col" data-git-slot="panel" aria-label="Git 내역"></section>';
  function init(s){
@@ -198,7 +201,7 @@ const gitView=(()=>{
  }
  const pauseWatch=()=>document.hidden&&!desktop.gitOut;
  function watch(){
-  clearTimeout(watchTimer);
+  clearTimeout(watchTimer);watchTimer=null;
   if(!current||!open()||desktop.child||pauseWatch())return;
   watchTimer=setTimeout(checkOutside,current.remote?15000:6000)
  }
@@ -231,7 +234,8 @@ const gitView=(()=>{
   reviewView.mount();centre.mount();
   if(shared()&&desktop.gitOut)desktop.syncGit(null);
   if(!enabled()||!open()){
-   clearTimeout(watchTimer);composing=false;
+   clearTimeout(watchTimer);watchTimer=null;composing=false;
+   if(current&&currentView(current)&&document.querySelector('.trayClosed [data-git-slot]'))return;
    if(current){++generation;current=null;positions.clear()}
    if(desktop.gitOut)desktop.syncGit(null);
    return
@@ -244,6 +248,9 @@ const gitView=(()=>{
    return
   }
   const v=current;
+  // A hidden tray stops its timer. Showing the same slot needs no re-query
+  // of its history, but must resume checking for external changes.
+  if(!watchTimer&&!v.loading)watch();
   if(force)load(v);
   else if(detailed(v)&&v.base&&!v.loading&&!v.detail&&!v.patch&&v.choice!=='trees'&&(v.commits.length||v.base.files.length)){
    // The list was opened on its own; now its detail has room too.
@@ -611,6 +618,14 @@ const gitView=(()=>{
   if(desktop.child)return desktop.gitAction({uid:v.uid,revision:v.revision,action,index,query});
   if(!currentView(v)||!open())return;
   remember();
+  // A user may switch tabs while status is loading after closing a review.
+  // Keep that request and apply the last choice when its snapshot arrives.
+  // Once the base is present, load() invalidates the earlier tab's response.
+  if(['log','changes','trees','compare'].includes(action)){
+   if(action==='trees'&&v.remote||!v.base&&v.loading!=='status')return;
+   v.choice=action;v.inline=false;v.page='list';positions.clear();
+   return v.base?load(v,'filter'):publish(v)
+  }
   if(v.loading&&action!=='repo'&&!['refresh','root','home'].includes(action))return;
   let n=Number(index);
   if(action==='step'){
@@ -634,11 +649,6 @@ const gitView=(()=>{
   if(!v.base)return;
   if(action==='mention')return mention(v,index);
   if(action==='cite')return cite(index,v,v.commits[v.selected],files(v)[v.file],v.detail,v.patch);
-  if(['log','changes','trees','compare'].includes(action)){
-   if(action==='trees'&&v.remote)return;
-   v.choice=action;v.inline=false;v.page='list';positions.clear();
-   return load(v,'filter')
-  }
   if(action==='ref'||action==='search'){
    if(action==='search')v.input=v.query=String(query||'').trim().slice(0,128);
    else{v.ref=n===-2?'HEAD':v.base.branches[n]?.id||'';v.refName=v.base.branches[n]?.name||''}

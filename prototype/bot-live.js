@@ -30,7 +30,7 @@ const liveBots=(()=>{
    '<span class="row cPill" title="'+esc(title)+'">'+mark+'</span>';
   const stop=r?.run&& !r.offline;
   const send=!r?.blocked&&!r?.offline&&(!!r?.rows||t&&!t.home&&!t.live&&!t.roomId)&&!r?.run;
-  return '<span class="grow"></span>'+agent+'<span class="row" id="peerControl">'+(stop?
+  return location(t,r)+'<span class="grow"></span>'+agent+'<span class="row" id="peerControl">'+(stop?
    ib('peer:cancel','Square','응답 중단','cIc',15):
    btn(t?'botSend':'peer:send',ic('ArrowUp',16),'sendIcon',who+'에게 보내기',send?'':'disabled'))+'</span>'
  }
@@ -41,14 +41,12 @@ const liveBots=(()=>{
   if(t&&!profiles[t.bot])return '<main class="chat col">'+history+'<div class="small pad">연결된 봇이 없는 이전 기록</div></main>';
   return '<main class="chat col">'+history+
    '<div class="composer liveComposer botComposer"><div id="botProblem" class="small gold" role="status"></div><div class="entry compDock">'+
-   '<div class="dockContext">'+location(t,r)+'</div><textarea id="'+(t?'botDraft':'peerDraft')+'" rows="2" aria-label="'+esc(name)+'에게 메시지 입력" placeholder="'+esc(name)+'에게 메시지 입력…">'+esc(t?.draft||'')+'</textarea>'+
+   '<textarea id="'+(t?'botDraft':'peerDraft')+'" rows="2" aria-label="'+esc(name)+'에게 메시지 입력" placeholder="'+esc(name)+'에게 메시지 입력…">'+esc(t?.draft||'')+'</textarea>'+
    '<div class="row inputBar compFoot">'+actions(t,r)+'</div></div></div></main>'
  }
  function paint(r){
   const t=r.botThread,bar=$('.botComposer .compFoot');
   if(!bar)return;
-  const context=$('.botComposer .dockContext'),next=location(t,r);
-  if(context&&context.shown!==next){patchLiveContent(context,next,true);context.shown=next}
   const html=actions(t,r);
   if(bar.shown!==html){patchLiveContent(bar,html,true);bar.shown=html}
   const issue=$('#botProblem');
@@ -105,7 +103,7 @@ const liveBots=(()=>{
   const title=r.home?r.name:r.botName+' · '+r.name;
   const tab=viewTab('showChat','<span id="peerBotTitle" class="cut">'+esc(title)+'</span>',true,title,
    {cls:'chatTab',close:ib('peer:back','X','대화 닫기','flatIc',13)});
-  return '<div class="desk botDesk'+(ui.botFold?' noTree':'')+'">'+rail()+botSide()+
+  return '<div class="desk botDesk'+(ui.botFold?' noTree':'')+'">'+botSide()+
    '<div class="stage col"><header class="appbar row" data-tauri-drag-region>'+ib('botList','PanelLeft','봇 목록','flatIc treeOpen',15)+
    viewTabs(tab)+'<span class="dragSpacer grow" data-tauri-drag-region></span><small id="peerNetwork" role="status" class="connecting">연결 중</small>'+
    '<div class="row headerActions">'+botPanelToggle()+'</div>'+desktop.controls()+'</header>'+

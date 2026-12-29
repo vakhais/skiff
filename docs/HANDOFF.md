@@ -4,6 +4,18 @@
 
 ## 현재 상태
 
+### v0.5.3 차콜 데스크톱 화면 통합 · 2026-12-29
+
+- **작업 위치** · `main`에서 v0.5.2 위에 [차콜 화면 기준](design/CHARCOAL.md)을 반영했다. [화면 설계](09-ui-ux.md), [디자인 시스템](design/DESIGN_SYSTEM.md), [컴포넌트 가이드](design/COMPONENT_GUIDELINES.md)와 [업데이트 안내](25-release.md)를 맞췄다. 외부 시안의 데모 대화나 상태를 제품에 넣지 않았다.
+- **배포 준비** · 앱과 패키지 버전을 0.5.3으로 올렸다. `cargo check --offline`을 통과했고 잠금 파일에서 Skiff 버전만 바뀌었다. 정식 설치 폴더와 별개인 Windows 프리뷰에서 새 UI를 열어 둔 상태다. [배포 규칙](25-release.md#배포-규칙)에 따라 두 플랫폼의 설치 파일과 업데이트 ZIP을 검증한 뒤 공개한다.
+- **대화와 탐색** · `prototype/workspace.js`, `newchat.js`, `composer.js`, `projects.js`, `remote.js`, `bot-live.js`와 `style.css`가 대화와 탐색기를 구성한다. 왼쪽에 새 대화·검색·확인할 대화·프로젝트·봇을 모았다. 프로젝트 옆 +는 독립 등록 화면을 연다. 메인의 실제 답은 순서대로 쌓이고 워커 진행만 한 줄에서 갱신된다. `review.js`는 파일을 펼칠 때만 해당 실행 기록을 읽는다. 권한이 없거나 여러 저장소의 경로가 겹치면 내용을 추측하지 않는다.
+- **입력과 설정** · 새 대화에서 실행 위치를 선택하고, 대화 중에도 입력창에서 실행 컴퓨터를 확인할 수 있다. 브라우저·터미널·DB의 컴퓨터는 각 도구에서 독립적으로 선택한다. `model-picker.js`의 추론 강도 그래프와 키보드 조작을 유지했다. 설치가 필요한 공급자는 설정에서 돌아와도 초안이 남는다. `settings.js`와 `remote.js`의 컴퓨터 목록은 양방향 연결도 기기당 한 행으로 표시하며 기존 공유 범위를 유지한다.
+- **도구** · `prototype/tool-tray.js`와 `index.html`을 함께 관리한다. 상단의 도구 여섯 개는 기존 탭을 재사용한다. 보는 기기에만 마지막 도구와 열림 여부를 저장한다. 변경 검토에서 돌아오면 앞서 연 도구가 복원된다. 화면을 닫아도 입력 중인 주소·SQL·터미널 작업은 종료하지 않는다. `git.js`는 조회 중 탭을 바꿔도 마지막 선택을 따르고, `peer-browser.js`는 패널을 숨기면 화면 갱신을 쉰다. 분리 창과 여러 분할은 각자 탭을 유지한다.
+- **Windows·macOS 검증** · 격리 프로필로 `node --test --test-concurrency=5 prototype/*.test.cjs`(Mac은 동시 실행 수 4) 각 710건과 `./desktop.ps1 -Test`를 통과했다. 양쪽 `node tests/native/build.cjs REMOTE` 후 `SKIFF_REAL_PROVIDERS=0`에서 `node remote-test.cjs claude groups` 및 `node remote-test.cjs claude git`을 실행했다. 실제 두 기기에서 양방향 페어링, 메인 발화 누적과 워커 5명의 한 줄 진행 표본, 기기 선택, 초안, 패널 복귀, Git 비교와 권한 회수를 확인했다. 에이전트 출력은 시험용이다.
+- **Windows 추가 검증** · `tests/native/captures.cjs`의 `ux` 30건, `bot-ux` 13건, `tools` 23건, `git` 19건, `agent-setup` 6건에서 레이아웃 검사 오류 0건. 너비 390~2560px, 좁은 패널과 배율 모사를 포함했다. `agent-setup`은 `SKIFF_TEST_PROVIDER_SETUP=1`로 임시 프로필에 Codex·Claude Code를 설치하고 로그인 동작 노출, 모델 선택과 초안 복귀까지 확인했다. `tests/native/browser.cjs`로 격리 Lab의 주소 입력·화면 첨부·전송 대기열·재시작 후 마킹 복원을, `tests/native/peer-browser-input.cjs`로 원격 브라우저 입력과 숨김·다시 열기를 확인했다. 빌드 종류를 바꿀 때는 같은 출력 경로에서 순차 실행한다.
+- **정리** · 검증용 앱·데몬과 격리 Lab을 종료했다. 기존 정식 앱과 데몬의 PID는 두 기기 모두 유지됐다. 로컬 확인용 예시 화면 8개는 Git에서 제외되는 `out/charcoal-review/index.html`에 모았다.
+- **미검증과 다음 작업** · 이번에 구독 계정 로그인·실제 에이전트 응답, Mac 화면별 캡처와 물리 모니터 혼합 DPI, 설치본 자동 업데이트는 검사하지 않았다. 실사용 앱은 v0.5.2다. [봇과 루틴](06-bot-routine.md)의 실대화와 수동 실행은 유지했다. 후속 v0.6.0 2단계에서 시간 기반 실행을 다룬다.
+
 ### v0.5.2 정식 배포 · 2026-12-29
 
 - **배포** · [v0.5.2](https://github.com/vakhais/skiff/releases/tag/v0.5.2)를 공개했다. [배포 커밋](https://github.com/vakhais/skiff/commit/6e714c87208634c4bf280084d24b33b88eff9afb)으로 패키징했다. Windows와 Mac 모두 공개 업데이트 목록에서 새 ZIP과 서명을 찾았다. [패키지와 기존 데이터 검사](48-update-validation.md#release-052)를 참조한다.

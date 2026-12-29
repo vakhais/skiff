@@ -5,7 +5,7 @@
  const check=(v,label)=>{if(!v)throw Error(label)};
  async function until(fn,label){
   if(label.startsWith('remote ')||label.startsWith('peer ')||label.startsWith('read '))await log('waiting '+label);
-  const gitViewCheck=/^(remote Git log|remote changes|peer patch|peer branch compare)$/.test(label);
+  const gitViewCheck=/^(remote Git log(?: again)?|remote changes|peer patch|peer branch compare)$/.test(label);
   for(let i=0;i<(gitViewCheck?65:400);i++){
    if(await fn())return;
    if(gitViewCheck&&$('.gitNote.gold'))throw Error(label+' '+$('.gitNote.gold').textContent.slice(0,120));
@@ -406,14 +406,24 @@
    const read=(action,fields={})=>request('gitRead',{start:room.start,request:{action,...fields}});
    check(room.gitRead&&room.directTools&&room.browserAccess&&room.fileRead,'computer defaults');
    await remoteUI.view(room);
-   check($$('#peerTools .tools button:not(:disabled)').length===6,'six tabs');
-   const panel=$('#peerTools'),strip=panel.querySelector('.tools');
+   check($$('.toolShelf button:not(:disabled)').length===6,'six tabs');
+   await remoteUI.action('tool:tasks');
+   const panel=$('#peerTools');
    check(panel.querySelector('.toolMachine').textContent.includes(room.host),'execution host');
+   const wide=panel.querySelector('[data-go="peer:wide"]'),expand=wide.innerHTML;
+   wide.click();check($('.sharedPair.peerWide')&&expand!==wide.innerHTML,'peer tray expanded');
+   panel.querySelector('[data-go="hideTools"]').click();
+   check(!panel.getClientRects().length&&!$('.toolShelf .selected')&&!$('.peerWide')&&expand===wide.innerHTML,'peer tray hidden');
+   await remoteUI.view(room);
+   check(!$('#peerTools').getClientRects().length,'peer tray still hidden after reopening the conversation');
+   await remoteUI.action('tool:tasks');
+   check($('#peerTools').getClientRects().length&&$('.toolShelf [aria-pressed=true]')?.dataset.toolIndex==='0','peer tray opened');
+   const reopened=$('#peerTools'),tabs=$('.toolShelf');
    for(const width of [240,320,420]){
-    panel.style.flex='0 0 '+width+'px';
-    check(strip.scrollWidth<=strip.clientWidth+1,'tabs overflow at '+width)
+     reopened.style.flex='0 0 '+width+'px';
+     check(tabs.scrollWidth<=tabs.clientWidth+1,'tabs overflow at '+width)
    }
-   panel.style.flex='';
+   reopened.style.flex='';
    const tree=dir=>request('fileTree',{dir});
    const listing=await tree('files');
    check(listing.entries[0].name===other+' 한글.txt'&&!JSON.stringify(listing).includes('not sent'),'peer file names only');
@@ -440,7 +450,7 @@
    await until(async()=>{await remoteUI.refresh();return scope(false)},'opt out');
    // Git and files are tied to the checkout. The three independent tools
    // must still let the viewer choose another computer after a revocation.
-   const tab=id=>$('#peerTools [data-go="peer:tool:'+id+'"]');
+   const tab=id=>$('.toolShelf [data-go="peer:tool:'+id+'"]');
    check(!$('#peerFiles')&&tab('files').disabled&&tab('git').disabled&&!$('#peerTasks').hidden,'revoked checkout tabs');
    for(const id of ['browser','shell','sql']){
     check(!tab(id).disabled,'independent tab '+id);
@@ -461,6 +471,11 @@
    check(!(await read('log')).commits.some(c=>c.subject.includes(name)),'wrong host history');
    await blocked('gitRead',{start:room.start+1,request:{action:'status'}});
    await remoteUI.view(remoteUI.rooms().find(r=>r.peer===peer&&r.id===room.id));
+   await remoteUI.action('tool:files');
+   perform('mode:3');
+   check(tab('git')?.getAttribute('aria-pressed')==='true','review selects Git temporarily');
+   perform('mode:0');
+   check(tab('files')?.getAttribute('aria-pressed')==='true','return from review restores the chosen tool');
    await remoteUI.action('tool:git');
    await until(()=>!$('.gitWait')&&$$('.gitCommit').length===2&&$('.gitCommit')?.textContent.includes(other),'remote Git log');
    $('[data-go="vcs:changes"]').click();
@@ -468,10 +483,20 @@
    $('[data-go="vcs:file:0"]').click();
    await until(()=>$('.gitPatch')?.textContent.includes(other+' tracked change'),'peer inline patch');
    check(!!$('#peerDraft'),'inline patch kept the conversation');
+   const savedDraft=$('#peerDraft').value+' 확인 중';
+   $('#peerDraft').value=savedDraft;
+   $('#peerDraft').dispatchEvent(new Event('input',{bubbles:true}));
+   $('#peerTools [data-go="hideTools"]').click();
+   gitView.mount();
+   await remoteUI.action('tool:git');
+   check($('.gitPatch')?.getClientRects().length&&$('.gitPatch').textContent.includes(other+' tracked change'),'peer patch retained after reopening');
+   check($('#peerDraft').value===savedDraft,'peer draft retained after reopening');
    $('[data-go="vcs:review:0"]').click();
    await until(()=>$('.rvFiles')?.textContent.includes(other+' tracked change'),'peer patch');
    perform('mode:0');await remoteUI.action('tool:git');
+   // A click immediately after leaving review must also work during the status query.
    $('[data-go="vcs:log"]').click();
+   check($('[data-go="vcs:log"]')?.getAttribute('aria-pressed')==='true','Git log selection after review');
    await until(()=>!$('.gitWait')&&$('.gitCommit')?.textContent.includes(other),'remote Git log again');
    $('[data-go="vcs:commit:0"]').click();
    const reader=()=>$('.readView[data-read="git"]');
@@ -491,16 +516,17 @@
    if(mode==='groups'){
     const launch=()=>explorerAction('explorer:start:'+encodeURIComponent(merged.key));
     launch();
-    const computer=()=>$('#startComputer');
-    check(!dialog.open&&computer()?.options.length===2&&computer().selectedIndex===0,'one new-chat screen');
+    await newChat.action('where');
+    const computers=()=>$$('#newChatBar [data-choice="startComputer"]');
+    check(!dialog.open&&computers().length===2&&computers()[0].ariaPressed==='true','one new-chat screen');
     for(const i of [0,1,0]){
-     computer().selectedIndex=i;computer().dispatchEvent(new Event('change',{bubbles:true}));
+     computers()[i].click();
      const m=merged.members[i],v=newChat.view();
      check(v.root?.id===(m.peer?m.targets[0]:m.roots[0]).id,'checkout on selected host');
-     check(v.provider&&$('#newChatPrivate')&&$('#newChatGit').getBoundingClientRect().width>0,'host provider and privacy');
-     check($$('#newChatFoot button').map(el=>el.dataset.go).join()==='newChat:pick,newChat:modes,newChat:agents,newChat:models,newChat:send','first controls on both computers');
+     check(v.provider&&$('#newChatPrivate')&&$('#newChatBar').getBoundingClientRect().width>0&&$('#newChatGit'),'host provider and privacy');
+     check($$('#newChatFoot button').map(el=>el.dataset.go).join()==='newChat:pick,newChat:where,newChat:modes,newChat:models,newChat:send','first controls on both computers');
     }
-    newChat.leave();
+    skiffMenus.close();newChat.leave();
     check(explorerModel().forRoom(room).id===merged.id&&cur()===s,'no implicit session change');
     const activity=Array.from({length:6},(_,i)=>({command:'sample '+i,status:'completed',exitCode:i?0:1}));
     const saved=s.messages;

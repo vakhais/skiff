@@ -53,15 +53,28 @@ const botPins=(()=>{
    shortcuts.toggle(peer,scope);remoteUI.repaintTree()
   }}]
  }
+ function localRows(){
+  // Keep untouched starter profiles in the bot library, out of the project list.
+  const defaults=nativeProjects()?initialBots():[];
+  const used=new Set(threads.filter(t=>t.messages?.length||t.draft||!t.home).map(t=>t.bot));
+  return [...profiles.keys()].filter(i=>used.has(i)||!defaults.some(p=>p.name===profiles[i].name&&p.prompt===profiles[i].prompt))
+ }
  function rows(){
-  return each(shortcuts.list(profiles,remoteUI.rooms()),b=>{
+  // Pinned bots come first. A new bot is reachable without a separate pin.
+  const rooms=remoteUI.rooms(),pins=shortcuts.list(profiles,rooms);
+  const all=[...localRows(),...rooms.filter(r=>r.peer&&r.bot&&r.home)];
+  const id=b=>typeof b==='number'?'local/'+b:remoteUI.keyOf(b);
+  const pinned=new Set(pins.map(id));
+  const visible=[...new Map([...pins,...all].map(b=>[id(b),b])).values()];
+  return each(visible,b=>{
    const local=typeof b==='number',name=local?botName(b):b.name,host=local?'':b.host;
    return btn(local?'bot:'+b:'peer:room:'+remoteUI.keyOf(b),
     (local?botIcon(b,16):liveBots.icon(b,16))+'<span class="cut">'+esc(name)+'</span>'+
-    (host?'<small class="end cut">'+esc(host)+'</small>':''),'navRow botPin',name+(host?' · '+host:''))
+    (host?'<small class="end cut">'+esc(host)+'</small>':'')+(pinned.has(id(b))?ic('Pin',12,'fg3'):''),
+    'navRow botShortcut'+(pinned.has(id(b))?' botPin':''),name+(host?' · '+host:''))
   })
  }
- return {choice,rows}
+ return {choice,rows,localRows}
 })();
 const currentThread=()=>threads[ui.thread];
 const homeId=b=>threads.findIndex(t=>t.bot===b&&t.home);
@@ -70,8 +83,10 @@ const threadTitle=t=>t.home?botName(t.bot):t.name;
 const botChats=b=>threadIds(t=>t.bot===b&&!t.home&&t.routine==null);
 const botRuns=test=>threadIds(t=>t.routine!=null&&test(t));
 // botView: 'chat', 'routines' or 'new'. botRoutine: the routine being edited, or 'new'.
-Object.assign(ui,{thread:0,botView:'chat',botPanel:0,botRoutine:null,botTabs:{},botDetails:false,botDrawer:false,botFold:false,botHide:false,newBot:null,routineDraft:null});
+Object.assign(ui,{thread:0,botView:'chat',botPanel:0,botRoutine:null,botTabs:{},botDetails:false,botDrawer:false,botFold:false,botHide:true,newBot:null,routineDraft:null});
 const narrowPanel=()=>innerWidth<=950;
+const botPanelKey='skiff.view.botPanel.'+storageKey;
+try{ui.botHide=localStorage.getItem(botPanelKey)!=='open'}catch{}
 let beforeBots=null;
 function rememberBotOrigin(){
  if(!ui.botPage)beforeBots=remoteUI.bookmark()
@@ -134,13 +149,16 @@ function botSide(){
 }
 
 /* Centre: conversation tabs, or one of the two pages. */
-const botPanelToggle=()=>btn('botDetails',ic('PanelRight',16),'flatIc botToggle'+(ui.botHide?'':' open'),ui.botHide||narrowPanel()?'봇 패널 열기':'봇 패널 닫기');
+function botPanelToggle(){
+ const shown=narrowPanel()?ui.botDetails:!ui.botHide;
+ return btn('botDetails',ic('PanelRight',16),'flatIc botToggle'+(shown?' open':''),shown?'봇 패널 닫기':'봇 패널 열기','aria-expanded="'+shown+'"')
+}
 function botBar(){
  const drag=desktop.enabled?'data-tauri-drag-region':'',chat=ui.botView==='chat';
  return `<header class="appbar row" ${drag}>${ib('botList','PanelLeft','봇 목록','flatIc treeOpen',15)}
   ${nativeProjects()&&chat?ib('projects','ArrowLeft','이전 대화로 돌아가기','flatIc',15):''}${viewTabs(botTabs())}${chat&&ui.bot>=0&&(!nativeProjects()||ui.botFold||innerWidth<=1050)?ib('botChat','Plus','새 대화','flatIc tabAdd',15):''}
-  <span class="dragSpacer grow" ${drag}></span>${chat&&desktop.enabled?'<small id="peerNetwork" role="status"></small>':''}
-  <div class="row headerActions">${chat?(ui.bot>=0?menuButton():'')+botPanelToggle():''}</div>
+  ${chat&&ui.bot>=0?menuButton():''}<span class="dragSpacer grow" ${drag}></span>${chat&&desktop.enabled?'<small id="peerNetwork" role="status"></small>':''}
+  <div class="row headerActions">${chat?botPanelToggle():''}</div>
   ${desktop.enabled?desktop.controls():''}</header>`
 }
 function botTabs(){
@@ -408,7 +426,7 @@ function botFooter(){
 }
 function botWorkspace(){
  const chat=ui.botView==='chat';
- return `<div class="desk botDesk${ui.botFold?' noTree':''}">${rail()+botSide()}<div class="stage col">${botBar()}<div class="pair botPair${ui.botHide?' noInfo':''}">${chat?botChatPanel()+botInspector():botPage()}</div></div></div>${botFooter()}`
+ return `<div class="desk botDesk${ui.botFold?' noTree':''}">${botSide()}<div class="stage col">${botBar()}<div class="pair botPair${ui.botHide?' noInfo':''}">${chat?botChatPanel()+botInspector():botPage()}</div></div></div>${botFooter()}`
 }
 function sendBot(){
  if(nativeProjects())return remoteUI.sendBot(currentThread());
@@ -446,7 +464,11 @@ function botAction(a,i){
   if(innerWidth<=1050){ui.botDrawer=!ui.botDrawer;ui.botDetails=false}else ui.botFold=!ui.botFold;
   break;
  case 'botDetails':
-  if(narrowPanel()){ui.botDetails=!ui.botDetails;ui.botDrawer=false}else ui.botHide=!ui.botHide;
+  if(narrowPanel()){ui.botDetails=!ui.botDetails;ui.botDrawer=false}
+  else{
+   ui.botHide=!ui.botHide;
+   try{localStorage.setItem(botPanelKey,ui.botHide?'closed':'open')}catch{}
+  }
   break;
  case 'botPanel':ui.botPanel=i;ui.botRoutine=null;break;
  case 'botEdit':

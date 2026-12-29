@@ -344,8 +344,8 @@ function liveComposer(s){
  return liveDock({id:'draft',target,placeholder:worker?tag(state.current):provider,draft:s.draft,
   before:(s.team?.crewId&&!testDecisions.has(s.team)?'':teamBar(s))+asks.dock(s),queue:'<div id="pendingQueue">'+pendingQueue(queueOf(s))+'</div><div id="draftCopies">'+draftCopiesButton()+'</div>'+recovery.bar(s),
   attachments:reviewView.chips(s)+(s.localId?sourceBar(s):'')+(s.refs.length?'<div class="refList">'+each(s.refs,refHtml)+'</div>':''),
-  bar:liveDockBar({tools:s.localId?localTools(s):'',provider:s.provider,model:modelName(s),modelGo:'codexModel',actions}),
-  context:{delivery,location:sessionLocation(s),worker:worker&&workerTo(s),parent:worker&&'parent'}})
+  bar:liveDockBar({tools:s.localId?localTools(s):sessionLocation(s),provider:s.provider,model:modelName(s),modelGo:'codexModel',actions}),
+  context:{delivery,worker:worker&&workerTo(s),parent:worker&&'parent'}})
 }
 // Existing saves can still use codexModel.
 const agentModels={};

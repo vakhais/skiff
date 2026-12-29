@@ -72,12 +72,13 @@ const liveBrowser=(()=>{
   return '<div class="servicePanel"><div class="row pageBar webAddressBar"><input data-new-address class="grow" placeholder="주소 입력" aria-label="웹 주소" autocomplete="off" spellcheck="false"></div>'+
    toolSurface.heading('browser')+'<div class="webShortcuts">'+choices+toolRow('hostTools:create:browser','Plus','연결 추가…')+'</div></div>'
  }
- function drawing(m,recipient=cur().name){
+ function drawing(m,recipient=cur().name,newTab=false){
   const tools=[['pen','PenLine','펜'],['box','Square','사각형'],['arrow','ArrowUpRight','화살표'],['element','MousePointer2','요소 선택'],['erase','Eraser','마킹 하나 지우기']];
   return `<div class="row wrap pageBar pageDraw" role="group" aria-label="화면 마킹">
    ${each(tools,([id,icon,label])=>{const b=control('pen:'+id,icon,label,m.saving||id==='element'&&!m.targets.length,id===m.pen);return id==='erase'?'<span class="markExtra">'+b+'</span>':b})}
    <input type="color" value="${esc(m.ink)}" aria-label="표시 색상" data-page-ink>
-   ${control('undo','Undo2','실행 취소',!m.history.length)}<span class="markExtra">${control('redo','Redo2','다시 실행',!m.redo.length)+control('clear','Trash2','모두 지우기',!m.strokes.length)}</span>
+   ${control('undo','Undo2','실행 취소',!m.history.length)}<span class="markExtra">${control('redo','Redo2','다시 실행',!m.redo.length)+control('clear','Trash2','모두 지우기',!m.strokes.length)}
+    ${newTab?control('list','Plus','새 탭',m.saving):''}</span>
    ${btn('page:more',ic('Ellipsis',15),'flatIc markMore','마킹 메뉴','aria-haspopup="menu" aria-expanded="false"')}
    <div class="row end">${btn('page:cancel','취소','flatBtn','화면 마킹 취소',m.saving?'disabled':'')}
     ${btn('page:attach',(m.saving?'추가 중':'첨부'),'primary act',recipient+' 초안에 첨부',m.saving?'disabled':'')}</div></div>`
@@ -196,7 +197,7 @@ const liveBrowser=(()=>{
   const buttons=control('back','ChevronLeft','뒤로',!t.back)+control('forward','ChevronRight','앞으로',!t.forward)+control('reload','RefreshCw','새로고침');
   return `<div class="pagePanel col" data-service="browser">
     ${strip}
-    ${t.mark?drawing(t.mark):`<div class="row pageBar">
+    ${t.mark?drawing(t.mark,cur().name,true):`<div class="row pageBar">
      ${buttons}
      <input type="text" class="grow" data-page-url placeholder="경로 입력" spellcheck="false" autocomplete="off" aria-label="웹 주소 또는 경로" value="${esc(t.edit??t.url)}">
      <span data-page-status class="cut" role="status">${esc(status(t))}</span>
@@ -526,9 +527,13 @@ const liveBrowser=(()=>{
   }
   if(op==='mark'){
    ui.webExample=null;
+   // A collapsed browser still has a viewport. Reveal the existing tab
+   // before asking the native view (or the paired renderer) for its frame.
+   const reveal=!!$('.pair.trayClosed');
+   if(reveal)tool(2);
    const pen=$('#peerBrowser [data-web="mark"]');
    if(pen)return pen.click();
-   if(!active(t))tool(2);
+   if(!reveal&&!active(t))tool(2);
    if(t&&!t.mark)return capture(t);
    return
   }

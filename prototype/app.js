@@ -116,10 +116,10 @@ function sizeLayout(){
  const width=['22.92vw','25vw','28.125vw'][space]||'22.64vw';
  const max=[480,540,620][space]||460;
  const desired={5:'clamp(246px,18vw,310px)'}[l.mode];
- const auto=l.vertical?'min(210px,45%)':desired?'min(48%,'+desired+')':'min(44%,clamp(320px,'+width+','+max+'px))';
+ const auto=l.vertical?'min(210px,45%)':desired?'min(48%,'+desired+')':space===3?'clamp(280px,50%,800px)':'min(44%,clamp(320px,'+width+','+max+'px))';
  // A tool stays the same size on either computer.
  css.setProperty('--peer-web','var(--tool)');
- css.setProperty('--tree',l.tree===238&&!l.treeManual?'clamp(222px,17.04vw,304px)':l.tree+'px');css.setProperty('--tool',l.ratio==null?auto:l.ratio*100+'%');
+ css.setProperty('--tree',l.tree===238&&!l.treeManual?'clamp(224px,20vw,264px)':l.tree+'px');css.setProperty('--tool',l.ratio==null?auto:l.ratio*100+'%');
 }
 const peerPositions=new Map();
 // Writing a scroll position inside ResizeObserver can trigger another layout
@@ -157,6 +157,7 @@ function syncExpansion(){
  const button=$('.expandTool');
  if(!button)ui.expanded=false;
  $('#app').classList.toggle('toolFull',ui.expanded);
+ toolTray.sync();
  desktop.paint();
  if(!button)return;
  const shortcut=state.keys.expandTool;
@@ -206,7 +207,6 @@ function switchConversation(prev,panel,frame){
  chat.innerHTML=frame.chat;
  const inner=$('.historyInner',chat.content),composer=$('.composer',chat.content);
  if(!inner||!composer)return;
- if(last.nav!==frame.nav)$('.rail').outerHTML=frame.nav;
  $('.workerSwitch')?.remove();
  $('#history').insertAdjacentHTML('beforebegin',frame.workers);
  if(last.tree!==frame.tree||$('.tree [data-computers="projects"]')?.renderedTree||$('.conversationArchive')?.renderedArchive){
@@ -432,7 +432,7 @@ function exitReview(){
  centre.off();
  if(l.mode!==3)return;
  (l.widths??={})[3]=l.ratio;
- l.mode=0;l.ratio=l.widths[0]??null
+ l.mode=0;l.ratio=l.widths[0]??null;toolTray.mode(0);toolTray.restore(l)
 }
 function closeSession(){
  if(!canCloseSession())return;
@@ -501,14 +501,22 @@ function tool(i){
  const partial=!closeSettings()&&!ui.botPage&&!ui.drawer&&$('.work')&&$('.pair')&&!$('.multiDock')&&!$('.chat.duo');
  if(lay().mode===4)leaveCompare();
  ui.botPage=false;
+ toolTray.select(i);
  lay().tool=i;lay().closed=false;ui.mobileTool=true;ui.drawer=false;ui.detail=null;
- if(!partial){update();$('.workBody').scrollTop=0;return}
+ if(!partial){update();const panel=$('.workBody');if(panel)panel.scrollTop=0;return}
  closeModal();closePop();
  const focused=document.activeElement.closest('.work');
- $('.pair').classList.add('showTools');
+ const pair=$('.pair');
+ pair.classList.add('showTools');
+ if(pair.classList.contains('trayClosed')&&$('.work',pair)?.dataset.active===String(i)){
+  // Closing the tray only hides its existing editor. Re-open it in place.
+  syncExpansion();centre.resized();gitView.mount();
+  $('.toolShelf .selected')?.focus({preventScroll:true});
+  return
+ }
  $('.work').outerHTML=desktop.enabled?dockPanel():toolsPanel();refreshInspector();syncExpansion();gitView.mount();
  pgPanel.restore();
- if(focused)$('.tools .selected')?.focus({preventScroll:true});
+ if(focused)($('.toolShelf .selected')||$('.tools .selected'))?.focus({preventScroll:true});
  for(const box of $$('.termOutput'))box.scrollTop=box.scrollHeight;
  clearTimeout(saveTimer);saveTimer=setTimeout(save,250)
 }
@@ -708,7 +716,7 @@ function perform(go,locked=false){
  // The open conversation keeps its tools when its own tab is pressed again.
  if(go==='showChat')return lay().mode===0?undefined:perform('mode:0');
  if(go==='leaveExample'){ui.showExample=false;ui.expanded=false;return render()}
- if(projectHome()&&/^(slot\d+|worker|parent|tool|term|mark|mode|expandTool|stop|layouts|rename)(:|$)/.test(go))return focusDraft();
+ if((projectHome()||projectEdit)&&/^(slot\d+|worker|parent|tool|term|mark|mode|expandTool|stop|layouts|rename)(:|$)/.test(go))return focusDraft();
  if(go==='filterFiles')return filterFiles($('.localFiles'));
  if(go.startsWith('webComputer:'))return browserComputer.action(go.slice(12));
  if(go.startsWith('inspect:'))return inspectorAction(go.slice(8));
@@ -795,10 +803,15 @@ function perform(go,locked=false){
  if(a.startsWith('term')&&a!=='term'&&a!=='termRef')return termAction(a,v,i);
  if(a.startsWith('db')&&a!=='dbRef')return dbAction(a,v,i);
  if(a==='new'&&ui.botPage&&ui.bot>=0&&v===undefined)return botAction('botChat');
+ if(a==='settingsBot'&&ui.settingsPage&&profiles[i]){
+  if(projectEdit?.busy)return toast('폴더 선택이나 저장이 끝난 뒤 계속하세요.');
+  closeProjectPage(false);openThread(homeId(i));return botAction('botEdit')
+ }
  if(botActions.includes(a))return botAction(a,i);
  if(a==='projects'&&ui.botPage)return returnFromBots()
  if(['mode','orient','swap','loadLayout','tree','quotes'].includes(a)){finishMark();ui.botPage=false;ui.expanded=false}
  switch(a){
+ case 'hideTools':return toolTray.hide();
  case 'expandTool':return toggleTool();
  case 'refreshTools':return toolSurface.invalidate();
  case 'webAddress':return toolSurface.webAddress(v);
@@ -833,8 +846,10 @@ function perform(go,locked=false){
  }
  case 'mode':{
   if(i===4)return remoteUI.current()?undefined:openWorkers();
+  toolTray.mode(i);
   remoteUI.mode(i);
   const next=preset(i);
+  if(i===0&&l.mode!==0)toolTray.restore(next);
   if(i===3)ui.showHistory=false;
   if(desktop.enabled&&desktop.redirect(next.tool,i)){
    l.mode=i;ui.detail=null;update();return
@@ -989,7 +1004,7 @@ function perform(go,locked=false){
  case 'worker':if(!s.provider)return workerForm();return;
  case 'rename':return renameDialog();
  case 'session':case 'direct':openSession(i);if(a==='direct')focusDraft();return;
- case 'detail':if(l.mode===4)leaveCompare();ui.detail=i;l.tool=0;l.closed=false;ui.mobileTool=true;update();$('.workBody').scrollTop=0;return;
+ case 'detail':if(l.mode===4)leaveCompare();ui.detail=i;toolTray.select(0);l.tool=0;l.closed=false;ui.mobileTool=true;update();$('.workBody').scrollTop=0;return;
  case 'backDetail':ui.detail=null;break;
  case 'refWorker':return attach(getRef('워커',i));
  case 'parent':return openSession(topId());

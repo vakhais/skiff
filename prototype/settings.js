@@ -8,7 +8,7 @@ let settingsFrom=null;
 const settingsTab=()=>ui.settingsPage?
  viewTab('settings:'+ui.settings,breadcrumb('Skiff')+'<span>설정</span>',true,'설정',{cls:'settingsTab',close:ib('closeSettings','X','설정 닫기','flatIc',13)}):'';
 const setLine=(title,control,cls='',tag='div')=>'<'+tag+' class="setLine row '+cls+'"><span class="grow">'+title+'</span>'+control+'</'+tag+'>';
-const setGroup=(title,lines)=>'<section class="setGroup">'+(title?'<h3>'+title+'</h3>':'')+lines+'</section>';
+const setGroup=(title,lines)=>'<section class="setGroup">'+(title?'<h3>'+title+'</h3>':'')+'<div class="setRows">'+lines+'</div></section>';
 const setMore=(id,title,lines)=>'<details class="setMore" data-part="'+id+'"'+(settingsFolds.get(id)?' open':'')+'><summary>'+ic('ChevronRight',14)+title+'</summary>'+lines+'</details>';
 const setSwitch=(attrs,on,name)=>'<input type="checkbox" role="switch" class="setSwitch" '+attrs+' aria-label="'+esc(name)+'"'+(on?' checked':'')+'>';
 const setToggle=(title,attrs,on)=>setLine(title,setSwitch(attrs,on,title),'','label');
@@ -44,13 +44,12 @@ function lookPage(){
   '<label class="setPick setColor row"><i aria-hidden="true"></i><span>'+(t.accent?esc(t.accent.toUpperCase()):'테마 기본')+'</span>'+
   '<input type="color" aria-label="강조색" value="'+(t.accent||'#'+themes[t.id][2].split(' ')[6])+'" data-theme="accent"></label></span>';
  const editor=editors.setting();
- return '<section class="setGroup"><h3>테마</h3>'+setMore('palette','테마<span class="end fg2">'+esc(themes[t.id][0])+'</span>',swatches)+
-  setLine('강조색<small id="accentHelp" role="status"></small>',accent)+'</section>'+
-  setGroup('글자와 간격',setChoice('글꼴','font',themeFonts,themeFonts.indexOf(t.font))+step('대화 글자 크기','size')+
+ return swatches+
+  setGroup('',setChoice('글꼴','font',themeFonts,themeFonts.indexOf(t.font))+step('대화 글자 크기','size')+
    setChoice('화면 밀도','density',densities,densities.indexOf(t.density))+
-   setChoice('패널 사이','appearance',['붙이기','띄우기'],+(state.appearance==='Tiled')))+
-  (editor?setGroup('파일',editor):'')+
-  setMore('effects','패널 효과',step('모서리','radius')+step('불투명도','opacity','%')+
+   setChoice('패널 사이','appearance',['붙이기','띄우기'],+(state.appearance==='Tiled'))+
+   setLine('강조색<small id="accentHelp" role="status"></small>',accent)+editor)+
+  setGroup('패널 효과',step('모서리','radius')+step('불투명도','opacity','%')+
    setToggle('블러','data-theme="blur"',t.blur)+setToggle('배경 효과','data-theme="bg"',t.bg)+
    (t.id===auroraId?setToggle('사이드바 풍경','data-theme="scenery"',t.scenery):''))+
   setMore('themes','내 테마',each(state.custom,(x,i)=>setLine('<span class="cut">'+esc(x.name)+'</span>',
@@ -101,6 +100,14 @@ function settingsDetail(tab,title,body){
  slot.querySelector('h3')?.focus({preventScroll:true});
  return slot
 }
+// These links point to the existing editors, never a second editable copy.
+function settingsLinks(){
+ if(!nativeProjects())return '';
+ const projects=projectCatalog(),bots=botPins.localRows();
+ const link=(go,name)=>btn(go,'<span class="cut">'+esc(name)+'</span>','navRow',name+' 설정');
+ return (projects.length?'<h3>프로젝트</h3>'+each(projects,g=>link('localEdit:'+g.id,g.name)):'')+
+  (bots.length?'<h3>봇</h3>'+each(bots,i=>link('settingsBot:'+i,botName(i))):'')
+}
 function drawSettings(){
  const pages=settingsPages();
  // The desktop app has no demo page. Links to it lead to the example permissions.
@@ -114,10 +121,10 @@ function drawSettings(){
  const part=held&&active.matches('summary')&&active.parentElement.dataset.part;
  const provider=held&&same&&tab===4&&active.closest('.agentLine')?.dataset.provider;
  const at=key?'[data-'+key+'="'+CSS.escape(active.dataset[key])+'"]':part?'[data-part="'+part+'"]>summary':'';
- const y=same?old.scrollTop:0;
- settingsBox.innerHTML='<nav class="settingsNav" aria-label="설정 카테고리"><div class="panelTitle sideHead row"'+(desktop.enabled?' data-tauri-drag-region':'')+'><span class="wordmark skiffMark">Skiff</span></div>'+
-  btn('closeSettings',ic('ArrowLeft',14)+'<span>이전 화면으로</span>','navRow backFromSettings')+'<h3>환경설정</h3>'+
-  each(pages,([id,name,icon])=>btn('settings:'+id,ic(icon,15)+'<span>'+name+'</span>','navRow'+selected(id===tab),'',id===tab?'aria-current="page"':''))+'</nav>'+
+ const y=same?old.scrollTop:0,navY=$('.settingsNav',settingsBox)?.scrollTop||0;
+ settingsBox.innerHTML='<nav class="settingsNav" aria-label="설정 카테고리"><div class="panelTitle sideHead row"'+(desktop.enabled?' data-tauri-drag-region':'')+'><span class="wordmark skiffMark" role="img" aria-label="Skiff"></span></div>'+
+  btn('closeSettings',ic('ArrowLeft',14)+'<span>돌아가기</span><kbd class="end">Esc</kbd>','navRow backFromSettings','이전 화면으로 돌아가기')+
+  each(pages,([id,name,icon])=>btn('settings:'+id,ic(icon,15)+'<span>'+name+'</span>','navRow'+selected(id===tab),'',id===tab?'aria-current="page"':''))+settingsLinks()+'</nav>'+
   '<div class="settingsBody scroll" data-panel="'+tab+'"><div class="settingsPage"><h2>'+page[1]+'</h2>'+page[3]()+'</div></div>';
  const slot=$('.settingsDetail',settingsBox);
  if(slot)queueMicrotask(()=>{
@@ -128,6 +135,7 @@ function drawSettings(){
  if($('#accentHelp'))paint();
  placeSettings();
  if(y)$('.settingsBody',settingsBox).scrollTop=y;
+ if(navY)$('.settingsNav',settingsBox).scrollTop=navY;
  if(at){
   const target=$(at,settingsBox);
   const fallback=provider&&$('.agentLine[data-provider="'+CSS.escape(provider)+'"] button:not(:disabled)',settingsBox);

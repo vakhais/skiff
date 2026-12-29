@@ -11,10 +11,10 @@ function liveDock({id,target,placeholder,draft='',before='',queue='',attachments
 // Location is the conversation's execution target, independent of the selected tool.
 const plainDelivery=/^(|새 대화|이전 대화 이어서|바로 실행|대기열에 추가|대기열 \d+번째로 추가|현재 작업(에 반영| 중단 후 실행| 종료 후 실행))$/;
 const workerTo=s=>({mark:agentMark(s),tag:tag(state.sessions.indexOf(s)),name:s.name,place:workerPlace(s)});
-function composerContext({delivery,worker,parent,location}){
+function composerContext({delivery,worker,parent}){
  const plain=plainDelivery.test(delivery);
- return '<div class="dockContext'+(worker?' workerHead':plain&&!location?' srOnly':'')+'">'+
-  (location||'')+(worker?'<div class="row recipient">'+worker.mark+'<b class="recvLabel">'+esc(worker.tag)+'</b><span class="cut">'+esc(worker.name)+'</span>'+
+ return '<div class="dockContext'+(worker?' workerHead':plain?' srOnly':'')+'">'+
+  (worker?'<div class="row recipient">'+worker.mark+'<b class="recvLabel">'+esc(worker.tag)+'</b><span class="cut">'+esc(worker.name)+'</span>'+
    (worker.place?'<small class="cut end">'+esc(worker.place)+'</small>':'')+
    (parent?ib(parent,'CornerUpLeft','메인 대화로 돌아가기','flatIc end',14):'')+'</div>':'')+
   '<span id="delivery"'+(plain?' class="srOnly"':'')+'>'+esc(delivery)+'</span></div>'

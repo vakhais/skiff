@@ -36,7 +36,6 @@ body{
  --diff-del-bg:color-mix(in srgb,var(--err) 11%,transparent);
  --glass:color-mix(in srgb,var(--surface) var(--alpha),transparent);
  --work-glass:color-mix(in srgb,var(--insp-bg) var(--alpha),transparent);
- --rail-width:44px;
  --paper:var(--comp-bg);
  --rim:calc(var(--radius) * 1.6);
  --round:calc(var(--radius) * 1.2);
@@ -139,33 +138,20 @@ kbd{font:12px/16px var(--mono);white-space:nowrap;background:var(--bg-elev);bord
 @media (hover:hover){.selected:hover{background:var(--sel);color:var(--fg)}}
 
 /* =====================================================================
-   FULL-HEIGHT RAIL + EXPLORER + TAB STRIP SHELL
+   EXPLORER AND WORKSPACE
    ===================================================================== */
 #app{height:100vh;height:100dvh;width:100%;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
 .desk{display:flex;min-width:0;min-height:0;width:100%;position:relative;overflow:hidden}
 .stage{flex:1;min-width:0;min-height:0;width:100%;display:flex;flex-direction:column;overflow:hidden}
 
-/* 44px Full-Height Activity Rail */
-.rail{
- display:flex;flex:none;width:var(--rail-width);align-items:center;flex-direction:column;
- gap:6px;background:var(--rail-bg);border-right:1px solid var(--border-sub);
- padding:6px 0 8px;overflow:auto;scrollbar-width:none;
-}
-.rail button{justify-content:center;color:var(--fg3);width:32px;height:32px;min-height:32px;border-radius:8px;flex:none;position:relative}
-@media (hover:hover){.rail button:hover{color:var(--fg);background:var(--bg-hover)}}
-.rail button.selected{color:var(--fg);background:var(--sel)}
 .rdot{
  position:absolute;top:0;right:0;min-width:16px;height:16px;padding:0 4px;
  border-radius:8px;background:var(--warn);color:var(--on);
  font-size:12px;font-weight:700;display:grid;place-items:center;line-height:1;
 }
 .rdot[hidden]{display:none}
-/* The explorer row already shows this count while it is on screen. */
-@media(min-width:1051px){.desk:not(.noTree)>.rail{display:none}}
-.railFoot{margin-top:auto;display:flex;flex-direction:column;gap:6px}
-
 /* Full-Height Explorer Sidebar */
-.tree{container-type:inline-size;--inset:10px;flex:none;width:var(--tree);background:var(--glass);backdrop-filter:var(--blur);border-right:1px solid var(--border)}
+.tree{container-type:inline-size;--inset:8px;flex:none;width:var(--tree);max-width:100vw;background:var(--glass);backdrop-filter:var(--blur)}
 .noTree .tree,.noTree .treeSplit,.treeOpen,.mobileOnly{display:none}
 .noTree .treeOpen{display:inline-grid}
 .panelTitle{padding:0 11px;min-height:var(--head);flex:none;border-bottom:1px solid var(--border)}
@@ -173,13 +159,21 @@ kbd{font:12px/16px var(--mono);white-space:nowrap;background:var(--bg-elev);bord
 .tree .sideHead{position:relative;isolation:isolate;border-bottom:0;padding:0 var(--inset) 0 16px;gap:2px;height:var(--head)}
 .skiffMark{display:inline-flex;align-items:center;gap:6px}.skiffMark:before{content:"";width:18px;height:18px;flex:none;background:url("marks/skiff.svg") center/contain no-repeat;pointer-events:none}
 .wordmark{font-weight:650;font-size:15px;color:var(--fg);gap:8px;flex:none}
-.sideNav{padding:6px var(--inset) 15px;flex:none}
-.tree .sideSettings{width:calc(100% - 2 * var(--inset));margin:0 var(--inset) 10px;position:relative;flex:none}
+.sideHead .flatIc{width:28px;height:28px;flex:none}
+.sideNav{padding:4px var(--inset) 12px;flex:none}
+.sideFooter{flex:none;max-height:45%;flex-wrap:wrap;margin:0 var(--inset) 8px;align-items:center;overflow:auto}
+.sideFooter .sideSettings{position:relative;flex:1;width:auto;min-width:80px}
+.sideFooter .sideSettings .rdot{position:static;margin-left:auto}
 .navRow.waiting:not(.attn){display:none}
-.navRow.botLink{margin-top:10px}
-.navRow.botPin{height:30px;padding-left:13px}
-.botPin small{max-width:43%;font-size:11px;color:var(--fg3)}
-.navRow{width:100%;height:34px;flex:none;padding:0 8px;gap:9px;border-radius:6px;font-size:13px;color:var(--fg2)}
+.waitingList:has(.attn){margin-bottom:11px}
+.navRow.waiting,.navRow.botLink{font-size:12px;height:28px;color:var(--fg3)}
+.navRow.waitingLink{height:30px;gap:10px;color:var(--fg)}
+.waitingLink .dot{flex:none;margin-inline:4px}
+.waitingLink small{font-size:12px;max-width:41%;color:var(--fg2)}
+.navRow.botShortcut{height:30px;padding-inline:8px;color:var(--fg)}
+.botShortcut small{max-width:43%;font-size:11px;color:var(--fg3)}
+.navRow{width:100%;height:32px;flex:none;padding:0 9px;gap:9px;border-radius:6px;font-size:13px;color:var(--fg)}
+.navRow>.ic,.navRow kbd{color:var(--fg3)}
 @media (hover:hover){.navRow:hover{background:var(--bg-hover);color:var(--fg)}}
 .navRow.attn b{color:var(--warn)}
 .navRow b{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
@@ -191,8 +185,10 @@ kbd{font:12px/16px var(--mono);white-space:nowrap;background:var(--bg-elev);bord
 .tree :is(.projectHeading,.projectRow)>.flatIc{width:24px;height:24px}
 .liveProjects .projectLink{min-width:0;gap:7px}
 .liveProjects .projectLink>.ic{color:var(--fg3);flex:none}
-.projectCaret{color:var(--fg3)}
-.tree .conversationArchive{border-top:1px solid var(--border);padding-top:6px;margin:0 var(--inset);max-height:45%;overflow:auto;flex:none}
+.projectCaret{display:none}
+.tree .conversationArchive{margin:0;flex:none;min-width:0}
+.tree .conversationArchive:not([open])>summary>:is(.archiveLabel,.projectCount,.foldCurrent,.caret){display:none}
+.tree .conversationArchive[open]{order:-1;width:100%;padding-top:6px;border-top:1px solid var(--border)}
 .conversationArchive>summary{height:34px;padding:0 8px;color:var(--fg2);font-size:13px;gap:9px;border-radius:6px}
 @media (hover:hover){.conversationArchive>summary:hover{background:var(--bg-hover);color:var(--fg)}}
 .conversationArchive>summary .caret{order:1}
@@ -207,12 +203,15 @@ details[open]>summary .foldCurrent{display:none}
 @container (max-width:240px){.sideBody{padding-inline:9px}.sideBody .treeItem{gap:5px;font-size:13px}.tree .sideHead{padding-inline:12px 8px}}
 
 .projectList{padding-bottom:6px}
-.projectNode+.projectNode{margin-top:12px}
-.projectRow{gap:0;height:34px;padding:0}
-.projectLink{padding:0 5px 0 8px;gap:6px;font-size:13px;font-weight:600;color:var(--fg);height:34px;border-radius:6px}
+.projectNode+.projectNode{margin-top:1px}
+.projectRow{gap:0;height:30px;padding:0}
+.projectLink{padding:0 5px 0 9px;gap:8px;font-size:13px;font-weight:600;color:var(--fg);height:30px;border-radius:6px}
+.projectLink>.ic{color:var(--fg3)}
 /* Row actions wait for the pointer or the keyboard. A suggestion stays visible. */
 @media (hover:hover){
- :is(.projectRow,.projectHeading)>.flatIc:not(.accent,:last-child),.sideHead>.foldTree,.chatTab>.flatIc{opacity:0}
+ .projectRow>.flatIc:not(.accent),.chatTab>.flatIc{opacity:0}
+ .liveProjects .projectLink:is(:hover,:focus-visible)>.projectCaret{display:inline-block;width:14px}
+ .liveProjects .projectLink:is(:hover,:focus-visible)>.projectCaret+.ic{display:none}
  :is(.projectRow,.projectHeading,.sideHead,.chatTab):is(:hover,:focus-within)>.flatIc{opacity:1}
  .projectRow:not(:hover,:focus-within)>.flatIc:not(.accent,:last-child){position:absolute;pointer-events:none}
 }
@@ -221,7 +220,7 @@ details[open]>summary .foldCurrent{display:none}
 .sessionState{font-size:12px;max-width:47%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right;flex:none}
 .sessionLine>.ic{flex:none}
 .sessionEntry{flex-direction:column;align-items:stretch;justify-content:center}
-.tree .sessionEntry{gap:0;padding:0 9px 0 26px;min-height:calc(34px + var(--density));border-radius:var(--radius);font-weight:400}
+.tree .sessionEntry{gap:0;padding:0 9px 0 32px;min-height:calc(30px + var(--density));border-radius:6px;font-weight:400;color:var(--fg)}
 .tree .sessionEntry.selected::before{display:none}
 .sessionLine{width:100%;text-align:left;min-width:0;gap:8px;line-height:19px}
 .sessionEntry.selected .sessionLine>.grow{font-weight:500}
@@ -233,7 +232,8 @@ details[open]>summary .foldCurrent{display:none}
 .sessionEntry.strong .sessionLine>.grow{font-weight:600;color:var(--fg)}
 .unreadDot{position:absolute;left:11px;top:12px;width:6px;height:6px;border-radius:50%;background:var(--tone)}
 .sessionExtra{min-width:0;gap:4px;font-size:12px;line-height:17px;font-weight:400;color:var(--fg3)}
-.sessionHost{min-width:0;max-width:42%;flex:none;font-size:12px;color:var(--fg3)}
+.sessionHost{min-width:0;max-width:40%;flex:none;font-size:12px;color:var(--fg3)}
+.sessionState~.sessionHost{max-width:25%}
 .sessionEntry.selected :is(.sessionExtra,.sessionTime){color:var(--fg2)}
 .sessionHost+.cut:not(:empty)::before{content:'· '}
 .spin{width:12px;height:12px;border-radius:50%;border:1.5px solid var(--border-strong);border-top-color:var(--fg2);flex:none}
@@ -242,7 +242,7 @@ details[open]>summary .foldCurrent{display:none}
 .sessionList .childWorker small{white-space:normal;overflow-wrap:anywhere;max-width:44%;flex:none}
 @container(max-width:220px){.sideBody .projectList .childWorker{padding-left:16px}.tree .sessionEntry{padding-left:18px}.unreadDot{left:6px}}
 .sessionList{display:flex;flex-direction:column}
-.noTree .tree.shown{display:flex;position:absolute;inset:0 auto 0 var(--rail-width);z-index:6;background:var(--surface);box-shadow:12px 0 28px rgba(0,0,0,.45)}
+.noTree .tree.shown{display:flex;position:absolute;inset:0 auto 0 0;z-index:6;background:var(--surface);box-shadow:12px 0 28px rgba(0,0,0,.45)}
 
 .treeItem,.fileRow,.workerRow{
  width:100%;min-height:calc(24px + var(--density));padding:2px 7px;gap:7px;
@@ -255,7 +255,8 @@ details[open]>summary .foldCurrent{display:none}
 .treeMeta{font-size:12px;white-space:nowrap}
 .qPill{font-family:var(--mono);font-size:12px;color:var(--fg2);background:var(--bg-elev);border:1px solid var(--border);padding:0 4.5px;border-radius:3px;line-height:15px;letter-spacing:0;font-variant-ligatures:none}
 /* Clean vertical indent guide (no retro L-ticks) */
-.branch{margin:0 0 4px 15px;padding-left:10px;border-left:1px solid var(--border);display:flex;flex-direction:column;gap:1px}
+.branch{margin:0 0 4px 15px;padding-left:10px;border-left:1px solid var(--border)}
+.group:is(.branch,.demoRepos)>summary{height:28px;color:var(--fg3);font-size:12px;padding:0 6px}
 .branch .treeItem{min-height:calc(24px + var(--density));padding:2px 6px;font-size:12px;gap:6px}
 .branch .workerTag{font-family:var(--mono);font-size:12px;color:var(--fg3);flex:none;letter-spacing:0;font-variant-ligatures:none}
 .branch .treeItem.isWarn .workerTag{color:var(--warn)}
@@ -301,11 +302,11 @@ details[open]>summary .foldCurrent{display:none}
 .tree .section{padding:12px 0 0;border-bottom:0}
 .tree .sectionLabel{font-size:12px;color:var(--fg3);padding:0 6px;margin:0 0 2px}
 
-/* Tab strip: the active tab takes the canvas colour, so it and the page are one surface. */
+/* The conversation title and its tools share one draggable header. */
 .appbar{
  container:sessionBar / inline-size;
  height:var(--head);min-height:var(--head);flex:none;
- background:var(--bar);border-bottom:1px solid var(--border);
+ background:var(--base);border-bottom:0;
  padding:0 8px 0 0;gap:0;position:relative;z-index:3;user-select:none;
 }
 .appbar>.treeOpen{margin:0 4px 0 8px}
@@ -313,6 +314,11 @@ details[open]>summary .foldCurrent{display:none}
 .viewTab{align-self:stretch;gap:0;min-width:0;flex:none;border-right:1px solid var(--border-sub);color:var(--fg3);background:none}
 .viewTab[hidden]{display:none}
 .viewTab.chatTab{flex:0 1 auto;max-width:420px}
+.viewTab.chatTab:only-child,.viewTabs .chatTab:not(:has(~.viewTab:not([hidden]))){border:0;font-weight:600}
+.appbar>.viewMenu{flex:none;margin-inline:1px 6px}
+.appbar .chatTab:not(:has(~.viewTab:not([hidden]))) .chatCrumb{display:none}
+.appbar .chatTab:not(:has(~.viewTab:not([hidden]))) .tabName{padding-right:6px}
+.appbar .chatTab:not(:has(~.viewTab:not([hidden])))>.flatIc{margin:0}
 .chatCrumb{gap:9px;color:var(--fg3);font-weight:400;font-size:12px;max-width:138px;min-width:0;flex:none}
 .chatCrumb .cut{max-width:115px;padding-inline-end:1px}
 .chatCrumb>.ic{flex:none}
@@ -341,6 +347,33 @@ details[open]>summary .foldCurrent{display:none}
 .menuItem .providerMark,.setting .providerMark{width:18px;height:18px}
 .dragSpacer{min-width:12px;height:100%}
 .headerActions{flex:none;gap:6px;height:100%}
+.toolShelf{gap:2px}
+.toolShelf:empty,.toolCaption,.trayClose{display:none}
+.toolShelf button{
+ flex:none;min-width:30px;height:29px;padding:0 8px;gap:6px;
+ font-size:13px;border-radius:6px;color:var(--fg2);justify-content:center
+}
+.toolShelf button .ic{color:var(--fg3);flex:none}
+.toolShelf button.selected{color:var(--fg);background:var(--sel);font-weight:550}
+.toolShelf button.selected .ic{color:inherit}
+@media(hover:hover){.toolShelf button:enabled:hover{color:var(--fg);background:var(--bg-hover)}}
+@container sessionBar (max-width:910px){
+ .toolShelf button{padding-inline:6px}
+ .toolShelf button:not(.selected)>span{display:none}
+ .appbar .chatCrumb{display:none}
+}
+@container sessionBar (max-width:660px){
+ .toolShelf button>span{display:none}
+ .toolShelf{gap:0}
+ .viewTabs>.viewTab:not(.chatTab):not(.selected){flex-shrink:1}
+ .viewTabs>.viewTab .tabName span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}
+@container sessionBar (max-width:510px){
+ .headerActions:has(.toolShelf:not(:empty)){position:absolute;inset:100% 0 auto;height:36px;justify-content:center;background:var(--base)}
+ .toolShelf{flex:1;padding:0 8px}
+ .toolShelf button{flex:1}
+ #peerNetwork{max-width:24%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+}
 
 /* Segmented Mode Switcher */
 .seg{
@@ -359,6 +392,8 @@ details[open]>summary .foldCurrent{display:none}
 .pair.vertical{flex-direction:column}
 .pair.reverse.vertical{flex-direction:column-reverse}
 .pair>.col{position:relative;overflow:hidden}
+.withShelf.trayClosed>:is(.split,.work){display:none}
+@media(max-width:510px){.stage:has(.toolShelf:not(:empty))>.pair{margin-top:36px}}
 .chat{flex:1;container-type:inline-size;background:color-mix(in srgb,var(--base) 96%,transparent)}
 .work{flex:0 0 var(--tool);container-type:inline-size;background:var(--work-glass);backdrop-filter:var(--blur)}
 .split{flex:none;width:1px;position:relative;background:var(--border);cursor:col-resize;z-index:2;touch-action:none}
@@ -381,30 +416,28 @@ details[open]>summary .foldCurrent{display:none}
 .m2{background:#497dbe;color:#fff}
 
 .historyInner:has(.welcome){min-height:100%;justify-content:center}
-/* The start screen has the dock of an open conversation, in the same place. */
-#newChatBar{flex-wrap:wrap;gap:2px;min-height:32px;padding:4px 10px 0 14px;font-size:12px;color:var(--fg3)}
-.newPick{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 8px;max-width:230px;min-width:0;border-radius:6px;font-size:13px;color:var(--fg);position:relative}
-.newPick>.ic{color:var(--fg3);flex:none}
-.newPick.plain{color:var(--fg2)}
-.newPick.end{margin-left:auto;color:var(--fg2)}
-.newSlash{color:var(--fg3);margin-inline:-2px}
-label.newPick{padding:0}
-label.newPick>.ic{position:absolute;right:8px;pointer-events:none}
-label.newPick select{field-sizing:content;height:28px;padding:0 24px 0 8px;line-height:28px;border:0;border-radius:6px;background:none;min-width:0;max-width:100%;font-size:13px}
-@media (hover:hover){button.newPick:enabled:hover,label.newPick:hover{background:var(--bg-hover)}}
-.newPick.gold,.newPick.gold>.ic{color:var(--warn)}
-.newChat #newChatText{min-height:76px}
+/* The first message has no conversation to scroll yet. Keep a little more
+   space below it than above, even with attachments or a taller draft. */
+body[data-space] .chat.col:has(>.newChat){display:grid;grid-template-rows:minmax(0,2fr) auto minmax(0,3fr)}
+.chat.col>.newChat{grid-row:2}
+.newChat #newChatText{min-height:60px;padding-top:12px}
+.startPlace .ic{flex:none}
+.startPlace .cut+.cut:before{content:"·";margin-right:6px;color:var(--fg3)}
+.startPlace>.startHost{color:var(--fg);font-weight:500;flex-shrink:.5}
+.skiffMenu.startPicker{width:min(280px,calc(100vw - 12px));overflow:auto;padding:5px;background:var(--comp-bg)}
+.startPicker section+section,.startPicker .newGit{border-top:1px solid var(--border);margin-top:5px;padding-top:5px}
+.startPicker h3{margin:0;padding:5px 8px;color:var(--fg3);font-size:12px;font-weight:400}
+.startPicker .treeItem{min-height:31px;gap:9px;border-radius:5px}
+.startPicker .treeItem[aria-pressed=true]{color:var(--fg);font-weight:500}
+.startPicker .treeItem .ic{flex:none}
+.startPicker small{font-size:12px;color:var(--fg3);max-width:52%}
+.startPicker .newGit .rvFile{height:26px;font-size:12px;gap:5px;padding:0 8px}
 #newChatNote{font-size:12px;color:var(--warn);padding-inline:8px}
 #newChatNote:not(:empty){padding-bottom:4px}
-body[data-space] .chat.col:has(>.newChat) #history{flex:auto}
 .newChat .sendIcon:disabled{opacity:.45}
 .newChat .sendIcon .spin{border-color:color-mix(in srgb,var(--surface),transparent 55%);border-top-color:var(--surface)}
 .liveComposer .dockAgent{max-width:34%}
-.work.bare{display:none}
-@media(min-width:761px){.work[data-active="home"]{border-left:1px solid var(--border-sub)}}
-.newGit>header{height:36px;line-height:35px;margin:0 -6px 6px;padding:0 14px;border-bottom:1px solid var(--border-sub);font-size:13px;font-weight:600}
-.newGit>header+h3{margin-top:0!important}
-.newGit>p{margin:0;padding:4px 8px;font-size:12px;color:var(--fg3)}
+.newGit>p{margin:0;padding:4px 8px;overflow-wrap:anywhere;font-size:12px;color:var(--fg3)}
 .newGit .newChange{flex:none}
 .navRow.selected{background:var(--sel);color:var(--fg)}
 .welcome{text-align:center;margin:0 auto 6%;max-width:100%;line-height:1.6}
@@ -428,7 +461,7 @@ body[data-space] .chat.col:has(>.newChat) #history{flex:auto}
 
 /* Appearance: Seamless (default) vs Tiled */
 body.tiled .desk{background:var(--shell);gap:4px;padding:4px}
-body.tiled .desk :is(.rail,.tree,.stage){border-radius:var(--round);overflow:hidden}
+body.tiled .desk :is(.tree,.stage){border-radius:var(--round);overflow:hidden}
 body.tiled .desk :is(.tree,.chat,.work){border:1px solid var(--border);border-radius:var(--round);overflow:hidden}
 body.tiled .stage{gap:4px}
 body.tiled .stage>.appbar{border:1px solid var(--border);border-radius:var(--round)}
@@ -511,13 +544,13 @@ body[data-purpose="5"] .chat .historyInner:has(.inlineFlow){--turn-gap:calc(8px 
 @supports(field-sizing:content){.peerEntry textarea{field-sizing:content;height:auto}}
 .peerEntry .sendIcon{flex:none}
 
-.historyInner,.composer{max-width:756px;width:100%;margin:auto}
+.historyInner,.composer{max-width:768px;width:100%;margin:auto}
 .chat #history{display:flex;flex-direction:column}
 /* Keep text in place when a desktop scrollbar disappears between visits. */
 .native .pair>.chat>#history,.native .pair>.work[data-active="0"]>.workBody{scrollbar-gutter:stable}
 /* The dock keeps the same gutter, so it ends where the conversation does. */
 .native .pair>.chat>.composer{max-width:none;overflow:hidden;scrollbar-gutter:stable}
-.native .pair>.chat>.composer>*{max-width:calc(var(--column,756px) - 48px);margin-inline:auto}
+.native .pair>.chat>.composer>*{max-width:calc(var(--column,768px) - 48px);margin-inline:auto}
 .switchingSessions>:is(.chat,.work[data-active="0"])>:is(#history,.workBody):not(:hover):not(:focus-within){
  overflow:hidden
 }
@@ -538,8 +571,8 @@ body[data-purpose="5"] .chat .historyInner:has(.inlineFlow){--turn-gap:calc(8px 
  body[data-space="2"] .chat .composer{padding-top:18px}
 }
 .historyInner{
- padding:32px clamp(16px,4cqw,24px) 16px;
- --turn-gap:calc(24px + var(--density));display:flex;flex-direction:column;gap:var(--turn-gap);
+ padding:18px clamp(16px,4cqw,24px) 16px;
+ --turn-gap:calc(20px + var(--density));display:flex;flex-direction:column;gap:var(--turn-gap);
  font-size:calc(var(--size) + 1px);line-height:1.6;word-break:keep-all;overflow-wrap:anywhere;
 }
 /* Normal flow lets a changing reply lay out independently of earlier rows.
@@ -553,7 +586,7 @@ body[data-purpose="5"] .chat .historyInner:has(.inlineFlow){--turn-gap:calc(8px 
 .mine{justify-content:flex-end;align-items:flex-start;gap:10px}
 .userBlock{max-width:80%;display:flex;flex-direction:column;align-items:flex-end}
 .utter{
- padding:10px 15px;font-size:var(--size);white-space:pre-wrap;background:var(--bubble);color:var(--fg);
+ padding:9px 14px;font-size:calc(var(--size) + 1px);white-space:pre-wrap;background:var(--bubble);color:var(--fg);
  border-radius:calc(var(--radius) + 9px);text-align:left;line-height:1.65;
 }
 .stamp{justify-content:flex-end;margin-top:3px;gap:4px;font-size:12px;color:var(--fg3)}
@@ -605,13 +638,17 @@ body[data-purpose="5"] .chat .historyInner:has(.inlineFlow){--turn-gap:calc(8px 
 .mdCode :is(.hljs-title,.hljs-name,.hljs-built_in){color:var(--syn-fn)}
 .mdCode :is(.hljs-number,.hljs-literal,.hljs-attr,.hljs-variable){color:var(--syn-var)}
 .mdCode .hljs-deletion{color:var(--syn-del)}
-.reply p{color:var(--fg);opacity:.93}
-.sender{min-height:22px;margin-bottom:4px;gap:7px}
+.reply p{color:var(--fg)}
+.sender{min-height:24px;margin-bottom:10px;gap:7px}
 .sender .providerMark{width:16px;height:16px;border-radius:0}
 .turnState{font-size:12px;color:var(--fg3)}
 .sender>:is(b,time,.mono,.turnState){line-height:22px}
 .sender .mono{font-size:12px}
-.sender b{font-size:13px;color:var(--fg2)}
+.sender b{font-size:13px;font-weight:500;color:var(--fg)}
+@media(hover:hover){
+ .historyInner .mine:not(:hover,:focus-within) .stamp time,
+ .historyInner .reply:not(:hover,:focus-within) .sender time{opacity:0}
+}
 .sender time{font-size:12px;color:var(--fg3)}
 .copy{opacity:0;width:26px;height:26px}
 .copy:focus-visible{opacity:1}
@@ -639,6 +676,22 @@ body[data-purpose="5"] .chat .historyInner:has(.inlineFlow){--turn-gap:calc(8px 
 .fileDelta b{font-weight:500;color:var(--fg);max-width:70%;flex:none}
 .fileDelta :is(span,small){font-size:12px;color:var(--fg3)}
 .fileDelta small{flex:none}
+.reply .changeSummary{
+ border:1px solid var(--border-sub);border-radius:8px;overflow:hidden;
+ --rvPad:84px;font-size:12px;background:color-mix(in srgb,var(--base) 70%,var(--surface))
+}
+.reply .changeSummary>summary{width:100%;padding:6px 10px;min-height:34px;border-radius:0;color:var(--fg);font-weight:500}
+.reply .changeSummary>summary .flatBtn{margin-left:auto;min-height:24px;padding-inline:5px;font-size:12px}
+.reply .changeSummary>summary span{min-width:0;overflow-wrap:anywhere}
+.reply .changeSummary>.fileDelta,.reply .turnFile{border-top:1px solid var(--border-sub)}
+.reply .changeSummary .fileDelta{min-height:30px;padding-inline:10px}
+.reply .turnFile>summary{width:100%;border-radius:0;flex-wrap:nowrap}
+.turnFile>summary b{max-width:60%;flex:0 1 auto}
+.turnPatch{max-height:min(320px,35vh);overflow:auto}
+.turnPatch small{display:block;color:var(--fg3);padding:6px 12px;font-size:12px}
+.turnPatch .rvCode{font-size:12px;line-height:1.6;padding:0}
+.turnPatch .rvLine{grid-template-columns:34px 34px 16px minmax(0,1fr)}
+.turnPatch .rvLine:hover>.rvNum:first-child::after{content:none}
 summary{display:flex;align-items:center;gap:6px;padding:2px 4px 2px 0;border-radius:4px;cursor:default;color:var(--fg3);user-select:none}
 @media (hover:hover){summary:hover{background:var(--bg-hover);color:var(--fg2)}}
 summary::-webkit-details-marker{display:none}
@@ -708,7 +761,7 @@ summary>.end,.traceRow>.end{white-space:nowrap;flex-shrink:0}
 .entry{padding:10px 12px;border-radius:calc(var(--radius) + 3px);border:1px solid var(--border-strong);background:var(--comp-bg)}
 .entry.compDock{
  padding:0;background:var(--comp-bg);border:1px solid var(--border-strong);
- border-radius:calc(var(--radius) + 6px);overflow:hidden;
+ border-radius:calc(var(--radius) + 8px);overflow:hidden;
  box-shadow:none;
  transition:border-color .14s;
 }
@@ -719,18 +772,14 @@ summary>.end,.traceRow>.end{white-space:nowrap;flex-shrink:0}
 #projectPage{position:absolute;inset:0;background:var(--base);padding:clamp(12px,4cqi,32px);scrollbar-gutter:stable;overscroll-behavior:contain}
 .repoEditor,.repoEditor label{display:grid;min-width:0;gap:6px}
 .repoEditor label.row{display:flex}
-.repoEditor{max-width:600px;margin:0 auto;gap:14px;font-size:13px;line-height:1.55}
+.repoEditor{max-width:660px;margin:0 auto;gap:14px;font-size:13px;line-height:1.55}
 .repoEditor h2{font-size:16px;line-height:24px;font-weight:600;flex:none;margin:0}
 .repoEditor>header>span{min-width:0;font-size:12px;margin-left:auto}
-.repoEditor.projectStart{max-width:460px;margin-top:min(13vh,112px);gap:20px}
-.projectStart h2{font-size:21px;line-height:1.4}
-.projectStart .projectSources{border:0;padding:0}
-.projectStart .projectSources .navRow{height:60px;padding:0 4px 0 0;gap:12px;font-weight:500}
+.repoEditor.projectStart{gap:16px}
+.projectStart h2{font-size:18px;line-height:1.4}
+.projectStart .projectSources .navRow{height:52px;padding:0 4px 0 0;gap:12px;font-weight:500}
 .projectSources .navRow+.navRow{border-top:1px solid var(--border-sub);border-radius:0}
 .projectStart .navRow svg,.projectStart .navRow small{color:var(--fg2)}
-.projectWaiting{min-height:100%;gap:12px;align-items:center;justify-content:center;text-align:center;color:var(--fg3);font-size:13px;line-height:1.7}
-.projectPreview>.row:not(.panelTitle){padding:9px 16px;gap:8px}
-.projectPreview h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @container(max-width:465px){.projectStart .projectSources div.navRow small{display:block}}
 .projectSources .navRow{min-height:38px;height:auto;color:var(--fg)}
 .projectSources small{color:var(--fg3);font-size:12px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -793,30 +842,42 @@ summary>.end,.traceRow>.end{white-space:nowrap;flex-shrink:0}
 }
 .dockContext:not(.srOnly){padding:5px 9px 0;font-size:12px;line-height:18px;color:var(--fg2)}
 .dockContext #delivery:not(.srOnly){display:block;padding:0 5px 2px;overflow-wrap:anywhere}
-.dockLocation{min-height:27px;gap:6px;color:var(--fg3);flex-wrap:wrap}
-.dockLocation>:is(button,.cut,.sessionPrivacy){font-size:12px;padding:0 5px;height:26px;gap:7px;flex:0 1 auto;max-width:36%;min-width:0;position:relative;border-radius:var(--radius)}
-.dockLocation>:first-child{color:var(--fg);max-width:48%;font-weight:600}
-.dockLocation>.cut+.cut:before{content:'';height:11px;width:1px;background:var(--border-strong);flex:none;margin-left:-7px}
-.dockLocation>.sessionPrivacy{margin-left:auto}
+.dockLocation{
+ min-height:28px;gap:1px;color:var(--fg2);min-width:0;flex:0 1 auto;max-width:47%
+}
+.dockLocation>:is(button,.cut,.sessionPrivacy){
+ height:28px;min-height:0;gap:5px;padding:0 5px;font-size:12px;min-width:0;max-width:40%;
+ position:relative;flex:0 1 auto;border-radius:5px;white-space:nowrap
+}
+.dockLocation>:first-child{max-width:46%;flex-shrink:.35;color:var(--fg);font-weight:500}
+.dockLocation>:only-child{max-width:100%}
+.dockLocation>.sessionPrivacy{flex:none;padding-inline:3px}
 .dockLocation>.sessionPrivacy:not(.gold) span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
 .dockLocation>.sessionPrivacy:not(:has(span)){display:none}
-.dockLocation #contextUse{flex:none;margin-left:auto}
-.dockLocation>.sessionPrivacy+#contextUse{margin-left:0}
-.dockLocation .ic{flex:none}
+.dockLocation #contextUse{flex:none}
+.dockLocation .ic{flex:none;color:var(--fg3)}
+.dockLocation .gold .ic{color:inherit}
 .followChoice{flex-wrap:wrap;gap:4px;padding:5px 8px;border-bottom:1px solid var(--border);color:var(--fg2);font-size:12px}
 .followChoice>span{margin-right:auto}
 .followChoice button{white-space:nowrap;min-height:28px}
 @media (hover:hover){.dockLocation button:hover{color:var(--fg);background:var(--bg-hover)}}
-@container(max-width:480px){
- .dockLocation{gap:3px}
- .dockLocation>:is(button,.cut){gap:4px;padding:0 3px;max-width:30%}
- .dockLocation>:first-child{max-width:34%}
- .dockLocation>.cut+.cut:before{margin-left:-4px}
-}
 :is(.liveComposer,.botComposer) .cPill{background:transparent;border-color:transparent;min-width:0;flex-shrink:1;font-size:13px}
 @media (hover:hover){:is(.liveComposer,.botComposer) .cPill:hover{background:var(--bg-hover);border-color:transparent}}
 .liveComposer .dockModel{max-width:min(55%,288px);color:var(--fg)}
 .liveComposer .dockMode{flex:none;font-size:12px}
+.liveComposer .startPlace{max-width:44%;gap:5px}
+.liveComposer .compFoot:has(.sendSplit) .dockLocation{max-width:34%}
+.liveComposer .compFoot:has(.sendSplit) .dockModel{max-width:26%}
+@container(max-width:654px){
+ .liveComposer .compFoot .dockLocation,.liveComposer .compFoot:has(.sendSplit) .dockLocation,
+ .liveComposer .compFoot .startPlace{order:-1;flex-basis:100%;max-width:100%;margin-right:auto}
+ .liveComposer .compFoot .startPlace{width:fit-content;flex-grow:0}
+}
+@container(max-width:420px){
+ .liveComposer .dockMode>:first-child{display:none}
+ .dockLocation>:is(button,.cut){gap:3px;padding:0 3px}
+ .dockLocation:has(#contextUse:not([hidden])){flex-wrap:wrap}
+}
 .liveComposer .dockMode>.ic{flex:none}
 .peerSteers{display:contents}
 .liveComposer .providerMark{width:14px;height:14px;flex:none}
@@ -854,13 +915,13 @@ summary>.end,.traceRow>.end{white-space:nowrap;flex-shrink:0}
 
 textarea{width:100%;resize:vertical;display:block}
 #draft,#botDraft,#peerDraft,#newChatText{
- outline:none;padding:4px 14px;font-size:var(--size);
+ outline:none;padding:10px 14px 4px;font-size:calc(var(--size) + 1px);
  height:40px;min-height:40px;resize:none;line-height:1.55;color:var(--fg);
 }
 @supports (field-sizing:content){
  #draft,#botDraft,#peerDraft,#newChatText{field-sizing:content;height:auto;max-height:clamp(64px,20vh,180px)}
 }
-.compFoot{min-height:42px;padding:3px 10px 8px;gap:4px;flex-wrap:wrap}
+.compFoot{min-height:42px;padding:2px 9px 8px;gap:4px;flex-wrap:wrap}
 .composer .cIc{color:var(--fg2)}
 .composer .cPill{min-height:28px}
 .composer .cIc:is([data-go=stop],[data-go="peer:cancel"]) svg{width:12px;height:12px;fill:currentColor}
@@ -915,7 +976,21 @@ footer #contextUse{flex:none}
 /* =====================================================================
    RIGHT INSPECTOR, APPROVALS, WORKERS, AND TOOLS
    ===================================================================== */
-/* A tool is one tab row, at most one place row, one context row and its list. */
+/* The single dock uses the window header. Split and detached panes have
+   independent tab orders, as does the tool in full screen. */
+#app:not(.toolFull) .withShelf .toolHead>:is(.tools,.toolList){display:none}
+#app:not(.toolFull) .withShelf .toolCaption{display:flex;gap:7px;color:var(--fg);font-weight:550;font-size:13px;flex:none;padding-left:6px}
+#app:not(.toolFull) .withShelf .toolCaption>.ic{color:var(--fg3)}
+#app:not(.toolFull) .withShelf .toolHead>.toolMachine{display:flex;margin-inline:8px;color:var(--fg3);font-size:12px}
+.withShelf .toolHead>.toolPlace{flex:0 1 auto;width:auto;min-width:0;padding-inline:8px;gap:6px;border:0;border-radius:6px;height:28px;min-height:28px;background:transparent;color:var(--fg2)}
+.withShelf .toolHead>.toolPlace .end{margin:0}
+#app:not(.toolFull) .withShelf .trayClose{display:inline-flex}
+#app:not(.toolFull) .withShelf .toolHead>:is(.flatIc:not(.trayClose),.trayClose):not(.toolList) {flex:none}
+.withShelf .toolHead .toolCaption~.flatIc:not(.toolList){margin-left:auto}
+.withShelf .toolHead .toolCaption~.flatIc:not(.toolList)~.flatIc{margin-left:0}
+.toolHead>.toolPlace{display:none}
+#app:not(.toolFull) .withShelf .toolHead>.toolPlace{display:flex}
+@container(max-width:280px){#app:not(.toolFull) .withShelf .toolCaption>.ic{display:none}}
 .toolHead{height:40px;min-height:40px;border-bottom:1px solid var(--border);padding:0 6px 0 8px;gap:2px;flex:none}
 .toolHead>.flatIc{width:28px;height:28px;flex:none}
 .toolHead>.toolMachine{display:none}
@@ -1167,7 +1242,7 @@ dialog .filePreview{max-height:calc(86dvh - 120px)}
  .peerPageStatus [data-web=release] svg{display:none}
  .peerPageStatus .flatBtn{padding-inline:3px}
 }
-.sharedPair .work{flex-basis:min(46%,max(220px,var(--tool)))}
+.sharedPair .work{flex-basis:min(68%,max(220px,var(--tool)))}
 
 /* Summary inspector layout with sticky 1-line terminal drawer */
 .summaryWrap{min-height:100%;display:flex;flex-direction:column}
@@ -1620,18 +1695,15 @@ dialog.wideModal{width:min(650px,95vw)}
 .settingsOpen #app :is(.treeOpen,.layoutbar){display:none}
 .settingsOpen #app>footer>*{visibility:hidden}
 .settingsOpen .stage>.appbar{margin-left:var(--settings-side,0)}
-.settingsOpen .appbar .viewTab:not(.settingsTab){display:none}
-.settingsOpen .appbar .settingsTab{background:none;border:0}
-.settingsOpen .settingsTab .tabName{gap:8px}
-.settingsOpen .settingsTab .chatCrumb{max-width:none}
+.settingsOpen .appbar :is(.viewTabs,.viewMenu,.homeTitle){display:none}
 .settingsNav,.settingsBody{position:fixed;z-index:2}
 .settingsNav{display:flex;flex-direction:column;background:var(--surface);border-right:1px solid var(--border-sub);overflow:hidden auto;overscroll-behavior:contain}
 .settingsNav .sideHead{height:var(--head);min-height:var(--head);padding:0 16px;border:0}
 .settingsNav .navRow{width:auto;margin:0 8px;flex:none}
-.settingsBody{background:var(--base);padding:clamp(20px,4.9vh,46px) 32px 40px;scrollbar-gutter:stable;overscroll-behavior:contain;font-size:13px;line-height:20px}
+.settingsBody{background:var(--base);padding:clamp(20px,3vh,32px) 32px 40px;scrollbar-gutter:stable;overscroll-behavior:contain;font-size:13px;line-height:20px}
 body.tiled .settingsNav,body.tiled .settingsBody{border:1px solid var(--border);border-radius:var(--round)}
-.settingsPage{max-width:640px;margin:0 auto}
-.settingsPage>h2{margin:0 0 26px;font-size:22px;font-weight:600;line-height:30px}
+.settingsPage{max-width:660px;margin:0 auto;container-type:inline-size}
+.settingsPage>h2{margin:0 0 18px;font-size:18px;font-weight:600;line-height:26px}
 .settingsPage>p{margin:0 0 12px}
 .settingsDetail{font-size:13px;container-type:inline-size}
 .settingsDetail>h3{margin:16px 0 10px;font-size:14px;font-weight:500;overflow-wrap:anywhere;outline:none}
@@ -1646,7 +1718,11 @@ body.tiled .settingsNav,body.tiled .settingsBody{border:1px solid var(--border);
 .computerRow:last-child{border-bottom:1px solid var(--border)}
 .computerRow>.ic{color:var(--fg3)}
 .computerName{overflow-wrap:anywhere;line-height:20px}
-.computerName strong{font-weight:600}
+.computerName strong{font-weight:600;min-width:0}
+.computerAlias{gap:7px;max-width:100%;padding:1px 4px;margin-left:-4px;text-align:left;white-space:normal;color:var(--fg)}
+.computerAlias .ic{color:var(--fg3);flex:none}
+@media(hover:hover){.computerAlias:not(:hover,:focus-visible) .ic{opacity:0}}
+.computerList>p.small{color:var(--fg3);margin:12px 0}
 .computerName small,.computerStatus{display:block;font-size:12px;color:var(--fg3)}
 .computerStatus.online:before{content:"";display:inline-block;width:6px;height:6px;background:var(--ok);border-radius:50%;margin:0 6px 2px 0}
 @container(max-width:395px){
@@ -1655,7 +1731,15 @@ body.tiled .settingsNav,body.tiled .settingsBody{border:1px solid var(--border);
  .computerStatus:empty{display:none}
  .computerRow button:not(.computerStatus){grid-column:3;grid-row:1 / span 2}
 }
-.setGroup{margin:0 0 30px}
+.setGroup{margin:0 0 22px}
+.setRows,.projectStart .projectSources,.computerList{
+ background:var(--work-glass);border:1px solid var(--border);border-radius:var(--rim);padding:0 12px
+}
+.setRows>:first-child,.computerList .computerRow:first-child{border-top:0}
+.setRows>:is(.setLine,.computerRow):last-child,.computerList .computerRow:last-child{border-bottom:0}
+.setRows>.setLine{min-height:46px}
+.setRows>.computerRow,.computerList .computerRow{padding-left:0}
+.setRows>.setMore+.setMore{border-top:1px solid var(--border-sub)}
 .setGroup>h3{margin:0;font-size:12px;font-weight:400;line-height:28px;color:var(--fg3);overflow-wrap:anywhere}
 .setLine{min-height:44px;padding:4px 0;gap:6px;border-top:1px solid var(--border)}
 .setLine:last-child{border-bottom:1px solid var(--border)}
@@ -1675,8 +1759,10 @@ body.tiled .settingsNav,body.tiled .settingsBody{border:1px solid var(--border);
 .agentStatus.online::before{content:"";display:inline-block;vertical-align:2px;width:6px;height:6px;background:var(--ok);border-radius:50%;margin-right:6px}
 .agentLimits{padding-left:30px}
 .settingsNav>h3{padding:16px 18px 8px;margin:0;font-weight:500;font-size:12px;color:var(--fg3)}
-.settingsNav .navRow.backFromSettings{margin-bottom:2px}
-@media(max-width:760px){.settingsNav>h3{display:none}.settingsNav .backFromSettings span{display:none}}
+.settingsNav .navRow.backFromSettings{margin:4px 8px 12px}
+.settingsNav .backFromSettings kbd{font:12px var(--font),sans-serif;color:var(--fg3);border:0;background:none}
+.settingsNav .navRow:not(.backFromSettings)>.ic{display:none}
+@media(max-width:760px){.settingsNav>h3,.settingsNav>h3~.navRow{display:none}.settingsNav .backFromSettings :is(span,kbd){display:none}.settingsNav .navRow.backFromSettings{margin:0}}
 .agentLine .providerMark{width:18px;height:18px;margin-right:4px}
 .keyLine{min-height:34px}
 .setPick,select.setPick:not([multiple],[size]){min-height:28px;padding:3px 10px;gap:6px;border:0;border-radius:6px;font-size:13px;line-height:20px;color:var(--fg);background-color:transparent;flex:none;max-width:60%}
@@ -1699,15 +1785,17 @@ select.setPick:not([multiple],[size]){field-sizing:content;padding-right:28px;ba
 @media(forced-colors:none){
  input.setSwitch{appearance:none;display:grid;align-items:center;width:30px;height:18px;padding:2px;border-radius:9px;background:var(--border-strong)}
  .setSwitch::before{content:"";width:14px;height:14px;border-radius:50%;background:var(--fg)}
- .setSwitch:checked{background:var(--fg2)}
+ .setSwitch:checked{background:var(--tone)}
  .setSwitch:checked::before{justify-self:end;background:var(--base)}
  .setSwitch:focus-visible{outline-offset:2px}
 }
-.settingsPage .themeGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;margin:0 -8px 12px}
-.themeGrid button{height:36px;min-width:0;padding:0 8px;gap:10px;border-radius:6px;color:var(--fg2)}
-.themeGrid button.selected{background:var(--sel);color:var(--fg)}
-.themeGrid i{flex:none;position:relative;width:30px;height:20px;border-radius:4px;background:linear-gradient(90deg,var(--t1) 40%,var(--t0) 40%);box-shadow:0 0 0 1px color-mix(in srgb,var(--fg) 16%,transparent)}
-.themeGrid i::after{content:"";position:absolute;right:4px;top:8px;width:11px;height:3px;border-radius:2px;background:var(--t3)}
+.settingsPage .themeGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;margin-bottom:22px}
+.themeGrid button{height:40px;min-width:0;padding:0 10px;gap:8px;border:1px solid var(--border);border-radius:var(--radius);color:var(--fg)}
+.themeGrid button.selected{border-color:var(--tone)}
+.themeGrid button.selected>.ic{flex:none;color:var(--tone)}
+.themeGrid i{flex:none;display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--t0);border:1px solid var(--border-strong)}
+.themeGrid i::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--t3)}
+@container(max-width:560px){.settingsPage .themeGrid{grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr))}}
 .setMore{margin:0 0 4px}
 .setMore[open]{margin-bottom:18px}
 .setMore>summary{display:flex;align-items:center;gap:6px;height:32px;margin-left:-4px;padding-left:4px;list-style:none;border-radius:6px;color:var(--fg2)}
@@ -1715,10 +1803,6 @@ select.setPick:not([multiple],[size]){field-sizing:content;padding-right:28px;ba
 .setMore>summary .ic{color:var(--fg3)}
 .setMore[open]>summary .ic{rotate:90deg}
 @media (hover:hover){.setMore>summary:hover{background:var(--bg-hover);color:var(--fg)}}
-.setGroup>.setMore{margin:0;border-block:1px solid var(--border)}
-.setGroup>.setMore>summary{height:34px;color:var(--fg)}
-.setGroup>.setMore .setLine{padding-left:20px}
-.setGroup>.setMore .setLine:last-child{border-bottom:0}
 .setMore .setGroup{margin:14px 0}
 .setKey{min-height:24px;padding:2px 8px;font-size:12px;line-height:20px;color:var(--fg2);background:color-mix(in srgb,var(--fg) 7%,transparent);flex:none}
 .setKey.unset{color:var(--fg3)}
@@ -1925,7 +2009,6 @@ dialog.palette::backdrop{background:none;backdrop-filter:none}
 }
 @media(max-width:760px){
  .botDesk .tree.shown{width:290px;max-width:95%}
- .botDesk .rail{flex:none}
  .botPage{padding-inline:16px}
 }
 
@@ -2178,7 +2261,7 @@ th:not([aria-sort=none]) .pgSort .ic{color:var(--accent-strong)}
 /* Expand the existing tool surface without changing the saved split. */
 .toolContext{display:none}
 #app.toolFull{display:flex;flex-direction:column}
-#app.toolFull :is(.appbar,footer,.rail,.tree,.treeSplit,.layoutbar,.chat,.split,.toolHead>.grip,.toolHead>[data-go=collapse]){display:none}
+#app.toolFull :is(.appbar,footer,.tree,.treeSplit,.layoutbar,.chat,.split,.toolHead>.grip,.toolHead>[data-go=collapse]){display:none}
 #app.toolFull .desk{flex:1;padding:0}
 #app.toolFull .pair>.work{display:flex;flex:1;border:0;border-radius:0}
 .toolFull .toolHead{background:var(--bar)}
@@ -2336,7 +2419,7 @@ dialog .queue{max-height:55vh}
 
 @media(max-width:1050px){
  .tree,.treeSplit{display:none}
- .tree.shown,.noTree .tree.shown{display:flex;position:absolute;left:var(--rail-width);top:0;bottom:0;z-index:6;background:var(--surface);box-shadow:12px 0 28px rgba(0,0,0,.48);max-width:80vw}
+ .tree.shown,.noTree .tree.shown{display:flex;position:absolute;left:0;top:0;bottom:0;z-index:6;background:var(--surface);box-shadow:12px 0 28px rgba(0,0,0,.48);max-width:80vw}
  .treeOpen{display:inline-grid}
  .headerActions{gap:4px}
  .sys{display:none}
@@ -2348,13 +2431,13 @@ dialog .queue{max-height:55vh}
  #app{grid-template-rows:minmax(0,1fr) auto}
  footer .small{display:none}
  .desk{flex-direction:column}
- .rail{width:auto;height:36px;flex-direction:row;padding:0 6px;gap:clamp(2px,calc((100vw - 320px)/9),6px);overflow-x:auto;border-right:0;border-bottom:1px solid var(--border)}
- .railFoot{display:contents}
- .rail button{width:auto;flex:1;min-width:30px;height:28px;min-height:28px}
- .tree.shown,.noTree .tree.shown{left:0;top:36px}
+ .tree.shown,.noTree .tree.shown{left:0;top:0}
  .pair:not(.multiDock){flex-direction:column}
  .pair:not(.multiDock)>.split{display:none}
  .pair:not(.multiDock)>.work{flex-basis:32%;border-top:1px solid var(--border)}
+ .pair.withShelf:not(.trayClosed)>.chat{display:none}
+ .pair.withShelf:not(.trayClosed)>.work,.sharedPair.withShelf:not(.trayClosed)>#peerTools{flex:1 1 auto;min-height:0}
+ .desk .stage:has(.toolShelf:not(:empty))>.layoutbar{display:none}
 
  .desk .layoutbar{display:flex;min-height:32px;padding:0 8px;gap:6px;background:var(--bar);border-bottom:1px solid var(--border);align-items:center}
  .desk .layoutbar .treeOpen{display:none}
@@ -2383,14 +2466,12 @@ dialog .queue{max-height:55vh}
 }
 @media(pointer:coarse){
  .appbar :is(.flatBtn,.flatIc),.narrowSignals button,.layoutbar .icon{min-height:40px;min-width:40px}
- .sendIcon,.chat :is(.cIc,.link,.cPill),.workerEvents summary,.tile .link,.rail button,.layoutbar button{min-height:42px;min-width:42px}
+ .sendIcon,.chat :is(.cIc,.link,.cPill),.workerEvents summary,.tile .link,.layoutbar button{min-height:42px;min-width:42px}
  .compFoot{overflow-x:auto}
  .dockLocation button{min-height:40px}
  #app>footer{height:40px}
  #app>footer button{height:40px}
  .desk .layoutbar{min-height:42px}
- .desk .rail{height:44px;flex-shrink:0}
- .tree.shown,.noTree .tree.shown{top:44px}
 }
 
 /* =====================================================================

@@ -152,6 +152,13 @@ function openModels(anchor,options){
   const request=++ticket;
   for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.family===id));
   frame.cancel=null;
+  const setup=options.setup?.(id);
+  if(setup){
+   const b=document.createElement('button');
+   b.type='button';b.dataset.setup=id;b.textContent=setup.label;
+   b.onclick=()=>{if(held()){skiffMenus.close();setup.open()}};
+   rows.replaceChildren(b);foot.hidden=true;place();return
+  }
   note('모델을 불러오는 중…');
   let list;
   try{list=await load(id)}catch(e){if(request!==ticket||!held())return;if(!options.reset)return note(String(e.message||e));list=[]}

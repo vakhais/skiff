@@ -31,6 +31,19 @@ async function developerPage(x){
   return {id,stop}
  }catch(e){await stop();throw e}
 }
+// After the isolated daemon exits Windows can still be releasing its WAL.
+// Retry only this read. The UI actions and the assertions run exactly once.
+async function readImages(base){
+ for(let n=0;;n++){
+  try{
+   const db=new (require('node:sqlite').DatabaseSync)(path.join(base,'host-test.db'),{readOnly:true,timeout:2500});
+   try{return db.prepare('SELECT jpeg FROM browser_images').all()}finally{db.close()}
+  }catch(e){
+   if(process.platform!=='win32'||n===4||![5,6,10].includes(e.errcode&255))throw e;
+   await new Promise(resolve=>setTimeout(resolve,60*(n+1)))
+  }
+ }
+}
 async function main(){
  assert.ok(Number.isInteger(port)&&port>1024&&port<65536);
  const html=await fetch('http://127.0.0.1:'+port+'/',{redirect:'error',signal:AbortSignal.timeout(8000)});
@@ -43,15 +56,12 @@ async function main(){
   if(process.argv[3]!=='draft')browser=await developerPage(x);
   const a=await x.phase(String(port)+(process.argv[3]==='draft'?'@draft':browser?'@'+browser.id:''),{extra,timeout:100000});
   await x.stopDaemon();
-  const db=new (require('node:sqlite').DatabaseSync)(path.join(x.base,'host-test.db'),{readOnly:true});
-  try{
-   const records=db.prepare('SELECT jpeg FROM browser_images').all();
-   assert.equal(records.length,1);
-   const bytes=Buffer.from(records[0].jpeg);
-   assert.equal(bytes.length,a.find(e=>e.stage==='attached').bytes);
-   assert.ok(bytes.length<=1024*1024&&bytes[0]===255&&bytes[1]===216);
-   if(process.env.SKIFF_MARK_SAMPLE)fs.writeFileSync(process.env.SKIFF_MARK_SAMPLE,bytes,{flag:'wx'})
-  }finally{db.close()}
+  const records=await readImages(x.base);
+  assert.equal(records.length,1);
+  const bytes=Buffer.from(records[0].jpeg);
+  assert.equal(bytes.length,a.find(e=>e.stage==='attached').bytes);
+  assert.ok(bytes.length<=1024*1024&&bytes[0]===255&&bytes[1]===216);
+  if(process.env.SKIFF_MARK_SAMPLE)fs.writeFileSync(process.env.SKIFF_MARK_SAMPLE,bytes,{flag:'wx'});
   if(process.argv[3]==='draft'){
    await x.phase('resume-mark',{extra,timeout:60000})
   }

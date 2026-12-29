@@ -353,7 +353,7 @@ const skiffMenus=(()=>{
    add('상대 경로 복사',()=>copy(path));
    add('이름 복사',()=>copy(path.split(/[\\/]/).pop()))
   }else if(on?.hasAttribute('data-tab')){
-   const panel=on.closest('.work'),movable=desktop.enabled&&!desktop.child;
+   const panel=on.closest('.work')||$('.withShelf>.work'),movable=desktop.enabled&&!desktop.child;
    if(!on.classList.contains('selected'))from(on,on.title+' 열기');
    else{
     from(panel.querySelector('.expandTool'));

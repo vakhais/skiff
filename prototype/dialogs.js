@@ -330,7 +330,12 @@ function inboxCount(){
 }
 const inboxTitle=n=>'확인할 대화'+(n?' '+n+'개':'');
 function refreshRequests(){
- const count=inboxCount(),bell=$('.bell');
+ const pending=waitingChats(),count=pending.length,bell=$('.bell');
+ const links=$('.waitingRows');
+ if(links){
+  const html=waitingRows(pending);
+  if(links.rowsHtml!==html){patchLiveContent(links,html,true);links.rowsHtml=html}
+ }
  const narrow=$('.narrowInbox');
  if(narrow){
   narrow.hidden=!count;

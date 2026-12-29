@@ -209,7 +209,8 @@ const desktop=(()=>{
    if(id===6&&sides.includes(m.side)){
     lay().vertical=['top','bottom'].includes(m.side);lay().reverse=['top','left'].includes(m.side);lay().docks={}
    }else if(id!==6)placeTab(id,m.side,m.before);
-   take(m.packet);ui.expanded=false
+   take(m.packet);ui.expanded=false;
+   if(m.packet.sid===state.current&&!ui.botPage&&!remoteUI.current()&&!projectHome())toolTray.select(lay().tool)
   }
   // A docked SQL comes back in front, as it was in its own window.
   if(m?.packet.active===4&&m.packet.sid===state.current&&!ui.botPage&&pgPanel.opened())centre.sql();else render();
@@ -380,7 +381,7 @@ const desktop=(()=>{
      if(next!=null){
       const move=tabs().filter(n=>sideOf(n)===arg);
       for(const n of move)placeTab(n,sideOf(next));
-      lay().tool=next;update();break
+      lay().tool=next;toolTray.select(next);update();break
      }
     }
     const dest={devLog:3,detail:0,mark:2}[action];
@@ -405,7 +406,7 @@ const desktop=(()=>{
   setupDockDrag({child,detach,preview:point=>post(-1,'preview',{point}),drop:point=>post(-1,'drop',{point})});
   document.addEventListener('click',e=>{
    const panel=e.target.closest('.work');
-   if(panel&&e.target.closest('.toolHead button')&&!e.target.closest('[data-tab]')){
+   if(panel?.hasAttribute('data-active')&&e.target.closest('.toolHead button')&&!e.target.closest('[data-tab]')){
     lay().tool=+panel.dataset.active;
     if($('.multiDock')&&e.target.closest('.expandTool'))render()
    }

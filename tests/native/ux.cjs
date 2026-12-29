@@ -41,8 +41,9 @@ async function exercise({page,resize,capture,widths}){
   }
   render()
  });
- const dock=get('.compDock .dockContext');
- assert.ok((await dock.innerText()).includes(await page.evaluate(()=>remoteUI.machine())));
+ const dock=get('.compDock');
+ await has('.compDock .dockLocation');
+ assert.ok((await dock.locator('.dockLocation').innerText()).includes(await page.evaluate(()=>remoteUI.machine())));
  const selected=()=>page.evaluate(()=>[cur().provider,modelOf(cur()),cur().effort]);
  const original=['codex','gpt-5.5','high'];
  await click('codexModel');await has('.strength input');await inside();
@@ -106,7 +107,7 @@ async function exercise({page,resize,capture,widths}){
  await current.click({button:'right'});await has(menu);await capture('session-menu');
  assert.ok(!(await get(menu).innerText()).includes('대화 열기'));
  await page.locator('.contextMenu button').filter({hasText:'대화 닫기'}).click();
- await gone('#draft');await gone('.tree [aria-current=true]');await has('.work[data-active=home]');
+ await gone('#draft');await gone('.tree [aria-current=true]');await gone('.work[data-active=home]');await has('.welcomeActions');
  await same();await capture('session-closed');
  await key('F2');await gone('dialog');
  await get('.tree [data-go="'+old+'"]').click({button:'right'});await has(menu);
@@ -116,12 +117,99 @@ async function exercise({page,resize,capture,widths}){
  assert.equal(await get('#draft').inputValue(),start[1]);await has('.dbPanel[data-service]');
  assert.equal(await page.evaluate(()=>cur().run.providerSessionId),thread);
  await capture('session-reopened');
+ const tray=page.locator('.pair>.work');
+ const editor=await tray.elementHandle();
+ await click('hideTools');await gone('.pair>.work');
+ await has('.toolShelf [data-tab="4"][aria-pressed=false]');
+ await same();await capture('chat-only');
+ await click('tool:4');await has('.work[data-active="4"]');
+ assert.ok(await editor.evaluate(el=>el===document.querySelector('.pair>.work')),'reopen the same editor');
+ await click('hideTools');await gone('.pair>.work');
+ // Open the recorded answer, not a patch against a different current checkout.
+ await page.evaluate(()=>{
+  const s=cur(),old={of:restores.of,restores:hostQueue.restores};
+  const runId=crypto.randomUUID();
+  window.previewRequests=[];
+  const files=[
+   {path:'src/price.js',kind:'modified',text:'@@ -1,1 +1,1 @@\n-return price - discount\n+return Math.round(price - discount)\n'},
+   ...['a','b'].map(project=>({project,path:'src/cart.js',kind:'modified',text:'@@ -1 +1 @@\n-old\n+ambiguous\n'})),
+   {path:'src/auth.js',kind:'modified',why:'protected',text:'@@ -1 +1 @@\n-old\n+never-show\n'}];
+  hostQueue.restores=()=>true;
+  restores.of=()=>({call:async request=>{previewRequests.push(request);return {files}}});
+  s.messages.push({me:true,time:'10:21',runId,text:'장바구니 할인 금액이 1원씩 달라. 확인해 줘.'},
+   {time:'10:21',runId,text:'할인을 모두 적용한 뒤 한 번만 반올림하도록 바꿨어요.',startedAt:Date.now()-6000,elapsedMs:6000,outcome:'completed',
+    workspaceChanges:{counts:[0,3,0],record:true,rows:[files[0],files[1],files[3]].map(({path,kind})=>({path,kind}))}});
+  window.endPreviewTest=()=>{
+   restores.of=old.of;hostQueue.restores=old.restores;render()
+  };
+  render()
+ });
+ const fileAt=i=>page.locator('#history .turnFile>summary').nth(i);
+ await has('#history .turnFile>summary');
+ assert.equal(await page.evaluate(()=>previewRequests.length),0);
+ await fileAt(0).click();await has('.turnPatch .rvLine.add');
+ assert.equal(await page.evaluate(()=>previewRequests[0].of.run===cur().messages.at(-1).runId&&previewRequests[0].action==='blocks'),true);
+ await capture('answer-diff');
+ await fileAt(1).click();await fileAt(2).click();
+ await page.waitForFunction(()=>document.querySelectorAll('.turnPatch small').length===2);
+ assert.doesNotMatch(await get('#history').textContent(),/ambiguous|never-show/);
+ await fileAt(0).click();await page.waitForFunction(()=>!document.querySelector('.turnPatch .rvCode'));
+ // A late response must not reveal source after the viewing permission changed.
+ await page.evaluate(()=>{
+  restores.of=()=>({call:()=>new Promise(resolve=>window.completePatch=()=>{
+   hostQueue.restores=()=>false;
+   resolve({files:[{path:'src/price.js',text:'@@ -1 +1 @@\n-before\n+revoked\n'}]})
+  })})
+ });
+ await fileAt(0).click();await page.waitForFunction(()=>!!window.completePatch);
+ await page.evaluate(()=>completePatch());
+ await page.waitForFunction(()=>document.querySelector('.turnPatch').textContent.includes('볼 수 없어요'));
+ assert.doesNotMatch(await get('#history').textContent(),/revoked/);
+ start[2]+=2;
+ await page.evaluate(()=>endPreviewTest());await same();
+ await click('closeSession');await has('.welcomeActions');
+ await get('.tree [data-go="'+old+'"]').click();await has('#draft');await gone('.pair>.work');
+ await same();await click('tool:4');await has('.dbPanel[data-service]');
  await get('#history').getByText('업무 목록을 확인하려면 어디로 가야 해?').waitFor({state:'visible'});
  await key('Control+Shift+p');await get('#cmd').fill('대화 닫기');await key('Enter');
  await gone('dialog');await has('.welcomeActions');
  await get('.welcomeActions [data-go^="session:"]').click();await has('#draft');await same();
  await click('closeSession');await has('.welcomeActions');
  await get('.welcomeActions [data-go=new]').click();await has('#newChatText');
+ await capture('first-message');
+ await get('#newChatText').fill('대상과 모델을 바꿀 때 유지할 초안');
+ await page.evaluate(()=>{
+  agentProviders=agentProviders.map(p=>p.id==='claude'?{...p,ready:false,note:'설치 안 됨'}:p);
+  newChat.choose('agent','codex')
+ });
+ await click('newChat:models');await get('.modelFamilies [data-family="claude"]').click();
+ await get('.modelRows [data-setup="claude"]').click();await has('.settingsPage .agentLine');
+ await page.evaluate(async()=>{
+  await providerScan;
+  agentProviders=agentProviders.map(p=>p.id==='claude'?{...p,ready:true,note:''}:p);
+  agentModels.claude=[{id:'opus',name:'Opus',efforts:['low','medium','high']}];
+  leaveSettings()
+ });
+ await has('#newChatText');
+ await click('newChat:models');await get('.modelFamilies [data-family="claude"]').click();
+ await get('.modelRows [data-model="opus"]').click();
+ assert.equal(await page.evaluate(()=>newChat.view().provider),'claude');
+ assert.equal(await get('#newChatText').inputValue(),'대상과 모델을 바꿀 때 유지할 초안');
+ await get('#newChatText').fill('');
+ await click('newChat:where');await has('.startPicker');await inside();
+ await has('.startPicker [data-choice=startProject]');await has('.startPicker [data-choice=startRepo]');
+ await key('Home');await key('ArrowDown');
+ assert.equal(await page.evaluate(()=>document.activeElement.dataset.choice),'startProject');
+ await key('Enter');
+ await has('[data-go="newChat:where"][aria-expanded=true]');
+ await page.waitForFunction(()=>!document.querySelector('#newChatGit')?.textContent.includes('불러오는 중'));
+ await capture('first-location');
+ assert.ok(await get('.startPicker').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+ const privacy=get('#newChatPrivate');
+ const was=await privacy.getAttribute('aria-pressed');
+ await privacy.click();assert.notEqual(await privacy.getAttribute('aria-pressed'),was);
+ await privacy.click();assert.equal(await privacy.getAttribute('aria-pressed'),was);
+ await key('Escape');await gone('.startPicker');await has('#newChatText');
  await key('Escape');await gone('#newChatText');await has('.welcomeActions');
  assert.equal(await page.evaluate(()=>state.sessions.length),count);
  await get('.welcomeActions [data-go=new]').click();await has('#newChatText');
@@ -181,6 +269,7 @@ async function exercise({page,resize,capture,widths}){
  await get('#botList [data-go^="bot:"]').click();await has('#botDraft');
  await has('.botComposer .dockLocation [data-go="botEdit"]');
  await get('#botDraft').fill('봇에서만 보이는 초안');
+ await gone('.botInfo');await click('botDetails');await has('.botInfo');
  await click('botPanel:1');await capture('bot');
  await click('botPanel:2');await has('#botProfile');
  await get('#botProfile [data-select="botModel"]').click();await has(menu);
@@ -191,7 +280,37 @@ async function exercise({page,resize,capture,widths}){
  await click('projects');
  await get('.tree .botPin').click({button:'right'});
  await page.locator('.contextMenu button').filter({hasText:'고정 해제'}).click();await gone('.tree .botPin');
- await click('settings');await click('settings:7');await has('#peerRooms');await click('peer:add');await has('#peerPair');
+ // The same paired key is present in both directions. Verify that even the
+ // alias and menu come from a single row, using only synthetic peer names.
+ await page.evaluate(async()=>{
+  const h=localHost(),command=h.command;
+  window.endComputerTest=async()=>{h.command=command;await remoteUI.refresh()};
+  h.command=async(op,a)=>{
+   if(op==='remote'&&a.op==='status')return {
+    ...await command(op,a),machine:'데스크톱',ip:'192.0.2.1',computer:true,
+    devices:{'peer-key':{name:'Laptop',computer:true,excluded:[]}},
+    peers:{'sample-peer':{name:'Mac',pk:'peer-key'},'sample-offline':{name:'작업실',pk:'desktop-key'}}
+   };
+   if(op==='remote'&&a.id==='sample-offline')throw Error('remote_offline: sample');
+   if(op==='remote'&&a.id==='sample-peer'){
+    if(a.request.op!=='list')throw Error('unexpected peer command');
+    return a.request.since!=null?new Promise(()=>{}):{revision:1,live:1,targets:[],rooms:[]}
+   }
+   return command(op,a)
+  };
+  await remoteUI.refresh()
+ });
+ await click('settings');await click('settings:7');await has('#peerRooms');await has('#computerPage .computerRow');
+ await has('#peerRooms .online');
+ assert.equal(await page.locator('#peerRooms .computerRow').count(),2);
+ assert.match(await get('#peerRooms .computerRow').innerText(),/양방향/);
+ assert.doesNotMatch(await get('#computerPage').innerText(),/Laptop|192\.0\.2|공유 예외|접근 해제/);
+ await capture('computers');
+ await click('peer:options:sample-peer');await has(menu);await inside();
+ assert.match(await get(menu).innerText(),/공유 예외/);
+ await key('Escape');
+ await click('peer:alias');await has('#machineName');await click('peer:home');await has('#peerRooms');
+ await click('peer:add');await has('#peerPair');
  assert.ok(await get('#peerConnect').isDisabled());
  await get('#peerCode').fill('sample');
  assert.ok(await get('#peerConnect').isEnabled());
@@ -199,9 +318,10 @@ async function exercise({page,resize,capture,widths}){
  assert.ok(!(await get(menu).innerText()).includes('복사'));
  await key('Escape');await click('peer:home');await has('#peerRooms');
  assert.equal(await page.locator('#peerCode').count(),0);await click('closeSettings');
+ await page.evaluate(()=>endComputerTest());
  const selectedChat=()=>page.locator('.tree .sessionEntry[aria-current="true"]').evaluateAll(list=>list.map(b=>b.dataset.go));
  const beforeProject=await selectedChat();assert.equal(beforeProject.length,1);
- await click('localCreate');await has('#projectPage');await has('.projectWaiting');
+ await click('localCreate');await has('#projectPage');await has('#projectPage [data-go=localAdd]');await gone('.work');
  await capture('registration-empty');
  assert.deepEqual(await selectedChat(),[]);
  assert.equal(await page.locator('.appbar [data-go="viewMenu"]').count(),0);
@@ -220,10 +340,12 @@ async function exercise({page,resize,capture,widths}){
  await get('[data-go="tool:4"]').click({button:'right'});await has(menu);await inside();
  assert.ok(!(await get(menu).innerText()).includes('창으로 분리'));
  await key('Escape');
- // The list is available only when the tool header switches to icons.
+ // The tabs now stay in the title bar, even when the panel is narrow.
  const panel=get('.work[data-active="4"]');
  const previous=await panel.evaluate(el=>{const w=el.style.flexBasis;el.style.flexBasis='280px';return w});
- await click('toolList');await has(menu);await key('Escape');
+ await gone('[data-go=toolList]');
+ assert.equal(await page.locator('.toolShelf [data-tab]:visible').count(),6);
+ await has('.toolShelf [data-tab="4"][aria-pressed=true]');
  await panel.evaluate((el,w)=>{el.style.flexBasis=w},previous);
  await key('Control+Shift+d');
  await has('#notice.visible');assert.ok(await get('#notice').innerText().then(t=>t.includes('메인 창')));
@@ -246,7 +368,8 @@ async function exercise({page,resize,capture,widths}){
   cur().messages.push({activity:[{id:'example-request',kind:'command'}]});
   approvalIds.add('example-request');refreshRequests()
  });
- await has('.navRow.waiting.attn');await click('inbox');await has('#realRequests [data-go="ask:example-request"]');await capture('inbox');
+ await has('.navRow.waiting.attn');await has('.waitingRows .waitingLink');
+ await capture('needs-attention');await click('inbox');await has('#realRequests [data-go="ask:example-request"]');await capture('inbox');
  assert.equal(await get('.navRow.waiting b').innerText(),'1');
  await page.evaluate(()=>{cur().messages.pop();approvalIds.delete('example-request');refreshRequests()});
  await has('#realRequests .empty');await gone('.bell');await gone('.navRow.waiting');await key('Escape');
@@ -266,8 +389,8 @@ async function exercise({page,resize,capture,widths}){
  await key('Control+Shift+p');await get('#cmd').fill('테마 변경');await key('Enter');
  await has('#settings [data-select=appearance]');await get('#settings [data-select=appearance]').selectOption('1');
  const paper=await page.evaluate(()=>themes.findIndex(t=>t[0]==='페이퍼'));
- await gone('[data-go="color:'+paper+'"]');
- await get('#settings [data-part="palette"]>summary').click();
+ await has('#settings [data-go="color:'+paper+'"]');
+ await capture('appearance');
  await click('color:'+paper);
  await click('settings:1');await click('record:commands');await key('Control+k');
  await has('#choiceCancel');
@@ -477,7 +600,7 @@ async function bots({page,resize,capture,widths}){
  const has=selector=>get(selector).waitFor({state:'visible'}),gone=selector=>get(selector).waitFor({state:'hidden'});
  await page.evaluate(()=>{remoteUI.machine=()=> 'Windows'});
  await resize(1366,820);await click('bots');await has('#botDraft');
- await click('botPanel:2');await has('#botProfile');
+ await gone('.botInfo');await click('botDetails');await click('botPanel:2');await has('#botProfile');
  assert.equal(await page.locator('#botProfile input[name=botLink]').count(),2);
  await get('#botProfile input[name=botLink]').check();
  await has('[data-go="botRole"]');

@@ -101,7 +101,7 @@ const branches = ['feat/deploy','fix/deploy','test/rollback','ui/health','feat/d
 const newSession = (name,model,parent,p,h,branch) => ({
  name,model,parent,p,h,branch,status:'대기',draft:'',refs:[],queue:[],messages:[],sendMode:'Queue'
 });
-const preset=(mode=0)=>({mode,tool:[0,0,2,1,0,0][mode],hidden:mode===1||mode===2,closed:false,reverse:false,vertical:false,ratio:[null,.54,.58,null,null,null][mode],tree:238,order:[0,1,2,3,4,5]});
+const preset=(mode=0)=>({mode,tool:[0,0,2,1,0,0][mode],hidden:mode===1||mode===2,closed:false,reverse:false,vertical:false,ratio:[null,.54,.58,null,null,null][mode],tree:238,order:[1,2,3,5,4,0]});
 const permissions = {'서버':{'dev-main':['Auto','Auto','Ask'],'prod-api':['Ask','Ask','Ask']},'DB':{'harbor-dev':['Auto','Ask','Ask'],'harbor-prod':['Ask','Deny','Deny']}};
 permissions['서버']['skiff-dev']=['Auto','Auto','Ask'];
 permissions.DB['skiff-local']=['Auto','Ask','Ask'];

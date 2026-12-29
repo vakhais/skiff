@@ -61,10 +61,9 @@ async function exercise({page,resize,capture,widths}){
  await capture('setup-ready');
  await page.evaluate(()=>leaveSettings());
  assert.equal(await page.locator('#newChatText').inputValue(),text);
- await page.locator('[data-go="newChat:agents"]').click();
- const choice=page.locator('.skiffMenu button').filter({hasText:'Claude Code'});
- assert.doesNotMatch(await choice.textContent(),/설정 열기/);
- await choice.click();
+ await page.locator('[data-go="newChat:models"]').click();
+ await page.locator('.modelMenu [data-family="claude"]').click();
+ await page.locator('.modelMenu [data-model]').first().click();
  assert.equal(await page.evaluate(()=>newChat.view().provider),'claude');
  assert.equal(await page.locator('#newChatText').inputValue(),text);
  await page.evaluate(()=>newChat.leave());

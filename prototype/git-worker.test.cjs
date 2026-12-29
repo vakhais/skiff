@@ -9,10 +9,10 @@ const gitSharedRepos=scope.page(fs.readFileSync(path.join(__dirname,'git-model.j
 const GONE='이 대화의 작업 폴더와 브랜치가 없습니다.';
 
 // `place`: what the host says of the folder of a conversation, or throws.
-async function panel(place,me='main',room=null){
+async function panel(place,me='main',room=null,docked=false){
  const chat=(uid,more={})=>({uid,name:uid,provider:'codex',localId:'front',parent:0,parentUid:'main',...more});
  const sessions=[chat('main',{parent:null,parentUid:null}),chat('w1',{worktree:true}),chat('beside')],asked=[],root={id:'front',name:'front',level:4},other={id:'db',name:'db',level:4};let view;
- const x={asked,sessions,me,rooms:room?[room]:[],detail:null,get view(){return view}},desktop=quiet({enabled:true,gitOut:!room,child:false,syncGit:v=>view=v||view});
+ const x={asked,sessions,me,rooms:room?[room]:[],detail:null,get view(){return view}},desktop=quiet({enabled:true,gitOut:!room&&!docked,child:false,syncGit:v=>view=v||view});
  const answer=request=>{
   asked.push(request);
   if(request.action!=='status')return {commits:[],next:null};
@@ -20,18 +20,34 @@ async function panel(place,me='main',room=null){
   return {stamp:'1',files:[],trees:[],branches:['main','skiff/w1'].map(name=>({name,id:'id-'+name})),...(at?{place:at}:{})}
  };
  const cur=()=>sessions.find(s=>s.uid===x.me),tree=s=>s.worktree?s.uid:'';
- const slot={dataset:{},contains:()=>false,querySelector:()=>null,querySelectorAll:()=>[]};
+ const slot={dataset:{},contains:()=>false,querySelector:()=>null,querySelectorAll:()=>[],closest:()=>x.closed};
  const git=scope.page(source+'\nreturn gitView',{state:{sessions,current:0},ui:{expanded:!!room},desktop,cur,modeOf:()=>4,localRoot:()=>root,projectFor:()=>({roots:[root,other]}),
   seatOf:s=>({session:s.uid,owner:s.uid==='beside'?'main':s.uid,worker:s.parent!=null,team:!!s.worktree}),reviewOf:({place:p},s)=>p.kind==='team'?tree(s):p.kind==='folder'?tree(s)?null:'':null,
   noFolder:p=>['kept','none'].includes(p?.kind),placeLabel:p=>'['+p.kind+']',btn:(go,label)=>'<'+go+' '+label+'>',
   places:{tree,of:()=>null},gitSharedRepos,remoteUI:quiet({current:()=>room,rooms:()=>x.rooms,rpc:async(_,req)=>x.handle?x.handle(req,answer):answer(req.request)}),
   reviewView:quiet({}),centre:quiet({read:()=>x.detail,action:op=>{if(op==='close')x.detail=null}}),tag:i=>'W'+i,esc:String,each:(a,f)=>a.map(f).join(''),selected:()=>'',gitLanes:()=>[],
-  document:{querySelector:()=>slot,querySelectorAll:()=>[slot],addEventListener(){},hidden:true},clearTimeout,setTimeout:()=>0,
+  document:{querySelector:q=>q.startsWith('.trayClosed')&&!x.closed?null:slot,querySelectorAll:()=>[slot],addEventListener(){},hidden:!docked},
+  clearTimeout:id=>{if(x.watcher===id)x.watcher=null},setTimeout:(fn,ms)=>ms===6000&&docked?(x.watcher=fn):0,
   sourceApi:async(name,{request})=>answer(request)},'perform ib ic icon gitPage gitEndpoints');
  const settle=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r))};
  return Object.assign(x,{git,slot,settle,look:async uid=>{if(uid)git.workerHistory(uid);git.mount();await settle();return view},
   act:async(...a)=>{git.act(...a);await settle();return view},last:action=>asked.findLast(a=>a.action===action)})
 }
+test('closing and reopening a docked Git view resumes its watcher without reloading history',async()=>{
+ const x=await panel(()=>null,'main',null,true);
+ await x.look();
+ assert.equal(typeof x.watcher,'function');
+ const old=x.asked.length;
+ x.closed=true;
+ await x.watcher();
+ assert.equal(x.watcher,null);
+ await x.look();
+ assert.equal(x.watcher,null);
+ x.closed=false;
+ await x.look();
+ assert.equal(typeof x.watcher,'function');
+ assert.equal(x.asked.length,old)
+});
 const team={kind:'team',worker:'w1',branch:'skiff/w1'},kept={kind:'kept',commit:'c'.repeat(40),branch:'skiff/w1',partial:false};
 
 test('status and history are of the open conversation, which the host is told and no path',async()=>{

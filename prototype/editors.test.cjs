@@ -127,7 +127,7 @@ async function setup({editors=lookup.list.editors,host='here',child=false,native
   setInterval:()=>0,localStorage:{getItem:k=>disk[k]??null,setItem(k,v){disk[k]=String(v)},removeItem(k){delete disk[k]}},addEventListener(){},getSelection:()=>null,innerWidth:1200,innerHeight:800,
   Element:dom.Element,HTMLSelectElement:class{},MutationObserver:class{observe(){}disconnect(){}},CSS:{escape:v=>v},location:{protocol:'app:',search:''},matchMedia:()=>({matches:false,addEventListener(){}})});
  g.window=g;g.globalThis=g;
- Object.assign(g,{desktop:{enabled:native,child,ready:true,keys:{}},toast:t=>told.push(t),chatMemory:{view(){},schedule(){}},conversations:{prepare(){}},chatFind:{target:()=>null},
+ Object.assign(g,{botPins:{localRows:()=>[]},desktop:{enabled:native,child,ready:true,keys:{}},toast:t=>told.push(t),chatMemory:{view(){},schedule(){}},conversations:{prepare(){}},chatFind:{target:()=>null},
   render(){x.draws=(x.draws||0)+1;g.editors_.check()},update(){},save(){},perform:go=>x.pressed.push(go),finishMark(){},notices:{usable:()=>false},appUpdate:{view:()=>''},agentSettings:()=>'',agentInventory:null,running:()=>false,ui_:null,
   displayKey:k=>k,clamp:(n,a,b)=>Math.min(Math.max(n,a),b),composingFields:new Set(),
   remoteUI:{current:()=>x.room,texts:r=>!!r?.texts,text:async()=>({text:x.text}),cites:()=>true,isPrivate:()=>false,rooms:()=>[],registeredAt:()=>1,changed(){},machine:()=>'PC',reviewable:()=>false,notes:()=>[],targets:()=>[]},
@@ -973,7 +973,7 @@ async function paired(room={},feed={}){
  Object.assign(x,{calls,replies:[]});
  x.looks=op=>calls.filter(c=>c.op===op);
  for(const k of ['chatFind','browserDrafts','peerSearch','peerBrowser','browserComputer','chatMarks'])g[k]=quiet;
- Object.assign(g,{queueWait:0,teamPhases:{},toolNames:{},toolTab:(i,go,on,attrs,reason)=>'<'+go+'|'+reason+'>',toolPlace:()=>'',asks:{held(){},settle(){}},refreshTail(){},createPeerQueue:()=>({items:()=>[],unmade:()=>[],status:()=>({}),recovery:()=>[],recovers:()=>false,ready:Promise.resolve(),clear(){},prune(){},dropShots(){},tick(){}}),createPeerTeam:()=>({progress:()=>null,bar:()=>'',tick(){},stop(){}}),
+ Object.assign(g,{queueWait:0,teamPhases:{},toolTray:{sync(){},close:()=>'',select(){}},toolIcons:[],toolNames:{},toolTab:(i,go,on,attrs,reason)=>'<'+go+'|'+reason+'>',toolPlace:()=>'',asks:{held(){},settle(){}},refreshTail(){},createPeerQueue:()=>({items:()=>[],unmade:()=>[],status:()=>({}),recovery:()=>[],recovers:()=>false,ready:Promise.resolve(),clear(){},prune(){},dropShots(){},tick(){}}),createPeerTeam:()=>({progress:()=>null,bar:()=>'',tick(){},stop(){}}),
   conversations:{prepare(){},migrate(){}},syncProjectOwners(){},isArchived:()=>false,refreshRequests(){},Event:class{constructor(type){this.type=type}},
   localHost:()=>({command:async(kind,{request})=>{const {op}=request;calls.push(plain(request));
    if(op==='list')throw 'remote_offline: gone';

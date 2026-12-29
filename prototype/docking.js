@@ -56,9 +56,15 @@ function dockSizes(){
 }
 function dropTarget(x,y,remote=false,source=null){
  const pair=$('.pair');if(!pair)return null;
+ const hit=document.elementFromPoint(x,y);
+ const shelf=hit?.closest('.toolShelf [data-tab]');
+ if(shelf){
+  const i=Number(shelf.dataset.tab),after=x>shelf.getBoundingClientRect().left+shelf.offsetWidth/2;
+  return {side:sideOf(i),before:after?Number(shelf.nextElementSibling?.dataset.tab??-1):i,el:shelf,after}
+ }
  const r=pair.getBoundingClientRect();
  if(x<r.left||x>=r.right||y<r.top||y>=r.bottom)return remote?null:{side:'float'};
- const hit=document.elementFromPoint(x,y),panel=hit?.closest('.work');
+ const panel=hit?.closest('.work');
  if(panel){
   const tab=hit.closest('[data-tab]');
   if(!remote&&sideOf(source)===panel.dataset.side&&!hit.closest('.toolHead'))return {side:'float'};

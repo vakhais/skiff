@@ -664,7 +664,7 @@ async function distant({restore=1,refuse='',far=null,kept=null,row}={}){
   if(q.op==='queue')return {id:q.id,state:'done',...kept?.replies?.[q.action],queue:{version:asked.length,items:[],recovery:[],...plain(kept?.queue||{})}};
   return {start:1,events:[],next:0}
  };
- const given={ui:{},dialog:{},state:{sessions:[]},desktop:{enabled:true},document:{querySelector:()=>null,addEventListener(){},activeElement:any()},window:quiet({}),
+ const given={ui:{},toolTray:quiet({}),toolNames:[],toolIcons:[],dialog:{},state:{sessions:[]},desktop:{enabled:true},document:{querySelector:()=>null,addEventListener(){},activeElement:any()},window:quiet({}),
   $:q=>far?.at?.[q]?far.at[q]:q==='#peerDraft'?box:q==='#peerLog'&&far?far.log:q.startsWith('#peer')||q==='#pendingQueue'?any():undefined,$$:()=>[],lay:()=>({mode:0}),cur:()=>null,setTimeout:()=>0,clearTimeout(){},toast:t=>toasts.push(String(t?.message??t)),
   localStorage:{getItem:k=>store[k]??null,setItem(k,v){store[k]=v}},localHost:()=>({command:async(kind,a)=>a.op==='rpc'?host(a.request):{}}),
   pairedTurnPayload:(r,text)=>({op:'turn',id:'q1',prompt:text}),reviewMessage:(text,own)=>text+'\n\n의견 '+own.length,

@@ -59,16 +59,9 @@ function projectTab(){
  const label=projectEdit?.editing?'프로젝트 설정':'프로젝트 추가';
  return viewTab('localFocus',ic('Folder',14)+'<span>'+label+'</span>',!!projectEdit,label,{cls:'projectTab',close:ib('localCancel','X',label+' 닫기','flatIc',13)})
 }
-function projectSelection(g){
- const names=g.ids.map(id=>projectRepo(g,id)).filter(Boolean);
- if(!names.length)return '<div class="projectWaiting col">'+ic('Folder',21)+'<span>폴더를 선택하면<br>저장소가 여기에 표시돼요.</span></div>';
- return '<section class="projectPreview">'+panelTitle(esc(g.name||'저장소'))+
-  each(names,(r,i)=>'<div class="row" title="'+esc(r.path)+'">'+ic('Folder',14)+'<span class="cut">'+esc(r.name)+'</span>'+
-   (i?'':'<small class="end fg3">기본</small>')+'</div>')+'</section>'
-}
-function projectWorkspace(g){
+function projectWorkspace(){
  const back=viewTab('showChat',ic('ArrowLeft',15),false,'이전 화면으로 돌아가기',{cls:'chatTab'});
- return landingShell(viewTabs(back),'',projectSelection(g),false,'','registration')
+ return landingShell(viewTabs(back),'')
 }
 function closeProjectPage(discard=true){
  if(!projectEdit)return;
@@ -97,8 +90,6 @@ function projectDetail(edit,body){
   edit.page.setAttribute('aria-label',edit.editing?'프로젝트 설정':'프로젝트 추가');
   render()
  }
- const preview=$('.work[data-active="registration"] .workBody');
- if(preview)preview.innerHTML=projectSelection(edit);
  const page=edit.page,top=page.scrollTop,hadName=!!$('#projectTitle',page);
  const prior=page.contains(document.activeElement)&&document.activeElement.dataset.go;
  page.innerHTML=body;
@@ -297,7 +288,7 @@ function explorerRow(go,mark,title,host,detail,on,status='',remote=false,time=''
  const activity=/^(?:완료|대기)$/.test(status)?'':status||'';
  const badge=activity==='실행 중'?'<i class="spin" role="img" aria-label="실행 중"></i>':activity?'<small class="sessionState '+statusColor(activity)+'">'+esc(activity)+'</small>':'';
  const lock=privateChat?ic('Lock',12,'gold'):'';
- const device=remote&&!activity?'<small class="sessionHost cut">'+esc(host)+'</small>':'';
+ const device=remote?'<small class="sessionHost cut">'+esc(host)+'</small>':'';
  return btn(go,(unread?'<i class="unreadDot" role="img" aria-label="안 읽은 결과"></i>':'')+'<span class="row sessionLine"><span class="cut grow">'+esc(title)+'</span>'+lock+badge+extra+device+'</span>'+
    '<span class="sessionExtra srOnly">'+esc(detail)+mark+'</span>',
    'treeItem sessionEntry'+(unread||asksUser(activity)?' strong':'')+selected(on),[title,host,detail,activity,unread?'안 읽은 결과':'',time].filter(Boolean).join(' · '),on?'aria-current="true"':'')
@@ -353,8 +344,8 @@ function conversationArchive(){
  const loose=explorerHost&&explorerHost!=='local'?[]:state.sessions.map((t,i)=>t.parent===null&&(t.localId?!localRoot(t)||archived.has(t.uid):t.provider)?i:-1).filter(i=>i>=0);
  const here=!projectEdit?.page&&!ui.botPage&&!projectHome()&&!remoteUI.current()&&loose.includes(topId())?'<span class="foldCurrent cut">'+esc(cur().name)+'</span>':'';
  const examples=explorerHost?'':group('examples','예시 프로젝트',each(projects,(_,p)=>projectNode(p)));
- return group('archive',ic('Archive',14)+'보관함'+here+'<span class="end projectCount">'+(loose.length+peers.length||'')+'</span>',
-  '<div class="sessionList">'+each(loose,i=>sessionBranch(i))+each(peers,r=>explorerRow('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider),remoteUI.title(r),r.host,r.repo,remoteUI.current()?.key===remoteUI.keyOf(r),r.status,true,r.time,false,chatMarks.unread(remoteUI.keyOf(r))))+examples+'</div>',false,'conversationArchive')
+ return group('archive',ic('Archive',15)+'<span class="archiveLabel">보관함</span>'+here+'<span class="end projectCount">'+(loose.length+peers.length||'')+'</span>',
+  '<div class="sessionList">'+each(loose,i=>sessionBranch(i))+each(peers,r=>explorerRow('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider),remoteUI.title(r),r.host,r.repo,remoteUI.current()?.key===remoteUI.keyOf(r),r.status,true,r.time,false,chatMarks.unread(remoteUI.keyOf(r))))+examples+'</div>',false,'conversationArchive','','보관함')
 }
 // Folder listings carry names only. File contents leave the PC only when a
 // message is sent with the session's selection.
@@ -629,7 +620,7 @@ function localTools(s){
  if(!root)return '';
  const agent=agentOn(s),picked=pickedFiles.get(s.uid);
  return (agent?addButton('composerAdd'):ib('localPick','Paperclip',picked?'파일 다시 선택 · 탐색기 트리에서도 선택 · 최대 8개':'파일 선택 · 탐색기 트리에서도 선택 · 최대 8개','cIc',15))+
-  liveModeTools(modeOf(s),planSessions.has(s.uid),levelName(root),'localModes',agent)
+  sessionLocation(s)+liveModeTools(modeOf(s),planSessions.has(s.uid),levelName(root),'localModes',agent)
 }
 function modeMenu(s,anchor){
  liveModeMenu(anchor,modeOf(s),localRoot(s).level,{fileModes:modeOf(s)<2,plan:planSessions.has(s.uid),togglePlan:agentOn(s)&&(()=>localAction('localPlan'))})
@@ -881,17 +872,20 @@ const changeTotal=m=>m.workspaceChanges?.counts?.reduce((n,c)=>n+c,0)||0;
 const showsChanges=m=>changeTotal(m)>0||!!m.workspaceChanges?.partial&&
  !!m.activity?.some(a=>a.command!=null||a.tool||a.paths||a.changes||['command','file','mcp','tool'].includes(a.kind));
 // `more` goes with the numbers: what can be done about these changes.
-function changeSummary(m,scope='chat',more=''){
+function changeSummary(m,scope='chat',more='',preview=false){
  if(!showsChanges(m))return '';
  const d=m.workspaceChanges,total=changeTotal(m);
  const stats=Object.values(deltaLabels).map((label,i)=>d.counts[i]&&label+' '+d.counts[i]).filter(Boolean).join(' · ');
  const rows=()=>each(d.rows,row=>{
   const at=row.path.lastIndexOf('/')+1;
-  return '<div class="row fileDelta" title="'+esc(row.path)+'" data-path="'+esc(row.path)+'" data-run="'+esc(m.runId||'')+'">'+(scope==='current'?ic('FileText',14):'')+'<b class="cut">'+esc(row.path.slice(at))+'</b><span class="cut grow">'+esc(row.path.slice(0,at).replace(/\/$/,''))+'</span><small>'+deltaLabels[row.kind]+'</small></div>'
+  const attrs='class="row fileDelta" title="'+esc(row.path)+'" data-path="'+esc(row.path)+'" data-run="'+esc(m.runId||'')+'"';
+  const title='<b class="cut">'+esc(row.path.slice(at))+'</b><span class="cut grow">'+esc(row.path.slice(0,at).replace(/\/$/,''))+'</span><small>'+deltaLabels[row.kind]+'</small>';
+  if(!preview||!more||!d.record||m.streaming)return '<div '+attrs+'>'+(scope==='current'?ic('FileText',14):'')+title+'</div>';
+  return '<details class="turnFile" data-key="'+esc(JSON.stringify([m.runId,row.path]))+'"><summary '+attrs+'>'+ic('ChevronRight',13,'caret')+title+'</summary><div class="turnPatch"></div></details>'
  });
  if(scope==='current'&&!d.partial&&total<=4&&total===d.rows.length)return rows();
  const note='실행 전후 크기·수정 시각 기준 · 외부 편집 포함 가능 · 보호 경로, 링크, 일부 빌드·의존성 폴더 제외';
- return group('files-'+scope+'-'+esc(m.runId),'<span title="'+note+'">'+(total?'파일 '+total+'개 변경':'변경 확인 제한')+'</span>'+(stats?'<span class="fg3">'+stats+'</span>':'')+
+ return group('files-'+scope+'-'+esc(m.runId),'<span title="'+note+'">'+(total?'파일 '+total+'개 변경':'변경 확인 제한')+'</span>'+(stats?'<span class="'+(d.counts.filter(Boolean).length>1?'fg3':'srOnly')+'">'+stats+'</span>':'')+
   (d.partial&&total?'<span class="gold">일부만 확인</span>':'')+(total&&!m.streaming?more:''),
   rows()+(total>d.rows.length?'<small>외 '+(total-d.rows.length)+'개</small>':''),total>0&&total<=4,'changeSummary')
 }
@@ -924,8 +918,13 @@ function patchLiveContent(root,html,childrenOnly=false){
   if(node.isEqualNode(next))return;
   if(node.nodeType===3){node.data=next.data;return}
   if(node.nodeType===1){
-   for(const a of [...node.attributes])if(!next.hasAttribute(a.name)&&!(node.tagName==='DETAILS'&&a.name==='open'))node.removeAttribute(a.name);
-   for(const a of next.attributes)if(node.getAttribute(a.name)!==a.value&&!(node.tagName==='DETAILS'&&a.name==='open'))node.setAttribute(a.name,a.value)
+   // Only the same keyed file under the same reply can keep an open preview.
+   if(node.className==='turnPatch'&&next.className==='turnPatch'&&node.parentElement.open)return;
+   // Live content can refresh while a menu is open. Menu state and manual
+   // disclosure state belong to the mounted controls until they close.
+   const keep=name=>name==='open'&&node.tagName==='DETAILS'||(name==='data-menu-open'||name==='aria-expanded')&&node.hasAttribute('data-menu-open');
+   for(const a of [...node.attributes])if(!next.hasAttribute(a.name)&&!keep(a.name))node.removeAttribute(a.name);
+   for(const a of next.attributes)if(node.getAttribute(a.name)!==a.value&&!keep(a.name))node.setAttribute(a.name,a.value)
   }
   syncChildren(node,next)
  }

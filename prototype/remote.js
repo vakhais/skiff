@@ -596,8 +596,8 @@ const remoteUI=(()=>{
  }
  function manage(){
   const st=status,on=st.computer&&st.ip;
-  detail('이 컴퓨터',setGroup('',setLine(esc(st.machine)+'<small>'+esc(st.ip||'공유 안 함')+'</small>',button('alias','별칭 편집'))+
-   setLine('다른 기기 연결<small>연결한 기기는 내 계정으로 작업을 실행하고 승인할 수 있어요.</small>',
+  detail(esc(st.machine)+' 공유',setGroup('',
+   setLine('다른 기기 연결<small>연결한 기기는 내 계정으로 작업을 실행하고 승인할 수 있어요.</small>'+ (st.ip?'<small>'+esc(st.ip)+'</small>':''),
     button(on?'invite':'enable',on?'연결 코드 만들기':'공유 시작','flatBtn'))+
    (st.computer?setLine('공유 예외',button('scope','편집'+ic('ChevronRight',12),'flatBtn')):'')+
    st.rooms.filter(r=>!r.scope).map(r=>setLine(esc(r.name),button('confirm:unshare:'+r.id,'개별 공유 해제'))).join('')+
@@ -649,7 +649,8 @@ const remoteUI=(()=>{
  }
  function computerRow(icon,name,sub,state,on,actions,attrs=''){
   return '<div class="computerRow" '+attrs+'>'+ic(icon,17)+
-   '<div class="computerName"><strong>'+esc(name)+'</strong><small>'+esc(sub)+'</small></div>'+
+   '<div class="computerName">'+(attrs?'<strong>'+esc(name)+'</strong>':
+    btn('peer:alias','<strong>'+esc(name)+'</strong>'+ic('Pencil',12),'computerAlias',name+' · 별칭 편집'))+'<small>'+esc(sub)+'</small></div>'+
    '<span class="computerStatus'+(on?' online':'')+'">'+esc(state)+'</span>'+actions+'</div>'
  }
  function paintComputers(){
@@ -658,8 +659,8 @@ const remoteUI=(()=>{
   const shared=!!st.ip&&st.computer;
   const body=setGroup('이 컴퓨터',computerRow(mac?'Laptop':'Monitor',st.machine,mac?'macOS':'Windows',
    shared?'공유 중':st.ip?'개별 공유 중':'공유 안 함',!!st.ip,
-   button('manage',(shared||st.ip?'공유 관리':'이 컴퓨터 공유')+ic('ChevronRight',12),'flatBtn')))+
-   '<section class="setGroup"><h3 class="row">연결된 컴퓨터'+button('add',ic('Plus',14)+'컴퓨터 추가','flatBtn end')+'</h3><div id="peerRooms">'+computerRows()+'</div></section>';
+   button('manage',(st.ip?'공유 관리':'공유')+ic('ChevronRight',12),'flatBtn')))+
+   '<section class="setGroup"><h3 class="row">연결된 컴퓨터'+button('add',ic('Plus',14)+'컴퓨터 추가','flatBtn end')+'</h3><div id="peerRooms" class="computerList">'+computerRows()+'</div></section>';
   if(page.rendered===body)return;
   const focused=page.contains(document.activeElement)&&document.activeElement.dataset.go;
   if(page.querySelector('[data-menu-open]'))skiffMenus.close();
@@ -796,7 +797,8 @@ const remoteUI=(()=>{
    return toolTab(i,'peer:tool:'+id,current===id,'',available(r,id)?'':toolNames[i]+' · '+reason)
   }).join('');
   return '<div class="toolHead row"><div class="tools row">'+tabs+'</div>'+
-   (current==='browser'&&!browserComputer.selected()?'':ib('peer:wide',$('.sharedPair')?.classList.contains('peerWide')?'Minimize2':'Maximize2','도구 전체 화면 전환','flatIc',13))+'</div>'+
+   '<span class="toolCaption row">'+ic(toolIcons[peerTabs.indexOf(current)],14)+toolNames[peerTabs.indexOf(current)]+'</span>'+
+   (current==='browser'&&!browserComputer.selected()?'':ib('peer:wide',$('.sharedPair')?.classList.contains('peerWide')?'Minimize2':'Maximize2','도구 전체 화면 전환','flatIc',13))+toolTray.close()+'</div>'+
    (independent?browserComputer.button(r.host,r.offline,current,r.peer,r.synced):toolPlace(r))+
    (content[current]??(current==='tasks'?'':'<div id="peerToolForm" class="scroll pad"></div>'))+
    '<div id="peerTasks" class="scroll workBody pad liveInspector"'+(current!=='tasks'?' hidden':'')+'></div>'
@@ -881,7 +883,7 @@ const remoteUI=(()=>{
    }
    else if(r.peer&&r.imageScope!==browserDrafts.remote(r))restoreScreens(r);
    paintScreens(r);
-   panel.dataset.key=key;panel.innerHTML=sharedTools(r);refreshTasks();
+   panel.dataset.key=key;panel.innerHTML=sharedTools(r);toolTray.sync();refreshTasks();
    if(r.tool==='files')paintPeerFiles(r);
    if(r.tool==='browser'&&r.browserAccess&&!browserComputer.selected()){
     const start=r.start;
@@ -975,17 +977,17 @@ const remoteUI=(()=>{
   const part=(icon,text,id,label)=>!text?'':available(r,id)?btn('peer:tool:'+id,ic(icon,13)+'<span class="cut">'+esc(text)+'</span>','cut',label+' · '+text):
    '<span class="row cut" title="'+esc(text)+'">'+ic(icon,13)+'<span class="cut">'+esc(text)+'</span></span>';
   const privacy=r.offline?'<span class="gold">오프라인</span>':r.peer?'<span class="row sessionPrivacy" title="공유 설정은 실행 컴퓨터에서 변경할 수 있습니다">'+ic('Link2',13)+'<span>공유 중</span></span>':'';
-  return '<div class="row dockLocation" role="group" aria-label="실행 위치">'+btn('host',ic('Monitor',13)+'<span class="cut" id="peerHost">'+esc(r.peer?r.host:machine())+'</span>','cut','컴퓨터 관리')+
+  return '<div class="row dockLocation" role="group" aria-label="실행 위치">'+btn('host',ic('Monitor',13)+'<span class="cut" id="peerHost">'+esc(r.peer?r.host:machine())+'</span>','cut','실행 컴퓨터 · '+(r.peer?r.host:machine()))+
    part('Folder',r.repo||r.name,'files','파일')+(r.place&&editable(r)?places.button('peer:dockPlace',r.place,r.branch,needLinks.of(r.key).length):part('GitBranch',r.branch,'git','Git'))+privacy+(editable(r)?contextStatus({context:r.composer.context},''):'')+'</div>'
  }
  function dockParts(r){
   const provider=providerNames[r.provider]||r.provider||'에이전트',worker=!!r.parent;
   const way=wayOf(r),waiting=queues(r)&&(r.run||queue.items(r.key).length);
   const target=worker?[r.worker,r.name].filter(Boolean).join(' · '):provider;
-  const context={location:peerLocation(r),delivery:way?'':waiting?'대기열에 추가':delivery(r),worker:worker&&{mark:providerMark(r.provider),tag:r.worker||'워커',name:r.name,place:[r.repo,r.branch].filter(Boolean).join(' · ')},parent:worker&&'peer:dockParent'};
+  const context={delivery:way?'':waiting?'대기열에 추가':delivery(r),worker:worker&&{mark:providerMark(r.provider),tag:r.worker||'워커',name:r.name,place:[r.repo,r.branch].filter(Boolean).join(' · ')},parent:worker&&'peer:dockParent'};
   const c=r.composer,enabled=editable(r);
-  const tools=enabled?(r.fileRead||r.browserAccess?addButton('peer:dockAdd'):'')+
-   liveModeTools(c.mode,c.plan,levelName({level:c.cap}),'peer:dockModes',true):'';
+  const tools=(enabled&&(r.fileRead||r.browserAccess)?addButton('peer:dockAdd'):'')+peerLocation(r)+
+   (enabled?liveModeTools(c.mode,c.plan,levelName({level:c.cap}),'peer:dockModes',true):'');
   const control=r.offline&&!r.hosted||!r.rows?'':(r.run&&!r.offline?ib('peer:cancel','Square','응답 중단','cIc',15):'')+
    (readOnlyRoom(r)?r.run?'':'<small>실행 컴퓨터에서 관리</small>':r.run&&!way&&!queue.edit(r.key)?'':
     liveSend('peer:send',target,worker,way?way==='Queue':waiting,way||'','peer:dockWays',reviewing(r)?reviewView.sending():''));
@@ -1137,7 +1139,7 @@ const remoteUI=(()=>{
   if(op==='dockAdd')return addMenu(anchor,{pick:r.fileRead&&'peer:dockPick',files:r.fileRead&&'peer:tool:files',mark:r.browserAccess&&'peer:dockMark'});
   if(op==='dockPick')return pickFile(r,anchor);
   if(op==='dockMark'&&r.browserAccess){
-   if(r.tool!=='browser'){r.tool='browser';updateTools()}
+   toolTray.select(2);r.tool='browser';toolTray.sync();updateTools();
    const pen=$('#peerBrowser [data-web="mark"]');
    if(pen)pen.click();else $('#peerBrowser input')?.focus();
    return
@@ -1153,11 +1155,11 @@ const remoteUI=(()=>{
  function inline(){
   const r=active;if(!r||r.botThread)return '';
   if(r.bot)return liveBots.peerWorkspace(r,rooms,keyOf);
-  return '<div class="desk '+(ui.botPage?'botDesk'+(ui.botFold?' noTree':''):lay().hidden?'noTree':'')+'">'+rail()+(ui.botPage?botSide():sideTree()+'<div class="split treeSplit" data-split="tree"></div>')+
+  return '<div class="desk '+(ui.botPage?'botDesk'+(ui.botFold?' noTree':''):lay().hidden?'noTree':'')+'">'+(ui.botPage?botSide():sideTree()+'<div class="split treeSplit" data-split="tree"></div>')+
    '<div class="stage col"><header class="appbar row" data-tauri-drag-region>'+ib(ui.botPage?'botList':'tree','PanelLeft','목록','flatIc treeOpen',15)+
     viewTabs(viewTab('showChat',breadcrumb(explorerModel().forRoom(r)?.name||r.group)+'<span id="peerTitle" class="cut" title="'+esc(heading(r))+'">'+esc(titleOf(r))+'</span>',!reviewing(r)&&!centre.active(),heading(r),{cls:'chatTab',close:ib('peer:back','X','대화 닫기','flatIc',13)})+
      (reviewable(r)?reviewTab(reviewing(r),!reviewing(r)&&!reviewView.changed()):'')+centre.tabs())+
-    '<span class="dragSpacer grow" data-tauri-drag-region></span><small id="peerNetwork" class="connecting">연결 중</small>'+(ui.botPage?'':'<div class="row headerActions">'+menuButton()+'</div>')+desktop.controls()+'</header>'+
+    (ui.botPage?'':menuButton())+'<span class="dragSpacer grow" data-tauri-drag-region></span><small id="peerNetwork" class="connecting">연결 중</small><div class="row headerActions">'+toolTray.header()+'</div>'+desktop.controls()+'</header>'+
    '<div class="pair sharedPair">'+(ui.botPage?liveBots.chat(null,r):'<main class="chat col">'+(reviewing(r)?reviewView.slot():centre.view())+'<div class="scroll dialogue" id="history"'+(reviewing(r)||centre.active()?' hidden':'')+'><div class="historyInner" id="peerLog"></div></div>'+
    peerDock(r)+'</main>')+
    '<div class="split" data-split="tools"></div><aside id="peerTools" class="work col" aria-label="공유 작업">'+sharedTools(r)+'</aside></div></div></div>'
@@ -1338,7 +1340,7 @@ const remoteUI=(()=>{
    '<article data-key="reply-'+esc(t.run)+'" class="reply'+(t.error?' isWarn':t.streaming?' live':'')+'"><i class="turnNode"></i><div class="col">'+
    replySender(room.scope?.startsWith('b:')?liveBots.icon(room,16):providerMark(provider),sender+recoverCount(trail.count(t)),t.worker?.label||room.worker,t.replyTime,t.text?'peer:copyReply:'+encodeURIComponent(t.run):'')+
    (t.worker?'<p class="small">'+esc(t.prompt.slice(0,240))+'</p>':'')+
-   renderReply(t)+(t.crewId?progress:'')+(room.gitRead&&!t.streaming?changeSummary({runId:t.run,workspaceChanges:t.workspaceChanges},'peer',head):'')+(t.error&&t.error!==t.text&&!(room.bot&&t.error==='stopped')?'<p class="gold">'+esc(t.error)+'</p>':'')+
+   renderReply(t)+(t.crewId?progress:'')+(room.gitRead&&!t.streaming?changeSummary({runId:t.run,workspaceChanges:t.workspaceChanges},'peer',head,true):'')+(t.error&&t.error!==t.text&&!(room.bot&&t.error==='stopped')?'<p class="gold">'+esc(t.error)+'</p>':'')+
    (t.found&&!t.streaming?'<div class="steps">'+foundSources.html(room.peer??null,room.id,room.start,t.run)+'</div>':'')+
    (again||(t.unsure?.size?'<p class="gold">실행 결과 확인 필요 · '+esc(room.host)+'에서 확인</p>':''))+asks.stack('peer-'+t.run,[...t.open.values()].map(a=>{
     const key=JSON.stringify([t.run,a.id,a.questions?.map(q=>[q.id,q.isSecret])]);
@@ -1499,6 +1501,8 @@ const remoteUI=(()=>{
   if(dialog.open)closeModal();
   closeSettings();
   leave();active={...item,key:keyOf(item),nextId:0};ui.projectCollapsed=false;
+  const saved=peerTabs[toolTray.peer(active.key)];
+  active.tool=available(active,saved)?saved:'tasks';
   if(mark&&mark.key===active.key){
    active.tool=available(active,mark.tool)?mark.tool:'tasks';
    if(!active.offline&&active.directTools&&mark.grant!=null&&active.directGeneration===mark.grant)active.toolDrafts=mark.drafts
@@ -1850,7 +1854,12 @@ const remoteUI=(()=>{
  }
  // The review shares its place in the layout with local conversations.
  function mode(i){
-  if(active&&i===3&&available(active,'git'))active.tool='git'
+  if(!active)return;
+  if(i===3&&available(active,'git'))active.tool='git';
+  if(i===0&&lay().mode!==0){
+   const saved=peerTabs[toolTray.peer(active.key)];
+   if(available(active,saved))active.tool=saved
+  }
  }
  function resume(){
   if(active&&paired(active))queue.advance(active);
@@ -1950,8 +1959,10 @@ const remoteUI=(()=>{
    }
    if(op==='tool'&&active){
     $('#peerToolForm button[type=button]:not([data-go])')?.click();
-    active.tool=available(active,id)?id:'tasks';updateTools();
-    return $('#peerTools [aria-pressed="true"]')?.focus({preventScroll:true})
+    active.tool=available(active,id)?id:'tasks';
+    toolTray.select(peerTabs.indexOf(active.tool));
+    toolTray.sync();updateTools();
+    return $('.toolShelf .selected')?.focus({preventScroll:true})
    }
    if(op==='room')return await view(rooms.find(r=>keyOf(r)===id));
    if(op==='create')return await create(id,choice,go.split(':')[3]);

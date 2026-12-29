@@ -110,6 +110,11 @@
    check(document.activeElement===bar,'focus shortcut');
    enter(bar,address,true);
    check(!dialog.open,'address IME');
+    click('hideTools');
+    check(!bar.getClientRects().length,'address hidden with tray');
+    click('tool:2');
+    check(bar===$('[data-new-address]')&&bar.value===address,'same address draft after reopening');
+    bar.focus();
    bar.setSelectionRange(3,7);render();
    const restored=$('[data-new-address]');
    check(restored.value===address&&document.activeElement===restored&&restored.selectionStart===3,'address edit after render');
@@ -190,6 +195,13 @@
   await inspect(r=>Math.abs(r.width-viewport().width)<3&&Math.abs(r.height-viewport().height)<3,'panel fit');
   await note('task list',probe);
   const first=$('.pageView').dataset.pageId;
+   if(!live){
+    click('hideTools');
+    await wait(async()=>!(await control('labProbe',{tab:first})).visible,'child page hidden with tray');
+    click('tool:2');
+    await inspect(r=>r.visible&&r.tasks>0,'restore page with tray');
+    check($('.pageView').dataset.pageId===first&&$('#draft').value===draft,'same page and message draft')
+   }
   if(live){
    await control('labFilter');
    await inspect(r=>r.filtered&&r.visible,'user filter');
@@ -308,12 +320,16 @@
    click('refPreview:0');await wait(()=>dialog.open&&$('.imagePreview')?.naturalWidth,'draft proof');
    await shot('browser-draft');closeModal()
   }
-  // Queue locally behind a held worker. No provider turn is started.
+  // Hold through the restore. The daemon can accept the queued item before
+  // this window receives its copy. Never let it run as an agent turn.
   s.workerWaiting=true;
-  await submitLive(s);delete s.workerWaiting;
-  check(s.queue.length===1&&!s.refs.length&&!s.draft&&button('queueImage:0:0'),'queue');
+  await submitLive(s);
+  await wait(()=>queueOf(s).length===1&&(!hostQueue.on()||queueOf(s)[0].host)&&button('queueImage:0:0'),'queued attachment');
+  check(!s.refs.length&&!s.draft&&!queueOf(s)[0].sending,'queue');
   click('queueImage:0:0');await wait(()=>dialog.open&&$('.imagePreview')?.naturalWidth,'queue preview');closeModal();
-  await restoreQueued(s,s.queue[0]);check(s.refs.length===1&&s.draft===draft&&!s.queue.length,'restore');
+  click('restoreQueued:0');
+  await wait(()=>s.refs.length===1&&s.draft===draft&&!queueOf(s).length,'restore');
+  delete s.workerWaiting;
   await inspect(r=>r.visible&&r.tasks>0,'reopen after queue');
   // A shortcut from the composer should reveal an already open page even
   // when another tool has the panel. Cancel must leave the existing draft.
@@ -334,8 +350,10 @@
   await inspect(r=>r.visible&&r.tasks>0,'reopen after cancel');
   check(s.refs.length===1&&s.draft===draft&&$('#draft').value===draft,'cancel changed draft');
   await note('shortcut, split view, close confirmation and cancel');
+  click('hideTools');
+  await wait(async()=>!(await control('labProbe',{tab:first})).visible,'closed browser before composer marking');
   perform('mark');
-  await wait(()=>$('.pageView canvas')?.onpointerdown,'composer marking');
+  await wait(()=>$('.pageView canvas')?.onpointerdown&&$('.pageView').getClientRects().length,'composer marking');
   click('page:attach');
   await wait(()=>s.refs.length===2,'second attachment');
   const dropped=s.refs[1].browserImage;
@@ -383,7 +401,11 @@
   if(devPort==='draft'){
    click('page:capture');await wait(()=>$('.pageView canvas')?.onpointerdown,'draft capture');
    await draw('box',[[.25,.32],[.74,.68]]);
-   click('page:list');click('page:select:'+first);
+   click('page:more');
+   const next=$$('.selectMenu button').find(b=>b.textContent.includes('새 탭'));
+   check(next&&!next.disabled,'new tab while drawing');next.click();
+   await wait(()=>$('[data-new-address]'),'new tab with drawing retained');
+   click('page:select:'+first);
    await wait(()=>$('.pageView canvas')?.onpointerdown,'tab switch');
    await save();await hostStore.flush();
    return emit('smoke-result','passed')
