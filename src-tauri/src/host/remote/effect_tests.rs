@@ -90,7 +90,7 @@ impl Pair {
     }
     fn bind(source: &Arc<Host>, run: &str) -> (tools::Binding, Value) {
         let request = ChatRequest {
-            provider: "codex".into(), run: run.into(), session: Some("s".into()), prompt: "test".into(), prior: None, model: None,
+            provider: "codex".into(), run: run.into(), session: Some("s".into()), prompt: "test".into(), prior: None, model: None, effort: None,
             workspace: Some(json!({"session":"s","agent":true,"project":"app","tier":4,"toolRole":"main"})),
         };
         let binding = tools::bind(source, &request).unwrap();

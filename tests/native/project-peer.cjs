@@ -5,36 +5,12 @@
 const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process');
 const {randomUUID:uid,createHash}=require('node:crypto'),{once}=require('node:events'),assert=require('node:assert/strict');
 const {fixture,sleep}=require('./fixture.cjs'),{connect}=require('./host-client.cjs');
-const win=process.platform==='win32',here=win?'Windows':'Mac',other=win?'Mac':'Windows';
+const win=process.platform==='win32';
 const [exchange,port,mode]=process.argv.slice(2),live=mode==='live';
-assert.ok((win||process.platform==='darwin')&&/^\/private\/tmp\/skiff-compat\.[a-zA-Z0-9]+\/sync-[a-z0-9]+$/.test(exchange));
+const {here,other,publish,barrier}=require('./peer-exchange.cjs').exchangeAt(exchange);
 assert.ok(/^45\d{3}$/.test(port)&&(!mode||live&&process.env.SKIFF_INVENTORY_LIVE==='1'));
-const ssh=(cmd,input)=>cp.execFileSync('ssh',['-o','BatchMode=yes','-o','ConnectTimeout=6','skiff-mac',cmd],
- {stdio:['pipe','pipe','pipe'],input,encoding:'utf8',windowsHide:true,timeout:15000});
-if(!win){
- const dir=fs.lstatSync(exchange);
- assert.ok(dir.isDirectory()&&fs.realpathSync(exchange)===exchange&&dir.uid===process.getuid()&&(dir.mode&0o077)===0);
-}
 const sha=s=>createHash('sha256').update(s).digest('hex');
 let stage='start';
-function publish(name,data){
- const f=exchange+'/'+here+'-'+name;
- if(win)ssh('umask 077; set -C; test ! -e '+f+' && cat > '+f+'.tmp && mv '+f+'.tmp '+f,JSON.stringify(data));
- else{fs.writeFileSync(f+'.tmp',JSON.stringify(data),{flag:'wx',mode:0o600});fs.renameSync(f+'.tmp',f)}
-}
-async function barrier(name,data,check=async()=>{}){
- publish(name,data);
- const f=exchange+'/'+other+'-'+name,err=exchange+'/'+other+'-error';
- for(let n=0;n<230;n++){
-  await check();
-  const s=win?ssh('if test -f '+err+';then printf abort;elif test -f '+f+';then cat '+f+';fi'):
-   fs.existsSync(err)?'abort':fs.existsSync(f)?fs.readFileSync(f,'utf8'):'';
-  if(s==='abort')throw Error('other side stopped');
-  if(s)return JSON.parse(s);
-  await sleep(800)
- }
- throw Error('pair timeout')
-}
 
 function setup(repo,record){
  fs.mkdirSync(repo);

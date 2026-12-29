@@ -44,6 +44,8 @@ const html = read('index.html')
         if(file==='native-smoke.js')code=read('interrupt-smoke.js');
         if(file==='codex.js')code=code.replace('const onEvent=e=>{','const onEvent=e=>{window.measureTurn?.(s,e);');
       }
+      if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_BOT_TEST==='1')code=read('bot-smoke.js');
+      if(file==='native-smoke.js'&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_EFFORT_TEST==='1')code=read('effort-smoke.js');
       if(file==='native-smoke.js'&&process.env.SKIFF_EXIT_TEST==='1')code=read('exit-smoke.js');
       if(file==='desktop.js'&&process.env.SKIFF_EXIT_STALL==='1'&&process.env.SKIFF_EXIT_TEST==='1'){
         const hook='await win.onCloseRequested(async e=>{';

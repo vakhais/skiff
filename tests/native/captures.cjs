@@ -8,12 +8,13 @@ const widths=[[1366,820],[1440,900],[1920,1080],[2560,1440]];
 // The test owns an isolated WebView2 directory and ephemeral port. Never
 // attach to a running user's browser or expose the inspector to the network.
 async function captureNative(dir,mode,postgres){
- const setup=mode==='agent-setup',preview=mode==='browser',matrix=mode==='sql-matrix',ux=setup||mode==='ux',tools=preview||ux||mode==='tools';
+ const setup=mode==='agent-setup',preview=mode==='browser',matrix=mode==='sql-matrix',bot=mode==='bot-ux',ux=bot||setup||mode==='ux',tools=preview||ux||mode==='tools';
  fs.mkdirSync(dir,{recursive:true});
  const run=postgres?.fixture||fixture();
  let browser,job,child;
  try{
   if(!postgres){
+   if(bot)fs.mkdirSync(path.join(run.base,'registry.fake'));
    const root=create(path.join(run.base,'lab'));
    if(tools)run.register([path.join(root,'lab.front'),path.join(root,'lab.api')]);
    else{run.register();prepare(root)}
@@ -58,7 +59,7 @@ async function captureNative(dir,mode,postgres){
     const pane=document.querySelector('.gitLive[data-git-slot=panel],.work:has(.hostShortcut,.liveLeaf,[data-service])');
     const submit=document.querySelector('#hostConnection [type=submit]');
     if(submit){
-     const rect=submit.getBoundingClientRect(),popup=submit.closest('dialog').getBoundingClientRect();
+     const rect=submit.getBoundingClientRect(),popup=submit.closest('dialog,.settingsDetail,.work').getBoundingClientRect();
      if(rect.bottom>popup.bottom||rect.top<popup.top||document.elementFromPoint(rect.x+4,rect.y+4)!==submit)issues.push('save clipped')
     }
     return {size:[innerWidth,innerHeight],scale:devicePixelRatio,panel:pane?.clientWidth,history:document.querySelector('#history')?.clientWidth,issues};
@@ -122,7 +123,7 @@ async function captureNative(dir,mode,postgres){
    for(let i=0;i<180&&!stages.some(e=>e.stage===stage);i++)await sleep(100);
    assert.ok(stages.some(e=>e.stage===stage),'Missing '+stage+' checkpoint');
    const suite=require('./ux.cjs');
-   await (postgres?suite.database:setup?require('./agent-setup.cjs').exercise:suite.exercise)({page,resize,capture,widths});
+   await (postgres?suite.database:bot?suite.bots:setup?require('./agent-setup.cjs').exercise:suite.exercise)({page,resize,capture,widths});
    await page.evaluate(stage=>{const bus=new BroadcastChannel('skiff-git-test');bus.postMessage(stage);bus.close()},stage);
    return await app
   }

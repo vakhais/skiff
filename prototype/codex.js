@@ -17,7 +17,7 @@ const running=s=>liveRuns.has(s.uid);
 const usedSlots=()=>[...liveRuns.values()].filter(r=>!r.waits).length;
 const projectBusy=id=>id&&[...liveRuns.values()].some(r=>r.root===id);
 // Providers the native side knows; only ready ones start conversations.
-let agentProviders=[{id:'codex',name:'Codex',model:'gpt-5.6-sol',ready:true,note:null}];
+let agentProviders=[{id:'codex',name:'Codex',model:'default',ready:true,note:null}];
 // Stored sessions from the first multi-provider build all used model index 2.
 const providerNames={codex:'Codex',claude:'Claude Code',antigravity:'Antigravity'};
 const providerOrder=['antigravity','claude','codex'];
@@ -158,7 +158,7 @@ let agentInventory;
 async function discoverAgentInventory(){
  if(!desktop.enabled||desktop.child)return;
  const root=!ui.botPage&&!remoteUI.current()&&!projectHome()&&cur()?.localId?localRoot(cur()):null;
- const view=agentInventory={repo:root?.name};
+ const view=agentInventory={repo:root?.name,project:root?projectFor(cur())?.id:null};
  try{
   const data=await localHost().command('agentInventory',root?{project:root.id}:{});
   if(!Array.isArray(data.mcp)||!Array.isArray(data.skills))throw Error();
@@ -194,17 +194,40 @@ function providerRow(p){
  const primary=job?.busy?btn('agentSetup:'+id,'설치 중…','flatBtn',name+' 설치 중','disabled aria-busy="true"'):
   !ready&&label?btn('agentSetup:'+id,label,'flatBtn',name+' '+label):
   ask?btn('agentLogin:'+id,'로그인','flatBtn',name+' 로그인'):'';
- return '<div class="setLine agentLine row" data-provider="'+esc(id)+'">'+providerMark(id)+'<span class="grow">'+esc(name)+
-  '<small aria-live="polite"'+(ask||job?.error||a?.error?' class="gold"':'')+'>'+esc(status)+'</small>'+(usage?usageRows(id):'')+'</span>'+
-  (usage?ib('agentUsage:'+id,'Gauge',name+' 사용량 '+(gauge?'확인 중':'확인'),'setIcon'+(gauge?' busy':''),15):'')+primary+
-  ib('agentMore:'+id,'MoreHorizontal',name+' 관리','setIcon',16)+'</div>'
+ const nameRow=providerMark(id)+'<span class="grow">'+esc(name)+'</span>';
+ const info='<small aria-live="polite" class="agentStatus'+(usage?' online':ask||job?.error||a?.error?' gold':'')+'" title="'+esc(status)+'">'+esc(usage?'연결됨':status)+'</small>';
+ const more=ib('agentMore:'+id,'MoreHorizontal',name+' 관리','setIcon',16);
+ if(!usage)return '<div class="setLine agentLine row" data-provider="'+esc(id)+'">'+nameRow+info+primary+more+'</div>';
+ const key='usage-'+id;
+ return '<details class="agentDetails" data-provider="'+id+'" data-part="'+key+'"'+(settingsFolds.get(key)?' open':'')+'>'+
+  '<summary class="setLine agentLine row" data-provider="'+id+'">'+nameRow+info+ic('ChevronDown',14,'caret')+'</summary>'+
+  '<div class="setLine row agentLimits"><span class="grow"><small>'+esc(status)+'</small>'+usageRows(id)+'</span>'+
+   ib('agentUsage:'+id,'RefreshCw',name+' 사용량 '+(gauge?'확인 중':'확인'),'setIcon'+(gauge?' busy':''),15)+more+'</div></details>'
 }
+// Defaults belong to the local project whose settings are being edited.
+// Never apply them to an existing conversation or a paired machine's CLI.
+function modelScope(){
+ return agentInventory?.project&&projectCatalog().find(g=>g.id===agentInventory.project)
+}
+function modelDefault(project,worker=false){
+ const key=worker?'worker':'main',prefs=project&&state.projectModels?.[project.id];
+ if(prefs&&Object.hasOwn(prefs,key))return prefs[key];
+ return worker?state.workerDefaults:state.mainDefault
+}
+const defaultName=(value,worker)=>value?pickedModel(value.provider,value.model,value.effort):worker?'작업에 맞게 선택':'최근 사용한 모델';
 function agentSettings(){
  if(!desktop.enabled||desktop.child)return '<p class="small">데스크톱 앱에서 사용할 수 있습니다.</p>';
- const worker=state.workerDefaults?providerNames[state.workerDefaults.provider]+' · '+state.workerDefaults.model:'메인과 동일';
+ const scope=modelScope();
+ const choose=worker=>{
+  const name=worker?'워커 모델':'메인 모델',label=defaultName(modelDefault(scope,worker),worker);
+  return setLine(name,btn(worker?'team:settings':'team:main','<span class="cut">'+esc(label)+'</span>'+ic('ChevronDown',13),'setPick',name+' · '+label))
+ };
+ const limit=(kind,n)=>setLine((kind==='main'?'메인':'워커')+' 연결 재시도',btn('team:retry:'+kind,(n?n+'회':'사용 안 함')+ic('ChevronDown',13),'setPick'));
+ const limits=hostQueue.limits();
  const retry=providerScanFailed?setLine('에이전트 목록을 불러오지 못했어요.',btn('agentRescan','다시 찾기','flatBtn')):'';
  return setGroup(esc(remoteUI.machine()),retry+each(agentProviders,providerRow))+
-  setGroup('워커',setLine('기본 모델',btn('team:settings',esc(worker)+ic('ChevronDown',13),'setPick','워커 기본 모델 · '+worker)))+inventoryRows(agentInventory)
+  setGroup(scope?esc(scope.name)+' 기본값':'이 컴퓨터의 기본값',choose(false)+choose(true))+
+  setMore('retries','연결 시작 재시도',(limits?limit('main',limits.main):'')+limit('worker',workerRetries()))+inventoryRows(agentInventory)
 }
 // After a plan limit stops a turn: start the same work with another agent
 // in the same folder. The draft is filled, not sent, so the user decides.
@@ -230,7 +253,7 @@ function handoff(s,id,j){
 function takeOver(s,provider,model){
  Object.assign(s,{handed:true,provider,model:providerIndex(provider)});
  if(model)s.agentModel=model;else delete s.agentModel;
- delete s.codexModel;delete s.context
+ delete s.codexModel;delete s.context;delete s.effort;delete s.efforts
 }
 async function setupProvider(p){
  const {id,setup}=p;
@@ -286,8 +309,10 @@ function agentSetupHint(p){return [p.note,'설정 열기'].filter(Boolean).join(
 function agentSession(id,root=null,uid=crypto.randomUUID()){
  const p=agentProviders.find(x=>x.id===id);
  const s={...newSession(p.name+' · 새 대화',providerIndex(p.id),null,cur().p,0,'로컬 대화'),
-  uid,provider:p.id,awaitingTitle:true};
+  uid,provider:p.id,agentModel:state.startModels?.[p.id]||modelOf({provider:p.id}),awaitingTitle:true};
  if(root){s.localId=root.id;s.branch=root.name;s.name=root.name+' · 새 대화'}
+ const initial=modelDefault(root?projectFor(s):null);
+ if(initial?.provider===p.id)selectModel(s,initial.model,initial.effort);
  return s
 }
 function newAgentChat(id='codex',root=null,uid=crypto.randomUUID()){
@@ -301,7 +326,9 @@ function refreshDock(s){
  if(!bar)return;
  const template=document.createElement('template');
  template.innerHTML=liveComposer(s);
- patchLiveContent(bar,template.content.querySelector('.compFoot').innerHTML,true)
+ patchLiveContent(bar,template.content.querySelector('.compFoot').innerHTML,true);
+ const head=bar.closest('.compDock').querySelector('.dockContext');
+ if(head)patchLiveContent(head,template.content.querySelector('.dockContext').outerHTML)
 }
 // Keep the target visible outside the writing area, including on worker turns.
 function liveComposer(s){
@@ -311,41 +338,40 @@ function liveComposer(s){
  // A correction takes the place of the original or is the next request.
  const way=!s.edit&&choosesWay(s)&&sendWay(s);
  const waiting=!asking&&(liveBlocked(s)||queueOf(s).length);
- const delivery=isArchived(s)?'보관됨 · 전송 시 복원':asking?(running(s)?'대기열에 추가':'메인에게 질문 · 작업 변경 없음'):way?'':waiting?'대기열에 추가':s.workerInbox?.length?'워커 결과 포함':s.run?.providerSessionId?'이전 대화 이어서':'새 대화';
+ const delivery=isArchived(s)?'보관됨 · 전송 시 복원':asking?'':way?'':waiting?'대기열에 추가':s.workerInbox?.length?'워커 결과 포함':s.run?.providerSessionId?'이전 대화 이어서':'새 대화';
  const actions=(busy?ib('stop','Square','응답 중단','cIc',15):'')+
   (!hostQueue.on()&&(asking&&running(s)||s.team?.phase==='planning')?'':liveSend('send',target,worker,way?way==='Queue':waiting,way||'','sendWays',reviewView.sending(s)));
  return liveDock({id:'draft',target,placeholder:worker?tag(state.current):provider,draft:s.draft,
   before:(s.team?.crewId&&!testDecisions.has(s.team)?'':teamBar(s))+asks.dock(s),queue:'<div id="pendingQueue">'+pendingQueue(queueOf(s))+'</div><div id="draftCopies">'+draftCopiesButton()+'</div>'+recovery.bar(s),
   attachments:reviewView.chips(s)+(s.localId?sourceBar(s):'')+(s.refs.length?'<div class="refList">'+each(s.refs,refHtml)+'</div>':''),
-  bar:liveDockBar({tools:s.localId?localTools(s):'',model:modelName(s),modelGo:'codexModel',actions}),
-  context:{delivery,worker:worker&&workerTo(s)}})
+  bar:liveDockBar({tools:s.localId?localTools(s):'',provider:s.provider,model:modelName(s),modelGo:'codexModel',actions}),
+  context:{delivery,location:sessionLocation(s),worker:worker&&workerTo(s),parent:worker&&'parent'}})
 }
-// Models come from each provider once per app run. Older saves kept the
-// Codex choice in codexModel.
+// Existing saves can still use codexModel.
 const agentModels={};
 const modelOf=s=>s.agentModel||(s.provider==='codex'&&s.codexModel)||state.agentModels?.[s.provider]||(s.provider==='codex'&&state.codexModel)||providerOf(s).model;
-const modelName=s=>dockModelLabel(modelOf(s));
-function modelMenu(s,anchor,select){
- const id=s.provider,now=modelOf(s),models=agentModels[id];
- if(Array.isArray(models))return showModelList(anchor,models,now,providerOf(s).name,select);
- skiffMenus.list(anchor,[{label:models?.error||'모델 목록을 불러오는 중…',disabled:true}],{name:'모델',width:300});
- if(models!==undefined)return;
- agentModels[id]='loading';
- window.__TAURI__.core.invoke('agent_models',{provider:id}).then(list=>{agentModels[id]=list},err=>{agentModels[id]={error:String(err)}}).finally(()=>{
-  if(skiffMenus.isOpen(anchor)&&anchor.isConnected&&(select||cur()?.provider===id))modelMenu(select?s:cur(),anchor,select)
- })
-}
+const modelName=s=>pickedModel(s.provider,modelOf(s),s.effort);
 function codexModelAction(action,id){
- const s=cur();
- if(!s?.provider||!desktop.enabled)return;
- if(action==='codexModel'){
-  const a=document.querySelector('[data-go="codexModel"]');
-  return a&&modelMenu(s,a)
- }
- if(action==='codexModelSet'&&id){
-  if(running(s)||s.workerWaiting||teamBusy(s))return toast('응답이 끝난 뒤 모델을 바꾸세요.');
-  s.agentModel=id;delete s.codexModel;(state.agentModels||={})[s.provider]=id;save();update();return focusDraft()
- }
+ const s=cur(),anchor=$('[data-go="codexModel"]');
+ if(!s?.provider||!desktop.enabled||!anchor)return;
+ const project=s.parent===null&&explorerModel().forLocal(projectFor(s)?.id);
+ const valid=()=>cur()===s&&!remoteUI.current()&&!ui.botPage;
+ const select=(model,effort,provider)=>{
+  if(!valid())return false;
+  if(provider!==s.provider)return newChat.other(project,'local',s.localId,provider,model,effort);
+  if(s.workerWaiting||teamBusy(s)||running(s)&&!hostQueue.on()){
+   toast('진행 중인 작업이 끝나면 모델을 바꿀 수 있어요.');return false
+  }
+  if(modelOf(s)!==model)delete s.context;
+  selectModel(s,model,effort);
+  // This choice belongs to this conversation, including on restart.
+  save();refreshDock(s);refreshContext(s)
+ };
+ if(action==='codexModelSet'&&id)return select(id,null,s.provider);
+ if(action==='codexModel')return openModels(anchor,{
+  provider:s.provider,model:modelOf(s),effort:s.effort,efforts:s.efforts,
+  providers:project?agentProviders.filter(p=>p.ready).map(p=>p.id):[s.provider],separate:true,select,valid
+ })
 }
 // What a turn of this conversation may touch, as it is set right now.
 function turnWorkspace(s){
@@ -377,7 +403,7 @@ function turnSources(s){
 async function sendCodex(s,assignment=null,planned=false,queued=null){
  if(!desktop.enabled||desktop.child)return toast('데스크톱 메인 창에서 실행해 주세요.');
  if(queued&&!queuedHead(s,queued))return;
- if(assignment===null&&canAskMain(s))return queued?undefined:askMain(s);
+ if(assignment===null&&canAskMain(s))return queued?undefined:submitLive(s);
  if(running(s)||s.workerWaiting||teamBusy(s))return toast('이 대화의 실행이 끝난 뒤 보내세요.');
  // The host has this one already. It waits there for its folder and a slot.
  const handed=assignment!==null&&!!s.followRun;
@@ -416,11 +442,11 @@ async function sendCodex(s,assignment=null,planned=false,queued=null){
  // The file selection and the mode stay for the next message.
  if(assignment===null&&!queued){s.draft='';s.refs=[]}
  const pending={text:'',startedAt:Date.now(),model:providerIndex(s.provider),time:now(),runId:run,streaming:true};
- s.run.hostTurn=true;s.run.requestModel=modelOf(s);
+ s.run.hostTurn=true;s.run.requestModel=modelOf(s);s.run.requestEffort=s.effort;
  s.messages.push(pending);
  if(cur()===s&&assignment===null&&!queued){update(true);focusDraft()}else{save();if(dialog.open)asks.missed();else render()}
  save();
- return trackHostTurn(s,pending,{provider:s.provider,session:s.uid,run,prompt:request,display:prompt,prior,workspace,model:modelOf(s),follow,...imagePayload(refs)},prompt,delivered,agent,before)
+ return trackHostTurn(s,pending,{provider:s.provider,session:s.uid,run,prompt:request,display:prompt,prior,workspace,model:modelOf(s),effort:s.effort,follow,...imagePayload(refs)},prompt,delivered,agent,before)
 }
 function measuredContext(usage,model){
  const {used,limit}=usage;
@@ -495,6 +521,7 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
   if(delivered&&(!args||args.prompt!==prompt)&&s.workerInbox===delivered)delete s.workerInbox;
   if(result.workspaceChanges)pending.workspaceChanges=result.workspaceChanges;
   pending.text=result.text;pending.changes=result.changes;
+  if(result.teamPlan===true){pending.teamPlan=true;pending.crewId=run}
   for(const c of pending.changes)reviewIds.add(c.id);
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:'completed'})
  }catch(err){
@@ -550,7 +577,7 @@ async function attachRun(t,run,prompt,still=()=>run){
  beginRun(t,t.provider,prior,!!prior,run);
  t.messages.push({text:prompt,sources:t.branch,me:true,runId:run,time:now()});
  const pending={text:'',startedAt:Date.now(),model:providerIndex(t.provider),time:now(),runId:run,streaming:true};
- t.run.hostTurn=true;t.run.requestModel=modelOf(t);t.messages.push(pending);
+ t.run.hostTurn=true;t.run.requestModel=modelOf(t);t.run.requestEffort=t.effort;t.messages.push(pending);
  liveRuns.set(t.uid,{id:run,root:places.folder(t)});
  t.batchRunning=true;save();render();
  try{await trackHostTurn(t,pending,null,prompt,null,true)}finally{delete t.batchRunning;save();teamPaint()}

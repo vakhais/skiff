@@ -28,6 +28,41 @@ async function exercise({page,resize,capture,widths}){
  });
  const start=await page.evaluate(()=>[cur().uid,cur().draft,cur().messages.length]);
  assert.ok(start[1]);
+ // Exercise the real picker without launching a subscription CLI. Browsing another
+ // provider and cancelling a drag must not change the thread or its stored level.
+ await page.evaluate(()=>{
+  const s=cur();
+  selectModel(s,'gpt-5.5','high');
+  agentModels.codex=['gpt-5.5','gpt-5.4','gpt-5.3'].map(id=>({id,name:id.replace('gpt','GPT'),efforts:['low','medium','high','xhigh'],defaultEffort:'medium'}));
+  agentModels.claude=[{id:'opus',name:'Opus',efforts:['low','medium','high','xhigh','max']}];
+  remoteUI.machine=()=> 'Windows';
+  for(const id of ['claude','antigravity'])if(!agentProviders.some(p=>p.id===id&&p.ready)){
+   agentProviders=[...agentProviders.filter(p=>p.id!==id),{id,name:providerNames[id],ready:true,model:id==='claude'?'opus':'gemini-4-neon-high'}]
+  }
+  render()
+ });
+ const dock=get('.compDock .dockContext');
+ assert.ok((await dock.innerText()).includes(await page.evaluate(()=>remoteUI.machine())));
+ const selected=()=>page.evaluate(()=>[cur().provider,modelOf(cur()),cur().effort]);
+ const original=['codex','gpt-5.5','high'];
+ await click('codexModel');await has('.strength input');await inside();
+ const box=await get('.modelMenu').boundingBox();
+ assert.equal(box.width,288);assert.equal(box.height,132);
+ assert.ok(box.y+box.height<=(await dock.boundingBox()).y);
+ await capture('model-charcoal');
+ await get('.modelMenu [data-family=claude]').click();await has('[data-model=opus]');
+ assert.deepEqual(await selected(),original);
+ await get('.modelMenu [data-family=codex]').click();await has('.strength input');
+ const range=get('.strength input'),rect=await range.boundingBox();
+ await page.mouse.move(rect.x+3,rect.y+5);await page.mouse.down();
+ await page.mouse.move(rect.x+rect.width-4,rect.y+7,{steps:5});await key('Escape');await page.mouse.up();
+ await has('.modelMenu');assert.deepEqual(await selected(),original);
+ await range.press('Home');await page.waitForFunction(()=>!cur().effort);
+ await range.press('End');await page.waitForFunction(()=>cur().effort==='xhigh');
+ await range.press('ArrowLeft');await key('Escape');await gone('.modelMenu');
+ assert.deepEqual(await selected(),original);
+ assert.equal(await page.evaluate(()=>document.activeElement?.dataset.go),'codexModel');
+ assert.equal(await get('#draft').inputValue(),start[1]);
  await get('#draft').click({button:'right'});await has('.contextMenu');await inside();
  await capture('context');
  await key('Escape');await gone(menu);
@@ -56,8 +91,13 @@ async function exercise({page,resize,capture,widths}){
  await fold.click();assert.equal(await fold.getAttribute('aria-expanded'),'false');
  await gone('.activeProject .sessionList');await same();await has('#draft');
  await fold.press('Enter');await has('.activeProject .sessionList');
- assert.equal(await get('.appbar .runPill .treeMeta').innerText(),'완료');
- assert.ok(!await get('.appbar .runPill').innerText().then(t=>t.includes('구독')));
+ // Completion time stays in the accessible label, not a second line or badge.
+ assert.equal(await page.evaluate(()=>cur().run.phase),'completed');
+ assert.match(await current.getAttribute('aria-label'),/10:20/);
+ assert.equal(await current.locator('.sessionTime:visible,.sessionExtra:visible:not(.srOnly)').count(),0);
+ assert.ok((await current.boundingBox()).height<=36);
+ assert.equal(await current.locator('.spin,.sessionState').count(),0);
+ assert.ok(!await get('.appbar').innerText().then(t=>t.includes('구독')));
  for(const [w,h] of [...widths,[1024,720]]){
   await resize(w,h);await has('.appbar [data-go=closeSession]');
   await capture('session-open-'+w)
@@ -75,7 +115,8 @@ async function exercise({page,resize,capture,widths}){
  await has('#draft');await same();
  assert.equal(await get('#draft').inputValue(),start[1]);await has('.dbPanel[data-service]');
  assert.equal(await page.evaluate(()=>cur().run.providerSessionId),thread);
- assert.ok((await get('#history').innerText()).includes('업무 목록을 확인하려면'));
+ await capture('session-reopened');
+ await get('#history').getByText('업무 목록을 확인하려면 어디로 가야 해?').waitFor({state:'visible'});
  await key('Control+Shift+p');await get('#cmd').fill('대화 닫기');await key('Enter');
  await gone('dialog');await has('.welcomeActions');
  await get('.welcomeActions [data-go^="session:"]').click();await has('#draft');await same();
@@ -135,8 +176,10 @@ async function exercise({page,resize,capture,widths}){
  assert.equal(await page.evaluate(()=>state.routines.at(-1).time),'00:01');
  await key('Escape');
  await gone('dialog');
- await click('bots');await has('#botDraft');
- await has('.botDesk+footer [data-go="botEdit"]');
+ await get('#botList [data-go^="bot:"]').click({button:'right'});
+ await page.locator('.contextMenu button').filter({hasText:'탐색기에 고정'}).click();
+ await get('#botList [data-go^="bot:"]').click();await has('#botDraft');
+ await has('.botComposer .dockLocation [data-go="botEdit"]');
  await get('#botDraft').fill('봇에서만 보이는 초안');
  await click('botPanel:1');await capture('bot');
  await click('botPanel:2');await has('#botProfile');
@@ -144,27 +187,44 @@ async function exercise({page,resize,capture,widths}){
  await key('Escape');await gone(menu);
  await click('projects');await has('#draft');
  assert.equal(await get('#draft').inputValue(),start[1]);
- await click('bots');assert.equal(await get('#botDraft').inputValue(),'봇에서만 보이는 초안');
+ await get('.tree .botPin').click();assert.equal(await get('#botDraft').inputValue(),'봇에서만 보이는 초안');
  await click('projects');
- await click('host');await has('#peerRooms');await click('peer:add');await has('#peerPair');
+ await get('.tree .botPin').click({button:'right'});
+ await page.locator('.contextMenu button').filter({hasText:'고정 해제'}).click();await gone('.tree .botPin');
+ await click('settings');await click('settings:7');await has('#peerRooms');await click('peer:add');await has('#peerPair');
  assert.ok(await get('#peerConnect').isDisabled());
  await get('#peerCode').fill('sample');
  assert.ok(await get('#peerConnect').isEnabled());
  await get('#peerCode').click({button:'right'});await has(menu);
  assert.ok(!(await get(menu).innerText()).includes('복사'));
- await key('Escape');await key('Escape');await gone('dialog');
- assert.equal(await page.locator('#peerCode').count(),0);
+ await key('Escape');await click('peer:home');await has('#peerRooms');
+ assert.equal(await page.locator('#peerCode').count(),0);await click('closeSettings');
+ const selectedChat=()=>page.locator('.tree .sessionEntry[aria-current="true"]').evaluateAll(list=>list.map(b=>b.dataset.go));
+ const beforeProject=await selectedChat();assert.equal(beforeProject.length,1);
+ await click('localCreate');await has('#projectPage');await has('.projectWaiting');
+ await capture('registration-empty');
+ assert.deepEqual(await selectedChat(),[]);
+ assert.equal(await page.locator('.appbar [data-go="viewMenu"]').count(),0);
+ await click('localCancel');await has('#draft');
+ assert.deepEqual(await selectedChat(),beforeProject);
+ assert.equal(await get('#draft').inputValue(),start[1]);
+ await get('.tree .projectRow:has([data-go^="localEdit:"])').hover();
  await get('.tree [data-go^="localEdit:"]').click();await has('#projectTitle');
  await get('.repoEntry [data-repo-more]>summary').click();
  await get('.repoEntry select[data-cap]').click();await has(menu);await inside();
- await key('Escape');await key('Escape');await gone('dialog');
+ await key('Escape');await click('localCancel');await gone('#projectTitle');
  await click('tool:5');await has('.fileNode');
  await get('.fileNode[data-go]').click({button:'right'});await has(menu);
  assert.ok((await get(menu).innerText()).includes('경로 복사'));
  await key('Escape');await click('tool:4');
  await get('[data-go="tool:4"]').click({button:'right'});await has(menu);await inside();
  assert.ok(!(await get(menu).innerText()).includes('창으로 분리'));
- await key('Escape');await click('toolList');await has(menu);await key('Escape');
+ await key('Escape');
+ // The list is available only when the tool header switches to icons.
+ const panel=get('.work[data-active="4"]');
+ const previous=await panel.evaluate(el=>{const w=el.style.flexBasis;el.style.flexBasis='280px';return w});
+ await click('toolList');await has(menu);await key('Escape');
+ await panel.evaluate((el,w)=>{el.style.flexBasis=w},previous);
  await key('Control+Shift+d');
  await has('#notice.visible');assert.ok(await get('#notice').innerText().then(t=>t.includes('메인 창')));
  await click('toolMore');await page.locator('.selectMenu button').filter({hasText:'탭 배치'}).click();await get('.selectMenu [data-go="expandTool"]').click();
@@ -181,15 +241,15 @@ async function exercise({page,resize,capture,widths}){
  await page.locator('.selectMenu button').filter({hasText:'lab.front'}).first().click();
  assert.ok((await get('#hits').innerText()).includes('lab.front'));
  await capture('search');await key('Escape');await gone('dialog');
- await click('inbox');await has('#realRequests .empty');
+ await gone('.navRow.waiting');
  await page.evaluate(()=>{
   cur().messages.push({activity:[{id:'example-request',kind:'command'}]});
   approvalIds.add('example-request');refreshRequests()
  });
- await has('#realRequests [data-go^="jump:"]');await capture('inbox');
- assert.equal(await get('.bell').innerText(),'1');
+ await has('.navRow.waiting.attn');await click('inbox');await has('#realRequests [data-go="ask:example-request"]');await capture('inbox');
+ assert.equal(await get('.navRow.waiting b').innerText(),'1');
  await page.evaluate(()=>{cur().messages.pop();approvalIds.delete('example-request');refreshRequests()});
- await has('#realRequests .empty');await gone('.bell');await key('Escape');
+ await has('#realRequests .empty');await gone('.bell');await gone('.navRow.waiting');await key('Escape');
  await key('Control+Shift+p');await has('#cmd');
  await get('#cmd').fill('DB');await key('Enter');await gone('dialog');
  await has('.dbPanel[data-service]');await capture('empty-db');
@@ -199,13 +259,15 @@ async function exercise({page,resize,capture,widths}){
  await key('End');await key('Escape');assert.equal(await driver.inputValue(),'postgres');
  await driver.click();await page.keyboard.type('my');await capture('drivers');await key('Enter');
  assert.equal(await driver.inputValue(),'mysql');await key('Escape');await gone('dialog');
- await click('tool:2');await click('webExample');await has('[data-go="webIndex"]');
- await click('webIndex');await has('[data-service="browser"]');
+ await click('tool:2');await has('[data-service="browser"]');
+ await has('.pageBar input');
  await click('tool:3');await has('[data-service="terminal"]');
  await click('tool:4');await has('[data-service="database"]');
  await key('Control+Shift+p');await get('#cmd').fill('테마 변경');await key('Enter');
  await has('#settings [data-select=appearance]');await get('#settings [data-select=appearance]').selectOption('1');
  const paper=await page.evaluate(()=>themes.findIndex(t=>t[0]==='페이퍼'));
+ await gone('[data-go="color:'+paper+'"]');
+ await get('#settings [data-part="palette"]>summary').click();
  await click('color:'+paper);
  await click('settings:1');await click('record:commands');await key('Control+k');
  await has('#choiceCancel');
@@ -217,7 +279,8 @@ async function exercise({page,resize,capture,widths}){
  await key('Escape');await has('#draft');
  await get('#draft').click({button:'right'});await has(menu);await inside();
  await capture('context-paper');await key('Escape');
- await catalog({page,click,get,key,has,gone,capture});
+ await click('tool:4');await has('.dbPanel[data-service]');
+ await capture('db-returned');await catalog({page,click,get,key,has,gone,capture});
  await page.evaluate(()=>{delete navigator.clipboard});
  assert.deepEqual(await page.evaluate(()=>[cur().uid,cur().draft,cur().messages.length]),start);
  assert.deepEqual(errors,[]);
@@ -229,6 +292,7 @@ async function exercise({page,resize,capture,widths}){
 async function catalog({page,click,get,key,has,gone,capture}){
  const field=name=>get('#hostConnection [name="'+name+'"]');
  const edit=async name=>{
+  if(await get('[data-go="pg:pick"]').isVisible())await click('pg:pick');
   await click('hostTools:list:database');
   if(name){
    await page.locator('#hostPage .connLine').filter({hasText:name}).locator('[data-go^="hostTools:more:"]').click();
@@ -327,12 +391,30 @@ async function database({page,resize,capture,widths,matrix=false}){
  assert.equal(await page.locator('.pgResultTitle').innerText(),'실행 결과');
  await page.locator('.resultGrid td').first().click({button:'right'});
  await page.locator('.contextMenu').waitFor();
- await page.locator('.contextMenu button').filter({hasText:'초안에 추가'}).click();
- await page.locator('#insertToolDraft').waitFor();
- assert.ok((await page.locator('dialog[open] .logs').innerText()).includes('pending = 4'));
- await key('Escape');await stable();
+ await page.locator('.contextMenu button').filter({hasText:'행을 대화에 추가'}).click();
+ await previewSelection(page,/pending\s*=\s*4/);await stable();
  assert.deepEqual(errors,[]);
  console.log('PostgreSQL layout, 8 tabs, keyboard, context menu, explicit approval and result retention passed')
+}
+async function previewSelection(page,pattern){
+ // The current host stores a scoped reference, never transcribes its contents into
+ // the draft. An older SQL result with no host result ID still has a preview.
+ const preview=page.locator('.compDock [data-go^="refPreview:"]').last();
+ const legacy=page.locator('#insertToolDraft');
+ try{await preview.or(legacy).first().waitFor({timeout:4000})}catch(e){
+  const why=await page.evaluate(()=>({notice:document.querySelector('#notice')?.textContent,dialog:ui.modal,
+   references:cur().refs.length,same:toolSurface.repo()===cur().localId,visible:!!document.querySelector('#draft')}));
+  throw Error('Selection was not added to the draft: '+JSON.stringify(why),{cause:e})
+ }
+ if(await legacy.isVisible()){
+  assert.match(await page.locator('dialog[open] .logs').innerText(),pattern);
+  await page.keyboard.press('Escape');return
+ }
+ assert.ok(await page.evaluate(()=>!!cur().refs.at(-1)?.cite));
+ await preview.click();
+ assert.match(await page.locator('dialog[open] .filePreview').innerText({timeout:3500}),pattern);
+ await page.keyboard.press('Escape');
+ await page.locator('.compDock [data-go^="unref:"]').last().click()
 }
 async function terminal({page,capture}){
  const xterm=page.locator('.liveLeaf .xterm-screen').first();
@@ -348,10 +430,29 @@ async function terminal({page,capture}){
   await item('붙여넣기').click({timeout:2000});
   await page.locator('#notice.visible').filter({hasText:'한 줄'}).waitFor({timeout:2000});
   await menu();await item('전체 선택').click({timeout:2000});
-  await menu();await item('초안에 추가').click({timeout:2000});
-  await page.locator('#insertToolDraft').waitFor({timeout:2000});
-  assert.match(await page.locator('dialog[open] .logs').innerText(),/SK_42/);
-  await page.keyboard.press('Escape');
+  await menu();await item('선택한 출력을 대화에 추가').click({timeout:2000});
+  // Selecting all also includes a line the user typed. Only the output is
+  // eligible to become a host-verified reference.
+  await page.locator('#notice.visible').filter({hasText:'입력한 줄'}).waitFor({timeout:3000});
+  assert.equal(await page.evaluate(()=>cur().refs.length),0);
+  // Wait for shell integration and the last resize/terminal answer to settle.
+  // Use a fresh output token that never appeared in the command itself.
+  await page.waitForTimeout(1350);
+  await page.evaluate(()=>liveTerm.viewers.get(currentTab().focus).term.input("echo ('SK_'+(30+13))\r"));
+  await page.waitForFunction(()=>{
+   const b=liveTerm.viewers.get(currentTab().focus).term.buffer.active;
+   return Array.from({length:b.length},(_,i)=>b.getLine(i).translateToString(true)).includes('SK_43')
+  },null,{timeout:4000});
+  const selected=await page.evaluate(()=>{
+   const term=liveTerm.viewers.get(currentTab().focus).term,buffer=term.buffer.active;
+   for(let y=0;y<buffer.length;y++){
+    const x=buffer.getLine(y).translateToString(true).indexOf('SK_43');
+    if(x>=0){term.select(x,y,5);return term.getSelection()}
+   }
+  });
+  assert.equal(selected,'SK_43');
+  await menu();await item('선택한 출력을 대화에 추가').click({timeout:2000});
+  await previewSelection(page,/SK_43/);
   await page.evaluate(()=>{navigator.clipboard.text='QX7\n'});
   await menu();await item('붙여넣기').click({timeout:2000});
   await page.waitForFunction(()=>{
@@ -367,4 +468,74 @@ async function terminal({page,capture}){
   console.log('Terminal context, draft preview and single-line clipboard input passed')
  }finally{await page.evaluate(()=>{delete navigator.clipboard})}
 }
-module.exports={exercise,database,terminal};
+// Run against the TOOLS smoke binary and a scripted provider only.
+async function bots({page,resize,capture,widths}){
+ page.setDefaultTimeout(5500);
+ const errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ const get=selector=>page.locator(selector).first(),click=id=>get('[data-go="'+id+'"]:visible').click();
+ const has=selector=>get(selector).waitFor({state:'visible'}),gone=selector=>get(selector).waitFor({state:'hidden'});
+ await page.evaluate(()=>{remoteUI.machine=()=> 'Windows'});
+ await resize(1366,820);await click('bots');await has('#botDraft');
+ await click('botPanel:2');await has('#botProfile');
+ assert.equal(await page.locator('#botProfile input[name=botLink]').count(),2);
+ await get('#botProfile input[name=botLink]').check();
+ await has('[data-go="botRole"]');
+ for(const [w,h] of widths){
+  await resize(w,h);await capture('bot-settings-'+w);
+  assert.ok(await page.evaluate(()=>['.botInfo','#botProfile','.botComposer','.botComposer .dockLocation'].every(sel=>{
+   const el=document.querySelector(sel);
+   return el&&el.scrollWidth<=el.clientWidth+1
+  })),'bot column overflow '+w)
+ }
+ await resize(1366,820);
+ await get('#botProfile input[name=botLink]').uncheck();
+ await gone('[data-go="botRole"]');
+ await click('botAdd');await has('#bot_name');
+ await get('#bot_name').fill('업무 정리');
+ await get('#bot_prompt').fill('업무 목록과 진행 상황을 정리해 주세요.');
+ await get('#botProfile input[name=botLink]').check();
+ await get('button[form=botProfile]').click();
+ await has('#botDraft');await has('[data-go="botLink:0"]');
+ await get('#botDraft').fill('아직 보내지 않은 메모');
+ await page.evaluate(()=>{
+  agentModels.codex=[{id:'gpt-5.5',name:'GPT-5.5',efforts:['low','medium','high','xhigh']}]
+ });
+ await click('botThreadModel');await get('[data-model="gpt-5.5"]').click();
+ await has('.modelMenu input[type=range]');await get('.modelMenu input[type=range]').press('End');
+ await page.waitForFunction(()=>currentThread().picks?.codex?.effort==='xhigh');
+ await page.keyboard.press('Escape');await gone('.modelMenu');
+ assert.equal(await get('#botDraft').inputValue(),'아직 보내지 않은 메모');
+ assert.ok(await page.evaluate(()=>!profiles[ui.bot].effort));
+ await click('botLink:0');await has('[data-go="botSend"]:enabled');
+ assert.equal(await get('#botDraft').inputValue(),'');
+ assert.ok(await page.evaluate(()=>!currentThread().picks));
+ assert.equal(await get('.botComposer [data-go=botEdit]').innerText(),'Windows');
+ await get('#botDraft').fill('업무 댓글이 추가된 항목을 알려줘.');
+ await get('#botDraft').press('Enter');
+ await has('#peerLog .reply:not(.live)');
+ assert.equal(await page.locator('#peerLog .mine').count(),1);
+ for(const [w,h] of [...widths,[1024,720],[820,720],[390,844]]){
+  await resize(w,h);await capture('bot-conversation-'+w);
+  assert.ok(await page.evaluate(()=>['#history','#botDraft','.botComposer','.botComposer .dockLocation'].every(sel=>{
+   const el=document.querySelector(sel);
+   return el&&el.scrollWidth<=el.clientWidth+1
+  })),'conversation overflow '+w)
+ }
+ await resize(1366,820);await click('routineForm');await has('#routineInstruction');
+ await get('#routineName').fill('업무 확인');await get('#routineInstruction').fill('현재 작업 상태를 정리해 줘.');
+ assert.ok(await get('select[data-select=routineProject]').inputValue());
+ await capture('bot-routine');await get('#routine .primary').click();
+ await get('[data-go^="routineEdit:"]:visible').click();await has('[data-go^="runRoutine:"]');
+ await get('[data-go^="runRoutine:"]').click();await has('#peerLog .reply:not(.live)');
+ assert.equal(await page.locator('#peerLog .mine').count(),1);
+ assert.ok(await page.evaluate(()=>!!currentThread().runId&&!!currentThread().projectLink));
+ await click('routines');await has('.botRoutine.manual');await capture('bot-routines');
+ assert.equal(await page.locator('[data-routine]').count(),0);
+ const entry=get('.botRoutine.manual .routineLast');
+ assert.ok((await entry.innerText()).includes('완료'));
+ await entry.click();await has('#botDraft');
+ assert.ok(await page.evaluate(()=>!!currentThread().runId),'the last result opens in its original conversation');
+ await click('projects');await has('#draft');assert.deepEqual(errors,[])
+}
+module.exports={exercise,bots,database,terminal};

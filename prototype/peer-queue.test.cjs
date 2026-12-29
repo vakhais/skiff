@@ -331,7 +331,7 @@ function keeper(){
   if(a.op==='create'){h.made??=new Map();if(!h.made.has(a.id))h.made.set(a.id,'s'+h.made.size);if(h.lose==='reply')throw OFF;return {id:h.made.get(a.id)}}
   assert.equal(a.op,'queue','a kept request never goes as a turn');
   const x=rows.get(a.request);let r;
-  if(a.action==='submit'){
+  if(a.action==='submit'||a.action==='submitQuestion'){
    const old=rows.get(a.id);
    if(old)r={id:a.id,state:old.state,queue:list()};
    else if(h.refuse)throw h.refuse;
@@ -581,7 +581,15 @@ test('a refusal holds what follows and keeps its id',async()=>{
  assert.equal(h.active,id);assert.deepEqual(h.ran,['첫째'])
 });
 
-for(const [key,value] of [['model','other'],['plan',true],['mode',2]])test('paired retry holds a changed '+key+' until restored',async()=>{
+test('a paired question stays read-only with the same id after a lost reply and restart',async()=>{
+ const h=keeper(),d=owner(h);await d.poll();h.lose='reply';
+ await d.queue.send(d.room,{text:'어디까지 됐어?',ask:true});await settle();
+ h.lose=null;const next=owner(h,{disk:d.disk});await next.poll();await settle();
+ assert.ok(h.asked.length);assert.ok(h.asked.every(a=>a.action!=='submit'));
+ assert.equal(new Set(h.asked.filter(a=>a.action==='submitQuestion').map(a=>a.id)).size,1);
+ assert.deepEqual(h.ran,['어디까지 됐어?'])
+});
+for(const [key,value] of [['model','other'],['effort','high'],['plan',true],['mode',2]])test('paired retry holds a changed '+key+' until restored',async()=>{
  const h=keeper(),d=owner(h);await d.poll();
  h.refuse='접수 거절';await d.say('다음 작업');h.refuse=null;
  const original=d.room.composer,[first]=h.asked;

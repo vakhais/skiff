@@ -267,7 +267,8 @@ impl Store {
                 AND json_extract(p.body,'$.remote')=1 AND json_type(p.body,'$.prompt')='text'
                 AND json_extract(p.body,'$.worker') IS NULL)
             AND events.session IN (SELECT j.key FROM meta m,json_each(m.value,'$.rooms') j
-                WHERE m.key='remote-v1' AND json_extract(j.value,'$.scope') LIKE 'p:%'))
+                WHERE m.key='remote-v1' AND (json_extract(j.value,'$.scope') LIKE 'p:%'
+                    OR json_extract(j.value,'$.scope') LIKE 'b:%')))
           OR events.run IN (SELECT value FROM json_each(?2))
           OR events.session IN (SELECT value FROM json_each(?3))
             AND (json_type(events.body,'$.prompt') IS NOT NULL OR json_type(events.body,'$.thread') IS NOT NULL)
@@ -1327,6 +1328,8 @@ impl Host {
             Ok(scope) => scope["commit"].clone(),
             Err(e) => return self.finale_set(id,"held",&json!({"reason":e})),
         };
+        let ordering = apply::order::append(&self.store.lock().unwrap().db, plan["batch"].as_str().unwrap_or(""), &tip, &mut turn);
+        if let Err(reason) = ordering { return self.finale_set(id, "held", &json!({"reason":reason})); }
         // Marked before the turn starts so its end finds the row in checking.
         if !self.finale_goes_on(id, "checking", &json!({"prompt":turn["prompt"],"checkedTip":tip})) { return; }
         let run = turn["run"].as_str().unwrap_or("").to_owned();
@@ -1534,8 +1537,14 @@ impl Host {
         #[cfg(test)]
         agent::slow_settle(&self.registry);
         let session = w["shareWith"].as_str().or(w["session"].as_str()).unwrap_or("");
-        let kept = self.store.lock().unwrap().earlier_work(session);
-        if crate::project::workspace::begin(&self.registry, w, kept)? { self.place_changed(); }
+        let (kept, merged) = {
+            let store = self.store.lock().unwrap();
+            let merged = w["project"].as_str()
+                .filter(|_| w["worktree"] != true && w["shareWith"].is_null() && w["candidate"].is_null())
+                .and_then(|project| apply::last_team_merge(&store.db, session, project));
+            (store.earlier_work(session), merged)
+        };
+        if crate::project::workspace::begin_turn(&self.registry, w, kept, merged)? { self.place_changed(); }
         Ok(())
     }
     /// Who a change of this turn will belong to. None for turns that only read.
@@ -1712,6 +1721,11 @@ impl Host {
         } else { None };
         let display=args["display"].as_str().map(str::to_owned);
         let side=args["side"]==true;
+        // A recorded side turn must never carry a writable workspace or
+        // resume a project session. Merge review relies on this distinction.
+        if side && (!args["workspace"].is_null() || !args["prior"].is_null()) && agent::refuse(&run) {
+            return Err("진행 질문은 작업 폴더와 기존 실행 없이 별도로 보냅니다.".into());
+        }
         let slot=args["slot"]==true;
         // Decided before anything is registered, so no provider can start in
         // the original while its own folder is missing.
@@ -1812,8 +1826,12 @@ impl Host {
         // Only display text is public. Planning, worker context and file payloads
         // must never be inferred from the provider's raw request.
         let shared=remote || self.remote.lock().unwrap().shared(&session);
-        if display.is_some() || shared {
+        // A private plan/summary is not a paired message. Only side questions
+        // with the user's own display text have a place in the transcript.
+        if display.is_some() || shared && !side {
             let mut asked = json!({"prompt":display.as_deref().unwrap_or(&request.prompt),"provider":request.provider,"remote":remote,"side":side});
+            // Requested values (not usage). A later steer may only join this exact selection.
+            asked["selection"] = json!({"model":request.model,"effort":request.effort});
             // Only how many. A correction says what it cannot bring along.
             if !images.is_empty() { asked["shots"] = json!(images.len()); }
             // Started from the queue: a window that did not start it adds it.

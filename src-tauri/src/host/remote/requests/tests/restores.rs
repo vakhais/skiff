@@ -346,7 +346,7 @@ fn a_turn_of_a_paired_computer_reads_no_more_than_that_computer() {
     lab.h.tools.port.store(4321, std::sync::atomic::Ordering::Release);
     let ask = |calls: &[(&str, Value)]| {
         let grant = lab.h.remote.lock().unwrap().tool_room(&sid, "peer").unwrap();
-        let q = crate::agent::ChatRequest { provider: "codex".into(), run: run.clone(), session: Some(sid.clone()), prompt: "x".into(), prior: None, model: None,
+        let q = crate::agent::ChatRequest { provider: "codex".into(), run: run.clone(), session: Some(sid.clone()), prompt: "x".into(), prior: None, model: None, effort: None,
             workspace: Some(json!({"session":sid,"project":grant.project,"agent":true,"tier":4,"plan":false})) };
         let b = tools::bind_shared(&lab.h, &q, Some(&grant), None).expect("bound");
         let key = b.config()["env"]["SKIFF_LOOKUP_KEY"].clone();
@@ -414,7 +414,7 @@ fn changes_read_for_a_device_go_to_nobody_once_the_grant_ended() {
     std::fs::write(lab.own_folder(0).join("base.txt"), "geheim\n").unwrap();
     lab.h.tools.port.store(4321, std::sync::atomic::Ordering::Release);
     let room = lab.h.remote.lock().unwrap().tool_room(&sid, "peer").unwrap();
-    let q = crate::agent::ChatRequest { provider: "codex".into(), run: run.clone(), session: Some(sid.clone()), prompt: "x".into(), prior: None, model: None,
+    let q = crate::agent::ChatRequest { provider: "codex".into(), run: run.clone(), session: Some(sid.clone()), prompt: "x".into(), prior: None, model: None, effort: None,
         workspace: Some(json!({"session":sid,"project":room.project,"agent":true,"tier":4,"plan":false})) };
     let bound = tools::bind_shared(&lab.h, &q, Some(&room), None).expect("bound");
     let key = bound.config()["env"]["SKIFF_LOOKUP_KEY"].clone();

@@ -954,8 +954,30 @@ fn candidates(h: &Host, a: &Value, device: &str) -> R<Value> {
         // As typed: a folder name may have capitals.
         let raw = a["query"].as_str().unwrap_or("").trim();
         let dir = raw.get(..dir.len()).unwrap_or(dir);
-        if let Ok(tree) = seen(h, &to, &of).and_then(|v| v.list(dir)) {
+        let view = seen(h, &to, &of);
+        // A window can suggest recently shown paths. Resolve names through the
+        // same recipient view as the file tree and apply the final grant check
+        // below. Never trust the suggestion as evidence of a path or open it.
+        let mut recent: Vec<&str> = Vec::new();
+        if let (true, Ok(v)) = (wants("file"), &view) {
+            let mut folders = std::collections::HashMap::new();
+            for path in a["recent"].as_array().into_iter().flatten().take(6).filter_map(Value::as_str) {
+                if path.len() > 1024 || !path.to_lowercase().contains(&q) || recent.contains(&path)
+                    || path.contains(['\\', ':']) || path.split('/').any(|p| matches!(p, "" | "." | "..")) {
+                    continue;
+                }
+                let parent = path.rsplit_once('/').map_or("", |p| p.0);
+                let tree = folders.entry(parent).or_insert_with(|| v.list(parent).ok());
+                if tree.as_ref().and_then(|t| t["entries"].as_array()).is_some_and(|entries| entries.iter().any(|e|
+                    e["dir"] == false && e["blocked"] == "" && e["path"].as_str() == Some(path))) {
+                    recent.push(path);
+                    out.push(json!({"kind":"file","label":path,"detail":"","source":{"project":of,"path":path}}));
+                }
+            }
+        }
+        if let Ok(tree) = view.and_then(|v| v.list(dir)) {
             for e in tree["entries"].as_array().into_iter().flatten() {
+                if e["path"].as_str().is_some_and(|path| recent.contains(&path)) { continue; }
                 let kind = if e["dir"] == true { "folder" } else { "file" };
                 if wants(kind) && e["blocked"] == "" && e["name"].as_str().is_some_and(|n| n.to_lowercase().contains(name)) {
                     out.push(json!({"kind":kind,"label":e["path"],"detail":"","source":{"project":of,"path":e["path"]}}));

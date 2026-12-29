@@ -69,7 +69,7 @@ fn req(session: &str, role: &str) -> ChatRequest {
         prompt: "one".into(),
         prior: None,
         run: id(),
-        model: None,
+        model: None, effort: None,
         provider: "codex".into(),
         workspace: Some(
             json!({"agent":true,"project":"a","tier":2,"session":session,"toolRole":role}),

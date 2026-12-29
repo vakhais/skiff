@@ -19,8 +19,8 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 struct Lab {
-    dir: tempfile::TempDir,
     h: Arc<Host>,
+    dir: tempfile::TempDir,
     /// Base, second and third repository of the project, and a stranger.
     repos: Vec<String>,
     sid: String,
@@ -83,10 +83,10 @@ impl Lab {
     }
     fn launch(&self, team: &Value, repos: &[usize]) -> (String, R<String>) {
         let specs: Vec<_> = repos.iter().enumerate().map(|(n, _)| RemoteWorkerSpec { task: format!("task {n}"), provider: "codex".into(),
-            model: None, after: vec![], plan: None, row: n, role_choice: Value::Null, needs_environment: false }).collect();
+            model: None, effort: None, after: vec![], plan: None, row: n, role_choice: Value::Null, needs_environment: false }).collect();
         let raw = json!(repos.iter().map(|n| json!({"task":"t","repo":n})).collect::<Vec<_>>()).to_string();
         let run = id();
-        let out = launch(&self.h, team, &specs, Launch { session: &self.sid, run: &run, goal: "goal", provider: "codex", model: None, raw: &raw, starts: json!(0) });
+        let out = launch(&self.h, team, &specs, Launch { session: &self.sid, run: &run, goal: "goal", provider: "codex", model: None, effort: None, raw: &raw, starts: json!(0) });
         (run, out)
     }
     fn state(&self, team: &str) -> Option<String> {
@@ -105,6 +105,8 @@ impl Lab {
 
 #[test]
 fn current_team_instructions_match_the_window_and_application_gate() {
+    assert!(crate::host::intent::routing_preamble("다섯으로 나눕니다."));
+    assert!(!crate::host::intent::routing_preamble("금액을 둘로 나눠 표시해요."));
     let lab = Lab::new();
     let cases: Vec<(String, String)> = serde_json::from_str(include_str!(
         "../../../../../tests/team-intent.json"
@@ -168,7 +170,7 @@ fn approved_roles_follow_their_original_rows_and_paired_team_grant() {
     assert_eq!((specs[0].task.as_str(),specs[0].model.as_deref()),("api",Some("model-a")));
     assert_eq!((specs[1].task.as_str(),specs[1].model.as_deref()),("view",Some("haiku")));
     let run=id();
-    let result=launch(h,&team,&specs,Launch{session:&lab.sid,run:&run,goal:"goal",provider:"codex",model:None,raw,starts:json!(0)});
+    let result=launch(h,&team,&specs,Launch{session:&lab.sid,run:&run,goal:"goal",provider:"codex",model:None,effort:None,raw,starts:json!(0)});
     assert!(result.unwrap().contains("실행 컴퓨터에서 허용"));
     let raw_plan:String=h.store.lock().unwrap().db.query_row("SELECT plan FROM finales WHERE id=?1",[&run],|r|r.get(0)).unwrap();
     let plan:Value=serde_json::from_str(&raw_plan).unwrap();
@@ -465,7 +467,7 @@ fn chain(lab: &Lab, team: &Value, tasks: &[(usize, &[usize], &str)]) -> (String,
     let raw = json!(tasks.iter().map(|t| json!({"task":t.2,"repo":t.0,"dependsOn":t.1.iter().map(|d| d + 1).collect::<Vec<_>>()})).collect::<Vec<_>>()).to_string();
     let specs = parse_remote_plan(&raw, "goal", "codex", Some("m"), |_| Ok(vec![])).unwrap();
     let run = id();
-    let out = launch(&lab.h, team, &specs, Launch { session: &lab.sid, run: &run, goal: "goal", provider: "codex", model: Some("m"), raw: &raw, starts: json!(0) });
+    let out = launch(&lab.h, team, &specs, Launch { session: &lab.sid, run: &run, goal: "goal", provider: "codex", model: Some("m"), effort: None, raw: &raw, starts: json!(0) });
     (run, out)
 }
 impl Lab {
@@ -509,7 +511,7 @@ fn only_the_planned_checkouts_inherit_a_paired_setup_request() {
     let raw=r#"[{"task":"build","repo":2,"dependsOn":[3],"needsEnvironment":true},{"task":"independent","repo":1,"needsEnvironment":"true"},{"task":"edit","repo":2},{"task":"docs","repo":2}]"#;
     let specs=parse_remote_plan(raw,"goal","codex",Some("m"),|_|Ok(vec![])).unwrap();
     let run=id();
-    let _=launch(&lab.h,&team,&specs,Launch{session:&lab.sid,run:&run,goal:"goal",provider:"codex",model:Some("m"),raw,starts:json!(0)}).unwrap();
+    let _=launch(&lab.h,&team,&specs,Launch{session:&lab.sid,run:&run,goal:"goal",provider:"codex",model:Some("m"),effort:None,raw,starts:json!(0)}).unwrap();
     let (plan,_)=lab.stored(&run);
     for job in plan["workers"].as_array().unwrap() {
         let first=job["turn"]["prompt"].as_str().unwrap().split_whitespace().next().unwrap();
@@ -548,7 +550,7 @@ fn who_shares_a_folder_is_planned_as_in_the_window() {
         (vec![vec![], vec![], vec![0, 1]], vec![1, 1, 1], vec![0, 0, 0], vec![vec![], vec![0], vec![0, 1]]),
         (vec![vec![], vec![0], vec![1]], vec![1, 0, 1], vec![0, 1, 0], vec![vec![], vec![0], vec![1, 0]]),
     ] {
-        let specs: Vec<_> = edges.iter().enumerate().map(|(n, after)| RemoteWorkerSpec { task: "t".into(), provider: "codex".into(), model: None, after: after.clone(), plan: None, row: n, role_choice: Value::Null, needs_environment: false }).collect();
+        let specs: Vec<_> = edges.iter().enumerate().map(|(n, after)| RemoteWorkerSpec { task: "t".into(), provider: "codex".into(), model: None, effort: None, after: after.clone(), plan: None, row: n, role_choice: Value::Null, needs_environment: false }).collect();
         assert_eq!(folders(&specs, &repos), (first, turns), "{edges:?} {repos:?}");
     }
 }
@@ -800,6 +802,27 @@ fn a_republished_sibling_cannot_reuse_an_earlier_approval() {
     assert_eq!(t.gate(), ("ready".to_string(), false));
     assert!(t.ask("approve", &stale)["error"].is_string());
     assert_eq!(Asked::now(&t.lab), t.heads);
+}
+
+#[test]
+fn a_queued_team_writer_needs_the_original_shared_repositories() {
+    let lab = Lab::new();
+    let writer = |device: &str, command: &str, second: usize| {
+        let store = lab.h.store.lock().unwrap();
+        super::super::Decisions::new(&store.db).team_writer(device, &lab.sid, &lab.repos[0], command, &[&lab.repos[0], &lab.repos[second]])
+    };
+    let before = writer(PEER, "node check.js", 1).unwrap();
+    assert!(writer("other", "node check.js", 1).is_none());
+    assert!(writer(PEER, "node changed.js", 1).is_none());
+    assert!(writer(PEER, "node check.js", 3).is_none());
+    lab.share(true, 4);
+    assert_eq!(writer(PEER, "node check.js", 1).as_ref(), Some(&before));
+    lab.publish(true, 4, Some(1));
+    assert!(writer(PEER, "node check.js", 1).is_none());
+    lab.share(true, 4);
+    assert_ne!(writer(PEER, "node check.js", 1).unwrap(), before);
+    lab.share(false, 4);
+    assert!(writer(PEER, "node check.js", 1).is_none());
 }
 
 #[test]

@@ -22,7 +22,7 @@ function createPeerQueue(io){
  const empty=q=>!q.items.length&&!q.steers.length&&!q.notes.length&&!q.edit;
  const rowsOf=(key,row)=>{
   const made=!key.endsWith('/0'),own=made||!row?.room?row:null;
-  const live=own?.items.filter(x=>!x.drop)||[],at=live.findIndex(x=>x.cites?.length||x.needs?.length);
+  const live=own?.items.filter(x=>!x.drop)||[],at=live.findIndex(x=>x.cites?.length||x.needs?.length||x.ask);
   const first=own&&{...own,items:at<0?live:live.slice(0,at)},rest=own?.items.filter(x=>!first.items.includes(x))||[];
   return [...(made?[]:[[UNMADE+key,own?null:row]]),[key,first&&!empty(first)?first:null],
    [LATER+key,rest.length?{items:rest,steers:[],notes:[],after:own.after,stopped:own.stopped,pair:own.pair}:null]]
@@ -159,9 +159,9 @@ function createPeerQueue(io){
    ...own(key)]
  }
  const notes=key=>all.get(key)?.notes||[];
- const scope=r=>({provider:r.provider,mode:r.composer?.mode??null,plan:r.composer?.plan??null,model:r.composer?.model??null});
+ const scope=r=>({provider:r.provider,mode:r.composer?.mode??null,plan:r.composer?.plan??null,model:r.composer?.model??null,...(r.composer?.effort?{effort:r.composer.effort}:{})});
  // A model the host had not named yet is not a changed one.
- const same=(a,b)=>['provider','mode','plan','model'].every(k=>a[k]===b[k]||k==='model'&&(a[k]==null||b[k]==null));
+ const same=(a,b)=>['provider','mode','plan','model','effort'].every(k=>a[k]===b[k]||k==='model'&&(a[k]==null||b[k]==null));
  const unsure='실행 여부를 확인하지 못했어요. 대화를 확인하고 다시 보내세요.';
  const changedScope='수신자, 모델 또는 권한이 달라 대기 중입니다.';
  function reason(room,item=mine(room.key)[0]){
@@ -238,14 +238,14 @@ function createPeerQueue(io){
  }
  // One message for a host that keeps them. It is stored before the draft
  // goes, and handed over in the order it was written.
- async function send(room,{text,refs=[],shots=null,needs=null,cites=null,id=io.id()},way='queue',saved=()=>{}){
+ async function send(room,{text,refs=[],shots=null,needs=null,cites=null,ask=false,id=io.id()},way='queue',saved=()=>{}){
   // What was picked cannot join a turn that runs, like a picture.
   if(needs||cites?.length&&way==='steer')way='queue';
   // A first message knows its id. Stored before the app ended, it is here.
   await ready;
   const kept=all.get(room.key)?.items.find(x=>x.id===id&&!x.drop);
   if(kept){saved();hand(room);return kept}
-  const item={id,text,refs,shots,...(needs?{needs}:{}),...(cites?.length?{cites}:{}),scope:scope(room),way,...(way==='queue'?{}:{target:room.run}),
+  const item={id,text,refs,shots,...(ask?{ask:true}:{}),...(needs?{needs}:{}),...(cites?.length?{cites}:{}),scope:scope(room),way,...(way==='queue'?{}:{target:room.run}),
    ...(room.composer?.rev?{rev:room.composer.rev}:{}),...(room.chatRevision==null?{}:{chat:room.chatRevision})};
   young.add(id);
   try{await saveNew(room.key,q=>{q.items.push(item)},room.unmade?record(room):null)}
@@ -344,14 +344,14 @@ function createPeerQueue(io){
     let reply;
     try{
      // A name of its own: an older host refuses it instead of running the rest.
-     reply=await io.rpc(room,{...rest,op:q.room?.first?'queueFirst':'queue',action:cited?'submitCited':'submit',...(q.room?{create:creation(q.room)}:{}),id:item.id,way:item.way,...(item.target?{target:item.target}:{}),...(item.needs?{needs:item.needs}:{}),
+     reply=await io.rpc(room,{...rest,op:q.room?.first?'queueFirst':'queue',action:item.ask?'submitQuestion':cited?'submitCited':'submit',...(q.room?{create:creation(q.room)}:{}),id:item.id,way:item.way,...(item.target?{target:item.target}:{}),...(item.needs?{needs:item.needs}:{}),
       ...(item.rev?{composerRevision:item.rev}:{}),...(item.chat==null?{}:{chat:item.chat}),age:Math.max(0,Math.floor((io.time()-item.sentAt)/1000))});
      if(reply?.error)throw reply.error
     }catch(e){
      if(io.offline(e))throw e;
      // Asked before without an answer, and this host may be an older one now:
      // it can have run. Only the user can tell.
-     if((cited||q.room?.first)&&again){await change(item,x=>{Object.assign(x,{sending:false,unsure:true,asked:true})},final);io.failed(room,e);return}
+     if((item.ask||cited||q.room?.first)&&again){await change(item,x=>{Object.assign(x,{sending:false,unsure:true,asked:true})},final);io.failed(room,e);return}
      await refuse(room,item,cited&&/페어링과 공유 권한/.test(String(e?.message??e))?'실행 컴퓨터가 참조가 있는 요청을 받지 않았어요. 공유 설정과 Skiff 버전을 확인하세요.':e);return
     }
     if(reply.state==='unknown'){await change(item,x=>{Object.assign(x,{sending:false,unsure:true,asked:true})},final);return}
@@ -443,7 +443,7 @@ function createPeerQueue(io){
    return at<0?!!done:act(to,op,at)
   }
   if(op==='link')return ask(room,{action:'link',request:item.id,version:seen??item.version,needs:text});
-  if(op==='edit')return ask(room,{action:'edit',request:item.id,version:seen??item.version,text});
+  if(op==='edit')return ask(room,{action:'edit',request:item.id,version:seen??item.version,text,...(item.ask&&followIntent(text)==='work'?{asWork:true}:{})});
   if(op==='delete'||op==='restore')return ask(room,{action:'cancel',request:item.id,version:item.version});
   const list=kept.get(key),rows=list.items.filter(x=>x.state==='waiting'),at=rows.findIndex(x=>x.id===item.id);
   if(!rows[op==='up'?at-1:at+1])return false;
@@ -603,7 +603,7 @@ function createPeerQueue(io){
  function alter(q,op,i,text){
   const item=q.items[i];
   if(!item||item.sending)return false;
-  if(op==='edit')item.text=text;
+  if(op==='edit'){item.text=text;if(item.ask&&followIntent(text)==='work')delete item.ask}
   else if(op==='delete'||op==='restore')q.items.splice(i,1);
   else{
    const to=op==='up'?i-1:i+1;

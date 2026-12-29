@@ -26,7 +26,7 @@ function screen(disk={},{hosts={mac:true},sessions=[]}={}){
   asked:[],confirmChoice:(title,text,label,run)=>p.asked.push(run),roots,
   providerMark:()=>'',modelName:()=>'',levelName:()=>'',liveModeTools:()=>'',sourceApi:async()=>{throw Error('no Git here')},
   sessionModes:new Map(),planSessions:new Set(),pickedFiles:new Map(),composingFields:new Set(),
-  nativeProjects:()=>true,explorerModel:()=>({groups:[group],forLocal:()=>group}),projectFor:()=>null,finishMark(){},closeProjectPage(){},update(){},focusDraft(){},
+  nativeProjects:()=>true,explorerModel:()=>({groups:[group],forLocal:()=>group}),modelDefault:()=>null,projectFor:()=>null,finishMark(){},closeProjectPage(){},update(){},focusDraft(){},
   projectHome:()=>p.home!==false,openSession(){p.home=false},hostQueue:{on:()=>true},agentOn:()=>true,
   agentSession:(provider,root,uid)=>({uid,provider,localId:root.id,refs:[],messages:[],draft:''}),
   turnWorkspace:s=>({session:s.uid,project:s.localId,agent:true,token:'x'}),
@@ -38,7 +38,7 @@ function screen(disk={},{hosts={mac:true},sessions=[]}={}){
  };
  p.answer=o=>{o.opened('mac/room/1',true);return {}};
  vm.createContext(p);
- vm.runInContext(read('refs')+'\n'+read('newchat')+'\nObject.assign(globalThis,{newChat,createCiteDrafts})',p);
+ vm.runInContext(read('refs')+'\n'+read('model-picker')+'\n'+read('newchat')+'\nObject.assign(globalThis,{newChat,createCiteDrafts})',p);
  p.newChat.open(group);
  const pick=path=>p.pickedRefs.attach(p.pickedRefs.start(),[{kind:'file',source:{path}}]);
  // What is typed is kept by the page itself.
@@ -48,6 +48,75 @@ function screen(disk={},{hosts={mac:true},sessions=[]}={}){
 // The text field: insert() needs one.
 const field={focus(){},setSelectionRange(){},value:''};
 const withField=x=>{x.p.$=q=>q==='#newChatText'?field:null;return x};
+
+test('a new conversation suggests the last valid repository without moving to another computer',async()=>{
+ const x=withField(screen()),{p}=x;
+ const g=p.explorerModel().groups[0];
+ p.newChat.choose('startRepo','api');
+ x.type('remember this repository');await p.newChat.create(true);
+ assert.equal(x.sent.length,1);
+ const {p:q}=withField(screen(x.disk));
+ assert.equal(q.newChat.view().root.id,'api');
+ const project=q.explorerModel().groups[0];
+ q.newChat.close();project.members[0].roots.pop();q.newChat.open(project);
+ assert.equal(q.newChat.view().root.id,'front');
+ p.newChat.close();p.remoteUI.current=()=>({peer:'mac',target:'t2',provider:'claude'});
+ p.remoteUI.bookmark=()=>({});p.remoteUI.leave=()=>{};
+ p.newChat.open(g);
+ assert.equal(p.newChat.view().member.id,'local/g');
+ assert.equal(p.newChat.view().root.id,'api');
+ p.newChat.close();p.newChat.open(g,'mac');
+ assert.equal(p.newChat.view().root.id,'t2');
+ assert.equal(p.newChat.view().provider,'claude');
+ g.members[1].targets.pop();
+ assert.equal(p.newChat.view().root,null,'the fixed target must not change after a refresh')
+});
+
+test('a paired project offers its owner’s main preference only until a model is explicitly chosen',async()=>{
+ const {p}=withField(screen());
+ p.newChat.choose('startComputer','mac/g');
+ const first=p.newChat.view().root.first;
+ first.effortSupport=true;
+ first.preferred={provider:'claude',model:'m2',effort:'high'};
+ const page=p.newChat.view();
+ assert.equal(page.provider,'claude');
+ assert.equal(page.first.model,'m2');
+ assert.equal(page.first.effort,'high');
+ p.document.querySelector=()=>({});
+ p.openModels=(_,m)=>m.select('m2',null,'claude');
+ await p.newChat.action('models');
+ assert.equal(p.newChat.view().first.effort,undefined);
+ p.newChat.choose('startRepo','t2');
+ assert.equal(p.newChat.view().first.effort,undefined);
+ p.newChat.choose('startRepo','t1');
+ assert.equal(p.newChat.view().first.effort,undefined)
+});
+
+test('models and explicit strengths return only on their own computer and repository',async()=>{
+ const x=withField(screen()),{p}=x;
+ const pick=async(model,level)=>{
+  p.document.querySelector=()=>({});
+  p.openModels=(_,m)=>m.select(model,level,'codex');
+  await p.newChat.action('models')
+ };
+ await pick('local-a','xhigh');
+ const first=()=>plain(p.newChat.view().first);
+ assert.equal(first().effort,'xhigh');
+ p.newChat.choose('startComputer','mac/g');
+ assert.equal(first().model,'m1');assert.equal(first().effort,undefined);
+ // An old peer has no effort protocol. Do not silently fall back to default.
+ await pick('peer-b','high');
+ assert.match(p.newChat.view().block,/업데이트/);
+ p.newChat.view().root.first.effortSupport=true;
+ assert.equal(p.newChat.view().block,'');
+ p.newChat.choose('startRepo','t2');
+ assert.equal(first().model,'m1');assert.equal(first().effort,undefined);
+ p.newChat.choose('startRepo','t1');
+ assert.equal(first().model,'peer-b');assert.equal(first().effort,'high');
+ p.newChat.choose('startComputer','local/g');
+ assert.equal(first().model,'local-a');assert.equal(first().effort,'xhigh');
+ assert.equal(x.sent.length+x.started.length,0)
+});
 
 test('changing computer keeps private intent and blocks both send and empty creation until explicitly shared',async()=>{
  const x=withField(screen()),{p}=x;

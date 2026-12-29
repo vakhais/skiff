@@ -67,7 +67,9 @@ pub(crate) fn point(dir: &Path, name: &str) -> bool {
 static LIMITS: Mutex<Vec<(std::path::PathBuf, Duration)>> = Mutex::new(Vec::new());
 /// Whoever works for the registry `db` waits only so long.
 pub(crate) fn short(db: &Path, limit: Duration) {
-    LIMITS.lock().unwrap().push((db.to_owned(), limit));
+    let mut limits = LIMITS.lock().unwrap();
+    limits.retain(|(path, _)| path != db);
+    limits.push((db.to_owned(), limit));
 }
 pub(crate) fn limit(db: &Path, usual: Duration) -> Duration {
     LIMITS.lock().unwrap().iter().find(|l| l.0 == db).map_or(usual, |l| l.1)

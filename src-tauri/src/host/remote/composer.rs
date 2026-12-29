@@ -8,33 +8,80 @@ const STALE: &str = "다른 기기에서 대화 설정이 바뀌었어요. 설�
 // conversation on the same host should reuse the list, never the grant.
 pub(super) struct ModelList {
     loaded: std::time::Instant,
-    entries: Vec<(String, String)>,
+    entries: Value,
 }
 
 impl ModelList {
+    #[cfg(test)]
     pub(super) fn new(entries: Vec<(String, String)>) -> Self {
+        Self::from_catalog(entries.into_iter().map(|(id,name)| json!({"id":id,"name":name})).collect())
+    }
+
+    pub(super) fn from_catalog(entries: Value) -> Self {
         Self {
             loaded: std::time::Instant::now(),
-            entries,
+            // Only expose the fields the viewer needs, never arbitrary SDK metadata.
+            entries: entries.as_array().into_iter().flatten().map(|m| {
+                let mut row = json!({"id":m["id"],"name":m["name"]});
+                for key in ["default","efforts","defaultEffort","variant"] {
+                    if !m[key].is_null() { row[key] = m[key].clone(); }
+                }
+                row
+            }).collect(),
         }
     }
 
     pub(super) fn recent(&self) -> bool {
-        !self.entries.is_empty() && self.loaded.elapsed() < Duration::from_secs(300)
+        self.entries.as_array().is_some_and(|a| !a.is_empty()) && self.loaded.elapsed() < crate::agent::effort::TTL
     }
 
     pub(super) fn view(&self) -> Value {
-        self.entries
-            .iter()
-            .map(|(id, name)| json!({"id":id,"name":name}))
-            .collect()
+        self.entries.clone()
     }
 
     pub(super) fn allows(&self, value: &Value) -> bool {
-        self.entries
-            .iter()
-            .any(|(id, _)| !id.is_empty() && value == id)
+        self.recent() && value.as_str().is_some_and(|id| !id.is_empty()
+            && self.entries.as_array().unwrap().iter().any(|m| m["id"] == id))
     }
+}
+
+// Keep only choices about this conversation and provider. An explicit choice
+// must be valid for this exact model, including on the first message.
+fn selection(r: &Remote, v: &mut Value, model: &Value, level: &Value) -> R<()> {
+    if !level.is_null() {
+        let list = r.models.get(text(v,"provider")?).filter(|l| l.recent());
+        if !list.is_some_and(|l| crate::agent::effort::allowed(&l.entries,
+            model.as_str().unwrap_or_default(),level.as_str().unwrap_or_default())) {
+            return Err(crate::agent::effort::UNAVAILABLE.into());
+        }
+    }
+    v["model"] = model.clone();
+    v["effort"] = level.clone();
+    Ok(())
+}
+
+fn preferences(saved: &Value, v: &Value) -> Value {
+    let mut map = serde_json::Map::new();
+    if let Some(items) = saved.as_object() {
+        for (id, value) in items.iter().take(64) {
+            if crate::agent::valid_model(id) && value.as_str().is_some_and(crate::agent::effort::valid) {
+                map.insert(id.clone(),value.clone());
+            }
+        }
+    }
+    if let Some(id) = v["model"].as_str().filter(|s| crate::agent::valid_model(s)) {
+        if v["provider"] == "antigravity" {
+            let info = crate::agent::effort::variant(json!({"id":id}));
+            if let Some(family) = info["variant"]["family"].as_str() {
+                map.insert(family.to_owned(),info["variant"]["level"].clone());
+            }
+        }
+        map.remove(id);
+        if let Some(level) = v["effort"].as_str().filter(|s| crate::agent::effort::valid(s)) {
+            map.insert(id.to_owned(),json!(level));
+        }
+    }
+    Value::Object(map)
 }
 
 fn revision() -> Value {
@@ -79,6 +126,7 @@ pub(super) fn publish(v: &mut Value, target: &Value, item: &Value, old: &Value) 
         && v["limited"] != true;
     if pending {
         v["model"] = old["model"].clone();
+        v["effort"] = old["effort"].clone();
         v["plan"] = old["plan"].clone();
         v["pendingComposer"] = json!(true);
     }
@@ -94,10 +142,12 @@ pub(super) fn publish(v: &mut Value, target: &Value, item: &Value, old: &Value) 
     };
     let plan = v["plan"] == true;
     v["workspace"]["plan"] = json!(plan);
+    let efforts = preferences(if pending { &prev["efforts"] } else { &item["efforts"] }, v);
     let same = prev["mode"] == mode
         && prev["cap"] == cap
         && prev["plan"] == plan
         && prev["model"] == v["model"]
+        && prev["effort"] == v["effort"] && prev["efforts"] == efforts
         && prev["rev"].is_string();
     let rev = if same {
         prev["rev"].clone()
@@ -110,7 +160,8 @@ pub(super) fn publish(v: &mut Value, target: &Value, item: &Value, old: &Value) 
         Value::Null
     };
     v["composer"] = json!({"rev":rev,"mode":mode,"cap":cap,"plan":plan,
-        "model":v["model"].as_str(),"context":usage});
+        "model":v["model"].as_str(),"context":usage,
+        "effortSupport":true,"effort":v["effort"],"efforts":efforts});
     v["branch"] = item["branch"].as_str().map_or(Value::Null, |s| json!(s));
 }
 
@@ -143,7 +194,9 @@ pub(super) fn begin(h: &Host, r: &Remote, v: &mut Value, target: &Value, a: &Val
         if !model.is_string() || *model != default && !listed {
             return Err("실행 컴퓨터에서 쓸 수 없는 모델이에요. 모델을 다시 선택하세요.".into());
         }
-        v["model"] = model.clone();
+        selection(r,v,model,&first["effort"])?;
+    } else if !first["effort"].is_null() {
+        return Err(crate::agent::effort::UNAVAILABLE.into());
     }
     v["targetModel"] = default;
     v["plan"] = first["plan"].clone();
@@ -164,7 +217,7 @@ pub(super) fn cap_of(h: &Host, target: &Value) -> R<u64> {
 pub(super) fn as_begun(room: &Value, first: &Value) -> bool {
     let c = &room["composer"];
     let model = if first["model"].is_null() { &room["targetModel"] } else { &first["model"] };
-    first.is_null() || c["mode"] == first["mode"] && c["plan"] == first["plan"] && c["model"] == *model
+    first.is_null() || c["mode"] == first["mode"] && c["plan"] == first["plan"] && c["model"] == *model && c["effort"] == first["effort"]
 }
 
 /// The agent whose models must be known before this creation can be checked.
@@ -179,7 +232,7 @@ pub(super) fn unlisted(r: &Remote, a: &Value, device: &str) -> Option<String> {
     let target = r.targets.get(new["target"].as_str()?).filter(|t| visible(r, t, device))?;
     let choice = target["choices"].as_array()?.iter().find(|c| c["provider"] == new["provider"])?;
     let provider = choice["provider"].as_str()?;
-    let known = choice["model"] == model
+    let known = choice["model"] == model && new["first"]["effort"].is_null()
         || r.models.get(provider).is_some_and(|l| l.allows(&new["first"]["model"]))
         || new["id"].as_str().is_some_and(|k| r.lifecycle.get(k) == Some(&0))
         || r.rooms.values().any(|v| v["createdBy"] == device && v["createKey"] == new["id"]);
@@ -208,14 +261,14 @@ pub(super) fn listed(h: &Host, r: &Remote, a: &Value, device: &str) -> R<String>
         }
         return Ok(provider.to_owned());
     }
-    let own = editable(h, r, a, device)?;
+    let own = editable(h, r, a, device, true)?;
     let provider = if a["provider"].is_null() { own } else { text(a, "provider")? };
     if provider != own && !requests::agents(h, r, text(a, "session")?, device).iter().any(|v| v["provider"] == provider) {
         return Err(DENY.into());
     }
     Ok(provider.to_owned())
 }
-pub(super) fn editable<'a>(h: &Host, r: &'a Remote, a: &Value, device: &str) -> R<&'a str> {
+pub(super) fn editable<'a>(h: &Host, r: &'a Remote, a: &Value, device: &str, next_model: bool) -> R<&'a str> {
     let sid = text(a, "session")?;
     let room = r
         .rooms
@@ -243,14 +296,14 @@ pub(super) fn editable<'a>(h: &Host, r: &'a Remote, a: &Value, device: &str) -> 
             |row| row.get(0),
         )
         .map_err(err)?;
-    if active {
+    if active && !next_model {
         return Err("응답이 끝난 뒤 설정을 바꾸세요.".into());
     }
     text(room, "provider")
 }
 
 pub(super) fn change(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<Value> {
-    let provider = editable(h, r, a, device)?;
+    let provider = editable(h, r, a, device, a["field"] == "model")?;
     let sid = text(a, "session")?;
     let old = &r.rooms[sid];
     let mut room = old.clone();
@@ -279,8 +332,10 @@ pub(super) fn change(h: &Host, r: &mut Remote, a: &Value, device: &str) -> R<Val
                 .get(provider)
                 .is_some_and(|list| list.allows(value)) =>
         {
-            room["model"] = value.clone();
+            selection(r,&mut room,value,&a["effort"])?;
             room["composer"]["model"] = value.clone();
+            room["composer"]["effort"] = room["effort"].clone();
+            room["composer"]["efforts"] = preferences(&room["composer"]["efforts"], &room);
             room["composer"]["context"] = Value::Null;
         }
         _ => return Err(DENY.into()),
@@ -323,9 +378,12 @@ pub(super) fn hand_over(room: &Value, from: &str, provider: &str, model: &str) -
     }
     v["providers"] = json!(before);
     (v["provider"], v["model"]) = (json!(provider), json!(model));
+    v["effort"] = Value::Null;
     if v["composer"].is_object() {
         v["composer"]["rev"] = revision();
         v["composer"]["model"] = json!(model);
+        v["composer"]["effort"] = Value::Null;
+        v["composer"]["efforts"] = json!({});
         v["composer"]["context"] = Value::Null;
         v["pendingComposer"] = json!(true);
     }

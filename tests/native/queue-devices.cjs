@@ -1,7 +1,7 @@
 'use strict';
 // The paired queue between two real computers, Windows and macOS. Started on
 // Windows. Both need the same sources and `node tests/native/build.cjs QUEUE`.
-//   SKIFF_QA_MAC_ROOT=<checkout on the Mac> node tests/native/queue-devices.cjs <windows|mac> [runs] [flow]
+//   SKIFF_QA_MAC_ROOT=<checkout on the Mac> node tests/native/queue-devices.cjs <windows|mac> [runs] [flow|models]
 // The first argument is the computer with the window. The other one runs the
 // work. `flow` is the way through two repositories (flow.cjs) instead.
 // SKIFF_QA_MAC is the SSH name of the Mac (default skiff-mac, see
@@ -9,7 +9,7 @@
 // SKIFF_QA_BACKGROUND=1 keeps the window of the Mac hidden and its clock on.
 const cp=require('node:child_process'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const readline=require('node:readline'),{randomInt}=require('node:crypto');
-const {host,viewer,scenario,sleep}=require('./queue-roles.cjs'),{flow}=require('./flow.cjs');
+const {host,viewer,scenario,modelScenario,sleep}=require('./queue-roles.cjs'),{flow}=require('./flow.cjs');
 const roles={host,viewer};
 
 // On the Mac, in the session of the signed-in user: a window needs one. It
@@ -22,7 +22,7 @@ async function agent(role,dir,repos){
    if(op==='ping')return;
    me??=roles[role]({repos:+repos});
    const value=await me[op](...args,...(op==='phase'?[event=>say({id,event})]:[]));
-   say({id,value:(op==='stop'&&repos>1?await me.left():value)??null});
+   say({id,value:(op==='stop'?await me.left():value)??null});
    if(op==='stop')left=true
   }catch(e){say({id,error:String(e?.message||e)})}
  };
@@ -41,6 +41,7 @@ async function agent(role,dir,repos){
  if(!left)await me?.stop().catch(()=>{});
  process.exit(0)
 }
+const later=ms=>new Promise(resolve=>setTimeout(resolve,ms).unref());
 const quote=x=>"'"+String(x).replaceAll("'","'\\''")+"'";
 async function far(role,port,repos){
  const mac=process.env.SKIFF_QA_MAC||'skiff-mac',root=process.env.SKIFF_QA_MAC_ROOT;
@@ -68,7 +69,7 @@ async function far(role,port,repos){
  const ping=setInterval(()=>write({op:'ping'}),5000);
  const close=async()=>{
   clearInterval(ping);send.stdin.end();
-  await Promise.race([new Promise(r=>out.exitCode===null?out.on('exit',r):r()),sleep(8000)]);
+  await Promise.race([new Promise(r=>out.exitCode===null?out.on('exit',r):r()),later(8000)]);
   cp.execFileSync('ssh',[...flags,'rm -f '+dir+'/in && rmdir '+dir],{windowsHide:true})
  };
  try{await started}catch(e){await close();throw e}
@@ -79,13 +80,13 @@ async function far(role,port,repos){
  const me=Object.fromEntries(['start','gate','offline','asked','sessions','alive','phase','stopDaemon','code',
   'kill','restart','target','owner','calls','say','file','has','testing','joint','read','repos','git','text','write','disk','checked','link','unlink','ask'].map(op=>[op,call(op)]));
  return {...me,async stop(){
-  try{return await Promise.race([call('stop')(),sleep(30000).then(()=>{throw Error('The Mac did not clean up')})])}
+  try{return await Promise.race([call('stop')(),later(30000).then(()=>{throw Error('The Mac did not clean up')})])}
   finally{await close()}
  }}
 }
 async function check([window,runs='1',which]){
- if(!['windows','mac'].includes(window)||which&&which!=='flow')throw Error('windows or mac, runs, flow');
- const repos=which?2:1;
+ if(!['windows','mac'].includes(window)||which&&!['flow','models'].includes(which))throw Error('windows or mac, runs, flow or models');
+ const repos=which==='flow'?2:1;
  const logs=process.env.SKIFF_QA_LOG||fs.mkdtempSync(path.join(os.tmpdir(),'skiff-queue-devices-'));
  fs.mkdirSync(logs,{recursive:true});
  let passed=0;
@@ -98,10 +99,17 @@ async function check([window,runs='1',which]){
    // One after the other: what is there is cleaned up when the next one fails.
    home=window==='mac'?host({repos}):await far('host',port,repos);
    away=window==='mac'?await far('viewer',port,repos):viewer();
-   result=await (which?flow:scenario)(home,away,{log,options:process.env.SKIFF_QA_BACKGROUND?{background:true}:{}});
-   passed++
+   result=await (which==='flow'?flow:which==='models'?modelScenario:scenario)(home,away,{log,options:process.env.SKIFF_QA_BACKGROUND?{background:true}:{}});
   }catch(e){log('FAILED',String(e?.message||e));result={failed:String(e?.message||e).slice(0,300)}}
-  finally{for(const x of [away,home])try{const left=await x?.stop()??(which&&await x?.left());if(left?.length)throw Error('still running: '+left)}catch(e){log('cleanup',String(e));console.log('cleanup',String(e));process.exitCode=1}}
+  finally{
+   for(const x of [away,home].filter(Boolean))try{
+    // Only the local role is still callable here. A remote stop returns
+    // its own process list before closing the SSH transport.
+    const left=await x.stop()??await x.left();
+    if(!Array.isArray(left)||left.length)throw Error('unexpected processes: '+left)
+   }catch(e){log('cleanup',String(e));result={...result,failed:result?.failed||String(e)}}
+  }
+  if(!result?.failed)passed++
   const file=path.join(logs,window+'-'+String(run).padStart(2,'0')+'.log');fs.writeFileSync(file,lines.join('\n')+'\n');
   // Every run is reported. A failed one is not tried again.
   console.log('RUN '+run+' window on '+window+' '+((Date.now()-begun)/1000).toFixed(1)+' s '+JSON.stringify(result))

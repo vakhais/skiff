@@ -32,8 +32,10 @@ const hostTools=(()=>{
  const find=id=>catalog?.profiles.find(row=>row.id===id);
  const target=r=>({owner:catalog.owner,id:r.id,revision:r.revision});
  const linked=(p,id)=>p.repos.includes(id);
+ const selectedProject=()=>ui.botPage||remoteUI.current()?null:projectFor(cur());
  function repoFor(p){
-  const own=projectFor(cur())?.roots||[];
+  const own=selectedProject()?.roots;
+  if(!own)return;
   return [localRoot(cur()),...own].find(r=>r&&r.level>=2&&linked(p,r.id))
  }
  function destination(p){
@@ -51,19 +53,26 @@ const hostTools=(()=>{
   const grant=driver(p.driver).kind==='browser'&&actors?(p.automation?' · 브라우저 조작 허용':' · 연결 정보만'):credential&&actors?(p.queries?' · 스키마/SQL 허용':' · 연결 정보만'):'';
   const access=[actors+grant,p.shared?'공유 프로젝트':'',p.peerUser?'원격 직접 실행':'',p.peerBrowser?'원격 화면·조작':''].filter(Boolean).join(' · ')||'사용자만';
   const link=p.computerWide?'기기 단위':repo?repo.name+(p.repos.length>1?' 외 '+(p.repos.length-1)+'개':''):p.repos.length?'다른 레포 '+p.repos.length+'개':'연결된 레포 없음';
-  return '<div class="setting row wrap connLine" data-host-profile="'+esc(id)+'"><div class="grow">'+
-   '<div class="row wrap"><b>'+esc(p.name)+'</b>'+badge(label,p.environment==='production'?'red':p.environment==='staging'?'gold':'')+
-   '<span class="small '+(health.state==='unreachable'?'gold':'')+'" data-health="'+esc(health.state)+'">'+status[health.state]+' '+esc(checks)+'</span></div>'+
-   '<small>'+esc(destination(p))+(credential?' · '+(p.tls||p.caPem||row.tlsRequired?'TLS':'로컬')+' · '+credential:'')+'</small><small>'+esc(link)+' · '+access+'</small></div>'+
-   (repo&&p.enabled?button((sqlLogin?'test:':'check:')+id,'연결 테스트','flatBtn','title="'+(sqlLogin?'읽기 전용 계정으로 SELECT 1 실행':p.address?'TCP 응답 확인':'경로 확인')+'"')+
-    ib('hostTools:more:'+id,'MoreHorizontal',p.name+' 관리','flatIc',16):ib('hostTools:edit:'+id,'Pencil',p.name+' 설정','flatIc',14))+'</div>'
+  const type=driver(p.driver).kind;
+  const icon=({browser:'Globe',database:'Database',ssh:'Server'})[type]||'Terminal';
+  const state=health.state,ok=['reachable','authenticated','local'].includes(state);
+  const info=(status[state]||status.unknown)+(checks?' · '+checks:'');
+  const test=sqlLogin?'읽기 전용 계정으로 SELECT 1 실행':p.address?'TCP 응답 확인':'경로 확인';
+  const cls='computerStatus'+(state==='unreachable'?' gold':ok?' online':'');
+  const action=repo&&p.enabled;
+  return '<div class="computerRow connLine" data-host-profile="'+esc(id)+'">'+ic(icon,16)+
+   '<details class="computerName"><summary><strong>'+esc(p.name)+'</strong> <span class="small '+(p.environment==='production'?'red':p.environment==='staging'?'gold':'')+'">'+esc(label)+' · '+esc(names[p.driver])+'</span></summary>'+
+   '<small>'+esc(destination(p))+(credential?' · '+(p.tls||p.caPem||row.tlsRequired?'TLS':'로컬')+' · '+credential:'')+'</small><small>'+esc(link)+' · '+esc(access)+'</small></details>'+
+   (action?btn('hostTools:'+(sqlLogin?'test:':'check:')+id,esc(info),cls+' flatBtn',p.name+' · '+info+' · '+test,'data-health="'+esc(state)+'"'):
+    '<span class="'+cls+'" data-health="'+esc(state)+'">'+esc(info)+'</span>')+
+   (action?ib('hostTools:more:'+id,'MoreHorizontal',p.name+' 관리','flatIc',16):ib('hostTools:edit:'+id,'Pencil',p.name+' 설정','flatIc',14))+'</div>'
  }
  function list(kind){
   filter=Object.hasOwn(kinds,kind)?kind:'all';
   editing=null;
   const tabs=each(Object.entries(kinds),([id,label])=>button('filter:'+id,label,'gitTab'+selected(id===filter),'aria-pressed="'+(id===filter)+'"'));
   const entries=catalog.profiles.filter(r=>filter==='all'||driver(r.profile.driver)?.kind===filter);
-  const project=projectFor(cur());
+  const project=selectedProject();
   const here=entries.filter(r=>repoFor(r.profile)),others=entries.filter(r=>!repoFor(r.profile));
   const title=project?'현재 프로젝트 · '+esc(project.name):'이 컴퓨터';
   const body='<div class="row wrap hostToolTabs">'+tabs+button('new',ic('Plus',14)+'연결 등록','flatBtn end')+'</div>'+
@@ -81,7 +90,7 @@ const hostTools=(()=>{
  function form(row){
   editing=row||{id:crypto.randomUUID(),revision:0};
   const p=row?.profile,initial=p?.driver||({all:'local',terminal:'local',database:'postgres',browser:'http',ssh:'ssh'}[filter]);
-  const d=driver(initial),group=projectFor(cur()),env=p?.environment||'development';
+  const d=driver(initial),group=selectedProject(),env=p?.environment||'development';
   const groups=projectCatalog();
   const eligible=groups.flatMap(g=>g.roots).filter(r=>r.level>=2);
   const ids=p?.repos??group?.roots.filter(r=>r.level>=2).map(r=>r.id)??[];

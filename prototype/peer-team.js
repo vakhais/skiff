@@ -54,15 +54,20 @@ const createPeerTeam=({rpc,usable,writable,phases,button,escape,offline,changed,
   }catch(e){if(current())notify(e)}
   finally{r.teamStopping=false;r.teamAt=clock();changed(r)}
  }
- function bar(r){
+ function progress(r){
   const t=r.team;
-  // Without a connection, or the right to it, nobody knows what it does now.
-  if(!live(t)||!usable(r)||r.offline)return '';
+  // With no connection or grant there's no current state to report.
+  if(!live(t)||!usable(r)||r.offline)return null;
   const total=t.repos?.length||0,applied=(t.repos||[]).filter(x=>x.applied).length;
-  const label=states[t.state]||phases[t.phase]||'팀 작업 중';
-  return '<div class="teamStrip"><div class="row wrap"><span role="status">'+escape(label)+(applied?' · 반영 '+applied+'/'+total:'')+'</span>'+
-   (r.teamStopping?'<span class="end">중단 요청 중</span>':stoppable(r)?button('peer:teamStop:'+t.id,'팀 전체 중단','flatBtn end'):'')+'</div></div>'
+  const label=(states[t.state]||phases[t.phase]||'작업 중')+(applied?' · 반영 '+applied+'/'+total:'');
+  const action=r.teamStopping?'<span class="end">중단 요청 중</span>':stoppable(r)?button('peer:teamStop:'+t.id,'전체 작업 중단','flatBtn end'):'';
+  return {run:t.run,id:t.id,label,action}
  }
- return {tick,stop,bar}
+ function bar(r,inlineId){
+  const p=progress(r);
+  if(!p||inlineId&&p.id===inlineId)return '';
+  return '<div class="teamStrip"><div class="row wrap"><span role="status">'+escape(p.label)+'</span>'+p.action+'</div></div>'
+ }
+ return {tick,stop,bar,progress}
 };
 if(typeof module!=='undefined'&&module.exports)module.exports={createPeerTeam};

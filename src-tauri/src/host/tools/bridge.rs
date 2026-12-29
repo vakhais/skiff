@@ -205,7 +205,10 @@ fn attach(
     }
     // The connections of this computer stay with the base mode of a share. The
     // lookup only reads what the share shows, in each mode its owner allows.
-    let linked = room.is_none() || w["tier"] == 2;
+    // Bot conversations can read their assigned skill pack. This does not
+    // attach terminal, database, browser, or cross-computer routes.
+    let bot = room.is_some_and(ToolRoom::bot);
+    let linked = !bot && (room.is_none() || w["tier"] == 2);
     let scope = if let Some(grant) = room {
         let tier = w["tier"].as_u64().filter(|t| (2..=5).contains(t))? as u8;
         if !h.remote.lock().unwrap().permits_tools_on(h, grant)
@@ -251,8 +254,8 @@ fn attach(
     let routes = Arc::new(delegation::Routes::new(h,w,linked && scope.actor==Actor::Main && !scope.plan,room.map(|r|r.device.as_str())));
     let has_routes=routes.enabled();
     let has_links = !profiles.is_empty() || has_routes;
-    let material = asker(h, request, w, scope.actor == Actor::Worker, room, parent);
-    let has_changes = git::offered(h, w, &scope, parent);
+    let material = if bot { None } else { asker(h, request, w, scope.actor == Actor::Worker, room, parent) };
+    let has_changes = !bot && git::offered(h, w, &scope, parent);
     if !has_links && material.is_none() && !has_changes && !skills::enabled(h, &scope.repo) {
         return None;
     }

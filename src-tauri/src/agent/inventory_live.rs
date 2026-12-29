@@ -74,6 +74,7 @@ impl Worker<'_> {
             prompt,
             prior: prior.map(str::to_owned),
             model,
+            effort: None,
             workspace: Some(
                 json!({"agent":true,"tier":2,"toolRole":"worker","project":self.project,"session":self.session}),
             ),

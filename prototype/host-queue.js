@@ -115,7 +115,7 @@ const hostQueue=(()=>{
  function request(s,item,way='Queue',target=null,ask=false){
   const {token,...workspace}=turnWorkspace(s)||{};
   return {text:item.text,refs:item.refs||[],live:item.live,sources:turnSources(s),
-   turn:{provider:s.provider,model:modelOf(s),prior:threadOf(s),workspace:s.localId?workspace:null,...imagePayload(item.refs||[])},
+   turn:{provider:s.provider,model:modelOf(s),...(s.effort?{effort:s.effort}:{}),prior:threadOf(s),workspace:s.localId?workspace:null,...imagePayload(item.refs||[])},
    // One that waits for others is a message of its own, for one main.
    ...(item.needs?{needs:needLinks.sent(item.needs)}:ask?{ask:true}:!(item.refs||[]).some(r=>r.cite)&&s.parent===null&&!planSessions.has(s.uid)&&needsPlanner(s,item.text)?{window:true}:{}),
    ...(way==='Queue'||item.needs?{}:{way:way.toLowerCase(),target})}
@@ -130,7 +130,7 @@ const hostQueue=(()=>{
   if(s.worktree&&modeOf(s)<4)return '워크트리 대화는 기존 프로젝트의 자동 승인 또는 전체 액세스 모드를 선택하세요.';
   return ''
  }
- function submit(s,linked){
+ function submit(s,linked,choice){
   if(!desktop.enabled||desktop.child)return toast('데스크톱 메인 창에서 실행해 주세요.');
   // A request with a draft field of its own (recovery.ask) is always the next one.
   const asked=s.edit,ways=!asked&&choosesWay(s),way=ways?sendWay(s):'Queue',target=s.run?.id;
@@ -143,8 +143,13 @@ const hostQueue=(()=>{
   if(!asked&&!held(s)&&!running(s)&&!queueOf(s).length&&canResumeTeam(s)&&resumeIntent(text))return sendCodex(s);
   // It names a task to wait for: which one is settled before it is stored.
   if(linked!==true&&s.localId&&needLinks.steps(draft).length)return needLinks.settle(s.uid,draft,()=>choices(s),undefined,()=>paint(s))
-   .then(ok=>ok&&state.sessions.includes(s)&&s.draft===draft?submit(s,true):undefined);
-  const live=queueScope(s),ask=canAskMain(s)&&!refs.length&&size<=16000,
+   .then(ok=>ok&&state.sessions.includes(s)&&s.draft===draft?submit(s,true,choice):undefined);
+  const intent=canAskMain(s)&&!asked&&!refs.length&&!pick?.files?.length&&!planSessions.has(s.uid)&&!needLinks.steps(draft).length&&size<=16000
+   ?choice||followIntent(text):'work';
+  if(intent==='clarify')return clarifyFollow($('#draft'),mode=>{
+   if(cur()===s&&s.draft===draft&&canAskMain(s))submit(s,true,mode)
+  });
+  const live=queueScope(s),ask=intent==='question',
    // Of the start screen (newchat.js), while the words are still the same.
    requestId=s.first?.text===text?s.first.id:crypto.randomUUID();
   const needs=needLinks.take(s.uid),item={text,refs,requestId,live};
@@ -283,7 +288,7 @@ const hostQueue=(()=>{
    if(action==='links')return needLinks.pick({load:()=>choices(s),now:item.needs,
     apply:needs=>change(s,{action:'link',request:item.id,version:item.version,needs:needLinks.sent(needs)})});
    if(action==='edit'){
-    if(await change(s,{action:'edit',request:item.id,version:seen??item.version,text}))return;
+    if(await change(s,{action:'edit',request:item.id,version:seen??item.version,text,...(item.ask&&followIntent(text)==='work'?{asWork:true}:{})}))return;
     // The version that runs is the confirmed one. The other is not lost.
     spare(s,item.id,text);update();return
    }
@@ -336,6 +341,7 @@ const hostQueue=(()=>{
     // The new one is stored before the old one goes. The host never runs
     // the old one again.
     next.out={request:{...item.out.request,text}};
+    if(next.out.request.ask&&followIntent(text)==='work')delete next.out.request.ask;
     if(token)queuedPicks.set(next.requestId,token);
     if(!changeQueue(s,'insert',next,0))spare(s,item.id,text);
     setTimeout(()=>pump(s))
@@ -351,7 +357,7 @@ const hostQueue=(()=>{
     // In one piece: what is shown is what will be sent.
     const same=row(s,item)?.text===item.text;
     if(!same)toast('다른 창에서 대기열이 변경됐어요. 다시 확인하세요.');
-    if(!same||!keep(s,item,x=>{x.text=text;if(x.out)x.out.request.text=text}))spare(s,item.id,text)
+    if(!same||!keep(s,item,x=>{x.text=text;if(x.out){x.out.request.text=text;if(x.out.request.ask&&followIntent(text)==='work')delete x.out.request.ask}}))spare(s,item.id,text)
    }else if(changeQueue(s,action,item)&&action==='delete'){
     queuedPicks.delete(item.requestId);liveBrowser.discard(item.refs)
    }
@@ -362,7 +368,7 @@ const hostQueue=(()=>{
  // request, even if the composer has since changed.
  function matchesStoredScope({live,out}){
   const turn=out.request?.turn,w=turn?.workspace;
-  if(!live||!turn||scope(live)!==scope(out.request.live)||turn.provider!==live.provider||turn.model!==live.model)return false;
+  if(!live||!turn||scope(live)!==scope(out.request.live)||turn.provider!==live.provider||turn.model!==live.model||(turn.effort??null)!==(live.effort??null))return false;
   if(!live.root)return !w;
   if(!w||w.session!==live.uid||w.project!==live.root)return false;
   return live.mode<2?!w.agent&&w.edit===(live.mode===1):
@@ -402,7 +408,8 @@ const hostQueue=(()=>{
  // or ask the main about the work that is going on.
  function step(s){
   if(!on||desktop.child)return;
-  const list=queue(s),head=list?.items[0];
+  const list=queue(s),question=list?.held&&canAskMain(s)&&list.items.find(x=>x.ask&&x.state==='waiting');
+  const head=question||list?.items[0];
   if(!head||head.state!=='waiting'||head.hold||list.pause||refused.get(s.uid)===list.version)return;
   if(head.ask&&canAskMain(s)){
    if(!running(s)&&!mainReplies.has(s.team)&&!asking.has(s.uid))ask(s,head);
@@ -424,7 +431,7 @@ const hostQueue=(()=>{
   try{
    const item=await claim(s,seen,{ask:true});
    if(!item)return;
-   const reply=askMain(s,item.text);
+   const reply=askMain(s,item.text,item);
    await call({action:'claimed',session:s.uid,request:item.id,...(reply?{ok:true}:{ok:false,retry:true,held:held(s)})});
    await reply
   }catch(e){toast(String(e))}finally{asking.delete(s.uid);settle();step(s)}
@@ -458,7 +465,9 @@ const hostQueue=(()=>{
   call({action:'claimed',session:s.uid,request:work.id,ok:true}).catch(e=>toast(String(e)))
  }
  // The host answers with the names in another order.
- const scope=v=>JSON.stringify(v,Object.keys(v||{}).sort());
+ // Worker preferences travel with the queued request. A new preference
+ // doesn't change its recipient, workspace, or authorization.
+ const scope=v=>JSON.stringify(v,Object.keys(v||{}).filter(k=>k!=='workerDefault').sort());
  const scopeKept=(s,work)=>scope(work.live)===scope(queueScope(s));
 
  // Lets the next request go once the workers are through. Only a completed

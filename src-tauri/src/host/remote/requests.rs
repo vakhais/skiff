@@ -41,14 +41,37 @@ pub(in crate::host) fn grant(r: &Remote, sid: &str, device: &str) -> Option<i64>
 
 /// Whether what a paired computer runs in this conversation may write to Git.
 /// Deciding about its result needs the same.
-fn applies(room: &Value) -> bool {
+fn writable(room: &Value) -> bool {
     let (ws, mode) = (&room["workspace"], &room["composer"]);
     ws["agent"] == true && mode["mode"].as_u64().unwrap_or(0) >= 4 && mode["plan"] != true && room["plan"] != true
-        && room["limited"] != true && room["blocked"] != true
+        && room["limited"] != true
+}
+fn applies(room: &Value) -> bool {
+    writable(room) && room["blocked"] != true
 }
 /// The same with what the project allows now.
 pub(super) fn may_apply(h: &Host, room: &Value) -> bool {
-    applies(room) && crate::project::agent_ceiling(&h.registry, room["workspace"]["project"].as_str().unwrap_or("")).is_ok_and(|n| n >= 4)
+    room["blocked"] != true && can_write(h, room)
+}
+fn can_write(h: &Host, room: &Value) -> bool {
+    writable(room) && crate::project::agent_ceiling(&h.registry, room["workspace"]["project"].as_str().unwrap_or("")).is_ok_and(|n| n >= 4)
+}
+// A busy main still owns the queue. The only decision allowed through the
+// busy flag is the order of a pending message in its own held finale.
+fn choosing(h: &Host, sid: &str, room: &Value, call: &Value) -> bool {
+    let status = call["action"] == "status";
+    let Some(fid) = room["finaleId"].as_str().or(room["crewId"].as_str()) else { return false };
+    if room["blocked"] != true || !room["parent"].is_null() || !can_write(h, room)
+        || !(status || call["action"] == "classify" && call.get("previous").is_some()
+            && matches!(call["as"].as_str(), Some("next" | "hold"))) { return false; }
+    h.store.lock().unwrap().db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM finales f JOIN applies a ON a.id=json_extract(f.result,'$.apply')
+         JOIN requests r ON r.session=a.session AND r.seq>a.seen
+         WHERE f.id=?1 AND f.state='held' AND json_extract(f.result,'$.block')='instructions'
+         AND a.kind='team' AND a.state='held' AND a.session=?2 AND a.project=?3 AND r.state='waiting'
+         AND (?4 OR (a.id=?5 AND r.id=?6)))",
+        rusqlite::params![fid,sid,room["workspace"]["project"].as_str(),status,call["id"].as_str(),call["request"].as_str()],
+        |r| r.get(0)).unwrap_or(false)
 }
 
 /// Decisions of paired computers about results, compared with the share as it
@@ -63,6 +86,35 @@ impl<'a> Decisions<'a> {
     pub(in crate::host) fn new(db: &'a Connection) -> Self {
         Self { db, stored: Default::default() }
     }
+    /// Fingerprint a queued writer's existing grant. No authority to approve
+    /// anything: the team can still be occupying the main when we take it.
+    pub(in crate::host) fn writer(&self, device: &str, sid: &str, project: &str) -> Option<Value> {
+        if device == "local" { return Some(json!("local")); }
+        let r = self.stored.get_or_init(|| self.read()).as_ref()?;
+        let room = r.rooms.get(sid)?;
+        if room["session"] != true || !room["parent"].is_null() || room["workspace"]["project"] != project || !writable(room) {
+            return None;
+        }
+        Some(json!([device, r.devices.get(device)?["link"], grant(r, sid, device)?]))
+    }
+    /// A paired writer cannot extend a single shared room to another
+    /// repository. Pin the team's published roots and their grant generations.
+    pub(in crate::host) fn team_writer(&self, device: &str, sid: &str, project: &str, command: &str, projects: &[&str]) -> Option<Value> {
+        let writer = self.writer(device, sid, project)?;
+        if device == "local" { return Some(writer); }
+        let r = self.stored.get()?.as_ref()?;
+        let group = r.rooms.get(sid)?["scope"].as_str().filter(|g| g.starts_with("p:"))?;
+        let mut grants = vec![];
+        for (i, p) in projects.iter().enumerate() {
+            let mut rows = r.targets.values().filter(|t| t["root"] == *p && t["scope"] == group);
+            let t = rows.next()?;
+            if rows.next().is_some() || !visible(r, t, device) || t["team"]["command"] != command || (i == 0) != (t["repoOrder"] == 0) {
+                return None;
+            }
+            grants.push(t["teamGrant"].as_str()?);
+        }
+        Some(json!([writer,group,grants]))
+    }
     fn read(&self) -> Option<Remote> {
         let raw: String = self.db.query_row("SELECT value FROM meta WHERE key='remote-v1'", [], |r| r.get(0)).ok()?;
         let v: Value = serde_json::from_str(&raw).ok()?;
@@ -72,22 +124,31 @@ impl<'a> Decisions<'a> {
             excluded: serde_json::from_value(list("excluded")).ok()?,
             devices: serde_json::from_value(v["devices"].clone()).ok()?,
             rooms: serde_json::from_value(v["rooms"].clone()).ok()?,
+            targets: if v["targets"].is_null() { Default::default() } else { serde_json::from_value(v["targets"].clone()).ok()? },
             private: serde_json::from_value(list("private")).ok()?,
             ..Remote::default()
         })
     }
     /// The pairing and the permission generation the device decides under.
-    fn now(&self, device: &str, sid: &str) -> Option<Value> {
+    fn now(&self, device: &str, sid: &str, about: &str) -> Option<Value> {
         let r = self.stored.get_or_init(|| self.read()).as_ref()?;
         let link = &r.devices.get(device)?["link"];
-        r.rooms.get(sid).filter(|v| v["session"] == true && applies(v))?;
+        let room = r.rooms.get(sid).filter(|v| v["session"] == true)?;
+        if let Some(id) = about.strip_prefix("order:") {
+            let fid = room["finaleId"].as_str().or(room["crewId"].as_str())?;
+            if !room["parent"].is_null() || !writable(room) || !self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM finales WHERE id=?1 AND (id=?2 OR batch=?2))",
+                rusqlite::params![fid,id], |r| r.get::<_,bool>(0)).ok()? { return None; }
+            return Some(json!([link, grant(r, sid, device)?, fid]));
+        }
+        if !applies(room) { return None; }
         Some(json!([link, grant(r, sid, device)?]))
     }
     /// Written down with a decision about `about`. None: the device may not
     /// decide for every one of these conversations.
     pub(in crate::host) fn grant(&self, device: &str, sessions: &[String], about: &str) -> Option<String> {
         if device == "local" { return Some(json!({"device":device,"about":about}).to_string()); }
-        let rooms = sessions.iter().map(|s| Some((s.clone(), self.now(device, s)?))).collect::<Option<serde_json::Map<_, _>>>()?;
+        let rooms = sessions.iter().map(|s| Some((s.clone(), self.now(device, s, about)?))).collect::<Option<serde_json::Map<_, _>>>()?;
         Some(json!({"device":device,"about":about,"rooms":rooms}).to_string())
     }
     /// Whether that decision still counts for all of `sessions`. A permission
@@ -95,7 +156,7 @@ impl<'a> Decisions<'a> {
     pub(in crate::host) fn stands(&self, given: Option<&str>, about: &str, sessions: &[String]) -> bool {
         let Some(v) = given.and_then(|g| serde_json::from_str::<Value>(g).ok()) else { return false };
         let Some(device) = v["device"].as_str().filter(|_| v["about"] == about) else { return false };
-        device == "local" || sessions.iter().all(|s| self.now(device, s).is_some_and(|n| v["rooms"][s.as_str()] == n))
+        device == "local" || sessions.iter().all(|s| self.now(device, s, about).is_some_and(|n| v["rooms"][s.as_str()] == n))
     }
 }
 
@@ -178,7 +239,7 @@ pub(super) fn serve(h: &Arc<Host>, r: &mut Remote, a: &Value, device: &str) -> R
     }
     // A host from before this rejects "revise". It would have to guess what
     // the correction replaces.
-    if a["action"] == "submit" || a["action"] == "revise" && a["create"].is_null() {
+    if a["action"] == "submit" || matches!(a["action"].as_str(), Some("revise" | "submitQuestion")) && a["create"].is_null() {
         return submit(h, r, a, device);
     }
     let sid = text(a, "session")?;
@@ -211,7 +272,8 @@ pub(super) fn serve(h: &Arc<Host>, r: &mut Remote, a: &Value, device: &str) -> R
             // Others it binds to this one: read and decided the same way.
             let decides = |other: &str| reads(other).is_some() && r.rooms.get(other).is_some_and(&may);
             let names = git_allowed(r, room, device);
-            Ok(h.apply_call(&call, by, device, may(room), names, &decides)?.into())
+            let allowed = may(room) || choosing(h, sid, room, &call);
+            Ok(h.apply_call(&call, by, device, allowed, names, &decides)?.into())
         }
         // The team this device asked for here. An older host rejects it.
         // "stop" is the ID of the team to stop; anything else only reads.
@@ -281,6 +343,13 @@ fn store(h: &Arc<Host>, r: &mut Remote, sid: &str, id: &str, a: &Value, device: 
     let room = room(h, r, sid, a, device)?.clone();
     let since = sessions::since(r, &room);
     let mut sent = json!({});
+    let question = a["action"] == "submitQuestion";
+    if question {
+        if !room["parent"].is_null() || made {
+            return Err(DENY.into());
+        }
+        sent["ask"] = json!(true);
+    }
     for key in ["prompt", "screens", "way", "target", "of", "version", "needs", "cites"] {
         if !a[key].is_null() {
             sent[key] = a[key].clone();
@@ -305,12 +374,20 @@ fn store(h: &Arc<Host>, r: &mut Remote, sid: &str, id: &str, a: &Value, device: 
         return Err(WORKTREE.into());
     }
     let workspace = composer::turn_workspace(h, r, &room, a)?;
-    let mut body = json!({"boot":h.boot,"text":text(a, "prompt")?,"workspace":workspace,"model":room["model"],
+    let mut body = json!({"boot":h.boot,"text":text(a, "prompt")?,"workspace":workspace,"model":room["model"],"effort":room["effort"],
         "provider":text(&room, "provider")?,"start":a["start"]});
+    if room["parent"].is_null() && !question {
+        // The owner, never a viewer-supplied field. Remember even the
+        // absence of a preference so changing it cannot retarget this work.
+        body["workerDefault"] = worker_default(r, &room);
+    }
     for key in ["way", "target", "needs"] {
         if !a[key].is_null() {
             body[key] = a[key].clone();
         }
+    }
+    if question {
+        body["ask"] = json!(true);
     }
     let picked = cites::ids(&a["cites"])?;
     if !picked.is_empty() {
@@ -406,6 +483,9 @@ pub(in crate::host) fn start(h: &Host, r: &Remote, store: &Store, sid: &str, dev
         return Err(hold(queue::REVOKED));
     }
     queue::permitted(h, body, &body["workspace"])?;
+    if body["ask"] == true {
+        return queue::question_turn(sid, run, body, true, room["crewPhase"].as_str());
+    }
     let mut images = vec![];
     if body["screens"].is_array() {
         let grant = r.browser_room(h, &screen_scope(sid, body), device);
@@ -416,6 +496,8 @@ pub(in crate::host) fn start(h: &Host, r: &Remote, store: &Store, sid: &str, dev
     }
     let mut room = room.clone();
     room["model"] = body["model"].clone();
+    room["effort"] = body["effort"].clone();
+    room["workerDefault"] = body["workerDefault"].clone();
     // Written for the provider the conversation had before.
     if room["provider"] != body["provider"] {
         room["provider"] = body["provider"].clone();
@@ -443,7 +525,7 @@ pub(in crate::host) fn start(h: &Host, r: &Remote, store: &Store, sid: &str, dev
             }
             let _ = mark_clean(store, sid, run, cut);
         }
-        let mut args = json!({"remote":true,"display":prompt,"provider":room["provider"],"model":room["model"],"session":sid,
+        let mut args = json!({"remote":true,"display":prompt,"provider":room["provider"],"model":room["model"],"effort":room["effort"],"session":sid,
             "workspace":workspace,"run":run,"prior":prior,"prompt":rest,"request":{}});
         if fresh {
             (args["cites"], args["citedBy"]) = (json!(picked), json!(device));
@@ -465,6 +547,11 @@ pub(in crate::host) fn start(h: &Host, r: &Remote, store: &Store, sid: &str, dev
     })
 }
 
+fn worker_default(r: &Remote, room: &Value) -> Value {
+    room["target"].as_str().and_then(|id| r.targets.get(id))
+        .map(|t| t["workerDefault"].clone()).unwrap_or(Value::Null)
+}
+
 /// How a message to a shared conversation runs: by itself, or split up.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn plan(h: &Host, r: &Remote, store: &Store, room: &Value, sid: &str, device: &str, prompt: &str, workspace: Value, run: &str) -> R<Start> {
@@ -483,6 +570,9 @@ pub(super) fn plan(h: &Host, r: &Remote, store: &Store, room: &Value, sid: &str,
         let mut room = room.clone();
         room["workspace"] = workspace;
         room["team"] = json!(team);
+        if room.get("workerDefault").is_none() {
+            room["workerDefault"] = worker_default(r, &room);
+        }
         if cut > 0 {
             room["floor"] = json!(cut);
         }
@@ -501,7 +591,7 @@ pub(super) fn plan(h: &Host, r: &Remote, store: &Store, room: &Value, sid: &str,
     if cut > 0 {
         let _ = mark_clean(store, sid, run, cut);
     }
-    let args = json!({"remote":true,"display":prompt,"provider":room["provider"],"model":room["model"],"session":sid,
+    let args = json!({"remote":true,"display":prompt,"provider":room["provider"],"model":room["model"],"effort":room["effort"],"session":sid,
         "workspace":workspace,"run":run,"prior":prior,"prompt":message});
     Ok(Start::Turn { args, room: tools })
 }

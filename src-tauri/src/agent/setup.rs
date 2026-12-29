@@ -364,6 +364,7 @@ pub async fn agent_setup(
         }
         let tools = tools_dir().ok_or(WRITE)?;
         let npm = runtime::resolve(&tools, Npm::find())?;
+        super::effort::invalidate(p.id);
         if p.id == "codex" {
             return install(&tools, Package::Codex, &npm);
         }

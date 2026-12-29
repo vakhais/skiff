@@ -56,7 +56,7 @@ async function app(h,disk,{away=false,hosted=true}={}){
    return structuredClone(reply)
   }})};
  for(const k of ['chatMarks','newChat','notices','gitView','chatMemory','hostQueue','liveBrowser','needLinks','applyDialog','peerBrowser','reviewView','browserComputer','conversations','browserDrafts','chatFind','peerSearch','pickedRefs','skiffMenus','teamPhases'])given[k]=quiet({});
- const source=read('remote').replace(' function view(item){',' function view(item){active={...item,key:keyOf(item),rows:[]};return}\n function pageView(item){'),end=source.lastIndexOf(' return {keeps,');
+ const source=read('remote').replace(' function view(item,mark){',' function view(item){active={...item,key:keyOf(item),rows:[]};return}\n function pageView(item){'),end=source.lastIndexOf(' return {keeps,');
  const boot=` const boot=async()=>{status={peers:{mac:{pairing:'one'}}};
   const feed={peer:'mac',host:'Mac',order:0,targets:[{id:'t',peer:'mac',name:'repo',scope:'p:x',choices:['codex']}],live:1,hosted:1,cites:1,loaded:true};
   feeds.set('mac',feed);await queue.ready;await refreshPeer(feed)};

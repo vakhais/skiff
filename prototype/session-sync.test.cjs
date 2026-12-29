@@ -4,6 +4,20 @@ const assert=require('node:assert/strict');
 const {sessionHistory,sessionCursor,projectSessionRows,syncSession,olderSession}=require('./session-sync.js');
 const session=()=>({session:true,id:'first',start:66,provider:'codex'});
 const event=(seq,body,run='a')=>({seq,run,body});
+test('a delegated follow-up uses the same progress row live and after replay, preserving an optional introduction and the final reply',()=>{
+ for(const text of ['','두 저장소의 날짜 규칙을 함께 수정할게요.']){
+  const goal='두 저장소를 같이 수정해 줘',answer='통합 검사가 통과했고 모두 반영했어요.';
+  const live=projectSessionRows(session(),[],[
+   event(1,{prompt:goal}),event(2,{done:{result:{text,teamPlan:true}}}),
+   event(3,{prompt:'',report:true},'b'),event(4,{done:{result:{text:answer}}},'b')
+  ]);
+  const saved=sessionHistory([{me:true,runId:'a',text:goal},{runId:'a',teamPlan:true,crewId:'a',text},{runId:'b',text:answer}]);
+  for(const rows of [live,projectSessionRows(session(),saved,[])]){
+   assert.deepEqual(rows.map(t=>[t.run,t.crewId,t.text]),[['a','a',text],['b',undefined,answer]]);
+   assert.equal(rows[0].prompt,goal)
+  }
+ }
+});
 test('a team request reads the same before and after a replay, including older local labels',()=>{
  const source=require('node:fs').readFileSync(require.resolve('./workspace.js'),'utf8');
  const {message,userBubble,claimedBubble}=require('./test-scope.cjs').page(source+'\nreturn {message,userBubble,claimedBubble}',{

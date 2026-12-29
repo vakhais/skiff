@@ -116,11 +116,10 @@ function sizeLayout(){
  const width=['22.92vw','25vw','28.125vw'][space]||'22.64vw';
  const max=[480,540,620][space]||460;
  const desired={5:'clamp(246px,18vw,310px)'}[l.mode];
- const auto=l.vertical?'min(210px,45%)':desired?'min(48%,'+desired+')':'min(44%,clamp(326px,'+width+','+max+'px))';
- // A remote browser needs a wider default than an inspector. A saved
- // splitter position takes precedence and is never changed by opening a page.
- css.setProperty('--peer-web',l.ratio==null?'min(58%,100% - 400px,1140px)':'var(--tool)');
- css.setProperty('--tree',l.tree===238&&!l.treeManual?'clamp(250px,18.4vw,326px)':l.tree+'px');css.setProperty('--tool',l.ratio==null?auto:l.ratio*100+'%');
+ const auto=l.vertical?'min(210px,45%)':desired?'min(48%,'+desired+')':'min(44%,clamp(320px,'+width+','+max+'px))';
+ // A tool stays the same size on either computer.
+ css.setProperty('--peer-web','var(--tool)');
+ css.setProperty('--tree',l.tree===238&&!l.treeManual?'clamp(222px,17.04vw,304px)':l.tree+'px');css.setProperty('--tool',l.ratio==null?auto:l.ratio*100+'%');
 }
 const peerPositions=new Map();
 // Writing a scroll position inside ResizeObserver can trigger another layout
@@ -216,7 +215,7 @@ function switchConversation(prev,panel,frame){
  selectTreeSession();
  $('.appbar').outerHTML=frame.header;
  if(last.strip!==frame.strip)$('.layoutbar').outerHTML=frame.strip;
- if(last.foot!==frame.foot)$('#app>footer').outerHTML=frame.foot;
+ if(last.foot!==frame.foot){const foot=$('#app>footer');if(foot)foot.outerHTML=frame.foot;else $('#app').insertAdjacentHTML('beforeend',frame.foot)}
  updateHistory(cur(),inner);
  editor.replaceWith(composer);
  prev.replaceWith(inner);
@@ -365,6 +364,7 @@ function drawWorkspace(end){
  }
  for(const [key,y] of scrolled){const el=$('[data-scroll="'+key+'"]');if(el)el.scrollTop=y}
  if(sideY&&sideY.bot===!!ui.botPage&&$('.sideBody'))$('.sideBody').scrollTop=sideY.y;
+ else if(ui.botPage)($('#botList .selected,[data-computers="bots"] .selected')||$('.botSection'))?.scrollIntoView({block:'nearest'});
  if(edit&&edit.sid===$('#history')?.dataset.sid&&!dialog.open){
   const field=$(edit.selector);
   if(field?.offsetWidth&&field!==document.activeElement){field.focus({preventScroll:true});field.setSelectionRange(...edit.range)}
@@ -714,12 +714,13 @@ function perform(go,locked=false){
  if(go.startsWith('inspect:'))return inspectorAction(go.slice(8));
  if(go.startsWith('explorer:'))return explorerAction(go);
  if(go.startsWith('newChat:'))return newChat.action(go.slice(8)).catch(e=>toast(String(e)));
+ if(go==='new'&&remoteUI.current()?.bot)return toast('새 봇 대화는 '+remoteUI.current().host+'에서 시작하세요.');
  if(go==='new'&&remoteUI.current()&&!ui.botPage){
   const g=explorerModel().forRoom(remoteUI.current());
   if(g)return newChat.open(g,explorerHost);
   return toast('연결 상태를 확인해 주세요.')
  }
- if(/^(projects|bots|routines|agentNew|botProject|botAdd|session|thread|bot)(:|$)/.test(go))remoteUI.leave();
+ if(/^(projects|agentNew|botProject|session)(:|$)/.test(go))remoteUI.leave();
  if(go.startsWith("peer:"))return remoteUI.action(go.slice(5));
  if(go.startsWith('syncChoice:'))return hostStore.choose(go.split(':')[1]);
  if(go.startsWith('recoverTurn:')){
@@ -795,7 +796,7 @@ function perform(go,locked=false){
  if(a.startsWith('db')&&a!=='dbRef')return dbAction(a,v,i);
  if(a==='new'&&ui.botPage&&ui.bot>=0&&v===undefined)return botAction('botChat');
  if(botActions.includes(a))return botAction(a,i);
- if(a==='projects'&&ui.botPage){ui.botPage=false;ui.drawer=false;return update()}
+ if(a==='projects'&&ui.botPage)return returnFromBots()
  if(['mode','orient','swap','loadLayout','tree','quotes'].includes(a)){finishMark();ui.botPage=false;ui.expanded=false}
  switch(a){
  case 'expandTool':return toggleTool();
@@ -805,7 +806,7 @@ function perform(go,locked=false){
  case 'webIndex':finishMark();break;
  case 'close':return closeModal();
  case 'botHit':{
-  openThread(i);const el=$$('.historyInner article')[+b];el.scrollIntoView({block:'center'});el.classList.add('flash');return
+  openThread(i);const el=$$('.historyInner article')[+b];if(!el)return;const saved=el.closest('details');if(saved)saved.open=true;el.scrollIntoView({block:'center'});el.classList.add('flash');return
  }
  case 'projects':
   ui.projectCollapsed=false;
@@ -967,6 +968,8 @@ function perform(go,locked=false){
  }
  case 'inbox':return openRequests();
  case 'nextAttention':return openNextChat();
+ case 'showRelated':ui.searchRelated=true;return updateHits();
+ case 'searchGo':closeModal();return perform(go.slice(9));
  case 'moreHits':return updateHits(true);
  case 'copyHits':return peerSearch.copy();
  case 'quoteHits':return peerSearch.quote();
@@ -1047,6 +1050,7 @@ function perform(go,locked=false){
  case 'search':return search();
  case 'commands':return openCommands();
  case 'latest':return restoreHistory(true);
+ case 'jumpQuestion':return jumpQuestion(+v);
  case 'retryHistory':return chatMemory.retry(s);
  case 'storedHit':{
   const t=state.sessions[i];
@@ -1158,6 +1162,8 @@ document.addEventListener('click',e=>{
  const b=e.target.closest('[data-go]');
  // A press anywhere else ends the wait for a key.
  if(ui.record&&ui.settingsPage&&!b?.dataset.go.startsWith('record:')){ui.record='';refreshSettings(1)}
+ const path=e.target.closest('.markdown .mdPath');
+ if(path){path.setAttribute('aria-expanded',String(path.getAttribute('aria-expanded')!=='true'));return}
  if(b?.closest('.mdCode'))return codeAction(b);
  if(b){if(b.closest('summary'))e.preventDefault();perform(b.dataset.go);return}
  if(!e.target.closest('#pop'))closePop();
@@ -1377,7 +1383,7 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();return perform(key==='ArrowLeft'?'backChat':'nextChat')
  }
  if(combo==='F2'&&!projectHome()&&!remoteUI.current()&&(!ui.botPage||botRenamable())){e.preventDefault();return renameDialog()}
- if(e.target.id==='botDraft'&&key==='Enter'&&!e.shiftKey){e.preventDefault();return sendBot()}
+ if(e.target.id==='botDraft'&&key==='Enter'&&!e.shiftKey&&!e.altKey){e.preventDefault();if(!e.repeat)return sendBot();return}
  if(ui.botPage&&key==='Escape')return remoteUI.current()?(ui.botDrawer=false,render()):botEscape();
  if(e.target.matches('[data-peer]')&&key==='Enter'&&!e.shiftKey){e.preventDefault();if(!e.repeat)send(+e.target.dataset.peer);return}
  if(e.target.id==='draft'&&key==='Enter'&&!e.shiftKey){e.preventDefault();if(!e.repeat)send()}

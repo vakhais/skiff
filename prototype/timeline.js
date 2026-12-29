@@ -44,10 +44,44 @@ function readingAnchor(el){
  if(!node)return null;
  return {row:node.dataset.row,key:node.dataset.key,index:lo,dy:node.getBoundingClientRect().top-y}
 }
+// Find the user's instructions in the current history page. Keep the scroll
+// handler cheap, even for very long conversations. Only measure rows on click.
+async function jumpQuestion(direction){
+ const key=viewportKey($('#history'));
+ let el=$('#history');
+ function target(){
+  const rows=el.getElementsByClassName('mine'),top=el.getBoundingClientRect().top+20;
+  let a=0,b=rows.length;
+  while(a<b){
+   const mid=(a+b)>>1;
+   if(rows[mid].getBoundingClientRect().top<top+direction*3)a=mid+1;else b=mid
+  }
+  return rows[a+(direction<0?-1:0)]
+ }
+ let row=target();
+ if(!row&&direction<0){
+  const room=remoteUI.current();
+  if(room?.historyBefore)await remoteUI.earlier();
+  else if(!room&&!ui.botPage&&cur().provider&&el.querySelector('[data-go="earlier"]'))await chatMemory.older(cur());
+  el=$('#history');
+  if(!el||viewportKey(el)!==key)return;
+  row=target()
+ }
+ if(!row){if(direction>0)return restoreHistory(true);el.scrollTop=0}
+ else el.scrollTop+=row.getBoundingClientRect().top-el.getBoundingClientRect().top-20;
+ rememberHistory()
+}
 function jumpControl(el,p){
  const button=el.parentElement?.querySelector('.toLatest');
  if(!button)return;
  button.hidden=p.end||!el.clientHeight;
+ const nav=button.nextElementSibling;
+ if(nav){
+  nav.hidden=!(el.clientHeight&&el.scrollHeight>=el.clientHeight*1.6&&
+    (el.getElementsByClassName('mine').length>1||el.querySelector('[data-go="earlier"]')||remoteUI.current()?.historyBefore));
+  nav.firstElementChild.disabled=el.scrollTop<2&&!el.querySelector('[data-go="earlier"]')&&!remoteUI.current()?.historyBefore;
+  nav.lastElementChild.disabled=p.end
+ }
  const label=p.unread?'새 답변 보기':'맨 아래로';
  const text=button.lastElementChild;
  if(text.textContent!==label)text.textContent=label
@@ -105,14 +139,16 @@ function restoreHistory(end=false){
  if(el.firstElementChild?.renderedRows?.has('loading')){
   followHistory.disconnect();el.onscroll=null;
   const jump=el.parentElement.querySelector('.toLatest');
-  if(jump)jump.hidden=true;
+  if(jump){jump.hidden=true;if(jump.nextElementSibling)jump.nextElementSibling.hidden=true}
   return
  }
  const tail=el.firstElementChild?.tail;
  if(!p.end&&p.tail&&tail&&p.tail!==tail)p.unread=true;
  p.tail=tail;
  if(!el.parentElement.querySelector('.toLatest')){
-  el.insertAdjacentHTML('afterend','<div class="jumpRail">'+btn('latest',ic('ArrowDown',13)+'<span>맨 아래로</span>','toLatest','','hidden')+'</div>')
+  el.insertAdjacentHTML('afterend','<div class="jumpRail">'+btn('latest',ic('ArrowDown',13)+'<span>맨 아래로</span>','toLatest','','hidden')+
+   '<div class="questionJumps row" hidden>'+ib('jumpQuestion:-1','ChevronUp','이전 질문','flatIc',14)+
+   ib('jumpQuestion:1','ChevronDown','다음 질문','flatIc',14)+'</div></div>')
  }
  el.style.overflowAnchor='none';
  alignHistory(el,p);
@@ -217,7 +253,7 @@ function updateHistory(s,inner){
   const m=s.messages[j];
   if(m.crewId){
    const crew=crews.get(m.crewId);
-   if(m.teamPlan)add(j,message(m,j));
+   if(m.teamPlan&&m.text)add(j,message(m,j));
    if(crew.at===j)add('crew-'+m.crewId,crewHistory(s,m.crewId,crew.items));
    if(m.teamPlan||m.workerReport||m.testResult||m.mergeResult)continue
   }

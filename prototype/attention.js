@@ -129,7 +129,7 @@ function waitingChats(){
   add(s.uid,{go:'session:'+main,title:s.name,kind:'결과 확인',where:place(state.sessions[i],i)})
  }
  if(open.rest)add('effects',{go:'effect:list',title:'실행 결과 확인',kind:'결과 확인',where:[remoteUI.machine()],count:open.rest});
- const active=remoteUI.current(),rooms=remoteUI.rooms();
+ const active=remoteUI.current()||remoteUI.botRoom?.(),rooms=remoteUI.rooms();
  // The open conversation knows its own requests before the next catalog does.
  const live=active&&!active.offline&&active.pending;
  for(const [i,{a}] of live||[]){
@@ -139,7 +139,15 @@ function waitingChats(){
  }
  for(const r of rooms){
   const key=remoteUI.keyOf(r);
-  if(!r.peer||!asksUser(r.status)||remoteUI.offline(r.peer)||live&&key===active.key)continue;
+  if(!asksUser(r.status)||live&&key===active.key)continue;
+  if(!r.peer){
+   if(r.bot){
+    const i=threads.findIndex(t=>liveBots.matches(t,r));
+    if(i>=0)add(key,{go:'thread:'+i,title:threadTitle(threads[i]),kind:r.status,where:[r.repo,r.host]})
+   }
+   continue
+  }
+  if(remoteUI.offline(r.peer))continue;
   const main=r.parent&&rooms.find(t=>t.peer===r.peer&&t.id===r.parent)||r;
   add(remoteUI.keyOf(main),{go:'peer:room:'+key,title:remoteUI.title(main),kind:r.status,where:[r.repo,r.host,r.worker]})
  }

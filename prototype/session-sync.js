@@ -106,7 +106,7 @@ function projectSessionRows(room,history,events){
  for(const {body:b,run,at} of events){
   if(typeof b.prompt==='string'&&!turns.has(run)){
    const t=newRow(run,b.prompt,b.provider||null,b.worker||null);
-   for(const k of ['attempt','revises','shots'])if(b[k])t[k]=b[k];
+   for(const k of ['attempt','revises','shots','selection','side'])if(b[k])t[k]=b[k];
    if(at){t.startedAt=at*1000;t.time=new Date(t.startedAt).toTimeString().slice(0,5)}
   }
   const t=turns.get(run);if(!t||t.archived)continue;
@@ -131,6 +131,7 @@ function projectSessionRows(room,history,events){
   if(b.done){
    t.streaming=false;t.open.clear();
    t.text=b.done.result?.text||t.text;
+   if(b.done.result?.teamPlan===true)t.crewId=run;
    t.error=b.done.error==='host_interrupted'?'데몬 종료로 중단':b.done.error;
    if(at)t.replyTime=new Date(at*1000).toTimeString().slice(0,5);
    if(at&&t.startedAt!=null)t.elapsedMs=Math.max(0,at*1000-t.startedAt)

@@ -9,7 +9,7 @@ const read=f=>fs.readFileSync(path.join(__dirname,f),'utf8');
 const esc=v=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
 
 // What the page has besides and these do not ask about.
-const silent=`changeSummary changeTotal composerContext contextStatus contextUsage createFound ib inspectorHistory inspectorRequest isArchived levelName dockModelLabel liveDockBar
+const silent=`changeSummary changeTotal composerContext contextStatus contextUsage createFound ib inspectorHistory inspectorRequest isArchived levelName dockModelLabel pickedModel liveDockBar
  liveModeTools liveSend localRoot modelOf modeOf now patchLiveContent pendingQueue providerMark queueWait refreshRequests refreshTail rememberHistory
  renderReply replySender userBubble sessionTime statusColor storageKey syncProjectOwners tag teamPhases teamResult threadOf turnStatus unusedAssignment`;
 const page=(files,given,expose)=>scope.page(files.join('\n')+'\nreturn '+expose,given,silent);
@@ -19,19 +19,20 @@ const base=()=>({chatMarks:quiet({}),needLinks:{of:()=>[],row:()=>'',item:()=>nu
 const placeButton=(html,go)=>html.match(new RegExp('<button data-go="'+go+'".*?</button>','s'))?.[0];
 
 // `files` run on the page beside it, `queued` is what its queue answers.
-function paired(room={},{files=[],queued={},given={},found={},more=[]}={}){
+function paired(room={},{files=[],queued={},given={},found={},more=[],setting}={}){
  const menus=[],calls=[],notes=[],told=[],moved=[];
  const row={id:'s',start:1,session:true,scope:'p:x',name:'대화',repo:'repo',provider:'codex',gitRead:true,
   composer:{rev:1,mode:2,cap:4,model:'m'},place:{location:'auto',kind:'folder',git:true},...room};
- const foot={shown:null},dock={querySelector:()=>({})},list={contains:()=>false};
+ const dock={querySelector:()=>({})},foot={get shown(){return dock.head}},list={contains:()=>false};
  const draft={value:'쓰던 글',closest:()=>dock,setAttribute(){},focus(){}};
- const find=q=>found[q]||(q==='#peerDraft'?draft:q==='#app>footer'?foot:['#peerTeam','#pendingQueue','#peerEdit','#peerNotes','#peerCites'].includes(q)?list:
+ const find=q=>found[q]||(q==='#peerDraft'?draft:['#peerTeam','#pendingQueue','#peerEdit','#peerNotes','#peerCites'].includes(q)?list:
   q.startsWith('[data-go=')&&foot.shown?.includes(q.slice(1,-1))?{go:q}:null);
  const queue=quiet({items:()=>[],unmade:()=>[],status:()=>({}),recovery:()=>[{id:'q',version:3}],
   tell:async(r,a)=>{told.push(a);return a.action==='again'&&!('place' in a)?{moved:{from:'a',to:'b'},place:'own:1'}:{}},...queued});
  const host={command:async(kind,a)=>{
   const q=a.request;calls.push(q);
   if(q?.op==='setComposer'){
+   if(setting)return setting(q,row);
    assert.equal(q.field,'location');
    row.place={location:q.value,kind:'own',git:true,target:'main',branch:'skiff/s/1'};
    return {...row.composer}
@@ -45,10 +46,10 @@ function paired(room={},{files=[],queued={},given={},found={},more=[]}={}){
   const feed={peer:'mac',host:'Mac',order:0,targets:[],live:1,hosted:1};feeds.set('mac',feed);
   active={...roomOf(feed,row),rows:row.rows||[]};active.key=keyOf(active);rooms=[active,...more.map(r=>roomOf(feed,r))];updatePeerDock(active)
  };
- return {openForTest,catalog,peerCrews,keeps,`;
+ return {openForTest,catalog,peerCrews,changeSetting,keeps,`;
  const remote=page([read('places.js'),...files.map(read),source.slice(0,end)+open+source.slice(end+' return {keeps,'.length)],{...base(),
-  $:find,
-  createPeerQueue:()=>queue,createPeerTeam:()=>({bar:()=>'',tick(){},stop(){}}),localHost:()=>host,state:{sessions:[]},cur:()=>null,desktop:{enabled:true},executionModes:[2,4,5],
+  $:find,composerContext:ctx=>ctx.location,
+  createPeerQueue:()=>queue,createPeerTeam:()=>({progress:()=>null,bar:()=>'',tick(){},stop(){}}),localHost:()=>host,state:{sessions:[]},cur:()=>null,desktop:{enabled:true},executionModes:[2,4,5],
   browserDrafts:quiet({}),chatFind:quiet({}),peerSearch:quiet({}),pickedRefs:quiet({chips:()=>''}),providerNames:{codex:'Codex'},toast:v=>notes.push(v),
   recoverMoved:(reply,go)=>moved.push(go),
   skiffMenus:{list:(anchor,items,options)=>menus.push({anchor,items,options})},...given},'remoteUI');
@@ -59,7 +60,24 @@ function paired(room={},{files=[],queued={},given={},found={},more=[]}={}){
 const press=(t,html)=>t.remote.action(html.match(/data-go="peer:([^"]+)"/)[1]);
 const settle=async()=>{for(let i=0;i<10;i++)await new Promise(r=>setImmediate(r))};
 
-test('a paired conversation moves from its footer once the host agrees',async()=>{
+test('enter after a graph change requires its actual acknowledgement, even when another device chose the same value',async()=>{
+ for(const what of ['ours','lost','newer','stale']){
+  const t=paired({composer:{rev:1,mode:2,cap:4,model:'m',effortSupport:true}},{setting:(q,row)=>{
+   assert.equal(q.composerRevision,1);assert.equal(q.effort,'high');
+   const next={...row.composer,effort:'high',rev:2};
+   row.composer=what==='newer'?{...next,rev:3}:next;
+   if(what==='lost')throw Error('unconfirmed');
+   return next
+  }});
+  const room=t.remote.current();
+  const ok=await t.remote.changeSetting(room,what==='stale'?0:1,'model','m','high');
+  assert.equal(ok===true,what==='ours',what);
+  if(what!=='stale')assert.equal(room.composer.effort,'high');
+  assert.equal(t.calls.filter(q=>q?.op==='setComposer').length,what==='stale'?0:1);
+  assert.equal(t.draft.value,'쓰던 글')
+ }
+});
+test('a paired conversation moves from its input dock once the host agrees',async()=>{
  const t=paired({branch:'main'});
  assert.match(t.button(),/>main</);
  await press(t,t.button());
@@ -146,22 +164,29 @@ test('a paired dialog whose answer comes late replaces no other, and a conflict 
 // The owner's list and the conversation have them. The host is not asked.
 test('only the current shared crew follows the main through integration and summary',()=>{
  const worker=(id,crewId)=>({id,crewId,session:true,name:id,parent:'s',provider:'codex',status:'완료'});
- const {remote}=paired({crewId:'new',blocked:true},{files:['team.js'],
+ const {remote}=paired({crewId:'new',blocked:true,crewComplete:true},{files:['team.js'],
   given:{group:(key,heading)=>heading,each:(rows,fn)=>rows.map(fn).join('')},
   more:[worker('a','old'),worker('b','new'),{...worker('c','new'),verification:true}]});
  const room=remote.current(),old={crewId:'old'},current={crewId:'new'},unshared={crewId:'private'};
- for(const [phase,title] of Object.entries({working:'워커 1명 완료',integrating:'워크트리 통합 중',
+ for(const [phase,title] of Object.entries({working:'결과 확인 중',integrating:'변경 통합 중',
   checking:'통합 검증 중',crosscheck:'레포 간 통합 테스트 중',finishing:'로컬 병합 중',synthesis:'결과 종합 중'})){
   room.crewPhase=phase;
   const lines=remote.peerCrews(room,[old,current,unshared]);
-  assert.match(lines.get(old),/워커 1명 완료/);
+  assert.match(lines.get(old),/작업 기록/);
   assert.equal(lines.has(unshared),false);
   assert.ok(lines.get(current).includes(title),phase)
  }
  for(const patch of [{blocked:false},{offline:true},{crewPhase:null},{crewPhase:'unknown'}]){
   const lines=remote.peerCrews({...room,...patch},[current]);
-  assert.match(lines.get(current),/워커 1명 완료/)
+  assert.doesNotMatch(lines.get(current),/워커|명 완료/);
+  assert.match(lines.get(current),/작업 기록|결과 확인 중/)
  }
+ const ask={prompt:'두 명에게 검토시켜 줘',userOnly:true};
+ const progress=patch=>remote.peerCrews({...room,...patch},[ask,current]).get(current);
+ assert.match(progress({}),/요청 2명 · 배정 1명/);
+ assert.match(progress({crewComplete:false}),/공유된 작업만 표시/);
+ assert.doesNotMatch(progress({crewComplete:false}),/명|완료/);
+ assert.match(progress({offline:true}),/연결 중단/);
 });
 
 test('a paired handover shows the workers this device sees',async()=>{
@@ -200,10 +225,13 @@ test('a worker that waits for its plan is published with the time, not with word
  const at=new Date(2026,0,5,16,0).getTime(),root={id:'root',level:4,name:'repo',branch:'main'},jobs={},html=[];
  const s=(uid,more)=>({uid,provider:'codex',localId:'root',parent:0,parentUid:'m',name:uid,messages:[],queue:[],status:'대기',...more});
  const words=new Function('providerNames',read('recovery.js').split('function recoverText')[0]+';return {limitText,limitOf}')({});
- const {remote}=paired({},{files:['team.js'],found:{'#peerTasks':jobs},given:{...words,localStorage:{getItem:()=>null,setItem(){}},agentProviders:[],profiles:[],
-  projectCatalog:()=>[{id:'x',name:'X',ids:['root'],roots:[root]}],state:{sessions:[s('m',{parent:null,parentUid:undefined}),s('w1',{waitsUntil:at,status:'실행 중'}),s('w2')]},
+ const {remote}=paired({},{files:['bot-data.js','team.js'],found:{'#peerTasks':jobs},given:{...words,inspectorHistory:(_owner,_key,_items,_draw,jobs)=>jobs||'',providerOrder:[],localStorage:{getItem:()=>null,setItem(){}},agentProviders:[{id:'codex',ready:true}],profiles:[],
+  modelDefault:(_g,worker)=>({provider:'codex',model:worker?'review':'first',effort:worker?'low':'high'}),
+  projectCatalog:()=>[{id:'x',name:'X',ids:['root'],roots:[root]}],state:{botProfiles:[],botThreads:[],sessions:[s('m',{parent:null,parentUid:undefined}),s('w1',{waitsUntil:at,status:'실행 중'}),s('w2')]},
   mainState:()=>'실행 중',liveRuns:new Map(),pendingQuestion:()=>null,approvalIds:new Set(),patchLiveContent:(el,x)=>html.push(x),each:(l,f)=>l.map(f).join(''),pane:(a,b)=>b,group:()=>'',planSessions:new Set()}});
- const [,one,two]=remote.catalog().items;
+ const {items:[,one,two],targets:[target]}=remote.catalog();
+ assert.deepEqual(target.choices,[{provider:'codex',model:'first',effort:'high',preferred:true}]);
+ assert.deepEqual(target.workerDefault,{provider:'codex',model:'review',effort:'low'});
  assert.deepEqual([one.id,one.status,one.waitsUntil],['w1','재개 대기',at]);
  assert.deepEqual([two.id,two.status,'waitsUntil' in two],['w2','대기',false]);
  // As it comes back from the host, and from one that sends only the words.
@@ -212,13 +240,13 @@ test('a worker that waits for its plan is published with the time, not with word
  remote.current().rows=[];remote.refreshTasks();
  assert.ok(html.at(-1).includes(words.limitText({state:'reserved',reset:at})))
 });
-test('the local footer has the button with and without a branch',()=>{
+test('the local input dock has the button with and without a branch',()=>{
  for(const [branch,text] of [['main','main'],[null,'현재 폴더']]){
   const s={uid:'a',provider:'codex',localId:'r',parent:null};
-  const footer=page([read('places.js'),read('workspace.js')],{...base(),state:{sessions:[s]},cur:()=>s,agentOn:()=>true,
+  const location=page([read('places.js'),read('workspace.js')],{...base(),state:{sessions:[s]},cur:()=>s,agentOn:()=>true,
    localRoot:()=>({name:'repo',branch}),desktop:{enabled:true},comparing:()=>false,localHost:()=>({command:async()=>null}),
-   remoteUI:{machine:()=>'PC',privacyButton:()=>'',current:()=>null},usageBar:()=>'',contextStatus:()=>''},'footer');
-  assert.match(placeButton(footer(),'place'),new RegExp('>'+text+'<'))
+   remoteUI:{machine:()=>'PC',privacyButton:()=>'',current:()=>null},usageBar:()=>'',contextStatus:()=>''},'sessionLocation');
+  assert.match(placeButton(location(s),'place'),new RegExp('>'+text+'<'))
  }
 });
 test('a local change keeps the focus on the button it replaces',async()=>{

@@ -60,7 +60,7 @@ function selectDB(id){
  state.projectViews[toolProject()]??={};state.projectViews[toolProject()].db=id
 }
 function displayDatabase(){
- // A live connection keeps its tables in the panel and its SQL in the centre.
+ // A docked editor and its centre tab share one SQL view. Never mount both.
  if(toolSurface.live()&&!centre.wide()&&($('.pgTab')||pgPanel.opened()))return render();
  if(!$('.dbPanel'))return;
  const region=$('.dbPanel').closest('.workBody'),scroll=region.scrollTop;

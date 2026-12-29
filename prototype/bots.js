@@ -1,11 +1,11 @@
 'use strict';
 // Project sessions and global bot conversations have separate identities and drafts.
-state.botProfiles ??= bots.map(([name],i)=>({
+const initialBots=()=>bots.map(([name],i)=>({
  name,icon:pixelBots.list[i].icon,model:[0,1,2,2][i],host:0,projects:i?[0,1]:[0],
  prompt:['배포 현황과 팀 요청을 모으고 확인이 필요한 작업을 알려줘.','열린 PR의 변경 사항과 테스트 결과를 검토해줘.','화면별 변경 내역을 비교해줘.','프로젝트 의존성을 점검해줘.'][i],
  memory:'',mcp:'',skills:''
 }));
-const profiles=state.botProfiles;
+let profiles,threads;
 const botName=b=>profiles[b]?.name??'봇 없음';
 // Saved bots keep the line icon they were given. New ones start with a character.
 const botIcon=(b,size=32,working=false)=>botArt(b<0?'CalendarClock':profiles[b]?.icon||'Bot',size,working);
@@ -14,7 +14,7 @@ const botArt=(icon,size,working=false)=>pixelBots.has(icon)?pixelBots.draw(icon,
 const dayStamp=(d=new Date())=>d.toLocaleDateString('sv-SE');
 const dayLabel=day=>{const [,m,d]=day.split('-').map(Number);return m+'월 '+d+'일'};
 const nearDay=day=>day===dayStamp()?'오늘':day===dayStamp(new Date(Date.now()-864e5))?'어제':dayLabel(day);
-const makeThread=(bot,name,extra={})=>({bot,name,messages:[],draft:'',...extra});
+const makeThread=(bot,name,extra={})=>({bot,botId:profiles[bot]?.shareId,uid:crypto.randomUUID(),name,messages:[],draft:'',...extra});
 const sampleResults={
  '오늘의 배포 현황':'harbor.api와 harbor.front의 개발 배포가 끝났어요. 운영 반영 전에는 결제 수정 건의 최종 병합을 확인해 주세요.',
  '메신저 업무 수집':'내게 온 요청 2건을 찾았어요.\n\n개발팀 · PR #412의 롤백 처리 확인\n디자인팀 · 모바일 결제 오류 화면 검토',
@@ -34,7 +34,35 @@ function seedThreads(){
   .sort((a,b)=>a.r.time.localeCompare(b.r.time)).forEach(({r,i})=>list.push(runRecord(i,r.time)));
  return list
 }
-const threads=state.botThreads??=seedThreads();
+function bindBots(){
+ profiles=state.botProfiles??=initialBots();
+ // A clean desktop profile starts with empty conversations. Keep the saved
+ // examples, edited profiles and old transcripts of an upgrade exactly as saved.
+ threads=state.botThreads??=window.__TAURI__?[]:seedThreads();
+ botIdentities(state,()=>crypto.randomUUID());
+ if(!threads[ui.thread]&&threads.length)ui.thread=0
+}
+bindBots();
+const botPins=(()=>{
+ const shortcuts=botShortcuts(localStorage,'skiff.view.botPins.'+storageKey);
+ function choice(bot){
+  const local=typeof bot==='number';
+  if(!nativeProjects()||!(local?profiles[bot]?.shareId:bot?.peer&&bot.bot&&bot.home))return [];
+  const peer=local?'':bot.peer,scope=local?'b:'+profiles[bot].shareId:bot.scope;
+  return [{label:shortcuts.has(peer,scope)?'탐색기 고정 해제':'탐색기에 고정',icon:'Pin',run(){
+   shortcuts.toggle(peer,scope);remoteUI.repaintTree()
+  }}]
+ }
+ function rows(){
+  return each(shortcuts.list(profiles,remoteUI.rooms()),b=>{
+   const local=typeof b==='number',name=local?botName(b):b.name,host=local?'':b.host;
+   return btn(local?'bot:'+b:'peer:room:'+remoteUI.keyOf(b),
+    (local?botIcon(b,16):liveBots.icon(b,16))+'<span class="cut">'+esc(name)+'</span>'+
+    (host?'<small class="end cut">'+esc(host)+'</small>':''),'navRow botPin',name+(host?' · '+host:''))
+  })
+ }
+ return {choice,rows}
+})();
 const currentThread=()=>threads[ui.thread];
 const homeId=b=>threads.findIndex(t=>t.bot===b&&t.home);
 const threadIds=test=>threads.map((t,i)=>test(t)?i:-1).filter(i=>i>=0).reverse();
@@ -44,15 +72,29 @@ const botRuns=test=>threadIds(t=>t.routine!=null&&test(t));
 // botView: 'chat', 'routines' or 'new'. botRoutine: the routine being edited, or 'new'.
 Object.assign(ui,{thread:0,botView:'chat',botPanel:0,botRoutine:null,botTabs:{},botDetails:false,botDrawer:false,botFold:false,botHide:false,newBot:null,routineDraft:null});
 const narrowPanel=()=>innerWidth<=950;
+let beforeBots=null;
+function rememberBotOrigin(){
+ if(!ui.botPage)beforeBots=remoteUI.bookmark()
+}
+function returnFromBots(){
+ const mark=beforeBots;
+ beforeBots=null;
+ ui.botPage=false;ui.drawer=false;
+ if(!remoteUI.revisit(mark))update()
+}
 function openThread(id,details=false){
+ rememberBotOrigin();
  remoteUI.leave();
- const t=threads[id],same=ui.botPage&&ui.bot===t.bot,tabs=ui.botTabs[t.bot]??={chats:[],run:null};
+ const t=threads[id];
+ if(!t)return openBotPage('new');
+ const same=ui.botPage&&ui.bot===t.bot,tabs=ui.botTabs[t.bot]??={chats:[],run:null};
  if(t.routine!=null)tabs.run=id;else if(!t.home&&!tabs.chats.includes(id))tabs.chats.push(id);
  Object.assign(ui,{botPage:true,botView:'chat',bot:t.bot,thread:id,botDrawer:false,botDetails:details,botRoutine:null});
  ui.botPanel=t.routine!=null?1:same&&ui.botPanel===2?2:0;
  update()
 }
 function openBotPage(view){
+ rememberBotOrigin();
  remoteUI.leave();
  Object.assign(ui,{botPage:true,botView:view,botDrawer:false,botDetails:false,botRoutine:null});
  update()
@@ -62,26 +104,43 @@ function openBotPage(view){
 function botList(){
  const here=ui.botPage&&ui.botView==='chat'&&!remoteUI.current(),t=currentThread();
  return each(profiles,(p,i)=>{
-  const last=threads[homeId(i)].messages.at(-1),open=here&&i===ui.bot,extra=open&&!t.home&&t.routine==null;
-  return btn('bot:'+i,botIcon(i)+'<span class="grow"><span class="row"><span class="cut grow">'+esc(p.name)+'</span><time>'+(last?.time||'')+'</time></span><small class="cut">'+esc(last?.text||p.prompt||'새 봇')+'</small></span>','botRow'+selected(open&&!extra),p.name,open&&!extra?'aria-current="page"':'')+
-   (open?each(botChats(i),id=>btn('thread:'+id,'<span class="cut grow">'+esc(threads[id].name)+'</span><time>'+(threads[id].draft?'초안':threads[id].messages.at(-1)?.time||'')+'</time>','botChat'+selected(id===ui.thread),threads[id].name,id===ui.thread?'aria-current="page"':'')):'')
+  const home=threads[homeId(i)],last=home.latest||home.messages.at(-1),open=here&&i===ui.bot,extra=open&&!t.home&&t.routine==null;
+  if(nativeProjects()){
+   const need=last&&['중단','확인 필요'].includes(last.status);
+   const state=need?'<small class="end gold">'+esc(last.status)+'</small>':last?.status==='작업 중'?'<i class="end spin" aria-label="작업 중"></i>':'';
+   return btn('bot:'+i,botIcon(i,18)+'<span class="cut">'+esc(p.name)+'</span>'+state,
+    'botRow navRow'+selected(open&&!extra),[p.name,last?.status,last?.text].filter(Boolean).join(' · '),open&&!extra?'aria-current="page"':'')+
+    (open?each(botChats(i),id=>btn('thread:'+id,'<span class="cut grow">'+esc(threads[id].name)+'</span>'+(threads[id].draft?'<small>초안</small>':''),
+     'botChat'+selected(id===ui.thread),threads[id].name,id===ui.thread?'aria-current="page"':'')):'')
+  }
+  return btn('bot:'+i,botIcon(i)+'<span class="grow"><span class="row"><span class="cut grow">'+esc(p.name)+'</span><time>'+esc(last?.time||'')+'</time></span><small class="cut">'+esc(last?.text||p.prompt||'새 봇')+'</small></span>','botRow'+selected(open&&!extra),p.name,open&&!extra?'aria-current="page"':'')+
+   (open?each(botChats(i),id=>btn('thread:'+id,'<span class="cut grow">'+esc(threads[id].name)+'</span><time>'+esc(threads[id].draft?'초안':threads[id].latest?.time||threads[id].messages.at(-1)?.time||'')+'</time>','botChat'+selected(id===ui.thread),threads[id].name,id===ui.thread?'aria-current="page"':'')):'')
  })
 }
+function botNavigation(){
+ const all=ui.botView==='routines'&&!remoteUI.current();
+ return '<div class="botSection row">'+btn('projects',ic('Bot',15)+'<span>봇과 루틴</span>'+ic('ChevronDown',13),'navRow botLink grow','봇 목록 접고 이전 대화로 돌아가기','aria-expanded="true"')+
+  ib('botAdd','Plus','봇 추가','flatIc',15)+'</div>'+
+  '<div id="botList">'+botList()+'</div><div data-computers="bots">'+remoteUI.tree(true)+'</div>'+
+  btn('routines',ic('CalendarClock',15)+'<span>루틴</span>','navRow'+selected(all),'모든 루틴',all?'aria-current="page"':'')
+}
 function botSide(){
+ if(nativeProjects())return sideTree(null,true);
  const drag=desktop.enabled?'data-tauri-drag-region':'',all=ui.botView==='routines'&&!remoteUI.current();
  return `<aside class="tree col ${ui.botDrawer?'shown':''}" aria-label="봇 목록">
  <div class="panelTitle sideHead row" ${drag}><span class="wordmark">봇</span>${ib('botAdd','Plus','봇 추가','flatIc end',15)+ib('botList','PanelLeft','봇 목록 접기','flatIc',15)}</div>
- <div class="sideNav">${btn('search',ic('Search',15)+'<span>검색</span>'+shortKey('search'),'navRow','통합 검색')}${btn('routines',ic('CalendarClock',15)+'<span>모든 루틴</span><kbd>'+state.routines.length+'</kbd>','navRow'+selected(all),'모든 루틴',all?'aria-current="page"':'')}</div>
- <div class="scroll sideBody"><div id="botList">${botList()}</div><div data-computers="bots">${remoteUI.tree(true)}</div></div></aside>`
+ <div class="sideNav">${btn('projects',ic('ArrowLeft',15)+'<span>프로젝트</span>','navRow','프로젝트로 돌아가기')}${btn('search',ic('Search',15)+'<span>검색</span>'+shortKey('search'),'navRow','통합 검색')}${btn('routines',ic('CalendarClock',15)+'<span>모든 루틴</span><kbd>'+state.routines.length+'</kbd>','navRow'+selected(all),'모든 루틴',all?'aria-current="page"':'')}</div>
+ <div class="scroll sideBody"><div id="botList">${botList()}</div><div data-computers="bots">${remoteUI.tree(true)}</div></div>${sideSettings()}</aside>`
 }
 
 /* Centre: conversation tabs, or one of the two pages. */
+const botPanelToggle=()=>btn('botDetails',ic('PanelRight',16),'flatIc botToggle'+(ui.botHide?'':' open'),ui.botHide||narrowPanel()?'봇 패널 열기':'봇 패널 닫기');
 function botBar(){
  const drag=desktop.enabled?'data-tauri-drag-region':'',chat=ui.botView==='chat';
  return `<header class="appbar row" ${drag}>${ib('botList','PanelLeft','봇 목록','flatIc treeOpen',15)}
-  ${viewTabs(botTabs())}${chat&&ui.bot>=0?ib('botChat','Plus','새 대화','flatIc tabAdd',15):''}
-  <span class="dragSpacer grow" ${drag}></span>
-  <div class="row headerActions">${chat?(ui.bot>=0?menuButton():'')+btn('botDetails',ic('PanelRight',16),'flatIc botToggle'+(ui.botHide?'':' open'),ui.botHide||narrowPanel()?'봇 패널 열기':'봇 패널 닫기'):''}</div>
+  ${nativeProjects()&&chat?ib('projects','ArrowLeft','이전 대화로 돌아가기','flatIc',15):''}${viewTabs(botTabs())}${chat&&ui.bot>=0&&(!nativeProjects()||ui.botFold||innerWidth<=1050)?ib('botChat','Plus','새 대화','flatIc tabAdd',15):''}
+  <span class="dragSpacer grow" ${drag}></span>${chat&&desktop.enabled?'<small id="peerNetwork" role="status"></small>':''}
+  <div class="row headerActions">${chat?(ui.bot>=0?menuButton():'')+botPanelToggle():''}</div>
   ${desktop.enabled?desktop.controls():''}</header>`
 }
 function botTabs(){
@@ -100,7 +159,7 @@ function botTabs(){
 function botMenu(anchor){
  const t=currentThread(),box=anchor.getBoundingClientRect(),width=200;
  skiffMenus.list(anchor,[{label:'새 대화',icon:'SquarePen',go:'botChat'},{label:'제목 수정',icon:'Pencil',hint:'F2',go:'rename',disabled:!botRenamable()},
-  {label:'봇 설정',icon:'Settings',go:'botEdit',divider:true}],{name:'더 보기',width,toggle:true,point:{left:box.right-width,right:box.right,top:box.top,bottom:box.bottom+4}})
+  ...botPins.choice(t?.bot),{label:'봇 설정',icon:'Settings',go:'botEdit',divider:true}],{name:'더 보기',width,toggle:true,point:{left:box.right-width,right:box.right,top:box.top,bottom:box.bottom+4}})
 }
 const botRenamable=()=>ui.botView==='chat'&&!currentThread().home&&currentThread().routine==null;
 function botMessages(t){
@@ -118,6 +177,7 @@ function botDock(t){
 }
 function botChatPanel(){
  const t=currentThread();
+ if(nativeProjects())return liveBots.chat(t,remoteUI.botRoom());
  return `<main class="chat col"><div id="history" class="scroll dialogue"><div class="historyInner">${botMessages(t)}</div></div>${botDock(t)}</main>`
 }
 
@@ -125,6 +185,7 @@ function botChatPanel(){
 const runRow=(id,name,time)=>btn('thread:'+id,'<span class="cut grow">'+esc(name)+'</span><small>'+time+'</small>','toolRow'+selected(ui.botView==='chat'&&id===ui.thread),name+' · '+time);
 const byDay=(ids,row)=>[...new Set(ids.map(i=>threads[i].date))].map(day=>'<h3>'+dayLabel(day)+'</h3>'+each(ids.filter(i=>threads[i].date===day),row)).join('');
 function nextRun(b){
+ if(nativeProjects())return remoteUI.machine();
  const mine=state.routines.filter(r=>r.bot===b),times=mine.filter(r=>r.enabled).map(r=>r.time).sort();
  if(!times.length)return mine.length?'예약 중지됨':'예약 없음';
  const next=times.find(t=>t>now());
@@ -132,20 +193,25 @@ function nextRun(b){
 }
 function botHome(b){
  const p=profiles[b],runs=botRuns(t=>t.bot===b);
- return '<div class="botId row">'+botIcon(b,48)+'<span class="grow"><b class="cut">'+esc(p.name)+'</b><small>'+nextRun(b)+'</small></span></div>'+
+ return '<div class="botId row">'+botIcon(b,28)+'<span class="grow"><b class="cut">'+esc(p.name)+'</b><small>'+esc(nextRun(b))+'</small></span></div>'+
   '<h3>루틴'+ib('routineForm','Plus','루틴 추가','flatIc end',14)+'</h3>'+
-  each(state.routines,(r,i)=>r.bot===b?btn('routineEdit:'+i,'<span class="cut grow">'+esc(r.name)+'</span><small>'+(r.enabled?'매일 '+r.time:'중지')+'</small>','toolRow'+(r.enabled?'':' off'),r.name+' · 루틴 수정'):'')+
+  each(state.routines,(r,i)=>r.bot===b?btn('routineEdit:'+i,'<span class="cut grow">'+esc(r.name)+'</span><small>'+(nativeProjects()?r.instruction?'수동':'초안':r.enabled?'매일 '+r.time:'중지')+'</small>','toolRow'+((nativeProjects()?r.instruction:r.enabled)?'':' off'),r.name+' · 루틴 수정'):'')+
   (runs.length?'<h3>최근 실행'+btn('botPanel:1','모두','flatBtn end','실행 기록 모두 보기')+'</h3>'+each(runs.slice(0,3),i=>runRow(i,threads[i].name,nearDay(threads[i].date)+' '+threads[i].time)):'')+
-  (p.projects.length?'<h3>프로젝트</h3>'+each(p.projects,i=>btn('botProject:'+i,'<span class="cut grow">'+esc(projects[i])+'</span>','toolRow',projects[i]+' 열기')):'')
+  (nativeProjects()?(p.projectLinks.length?'<h3>프로젝트</h3>'+each(p.projectLinks,(l,i)=>btn('botLink:'+i,ic('Folder',14)+'<span class="cut">'+esc(l.name)+'</span>','toolRow'+selected(currentThread().projectLink?.root===l.root),l.name+' 봇 대화')):''):p.projects.length?'<h3>프로젝트</h3>'+each(p.projects,i=>btn('botProject:'+i,'<span class="cut grow">'+esc(projects[i])+'</span>','toolRow',projects[i]+' 열기')):'')
+}
+const runState=t=>nativeProjects()?t.latest?.status||(t.live?'전송 전':'이전 기록'):'완료';
+const routineAction=(id,r,label,cls)=>!nativeProjects()||r.instruction&&profiles[r.bot]?btn('runRoutine:'+id,label,cls,r.name+' 지금 실행'):'';
+function routineHeader(id){
+ const r=state.routines[id];
+ return '<div class="botBack row">'+btn('routineCancel',ic('ChevronLeft',14)+'<span class="cut">'+esc(r?.name||'루틴 추가')+'</span>','flatBtn','돌아가기')+'<span class="grow"></span>'+(r?routineAction(id,r,'지금 실행','setPick'):'')+'</div>'
 }
 function routinePanel(id){
  const r=state.routines[id],runs=r?botRuns(t=>t.routine===id):[];
- return '<div class="botBack row">'+btn('routineCancel',ic('ChevronLeft',14)+'<span class="cut">'+esc(r?.name||'루틴 추가')+'</span>','flatBtn','돌아가기')+'<span class="grow"></span>'+(r?btn('runRoutine:'+id,'지금 실행','setPick'):'')+'</div>'+
-  routineForm(id,!!r)+(runs.length?'<h3>실행 기록</h3>'+each(runs,i=>runRow(i,nearDay(threads[i].date)+' '+threads[i].time,'완료')):'')
+ return routineHeader(id)+routineForm(id,!!r)+(runs.length?'<h3>실행 기록</h3>'+each(runs,i=>runRow(i,nearDay(threads[i].date)+' '+threads[i].time,runState(threads[i]))):'')
 }
 function botInspector(){
  const b=ui.bot,p=profiles[b],editing=ui.botRoutine!=null,at=p?ui.botPanel:1;
- const runs=()=>byDay(botRuns(t=>t.bot===b),i=>runRow(i,threads[i].name,threads[i].time))||'<p class="small">실행 기록이 없습니다.</p>';
+ const runs=()=>byDay(botRuns(t=>t.bot===b),i=>runRow(i,threads[i].name,(nativeProjects()?runState(threads[i])+' · ':'')+threads[i].time))||'<p class="small">실행 기록이 없습니다.</p>';
  const body=editing?routinePanel(ui.botRoutine):[()=>botHome(b),runs,()=>botFields(p,true)][at]();
  return `<aside class="botInfo col ${ui.botDetails?'shown':''}" aria-label="봇 정보">
  <div class="toolHead row"><div class="tools row">${each(p?['홈','실행 기록','설정']:['실행 기록'],(n,i)=>btn('botPanel:'+(p?i:1),n,selected((p?i:1)===at),n,'aria-pressed="'+((p?i:1)===at)+'"'))}</div>${ib('botDetails','X','봇 패널 닫기','flatIc botClose',14)}</div>
@@ -159,35 +225,43 @@ function botFields(p,live){
  const text=(key,holder='')=>'<input id="bot_'+key+'" name="'+key+'" value="'+esc(p[key])+'" placeholder="'+holder+'"'+(key==='name'?' maxlength="40" required':'')+'>';
  const area=(key,holder='')=>'<textarea id="bot_'+key+'" name="'+key+'" rows="3" placeholder="'+holder+'">'+esc(p[key])+'</textarea>';
  const pick=(icon,name,size)=>'<label class="botPick" title="'+name+'"><input type="radio" name="icon" value="'+icon+'" aria-label="'+name+'"'+(icon===p.icon?' checked':'')+'>'+botArt(icon,size)+'</label>';
- return '<form id="botProfile" class="botForm"'+(live?' data-live':'')+' novalidate>'+botField('이름',text('name','봇 이름'))+
-  '<fieldset><legend>아이콘</legend><div class="botPicks">'+each(pixelBots.list,c=>pick(c.icon,c.name,32))+'</div><div class="botPicks line">'+each(lineIcons,([icon,name])=>pick(icon,name,28))+'</div></fieldset>'+
-  setChoice('에이전트','botModel',providerOrder.map(id=>providerNames[id]),p.model)+setChoice('실행 컴퓨터','botHost',hosts,p.host)+
+ return '<form id="botProfile" class="botForm"'+(live?' data-live data-bot-id="'+esc(p.shareId)+'"':'')+' novalidate>'+botField('이름',text('name','봇 이름'))+
+  '<details class="botIconField"><summary>아이콘 <span>'+botArt(p.icon,20)+'</span></summary>'+
+   '<fieldset aria-label="아이콘 선택"><div class="botPicks">'+each(pixelBots.list,c=>pick(c.icon,c.name,23))+'</div><div class="botPicks line">'+each(lineIcons,([icon,name])=>pick(icon,name,20))+'</div></fieldset></details>'+
+  (nativeProjects()?liveBots.fields(p):setChoice('에이전트','botModel',providerOrder.map(id=>providerNames[id]),p.model)+setChoice('실행 컴퓨터','botHost',hosts,p.host)+
   setLine('프로젝트','<span class="row wrap botProjects">'+each(projects,(name,i)=>'<label class="row"><input type="checkbox" name="project" value="'+i+'"'+(p.projects.includes(i)?' checked':'')+'>'+esc(name)+'</label>')+'</span>')+
   botField('기본 지침',area('prompt','맡길 일과 지켜야 할 점'),desktop.enabled?'이 봇을 공유하면 연결한 컴퓨터의 대화에도 적용':'')+
   botField('전용 메모리',area('memory','이 봇만 기억할 내용'),'비밀번호나 키는 입력하지 마세요')+
-  botField('MCP',text('mcp','이름을 쉼표로 구분'))+botField('스킬',text('skills','이름을 쉼표로 구분'))+'</form>'
+  botField('MCP',text('mcp','이름을 쉼표로 구분'))+botField('스킬',text('skills','이름을 쉼표로 구분')))+'</form>'
 }
 const lineIcons=[['Bot','봇'],['Infinity','무한'],['GitPullRequest','PR'],['ScanEye','화면 점검'],['ShieldCheck','방패'],['Inbox','받은 요청'],['Terminal','터미널'],['BookOpen','책']];
 const pickedIndex=(form,key)=>form.querySelector('[data-select="'+key+'"]').selectedIndex;
 function readBot(form){
  const f=new FormData(form),text=k=>f.get(k)||'';
- return {name:text('name').trim(),icon:f.get('icon')||'Bot',model:pickedIndex(form,'botModel'),host:pickedIndex(form,'botHost'),
-  projects:f.getAll('project').map(Number),prompt:text('prompt'),memory:text('memory'),mcp:text('mcp'),skills:text('skills')}
+ return {name:text('name').trim(),icon:f.get('icon')||'Bot',model:pickedIndex(form,'botModel'),
+  prompt:text('prompt'),memory:text('memory'),...(nativeProjects()?liveBots.read(form,'live' in form.dataset?profiles[ui.bot]:ui.newBot):{
+   host:pickedIndex(form,'botHost'),projects:f.getAll('project').map(Number),mcp:text('mcp'),skills:text('skills')})}
 }
-const blankBot=()=>({name:'',icon:pixelBots.list.find(c=>!profiles.some(p=>p.icon===c.icon))?.icon||'Bot',model:2,host:0,projects:[],prompt:'',memory:'',mcp:'',skills:''});
+const blankBot=()=>({name:'',icon:pixelBots.list.find(c=>!profiles.some(p=>p.icon===c.icon))?.icon||'Bot',model:2,host:0,projects:[],projectLinks:[],prompt:'',memory:'',mcp:'',skills:''});
 function routineForm(id,live){
  const kept=!live&&ui.routineDraft?.row===String(id)&&ui.routineDraft;
- const r=kept||state.routines[id]||{name:'',time:'09:00',bot:ui.botView==='chat'?ui.bot:-1};
+ const r=kept||state.routines[id]||{name:'',time:'09:00',bot:ui.botView==='chat'?ui.bot:-1,
+  projectLink:ui.botView==='chat'?currentThread()?.projectLink:null};
  return '<form id="routine" class="botForm" data-row="'+id+'"'+(live?' data-live':'')+' novalidate>'+
   botField('이름','<input id="routineName" name="routineName" value="'+esc(r.name)+'" placeholder="예: 오전 업무 확인" maxlength="60" required>')+
-  '<div class="timeField"><label for="routineTime">시각</label><div><input id="routineTime" name="time" inputmode="numeric" maxlength="5" placeholder="09:00" autocomplete="off" value="'+esc(r.time)+'" required>'+
+  '<div class="timeField"><label for="routineTime">'+(nativeProjects()?'기록용 시각 · 자동 실행 안 함':'예시 시각')+'</label><div><input id="routineTime" name="time" inputmode="numeric" maxlength="5" placeholder="09:00" autocomplete="off" value="'+esc(r.time)+'" required>'+
   '<button type="button" data-clock aria-label="시와 분 선택" aria-expanded="false" class="flatIc" title="시와 분 선택">'+ic('Clock3',15)+'</button></div></div>'+
   botField('실행할 봇','<select data-select="routineBot" aria-label="실행할 봇">'+options(['봇 없음',...profiles.map(p=>p.name)],r.bot+1)+'</select>')+
+  (nativeProjects()?liveBots.routineTarget(r.bot,r.projectLink)+botField('지시문','<textarea name="instruction" id="routineInstruction" rows="2" placeholder="봇에 보낼 내용">'+esc(r.instruction||'')+'</textarea>','기본 대화와 분리해 수동으로 실행합니다.'):'')+
   '<p id="routineError" class="red" role="alert" hidden></p>'+
-  (live?setLine('예약 켜기',setSwitch('data-routine="'+id+'"',r.enabled,'예약 켜기'),'','label'):
+  (live?nativeProjects()?'':setLine('예약 켜기',setSwitch('data-routine="'+id+'"',r.enabled,'예약 켜기'),'','label'):
    '<div class="row botFormEnd">'+btn('routineCancel','취소','flatBtn')+'<button class="setPick primary">'+(state.routines[id]?'저장':'추가')+'</button></div>')+'</form>'
 }
-const readRoutine=form=>({name:form.elements.routineName.value.trim(),time:form.elements.time.value,bot:pickedIndex(form,'routineBot')-1});
+function readRoutine(form){
+ const bot=pickedIndex(form,'routineBot')-1;
+ return {name:form.elements.routineName.value.trim(),time:form.elements.time.value,bot,botId:profiles[bot]?.shareId,
+  ...(form.elements.instruction?{instruction:form.elements.instruction.value.trim(),projectLink:liveBots.routineLink(form)}:{} )}
+}
 function routineError(form,field,text){
  const error=$('#routineError');
  error.textContent=text;error.hidden=false;
@@ -202,7 +276,7 @@ function storeRoutine(form,quiet=false){
   return false
  }
  if(r)Object.assign(r,next,{time});
- else state.routines.push({...next,time,enabled:true});
+ else state.routines.push({...next,time,enabled:!nativeProjects(),uid:crypto.randomUUID(),scheduleState:'draft'});
  return true
 }
 function submitRoutine(form){
@@ -214,7 +288,7 @@ function storeBot(form){
  const p=readBot(form);
  if(!p.name)return form.elements.name.focus();
  if('live' in form.dataset)return leftField(form);
- const b=profiles.push(p)-1;
+ const b=profiles.push({...blankBot(),...p,shareId:crypto.randomUUID()})-1;
  ui.newBot=null;
  openThread(threads.push(makeThread(b,'기본 대화',{home:true}))-1);
  $('#botDraft').focus()
@@ -223,17 +297,22 @@ function leftField(form){
  if(form.id==='routine'){
   if(!storeRoutine(form))return;
   form.elements.time.value=state.routines[form.dataset.row].time;
-  $('.botBack .cut').textContent=form.elements.routineName.value.trim()
+  $('.botBack .cut').textContent=form.elements.routineName.value.trim();
+  if(nativeProjects())patchLiveContent($('.botBack'),routineHeader(+form.dataset.row))
  }else{
   const p=readBot(form),old=profiles[ui.bot];
+  if(!old||form.dataset.botId!==old.shareId)return;
   if(!p.name){p.name=old.name;form.elements.name.value=old.name}
   Object.assign(old,p);
   // Everything that shows this bot follows; the form being used is left alone.
   patchLiveContent($('#botList'),botList(),true);
   patchLiveContent($('.viewTabs'),viewTabs(botTabs()));
-  patchLiveContent($('#history>.historyInner'),botMessages(currentThread()),true);
-  patchLiveContent($('.botComposer'),botDock(currentThread()));
-  patchLiveContent($('#app>footer'),botFooter())
+  if(nativeProjects())liveBots.changed(currentThread());
+  else{
+   patchLiveContent($('#history>.historyInner'),botMessages(currentThread()),true);
+   patchLiveContent($('.botComposer'),botDock(currentThread()))
+  }
+  if(!nativeProjects())patchLiveContent($('#app>footer'),botFooter())
  }
  save()
 }
@@ -242,7 +321,7 @@ function keepBotForms(){
  const live=$('.botForm[data-live]'),fresh=$('.botForm:not([data-live])');
  if(live?.contains(document.activeElement)){
   if(live.id==='routine')storeRoutine(live,true);
-  else{const p=readBot(live);if(profiles[ui.bot]&&p.name)Object.assign(profiles[ui.bot],p)}
+  else{const p=readBot(live);if(profiles[ui.bot]?.shareId===live.dataset.botId&&p.name)Object.assign(profiles[ui.bot],p)}
  }
  if(fresh)keepNew(fresh)
 }
@@ -262,6 +341,16 @@ document.addEventListener('change',e=>{
   state.routines[el.dataset.routine].enabled=el.checked;save();
   el.closest('.botRoutine')?.classList.toggle('off',!el.checked);return
  }
+ if(nativeProjects()&&form?.id==='routine'&&el.dataset.select==='routineBot'){
+  form.querySelector('.routineTarget').outerHTML=liveBots.routineTarget(el.selectedIndex-1)
+ }
+ if(form?.id==='botProfile'&&el.name==='icon'&&el.checked)form.querySelector('.botIconField summary span').innerHTML=botArt(el.value,20);
+ if(nativeProjects()&&form?.id==='botProfile'){
+  if(el.dataset.select==='botModel')liveBots.setModel(form,'');
+  if(el.name==='botLink'){
+   form.querySelector('[data-role-picker]').hidden=!form.querySelector('[name="botLink"]:checked')
+  }
+ }
  if(form&&'live' in form.dataset)leftField(form)
 });
 document.addEventListener('focusin',e=>{if(e.target.id==='routineTime')e.target.select()});
@@ -276,18 +365,34 @@ addEventListener('blur',()=>{
 });
 
 function routinesPage(){
- const last=i=>{const id=botRuns(t=>t.routine===i)[0];return id==null?'기록 없음':nearDay(threads[id].date)+' '+threads[id].time};
- const rows=each(state.routines,(r,i)=>'<div class="botRoutine'+(r.enabled?'':' off')+'">'+
-  btn('routineEdit:'+i,'<span class="cut">'+esc(r.name)+'</span>','',r.name+' · 루틴 수정','aria-expanded="'+(ui.botRoutine===i)+'"')+'<span class="cut">'+esc(botName(r.bot))+'</span><span>'+r.time+'</span><span class="cut">'+last(i)+'</span>'+
-  btn('runRoutine:'+i,'실행','flatBtn',r.name+' 지금 실행')+setSwitch('data-routine="'+i+'"',r.enabled,r.name+' 예약')+'</div>'+
-  (ui.botRoutine===i?routineForm(i,false):''));
+ const native=nativeProjects();
+ function last(i){
+  const id=botRuns(t=>t.routine===i)[0],t=threads[id];
+  if(!t)return '<span class="cut">기록 없음</span>';
+  const time=nearDay(t.date)+' '+(t.latest?.time||t.time);
+  return native?btn('thread:'+id,esc(runState(t))+'<small class="cut">'+esc(time)+'</small>','routineLast',t.name+' · '+runState(t)+' · '+time+' 열기'):
+   '<span class="cut">'+esc(time)+'</span>'
+ }
+ const rows=each(state.routines,(r,i)=>{
+  const host=native&&(!profiles[r.bot]||profiles[r.bot].host?'실행 기기 확인':remoteUI.machine());
+  const where=native?[host,r.projectLink?.name].filter(Boolean).join(' · '):'';
+  const note=r.instruction?.trim();
+  const name='<span class="cut">'+esc(r.name)+'</span>'+(native&&note&&note!==r.name?'<small class="cut">'+esc(note)+'</small>':'');
+  return '<div class="botRoutine'+(native?' manual':r.enabled?'':' off')+'">'+
+   btn('routineEdit:'+i,name,'',[r.name,note,where,'루틴 수정'].filter(Boolean).join(' · '),'aria-expanded="'+(ui.botRoutine===i)+'"')+
+   '<span class="cut" title="'+esc([botName(r.bot),where].filter(Boolean).join(' · '))+'">'+esc(botName(r.bot))+(where?'<small class="cut">'+esc(where)+'</small>':'')+'</span>'+
+   '<span>'+(native?note?'수동':'초안':esc(r.time))+'</span>'+last(i)+
+   (native?(routineAction(i,r,'실행','flatBtn')||'<span></span>'):routineAction(i,r,'실행','flatBtn')+setSwitch('data-routine="'+i+'"',r.enabled,r.name+' 예약'))+'</div>'+
+   (ui.botRoutine===i?routineForm(i,false):'')
+ });
  const runs=byDay(botRuns(()=>true),id=>{
   const t=threads[id];
-  return btn('thread:'+id,'<span class="cut">'+esc(t.name)+'</span><span class="cut">'+esc(botName(t.bot))+'</span><span>'+t.time+'</span><span>완료</span>','botRoutine run',t.name+' · '+t.time)
+  return btn('thread:'+id,'<span class="cut">'+esc(t.name)+'</span><span class="cut">'+esc(botName(t.bot))+'</span><span>'+t.time+'</span><span>'+esc(runState(t))+'</span>','botRoutine run',t.name+' · '+t.time)
  });
  return '<div class="botTitle row"><h2 class="grow">모든 루틴</h2>'+btn('routineForm','루틴 추가','setPick')+'</div>'+
+  '<p class="routineMode">'+ic(nativeProjects()?'Play':'Clock3',14)+(nativeProjects()?'수동 실행 · 예약 시각에 자동으로 시작하지 않아요.':'예시 일정 · 실제 작업은 실행되지 않아요.')+'</p>'+
   (ui.botRoutine==='new'?routineForm('new',false):'')+
-  '<div class="botRoutine head" aria-hidden="true"><span>이름</span><span>봇</span><span>시각</span><span>마지막 실행</span></div>'+rows+
+  '<div class="botRoutine head'+(nativeProjects()?' manual':'')+'" aria-hidden="true"><span>이름</span><span>봇</span><span>'+(nativeProjects()?'방식':'시각')+'</span><span>마지막 실행</span></div>'+rows+
   (runs?'<h3 class="botRunsHead">실행 기록</h3>'+runs:'')
 }
 function botPage(){
@@ -297,6 +402,7 @@ function botPage(){
 }
 function botFooter(){
  const p=ui.botView==='chat'&&profiles[ui.bot];
+ if(nativeProjects())return '';
  return '<footer class="row">'+(p?btn('botEdit',ic('Monitor',13)+'<span class="cut">'+esc(hosts[p.host])+'</span>','cut','예시 컴퓨터 · '+hosts[p.host])+(p.projects.length?btn('botProject:'+p.projects[0],ic('Folder',13)+'<span class="cut">'+esc(p.projects.map(i=>projects[i]).join(', '))+'</span>','cut',projects[p.projects[0]]+' 열기'):''):'')+
   '<span class="grow"></span>'+demoLabel('모의 실행 · 자동으로 시작되지 않음')+'</footer>'
 }
@@ -305,6 +411,7 @@ function botWorkspace(){
  return `<div class="desk botDesk${ui.botFold?' noTree':''}">${rail()+botSide()}<div class="stage col">${botBar()}<div class="pair botPair${ui.botHide?' noInfo':''}">${chat?botChatPanel()+botInspector():botPage()}</div></div></div>${botFooter()}`
 }
 function sendBot(){
+ if(nativeProjects())return remoteUI.sendBot(currentThread());
  const t=currentThread(),text=t.draft.trim();
  if(!text)return;
  nameOnFirstSend(t,text);
@@ -321,7 +428,7 @@ function botEscape(){
  else ui.botDetails=ui.botDrawer=false;
  render()
 }
-const botActions=['bots','bot','thread','threadClose','botList','botDetails','botPanel','botProject','botAdd','botBack','botCancel','botEdit','botChat','botSend','routines','runRoutine','routineForm','routineEdit','routineCancel'];
+const botActions=['botThreadModel','botRole','botPickModel','botTarget','botLink','bots','bot','thread','threadClose','botList','botDetails','botPanel','botProject','botAdd','botBack','botCancel','botEdit','botChat','botSend','routines','runRoutine','routineForm','routineEdit','routineCancel'];
 function botAction(a,i){
  switch(a){
  case 'bots':return ui.botPage&&!remoteUI.current()&&ui.botView==='chat'?update():openThread(ui.bot>=0&&currentThread()?.bot===ui.bot?ui.thread:homeId(Math.max(ui.bot,0)));
@@ -345,18 +452,24 @@ function botAction(a,i){
  case 'botEdit':
   Object.assign(ui,{botView:'chat',botPanel:2,botRoutine:null,botHide:false,botDrawer:false,botDetails:narrowPanel()});
   update();return $('#bot_name')?.focus({preventScroll:true});
+ case 'botRole':return liveBots.role($('[data-go="botRole"]'));
+ case 'botThreadModel':return liveBots.threadModel($('.botComposer [data-go="botThreadModel"]'));
+ case 'botPickModel':return liveBots.model($('[data-go="botPickModel"]'));
+ case 'botTarget':return liveBots.pickTarget($('[data-go="botTarget"]'));
+ case 'botLink':return liveBots.chooseLink(profiles[ui.bot].projectLinks[i]);
  case 'botProject':ui.botPage=false;ui.drawer=false;return !cur().provider&&i===cur().p?update():chooseProject(i);
  case 'botAdd':openBotPage('new');return $('#bot_name').focus();
  case 'botCancel':ui.newBot=null;ui.botView='chat';break;
  case 'botBack':ui.botView='chat';ui.botRoutine=null;break;
  case 'botChat':{
-  const blank=threads.findIndex(t=>t.bot===ui.bot&&unusedChat(t));
-  openThread(blank>=0?blank:threads.push(makeThread(ui.bot,blankTitle,{awaitingTitle:true}))-1);
+  const projectLink=nativeProjects()?currentThread()?.projectLink:undefined;
+  const blank=threads.findIndex(t=>t.bot===ui.bot&&t.projectLink?.root===projectLink?.root&&unusedChat(t)&&!t.latest);
+  openThread(blank>=0?blank:threads.push(makeThread(ui.bot,blankTitle,{awaitingTitle:true,live:true,projectLink}))-1);
   return $('#botDraft').focus()
  }
  case 'botSend':return sendBot();
  case 'routines':return openBotPage('routines');
- case 'runRoutine':return openThread(threads.push(runRecord(i))-1);
+ case 'runRoutine':return nativeProjects()?liveBots.manual(i):openThread(threads.push(runRecord(i))-1);
  case 'routineForm':ui.routineDraft=null;ui.botRoutine='new';ui.botPanel=0;update();return $('#routineName').focus();
  case 'routineEdit':
   ui.routineDraft=null;

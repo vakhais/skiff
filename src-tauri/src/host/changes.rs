@@ -847,8 +847,10 @@ impl Host {
             Some(floor)
         };
         let peer = floor.map(|floor| Peer { device, project, by: queue::Reader::paired(device, floor) });
-        let text = notice(&self.store.lock().unwrap().db, session, project, run, peer.as_ref(), 64000usize.saturating_sub(prompt.len()));
+        let db = &self.store.lock().unwrap().db;
+        let text = notice(db, session, project, run, peer.as_ref(), 64000usize.saturating_sub(prompt.len()));
         if let Ok(Some(text)) = text { prompt.insert_str(0, &text); }
+        if w["plan"] != true { apply::followup::guide(db, session, project, run, prompt); }
     }
     /// Takes the folder for the restore, like a turn does.
     fn reserve(&self, session: &str, id: &str, at: &Path) -> Result<(), &'static str> {
@@ -935,9 +937,14 @@ impl Host {
 
     /// The newest ones first.
     fn restores(&self, session: &str, peer: Option<&Peer>) -> R<Value> {
-        let ops = listing(&self.store.lock().unwrap().db, session, peer)?;
+        let (ops, followups) = {
+            let db = &self.store.lock().unwrap().db;
+            (listing(db, session, peer)?, followup_states(db, session, peer)?)
+        };
         let back = if ops.is_empty() { BTreeSet::new() } else { restore::repeatable(&self.registry, session) };
-        Ok(json!({"ops":ops.iter().filter_map(|(o, all)| entry(o, all, &back, peer)).collect::<Vec<_>>()}))
+        let mut result = json!({"ops":ops.iter().filter_map(|(o, all)| entry(o, all, &back, peer)).collect::<Vec<_>>()});
+        if !followups.is_empty() { result["followups"] = json!(followups); }
+        Ok(result)
     }
     fn shown(&self, op: &Op, peer: Option<&Peer>) -> R<Value> {
         let all = shown_parts(&self.store.lock().unwrap().db, op)?;
@@ -977,10 +984,31 @@ fn shown_parts(db: &Connection, op: &Op) -> R<Vec<Row>> {
     }
     Ok(all)
 }
+/// Attach a single status to the last edit in a verified group, using the
+/// same Git and history boundary as the existing file summary. No paths,
+/// branch, commit, evidence, or verifier response cross this boundary.
+fn followup_states(db: &Connection, session: &str, peer: Option<&Peer>) -> R<Vec<Value>> {
+    let mut q = db.prepare_cached(
+        "SELECT json_extract(proof,'$.runs[#-1]'),state,coalesce(json_extract(result,'$.left'),0)
+         FROM applies WHERE session=?1 AND kind='work' AND (?2 IS NULL OR project=?2)
+          AND json_type(proof,'$.test.followup')='text' AND json_type(proof,'$.runs[#-1]')='text'
+         ORDER BY at DESC,rowid DESC LIMIT 32").map_err(err)?;
+    let mut rows = q.query(params![session,peer.map(|p| p.project)]).map_err(err)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(err)? {
+        let (run,state,left) = (row.get::<_,String>(0).map_err(err)?,row.get::<_,String>(1).map_err(err)?,row.get::<_,bool>(2).map_err(err)?);
+        if let Some(p) = peer {
+            if !p.by.covers(db, session, Some(&run))? { continue; }
+        }
+        out.push(json!({"run":run,"state":if left { "left" } else { state.as_str() }}));
+    }
+    Ok(out)
+}
 /// Changes with what `status` tells this device, without reading any record.
 pub(super) fn stamp(db: &Connection, session: &str, peer: &Peer) -> R<String> {
     let all = listing(db, session, Some(peer))?;
-    let all: Vec<Value> = all.iter().filter_map(|(o, p)| entry(o, p, &BTreeSet::new(), Some(peer))).collect();
+    let mut all: Vec<Value> = all.iter().filter_map(|(o, p)| entry(o, p, &BTreeSet::new(), Some(peer))).collect();
+    all.extend(followup_states(db, session, Some(peer))?);
     Ok(if all.is_empty() { String::new() } else { crate::project::workspace::digest(&[&json!(all).to_string()]) })
 }
 /// An operation as a window shows it. A paired computer gets the parts and the

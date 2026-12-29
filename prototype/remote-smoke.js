@@ -105,7 +105,7 @@
   if(mode==='groups'){
    // Same layout on both computers. The four internal checks never count as people.
    const crewId=crypto.randomUUID(),workers=[];
-   s.messages.push({me:true,text:'QA goal'},{crewId,teamPlan:true,text:'QA plan'});
+   s.messages.push({me:true,text:'QA goal · 워커 다섯 명에게 검토를 맡겨'},{crewId,teamPlan:true,text:'QA plan'});
    for(let i=0;i<9;i++){
     const id=['codex','claude','antigravity'][i%3],verification=i>=5;
     const w={...newSession('QA '+i,providerIndex(id),state.sessions.indexOf(s),s.p,s.h,s.branch),
@@ -118,7 +118,7 @@
    s.messages.push({crewId,testResult:{status:'skipped',code:0},text:'QA skipped'},
     {crewId,testResult:{status:'passed',code:0},text:'QA passed'},
     {crewId,mergeResult:true,text:'QA git'},{text:'QA final',teamSummary:true});
-   s.team={crewId,phase:'working',goal:'QA goal',members:workers.map(w=>w.uid),tasks:workers.slice(0,5).map(w=>w.name),
+   s.team={crewId,phase:'working',goal:'QA goal · 워커 다섯 명에게 검토를 맡겨',members:workers.map(w=>w.uid),tasks:workers.slice(0,5).map(w=>w.name),
     batches:workers.slice(5).map(w=>({id:w.uid}))};
    workers[3].status=workers[4].status='실행 중';
    const inner=document.querySelector('#history>.historyInner[data-session]');
@@ -466,7 +466,9 @@
    $('[data-go="vcs:changes"]').click();
    await until(()=>!$('.gitWait')&&$('.gitFile')?.textContent.includes('board.txt'),'remote changes');
    $('[data-go="vcs:file:0"]').click();
-   // Changes open in the review of that conversation.
+   await until(()=>$('.gitPatch')?.textContent.includes(other+' tracked change'),'peer inline patch');
+   check(!!$('#peerDraft'),'inline patch kept the conversation');
+   $('[data-go="vcs:review:0"]').click();
    await until(()=>$('.rvFiles')?.textContent.includes(other+' tracked change'),'peer patch');
    perform('mode:0');await remoteUI.action('tool:git');
    $('[data-go="vcs:log"]').click();

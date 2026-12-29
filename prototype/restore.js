@@ -118,7 +118,7 @@ const restores=(()=>{
  // The conversation that has the records of this one.
  const keyOf=s=>s.peer?s.peer.key:(places.main(s)||s).uid;
  const able=s=>s.peer?remoteUI.reviewable(s.peer)&&remoteUI.restores(s.peer.peer):hostQueue.restores()&&!!s.provider&&!!s.localId;
- const list=key=>known.get(key)||[];
+ const list=key=>known.get(key)?.ops||[];
  // A read that failed is not repeated with every redraw.
  const waits=key=>asking.has(key)||Date.now()-(lost.get(key)||0)<5000;
 
@@ -129,8 +129,8 @@ const restores=(()=>{
   try{
    do{
     now.more=false;
-    const {ops}=await to.call({action:'status'});
-    put(to,ops)
+    const {ops,followups=[]}=await to.call({action:'status'});
+    put(to,ops,followups)
    }while(now.more);
    lost.delete(to.key);return true
   }catch(e){
@@ -140,9 +140,10 @@ const restores=(()=>{
    console.info('restore',String(e?.message??e))
   }finally{asking.delete(to.key)}
  }
- function put(to,ops){
-  const old=list(to.key),same=JSON.stringify(ops)===JSON.stringify(old);
-  known.set(to.key,ops);
+ function put(to,ops,followups=known.get(to.key)?.followups||[]){
+  const old=known.get(to.key)||{ops:[],followups:[]},next={ops,followups};
+  const same=JSON.stringify(next)===JSON.stringify(old);
+  known.set(to.key,next);
   if(same)return;
   // The row is out of sight behind a review, so its own window says it as well.
   for(const op of ops)if(mine.has(op.id)&&!['preview','running'].includes(op.state)){mine.delete(op.id);toast(restoreText(op,{host:to.host,again:restoreAgain(op,ops)}))}
@@ -179,8 +180,11 @@ const restores=(()=>{
  // of it, which says what changed.
  function head(s,run,record){
   if(!record||!run||String(run).startsWith('message-')||!able(s))return '';
-  const left=restoreLeft(list(keyOf(s)),run);
-  return (left?'<span class="fg3">'+left+'</span>':'')+btn('review:run:'+run+(s.peer?'':':'+s.uid),'변경 검토','flatBtn')
+  const key=keyOf(s),left=restoreLeft(list(key),run);
+  const state=known.get(key)?.followups.find(item=>item.run===run)?.state;
+  const label={checking:'메인 검증 중',applying:'반영 중',applied:'자동 반영 완료',held:'반영 보류',ready:'반영 대기',left:'반영 후 변경 있음'}[state];
+  const note=[label,left].filter(Boolean).join(' · ');
+  return (note?'<span class="fg3">'+esc(note)+'</span>':'')+btn('review:run:'+run+(s.peer?'':':'+s.uid),'변경 검토','flatBtn')
  }
 
  const shown=o=>open===o&&dialog.open&&ui.modal==='restore';

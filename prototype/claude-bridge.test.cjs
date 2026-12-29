@@ -9,7 +9,8 @@ const SDK=`export function query({prompt,options}){
  const q=(async function*(){
   const first=await input.next();
   yield {type:'system',subtype:'init',session_id:'x',replay:'replay-user-messages' in (options.extraArgs||{}),
-   sources:options.settingSources,strict:!!options.strictMcpConfig,servers:Object.keys(options.mcpServers||{}),resume:options.resume};
+   system:options.systemPrompt,model:options.model,effort:options.effort,
+    sources:options.settingSources,strict:!!options.strictMcpConfig,servers:Object.keys(options.mcpServers||{}),resume:options.resume};
   const more=(await input.next()).value;
   if(how==='read')yield {...more,isReplay:true};
   yield {type:'result',result:'first'};
@@ -38,6 +39,13 @@ async function drive(how,params={}){
   return {steer:seen.filter(o=>o.steer).map(o=>o.steer.status),results:seen.filter(o=>o.msg?.type==='result').map(o=>o.msg.result),init:seen[0].msg,last:seen.at(-1)}
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
 }
+test('query receives the per-turn effort and appends the app rules to the Claude Code preset',async()=>{
+ for(const mode of ['agent','chat']){
+  const {init}=await drive('read',{mode,model:'opus',effort:'high',rules:'Test instruction'});
+  assert.deepEqual(init.system,{type:'preset',preset:'claude_code',append:'Test instruction'});
+  assert.deepEqual([init.model,init.effort],['opus','high'])
+ }
+});
 test('worker MCP settings are per turn and do not displace Claude settings',async()=>{
  const servers={skiff_connections:{command:'builtin'},aux:{command:'example'}};
  const {init:normal}=await drive('read',{mcpServers:servers,resume:'prior'});

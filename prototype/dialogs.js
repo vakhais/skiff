@@ -131,12 +131,12 @@ const palItem=(go,lead,name,q,{sub='',tail='',title=''}={})=>
  btn(go,lead+'<span class="palName cut">'+marked(name,q)+'</span><span class="palSub cut">'+marked(sub,q)+'</span>'+(tail?'<span class="palTail">'+esc(tail)+'</span>':''),'palItem',title);
 function search(reset=true){
  // A quote goes to the draft that was open here, whatever opens meanwhile.
- if(reset){ui.filter='';ui.project=-1;ui.session=-1;ui.checked=[];peerSearch.clear();delete ui.hitFor;ui.quoteTo=peerSearch.recipient();ui.searchIndex=searchIndex()}
+ if(reset){ui.filter='';ui.searchRelated=false;ui.project=-1;ui.session=-1;ui.checked=[];peerSearch.clear();delete ui.hitFor;ui.quoteTo=peerSearch.recipient();ui.searchIndex=searchIndex()}
  const {groups,sessions,samples}=ui.searchIndex;
  const scope=groups[ui.project];
  const all=sessions.filter(r=>scope?r.group===scope:!r.group?.archive&&(!samples||!!r.s.provider));
  palette('search','통합 검색',ic('Search',16)+
-  `<input id="query" aria-label="대화 검색" placeholder="프로젝트, 대화, 이전 메시지 검색" value="${esc(ui.filter)}" autocomplete="off" spellcheck="false">
+  `<input id="query" aria-label="대화 검색" placeholder="프로젝트, 대화, 메시지, 명령 검색" value="${esc(ui.filter)}" autocomplete="off" spellcheck="false">
   <select aria-label="프로젝트 범위" data-select="project">${options(['모든 프로젝트',...groups.map(g=>g.label)],ui.project+1)}</select>
   <select aria-label="대화 범위" data-select="session"><option value="-1">모든 대화</option>${each(all,({s,i})=>`<option value="${i}" ${ui.session===i?'selected':''}>${esc(s.name)}</option>`)}</select>`,
   '<div id="hits"></div><div id="searchActions"></div>');
@@ -152,7 +152,7 @@ async function updateHits(next=false){
  const {groups,sessions,samples}=ui.searchIndex,scope=groups[ui.project];
  const text=ui.filter.trim(),q=text.toLowerCase();
  peerSearch.typed(text);
- const chats=[],messages=[],bots=[],refs=[],shown=ui.hitShown;
+ const chats=[],related=[],messages=[],bots=[],refs=[],shown=ui.hitShown;
  const has=t=>String(t??'').toLowerCase().includes(q);
  // A repaint of the same search keeps what "more" has shown, and with it the
  // rows that are selected there.
@@ -188,7 +188,8 @@ async function updateHits(next=false){
  for(const {s,i,group,sub,place} of sessions.toReversed()){
   if(scope?group!==scope:samples&&!s.provider||ui.session<0&&group?.archive)continue;
   if(ui.session>=0&&ui.session!==i)continue;
-  if(chats.length<=limit&&has(sub+' · '+s.name))chats.push(palItem('session:'+i,agentMark(s),s.name,text,{sub:place,tail:sessionTime(s),title:s.name+' · '+sub}));
+  const bucket=s.parentUid||s.parent!=null?related:chats;
+  if(bucket.length<=limit&&has(sub+' · '+s.name))bucket.push(palItem('session:'+i,agentMark(s),s.name,text,{sub:place,tail:sessionTime(s),title:s.name+' · '+sub}));
   if(!q&&ui.session<0)continue;
   const hit=(m,pos,body=m.text,part='text',version)=>{
    const id=i+'-'+pos;
@@ -214,14 +215,15 @@ async function updateHits(next=false){
    for(const r of group.rooms){
     if(!remoteUI.rooms().includes(r)||!!scope?.archive!==isArchived(r))continue;
     const place=[group.label,r.peer?r.host:remoteUI.machine(),'공유'].join(' · '),name=remoteUI.title(r);
-    if(has(place+' '+name)&&chats.length<=limit)chats.push(palItem('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider)||ic('Server',14),name,text,{sub:place,tail:r.time||'',title:name+' · '+place}))
+    const bucket=r.parent||r.worker?related:chats;
+    if(has(place+' '+name)&&bucket.length<=limit)bucket.push(palItem('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider)||ic('Server',14),name,text,{sub:place,tail:r.time||'',title:name+' · '+place}))
    }
   }
  }
  if(q&&ui.session<0&&ui.project<0){
   for(const [i,t] of threads.entries()){
    if(bots.length>limit)break;
-   const name=t.name+(t.routine!=null?' #'+(i+1):''),place=[botName(t.bot),t.routine!=null&&t.date,'모의 봇 대화'].filter(Boolean).join(' · ');
+   const name=t.name+(t.routine!=null?' #'+(i+1):''),place=[botName(t.bot),t.routine!=null&&t.date,desktop.enabled?'봇 대화':'모의 봇 대화'].filter(Boolean).join(' · ');
    if(has(name+' '+place))bots.push(palItem('thread:'+i,ic('Bot',14),name,text,{sub:place}));
    t.messages.forEach((m,j)=>{if(bots.length<=limit&&has(m.text))bots.push(palItem('botHit:'+i+':'+j,ic(m.me?'User':'Bot',14),excerpt(m.text),text,{sub:name}))})
   }
@@ -231,7 +233,14 @@ async function updateHits(next=false){
  }
  const peers=nativeProjects()&&!desktop.child&&ui.session<0?peerSearch.rows(scope,text):{found:[],sources:[]};
  messages.push(...peers.found);
- const lists=[['대화',chats],['메시지',messages],['봇',bots],['참조 추가',refs],['다른 기기',peers.sources]];
+ // Cold, archived and worker conversations remain explicitly searchable.
+ // On entry, one disclosure keeps internal steps out of the main results.
+ const shortcuts=ui.session<0&&ui.project<0&&nativeProjects()&&!desktop.child?
+  [['localCreate','FolderPlus','프로젝트 추가'],['settings:7','Monitor','컴퓨터 설정'],['settings:4','Bot','에이전트 설정']]
+   .filter(([,icon,label])=>has(label)).map(([go,icon,label])=>palItem('searchGo:'+go,ic(icon,14),label,text)):[];
+ const showRelated=!!q||ui.session>=0||ui.searchRelated;
+ const moreWork=related.length&&!showRelated?[palItem('showRelated',ic('GitBranch',14),'하위 작업 보기','',{tail:'›'})]:related;
+ const lists=[['대화',chats],['관련 작업',moreWork],['메시지',messages],['봇',bots],['참조 추가',refs],['다른 기기',peers.sources],['명령',shortcuts]];
  const more=lists.some(([,rows])=>rows.length>limit);
  $('#hits').innerHTML=each(lists.filter(([,rows])=>rows.length),([name,rows])=>'<h3>'+name+'</h3>'+rows.slice(0,limit).join(''))+(more?btn('moreHits','더 보기','palMore'):'')||'<div class="palNone">일치하는 결과가 없습니다.</div>';
  ui.hitShown=lists.map(([,rows])=>Math.min(rows.length,limit));
@@ -296,7 +305,7 @@ function approvalRow(r,i){
  ${waiting?'<div class="row wrap reviewActions">'+controls+btn('deny:'+i,ic('X')+'거절','softBtn',r.title+' 거절 · '+r.desc)+'</div>':''}</div>`
 }
 function realWorkspace(){
- return nativeProjects()&&!!(remoteUI.current()||cur().provider||projectHome())
+ return nativeProjects()&&!!(ui.botPage||remoteUI.current()||cur().provider||projectHome())
 }
 // Open requests of these conversations. All decisions still go through their
 // own command, session and approval id, even when a worker is running elsewhere.

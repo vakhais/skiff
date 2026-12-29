@@ -52,6 +52,10 @@ function options(s,extra={}){
  const o={cwd:s.cwd,pathToClaudeCodeExecutable:s.claude,persistSession:true,
   stderr:()=>{},...extra};
  if(s.model&&s.model!=='default')o.model=s.model;
+ if(s.effort)o.effort=s.effort;
+ // query() reads systemPrompt.append on the Claude Code preset. The separate
+ // appendSystemPrompt option belongs to attaching a prewarmed process.
+ if(s.rules)o.systemPrompt={type:'preset',preset:'claude_code',append:s.rules};
  return o;
 }
 async function start(s){
@@ -64,11 +68,11 @@ async function start(s){
   extraArgs:{'replay-user-messages':null},
   ...(s.mcpServers||s.projectMcp?{mcpServers:s.mcpServers||{}}:s.skiffTools?{mcpServers:{skiff_connections:s.skiffTools}}:{}),
   ...(s.permissionMode==='bypassPermissions'?{allowDangerouslySkipPermissions:true}:{}),
-  ...(s.rules?{appendSystemPrompt:s.rules}:{})}:{
+  }:{
   // Text only: no tools, no settings, no MCP servers.
   settingSources:[],tools:[],mcpServers:{},strictMcpConfig:true,permissionMode:'dontAsk',includePartialMessages:true,
   ...(s.schema?{outputFormat:{type:'json_schema',schema:s.schema}}:{}),
-  ...(s.rules?{appendSystemPrompt:s.rules}:{})};
+  };
  if(s.resume)extra.resume=s.resume;
  const q=query({prompt:promptStream(s.prompt,done),options:options(s,extra)});
  current=q;

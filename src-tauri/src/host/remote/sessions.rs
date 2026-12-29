@@ -32,7 +32,7 @@ pub(super) fn session_id<'a>(v: &'a Value, key: &str) -> R<&'a str> {
 
 pub(super) fn floor(room: &Value) -> i64 {
     // Session start is an opaque permission generation, not a history cutoff.
-    let key = if room["session"] == true {
+    let key = if room["session"] == true || room["bot"] == true {
         "floor"
     } else {
         "start"
@@ -60,7 +60,7 @@ fn next_generation(r: &mut Remote) -> i64 {
 
 pub(super) fn expire_access(r: &mut Remote) {
     let generation = next_generation(r);
-    for room in r.rooms.values_mut().filter(|v| v["session"] == true) {
+    for room in r.rooms.values_mut().filter(|v| v["session"] == true || v["bot"] == true) {
         room["start"] = json!(generation);
     }
     // For what belongs to no conversation yet.
@@ -106,7 +106,7 @@ pub(super) fn change_scope(
     let changed = old
         .iter()
         .chain(&items)
-        .filter(|s| s.starts_with("p:") && old.contains(s) != items.contains(s))
+        .filter(|s| (s.starts_with("p:") || s.starts_with("b:")) && old.contains(s) != items.contains(s))
         .collect::<BTreeSet<_>>();
     let generation = next_generation(r);
     if let Some(id) = device {
@@ -131,10 +131,8 @@ pub(super) fn change_scope(
             }
         }
         for v in r.rooms.values_mut() {
-            if v["session"] == true
-                && v["scope"]
-                    .as_str()
-                    .is_some_and(|s| changed.iter().any(|key| key.as_str() == s))
+            if (v["session"] == true || v["bot"] == true)
+                && changed.iter().any(|key| v["scope"] == key.as_str() || v["projectScope"] == key.as_str())
             {
                 v["start"] = json!(generation)
             }
@@ -146,15 +144,13 @@ pub(super) fn change_scope(
 
 pub(super) fn access(r: &Remote, room: &Value, device: &str) -> i64 {
     let start = room["start"].as_i64().unwrap_or_default();
-    if room["session"] != true {
+    if room["session"] != true && room["bot"] != true {
         return start;
     }
-    let scope = room["scope"].as_str().unwrap_or_default();
-    r.devices
-        .get(device)
-        .and_then(|d| d["scopeEpochs"][scope].as_i64())
-        .unwrap_or_default()
-        .max(start)
+    let Some(d) = r.devices.get(device) else { return start };
+    ["scope", "projectScope"].iter().filter_map(|&k| room[k].as_str())
+        .filter_map(|s| d["scopeEpochs"][s].as_i64())
+        .fold(start, i64::max)
 }
 
 pub(super) fn hidden(r: &Remote, v: &Value) -> bool {
@@ -238,7 +234,7 @@ pub(super) fn session(target: &Value, sid: &str, choice: &Value, start: i64) -> 
         "session":true,"target":target["id"],"scope":target["scope"],"group":target["group"],
         "repoKey":target["repoKey"],"repoCount":target["repoCount"],"repo":target["name"],
         "name":format!("{} · 새 대화",text(target,"name")?),"provider":provider(choice)?,
-        "model":choice["model"],"start":start,"floor":0,
+        "model":choice["model"],"effort":choice["effort"],"start":start,"floor":0,
         "workspace":{"session":sid,"project":text(target,"root")?,"agent":true,"tier":2}
     }))
 }
@@ -250,7 +246,7 @@ pub(super) fn settle(old: &Value, item: &Value) -> Value {
     let mut item = item.clone();
     let late = old["pendingProvider"] == true && item["provider"] != old["provider"];
     if late {
-        for key in ["provider", "model"] {
+        for key in ["provider", "model", "effort", "efforts"] {
             item[key] = old[key].clone();
         }
         for key in ["prior", "context"] {
@@ -337,6 +333,12 @@ pub(super) fn summary(r: &Remote, id: &str, v: &Value, device: &str) -> Value {
     let mut item = json!({"scope":v["scope"],"group":v["group"],"repoKey":v["repoKey"],
         "repoCount":v["repoCount"],"id":id,"name":v["name"],"provider":v["provider"],
         "start":v["start"],"gitRead":git_allowed(r,v,device),"directTools":r.devices.get(device).is_some_and(|d|d["directTools"]==true) && r.tool_room(id,device).is_some_and(|g|!g.worker) && v["plan"]!=true && v["worktree"]!=true && v["limited"]!=true && v["blocked"]!=true});
+    if v["bot"] == true {
+        item["start"] = json!(access(r, v, device));
+        for key in ["bot", "home", "botName", "icon", "model", "effort", "repo", "blocked", "projectHome", "runAt"] {
+            item[key] = v[key].clone();
+        }
+    }
     if v["session"] == true {
         item["start"] = json!(access(r, v, device));
         let main = v["parent"].as_str().unwrap_or(id);
@@ -401,8 +403,12 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
             let models = v["choices"].as_array()?.iter()
                 .filter_map(|p| Some((p["provider"].as_str()?.to_owned(), json!(p["model"].as_str()))))
                 .collect::<serde_json::Map<_, _>>();
+            // A preference belongs to this project on this computer. Never
+            // expose the owner's worker policy or use the viewer's CLI.
+            let preferred = v["choices"].as_array()?.iter().find(|p| p["preferred"] == true)
+                .map(|p| json!({"provider":p["provider"],"model":p["model"],"effort":p["effort"]}));
             Some(
-                json!({"id":id,"name":v["name"],"scope":v["scope"],"group":v["group"],"first":{"cap":cap,"models":models,
+                json!({"id":id,"name":v["name"],"scope":v["scope"],"group":v["group"],"first":{"cap":cap,"models":models,"effortSupport":true,"preferred":preferred,
                     "git":r.devices.get(device).is_some_and(|d| d["gitRead"] == true),
                     "files":r.devices.get(device).is_some_and(|d| d["fileRead"] == true)},
                 "repoKey":v["repoKey"],"repoCount":v["repoCount"],"choices":choices,
@@ -420,6 +426,10 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
         }
     }
     rows.as_array_mut().unwrap().retain(|v| {
+        if v["bot"] == true && v["repo"].is_string() {
+            return v["id"].as_str().and_then(|id| r.rooms.get(id))
+                .is_some_and(|room| check_root(h, r, room).is_ok());
+        }
         v["session"] != true
             || (v["target"].as_str().is_some_and(|k| allowed.contains(k))
                 && v["parent"].as_str().is_none_or(|parent| {
@@ -429,7 +439,9 @@ pub(super) fn list(h: &Host, r: &Remote, a: &Value, device: &str) -> R<Value> {
                         .is_some_and(|k| allowed.contains(k))
                 }))
     });
+    bots::activity(h, r, rows.as_array_mut().unwrap())?;
     progress::overlay(h, r, rows.as_array_mut().unwrap())?;
+    crew_coverage(r, rows.as_array_mut().unwrap());
     merged_catalog(h, r, rows.as_array_mut().unwrap())?;
     for item in rows.as_array_mut().unwrap().iter_mut().filter(|v| v["session"] == true && v["parent"].is_null()) {
         let sid = text(item, "id")?;
@@ -513,8 +525,16 @@ pub(super) fn registrations(r: &Remote) -> BTreeMap<String, i64> {
 
 pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
     let enable = a["enable"] == true;
-    if !enable && !r.computer {
+    let local_bots = !enable && !r.computer;
+    // Do not replace a newly enabled share with a local-only catalog from
+    // a window that has not seen the change yet.
+    if local_bots && a["botSync"] != 1 || !local_bots && a["localOnly"] == true {
         return Ok(json!({"disabled":true}));
+    }
+    // A previous window only knew one room per bot and provider. Even
+    // publishing an empty list must not remove the new topics or their logs.
+    if a["botSync"] != 1 && r.rooms.values().any(|v| v["bot"] == true) {
+        return Err("Skiff 앱과 데몬을 함께 업데이트하세요.".into());
     }
     let mut targets = BTreeMap::new();
     let mut dates = registrations(r);
@@ -560,7 +580,7 @@ pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
     let mut next = BTreeMap::new();
     let mut legacy = Vec::new();
     for (sid, v) in &r.rooms {
-        if v["scope"].is_null() {
+        if v["scope"].is_null() || (local_bots && !bots::is_bot(v)) {
             next.insert(sid.clone(), v.clone());
             continue;
         }
@@ -600,6 +620,7 @@ pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
     }
     let mut seen = BTreeSet::new();
     for item in a["items"].as_array().ok_or(DENY)? {
+        if local_bots && !bots::is_bot(item) { continue; }
         let sid = session_id(item, "id")?;
         if r.lifecycle.get(sid)==Some(&0) || item["parent"].as_str().is_some_and(|p|r.lifecycle.get(p)==Some(&0)){
             continue;
@@ -618,6 +639,15 @@ pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
             next.remove(sid);
         }
         let item = &settle(&old, item);
+        if old["bot"] == true && !bots::is_bot(item) { return Err(DENY.into()); }
+        if scope.starts_with("b:") && a["botSync"] == 1 {
+            provider(item)?;
+            let mut v = bots::make(item, &old, &targets, head)?;
+            if v["start"].is_null() { v["start"] = json!(next_generation(r)); }
+            carry(&mut v, &old, item);
+            next.insert(sid.into(), v);
+            continue;
+        }
         if scope.starts_with("b:") {
             let start = if old["scope"] == scope && old["provider"] == item["provider"] {
                 old["start"].clone()
@@ -625,7 +655,7 @@ pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
                 json!(head)
             };
             let mut v = json!({"scope":scope,"name":text(item,"name")?,"provider":provider(item)?,
-                "model":item["model"],"instruction":item["instruction"],"start":start});
+                "model":item["model"],"effort":item["effort"],"instruction":item["instruction"],"start":start});
             carry(&mut v, &old, item);
             next.insert(sid.into(), v);
             continue;
@@ -663,6 +693,15 @@ pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
         }
         carry(&mut v, &old, item);
         next.insert(sid.into(), v);
+    }
+    if local_bots {
+        // Saving a local bot must not start a listener, modify peer grants,
+        // publish a project transcript, or turn on computer sharing.
+        if r.rooms != next {
+            r.identity(h)?;
+            r.commit(h, |r| { r.rooms = next; Ok(()) })?;
+        }
+        return Ok(json!({"sessionSync":2,"localBots":true}));
     }
     let total = save_history(
         &mut h.store.lock().unwrap(),
@@ -883,7 +922,7 @@ fn display_event(body: Value, sees: impl Into<Sees>) -> Option<Value> {
     // output, local review objects or the original answer to a question.
     if body["prompt"].is_string() {
         let mut asked = json!({"prompt":body["prompt"],"remote":body["remote"],"provider":body["provider"],"worker":body["worker"]});
-        for key in ["attempt", "revises", "shots"] {
+        for key in ["attempt", "revises", "shots", "selection", "side"] {
             if !body[key].is_null() {
                 asked[key] = body[key].clone();
             }
@@ -894,7 +933,9 @@ fn display_event(body: Value, sees: impl Into<Sees>) -> Option<Value> {
         return Some(if done["error"].is_string() {
             json!({"done":{"error":done["error"]}})
         } else {
-            json!({"done":{"result":{"text":done["result"]["text"]}}})
+            let mut result = json!({"text":done["result"]["text"]});
+            if done["result"]["teamPlan"] == true { result["teamPlan"] = json!(true); }
+            json!({"done":{"result":result}})
         });
     }
     if body["resolved"]["id"].is_string() {
@@ -1083,7 +1124,7 @@ pub(super) fn sync(
             seq = row.get(0).map_err(err)?;
             let body = serde_json::from_str::<Value>(&body).map_err(err)?;
             // One of the first shares names no scope, but its project has files too.
-            let body = if (is_session || room["workspace"]["project"].is_string()) && device != "local" {
+            let body = if (is_session || bots::is_bot(room) || room["workspace"]["project"].is_string()) && device != "local" {
                 let Some(item) = display_event(body, sees) else {
                     continue;
                 };
@@ -1196,6 +1237,23 @@ pub(super) fn merged_workers(h: &Host, main: &str, finale: &str) -> R<HashSet<(S
     pairs.collect::<rusqlite::Result<_>>().map_err(err)
 }
 
+// Filter first. A device may know that it sees only part of the work, but
+// never the count, identity or status of assignments it cannot access.
+fn crew_coverage(remote: &Remote, rows: &mut [Value]) {
+    let mut counts = std::collections::HashMap::new();
+    for row in rows.iter().filter(|v| v["verification"] != true) {
+        if let (Some(sid), Some(crew)) = (row["parent"].as_str(), row["crewId"].as_str()) {
+            *counts.entry((sid.to_owned(), crew.to_owned())).or_insert(0_u64) += 1;
+        }
+    }
+    for main in rows.iter_mut().filter(|v| v["parent"].is_null()) {
+        let (Some(sid), Some(crew)) = (main["id"].as_str(), main["crewId"].as_str()) else { continue };
+        let expected = remote.rooms.get(sid).and_then(|r| r["crewSize"].as_u64());
+        let actual = counts.get(&(sid.to_owned(), crew.to_owned())).copied();
+        main["crewComplete"] = json!(expected.is_some() && expected == actual);
+    }
+}
+
 fn merged_catalog(h: &Host, r: &Remote, rows: &mut [Value]) -> R<()> {
     let mut applied = std::collections::HashMap::new();
     for main in rows.iter().filter(|v| v["parent"].is_null() && v["gitRead"] == true && v["crewId"].is_string()) {
@@ -1225,6 +1283,10 @@ fn publish_crew(v: &mut Value, item: &Value) {
     v["crewId"] = json!(crew.to_string());
     // Keep the link after the owner has closed the team's worktrees.
     if item["parent"].is_null() {
+        // Private input to crew_coverage, not a field of the public rows.
+        if let Some(n @ 1..=5) = item["crewSize"].as_u64() {
+            v["crewSize"] = json!(n);
+        }
         if let Some(id) = item["finaleId"].as_str().and_then(|s| uuid::Uuid::parse_str(s).ok()) {
             v["finaleId"] = json!(id);
         }
@@ -1232,7 +1294,7 @@ fn publish_crew(v: &mut Value, item: &Value) {
     if item["parent"].is_null() && item["blocked"] == true && matches!(
         item["crewPhase"].as_str(),
         Some("planning" | "starting" | "approval" | "working" | "integrating" | "resolving" |
-            "decision" | "checking" | "repairing" | "crosscheck" | "finishing" | "synthesis")
+            "decision" | "review" | "checking" | "repairing" | "crosscheck" | "finishing" | "synthesis")
     ) {
         v["crewPhase"] = item["crewPhase"].clone();
     }

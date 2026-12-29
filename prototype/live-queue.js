@@ -30,8 +30,11 @@ function imagePayload(refs){
 const imageOnlyPrompt='첨부한 화면을 확인해 주세요.';
 const turnText=s=>s.draft.trim()||(shotRefs(s.refs).length?imageOnlyPrompt:'');
 function queueScope(s){
+ const workerDefault=s.parent==null&&s.localId&&
+  (state.projectModels?modelDefault(projectFor(s),true):state.workerDefaults);
  return {
-  uid:s.uid,parent:s.parentUid||null,host:s.h,provider:s.provider,model:modelOf(s),
+  uid:s.uid,parent:s.parentUid||null,host:s.h,provider:s.provider,model:modelOf(s),...(s.effort?{effort:s.effort}:{}),
+  workerDefault:workerDefault?{...workerDefault}:null,
   root:s.localId||null,worktree:!!s.worktree,mode:modeOf(s),plan:planSessions.has(s.uid),
   projects:routingRoots(s).map(r=>[r.id,r.level]),
   files:s.localId&&!agentOn(s)?pickedFiles.get(s.uid)?.files||[]:[]
@@ -48,15 +51,19 @@ function queueReason(s,item=s.queue[0]){
   return '파일 선택이 만료됐습니다. 초안으로 옮겨 다시 선택하세요.';
  return ''
 }
-function submitLive(s){
+function submitLive(s,choice){
  if(hostQueue.pending())return hostQueue.pending().then(()=>submitLive(s));
  // Never as an ordinary message: that would run next to the original.
  if(s.edit?.ask&&!hostQueue.on())return toast('실행 데몬에 연결한 뒤 보내세요.');
  if(s.edit&&!s.edit.ask)return hostQueue.recovers()?recovery.submit(s):toast('수정본을 보내려면 실행 데몬에 연결하세요.');
  if(hostQueue.on())return hostQueue.submit(s);
- if(canAskMain(s)){
-  if(running(s)||mainReplies.has(s.team))return toast('앞선 메인 답변을 기다려 주세요.');
-  return sendCodex(s)
+ if(canAskMain(s)&&!turnRefs(s).length&&!pickedFiles.get(s.uid)?.files?.length&&!planSessions.has(s.uid)){
+  const intent=choice||followIntent(turnText(s));
+  if(intent==='clarify')return clarifyFollow($('#draft'),mode=>{if(cur()===s&&canAskMain(s))submitLive(s,mode)});
+  if(intent==='question'){
+   if(running(s)||mainReplies.has(s.team))return toast('앞선 답변을 기다려 주세요.');
+   return askMain(s)
+  }
  }
  if(choosesWay(s)){
   const way=sendWay(s);

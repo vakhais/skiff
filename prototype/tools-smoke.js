@@ -232,7 +232,10 @@
    return emit('smoke-result','passed')
   }
   if(phase==='postgres'||phase==='pg-shots'){
-   await wait(()=>$('.pgExplorer'),'connection');click('pg:new');
+   await wait(()=>$('.pgExplorer'),'connection');
+   check($('.pgDock #sqlText')?.dataset.pg&&$$('#sqlText').length===1,'single docked SQL editor');
+   click('pg:new');
+   check(!$('.pgDock')&&$$('#sqlText').length===1,'one editor after moving to centre');
    await wait(()=>$('.sqlView #sqlText')?.dataset.pg,'native editor');
    check(!$('[data-go="pg:sample"],[data-go="links:DB"]'),'demo leaked into project');
    const first=$('#sqlText').dataset.pg;
@@ -327,6 +330,13 @@
   const db=await create('postgres','업무 DB',port);
   check(!resources().DB.includes('업무 DB'),'demo and host profiles isolated');
   if(phase!=='shots'){
+   // Loopback PostgreSQL offers a pgpass login probe on the row. The
+   // disposable listener speaks TCP only. Use the explicit TCP action.
+   const summary=$('.connLine .computerName summary');
+   check(summary?.textContent.includes('업무 DB')&&!summary.textContent.includes('127.0.0.1'),'compact connection');
+   summary.click();
+   check(summary.parentElement.open&&summary.parentElement.textContent.includes('127.0.0.1'),'destination on demand');
+   if($('[data-go="hostTools:test:'+db.id+'"]'))click('hostTools:more:'+db.id);
    click('hostTools:check:'+db.id);
    await wait(()=>$('[data-health="reachable"]'),'tcp check')
   }
@@ -375,8 +385,10 @@
    measure('before handoff');
    click('termControl:'+key);click('termGrant:'+key);
    await wait(()=>liveTerm.viewers.get(key)?.granted,'handoff');
+   check(firstTerm.options.disableStdin&&!liveTerm.canPaste(key),'agent owns a read-only terminal');
    click('termControl:'+key);
    await wait(()=>!liveTerm.viewers.get(key)?.granted,'reclaim');
+   check(!firstTerm.options.disableStdin&&liveTerm.canPaste(key),'input restored after reclaim');
    measure('reclaimed');
    click('termSplit:across');await wait(()=>ready(2),'two ptys');
    measure('split');

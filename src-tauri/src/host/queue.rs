@@ -278,6 +278,7 @@ fn end(db: &Connection, id: &str, state: &str) -> R<()> {
     db.execute(
         "UPDATE requests SET state=?2,ended=?3,hold=NULL,version=version+1,body=CASE WHEN json_valid(body)
              THEN json_object('head',json_extract(body,'$.head'),'since',json_extract(body,'$.since'),
+                 'question',json_extract(body,'$.ask'),
                  'project',coalesce(json_extract(body,'$.turn.workspace.project'),json_extract(body,'$.workspace.project'))) ELSE '{}' END WHERE id=?1",
         params![id, state, now()],
     )
@@ -687,6 +688,11 @@ pub(super) fn accept(db: &Connection, id: &str, s: Submit) -> R<(bool, Value)> {
     // What waits for another conversation cannot join or end a turn.
     let mut way = if needs.is_some() { "queue" } else { body["way"].as_str().unwrap_or("queue") }.to_owned();
     let picked = remote::cites::ids(&json!(cited(&body)))?;
+    // Never turn a stale or edited question into a writable turn, or consume its references.
+    if body["ask"] == true && (way != "queue" || needs.is_some() || target.is_some() || shots(&body) != 0
+        || !picked.is_empty() || body["text"].as_str().map_or(0, str::len) > 16000 || body["window"] == true) {
+        return Err(INVALID.into());
+    }
     if !picked.is_empty() {
         if s.moved {
             return Err(remote::cites::LOST.into());
@@ -706,6 +712,21 @@ pub(super) fn accept(db: &Connection, id: &str, s: Submit) -> R<(bool, Value)> {
         .map_err(err)?;
     let known = target.is_some() && !side && by.covers(db, s.session, target.as_deref())?;
     let live = known && target == active;
+    if live && way == "steer" {
+        let started: Option<String> = db.query_row(
+            "SELECT body FROM events WHERE session=?1 AND run=?2 AND json_type(body,'$.prompt')='text' ORDER BY seq LIMIT 1",
+            params![s.session, target], |r| r.get(0),
+        ).optional().map_err(err)?;
+        let request = if s.device == "local" { &body["turn"] } else { &body };
+        let original = started.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or_default();
+        let selection = &original["selection"];
+        if original["provider"].is_string() && original["provider"] != request["provider"]
+            || selection.is_object() && selection["model"] != request["model"]
+            || selection["effort"] != request["effort"] {
+            way = "queue".into();
+            body["way"] = json!("queue");
+        }
+    }
     let mut stop = None;
     let mut hold = None;
     let mut state = "waiting";
@@ -804,7 +825,11 @@ pub(super) fn settings(db: &Connection, run: &str) -> R<Option<Value>> {
         for key in ["token", "candidate"] {
             t["workspace"].as_object_mut()?.remove(key);
         }
-        Some(json!({"boot":x.body["boot"],"turn":{"provider":t["provider"],"model":t["model"],"workspace":t["workspace"]}}))
+        let mut turn = json!({"provider":t["provider"],"model":t["model"],"workspace":t["workspace"]});
+        if t["effort"].is_string() {
+            turn["effort"] = t["effort"].clone();
+        }
+        Some(json!({"boot":x.body["boot"],"turn":turn}))
     }))
 }
 /// Whether a text asks not to apply the result, or not yet. It only decides
@@ -832,6 +857,41 @@ pub(super) fn forbids(text: &str) -> bool {
     }
     false
 }
+pub(super) struct Followup {
+    pub id: String,
+    pub text: String,
+    pub provider: String,
+    pub device: String,
+}
+
+/// Only plain, fresh messages held behind this main's workers. Do not hand
+/// an attachment, dependency, another provider's input or a paused turn to
+/// the verifier. The ordering advice never dequeues or rewrites a request.
+pub(super) fn followups(db: &Connection, session: &str, seen: i64) -> R<Vec<Followup>> {
+    let q = queue(db, session)?;
+    if (!q.held && q.note.as_deref() != Some("team")) || q.pause.is_some() || q.stop.is_some() {
+        return Ok(vec![]);
+    }
+    let mut out = vec![];
+    for item in rows(db, "session=?1 AND seq>?2 AND state='waiting' ORDER BY rank,seq LIMIT 5", params![session,seen])? {
+        let b = &item.body;
+        let Some(t) = b["text"].as_str().filter(|s| !s.trim().is_empty() && s.chars().count() <= 600) else { return Ok(vec![]); };
+        let turn = if b["turn"].is_object() { &b["turn"] } else { b };
+        if item.version != 1 || item.hold.is_some() || b["ask"] == true || b["first"] == true
+            || b["way"].as_str().unwrap_or("queue") != "queue" || b["target"].is_string()
+            || shots(b) != 0 || !cited(b).is_empty() || forbids(t) || attempts::goal_now(db, &item.id)?.1 != 1
+            || db.query_row("SELECT EXISTS(SELECT 1 FROM request_links WHERE request=?1)", [&item.id], |r| r.get::<_,bool>(0)).map_err(err)?
+        {
+            return Ok(vec![]);
+        }
+        out.push(Followup {
+            id: item.id, text: t.to_owned(), device: item.device,
+            provider: turn["provider"].as_str().unwrap_or_default().to_owned(),
+        });
+    }
+    Ok(if out.len() <= 4 { out } else { vec![] })
+}
+
 /// One request as an instruction about a result. `stop`: see `forbids`, null
 /// when what it said is not known any more.
 fn instruction(db: &Connection, session: &str, item: &Row, by: Reader) -> R<Value> {
@@ -871,7 +931,20 @@ pub(super) fn later(db: &Connection, session: &str, seen: i64, from: i64, by: Re
     let filter = format!("session=?1 AND state NOT IN ('cancelled','replaced') AND (seq>?2 OR seq<?2 AND state IN {OPEN}) ORDER BY seq");
     let mut out = vec![];
     for item in rows(db, &filter, params![session, seen])? {
-        out.push(instruction(db, session, &item, by)?);
+        let note = instruction(db, session, &item, by)?;
+        // A completed status question has its own read-only turn. It cannot
+        // change the work being applied. Don't guess from punctuation: require
+        // both the queue marker and the host's actual side-turn record. Keep
+        // uncertain/changed requests and any instruction against landing.
+        if item.state == "done" && item.body["question"] == 1 && note["stop"] == false
+            && note["goal"] == 1 && note["runs"].as_array().is_some_and(|runs| runs.iter().all(|run| *run == item.id))
+            && db.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE session=?1 AND run=?2
+                AND json_extract(body,'$.side')=1 AND json_type(body,'$.prompt')='text')",
+                params![session,item.id], |r| r.get::<_, bool>(0)).map_err(err)?
+        {
+            continue;
+        }
+        out.push(note);
     }
     // Given to a running turn by a client that does not use this queue.
     let mut q = db.prepare_cached("SELECT seq,run,json_extract(body,'$.steer.id'),json_extract(body,'$.steer.text') FROM events
@@ -1011,6 +1084,13 @@ pub(super) fn change(db: &Connection, session: &str, by: Reader, a: &Value, io: 
             let text = a["text"].as_str().filter(|t| !t.trim().is_empty() && t.len() <= 64000).ok_or(INVALID)?;
             let mut body = item.body;
             body["text"] = json!(text);
+            if body["ask"] == true {
+                if a["asWork"] == true {
+                    body.as_object_mut().ok_or(INVALID)?.remove("ask");
+                } else if text.len() > 16000 {
+                    return Err(INVALID.into());
+                }
+            }
             if let Some(start) = grant(&item.device) {
                 body["start"] = json!(start);
             }
@@ -1052,6 +1132,7 @@ pub(super) fn change(db: &Connection, session: &str, by: Reader, a: &Value, io: 
             if item.state != "waiting" || a["version"].as_i64() != Some(item.version) {
                 return Ok(json!({"conflict":true,"request":state_of(db, &item)?}));
             }
+            if item.body["ask"] == true { return Err(INVALID.into()); }
             if item.device != device {
                 return Err("요청을 보낸 기기에서 연결을 바꾸세요.".into());
             }
@@ -1089,11 +1170,16 @@ pub(super) fn change(db: &Connection, session: &str, by: Reader, a: &Value, io: 
         // The window takes a request that has to be split into workers.
         "claim" => {
             let item = current(db, session, a, by)?;
-            let first = waiting(db, session)?.first().map(|x| x.id.clone());
+            let ask = a["ask"] == true && item.body["ask"] == true;
+            // Only a read-only question may pass changes waiting for the current team.
+            let first = waiting(db, session)?.into_iter()
+                .find(|x| !ask || !q.held || x.body["ask"] == true).map(|x| x.id);
             let active: bool = db
                 .query_row("SELECT EXISTS(SELECT 1 FROM active_turns WHERE session=?1)", [session], |r| r.get(0))
                 .map_err(err)?;
-            let ask = a["ask"] == true && item.body["ask"] == true;
+            if ask && item.device != "local" && !grant(&item.device).is_some_and(|n| item.body["start"] == n) {
+                return Err(REVOKED.into());
+            }
             // It may have been edited since the window read it.
             if item.state != "waiting" || a["version"].as_i64() != Some(item.version)
                 || item.body["window"] != true && !ask || item.hold.is_some()
@@ -1102,7 +1188,9 @@ pub(super) fn change(db: &Connection, session: &str, by: Reader, a: &Value, io: 
             }
             db.execute("UPDATE requests SET state='window',version=version+1 WHERE id=?1", [&item.id]).map_err(err)?;
             // A team started from it is asked later which instructions came after.
-            db.execute("INSERT OR REPLACE INTO request_origins(session,seq,head) VALUES(?1,?2,?3)", params![session, item.seq, head(db)?]).map_err(err)?;
+            if !ask {
+                db.execute("INSERT OR REPLACE INTO request_origins(session,seq,head) VALUES(?1,?2,?3)", params![session, item.seq, head(db)?]).map_err(err)?;
+            }
             q.held = true;
             q.note = None;
             save_queue(db, session, &q)?;
@@ -1210,11 +1298,20 @@ fn view(item: &Row, why: Option<&str>, device: &str) -> Value {
         }
     }
     if device == "local" {
+        if b["ask"] == true {
+            let choice = if item.device == "local" { &b["turn"] } else { b };
+            v["askModel"] = json!({"provider":choice["provider"],"model":choice["model"],"effort":choice["effort"]});
+            if item.device != "local" {
+                v["sharedAsk"] = json!(true);
+            }
+        }
         for key in ["refs", "live", "window", "ask"] {
             if !b[key].is_null() {
                 v[key] = b[key].clone();
             }
         }
+    } else if b["ask"] == true {
+        v["ask"] = json!(true);
     } else if item.device == device && b["screens"].is_array() {
         v["screens"] = b["screens"].clone();
     }
@@ -1277,13 +1374,15 @@ pub(super) enum Start {
     Delegate { room: Value, prompt: String, prior: Option<String>, tools: Option<remote::ToolRoom>, images: Vec<String> },
 }
 
-/// The newest provider thread of a conversation, never one of a worker or of
-/// a side question.
+/// Resume only a recorded, user-facing turn by the same provider. Internal
+/// planning and summary calls can have a thread but no displayed prompt.
+/// Without a matching event the caller keeps the app's saved cursor.
 fn thread(db: &Connection, session: &str, provider: &str) -> R<Option<String>> {
     db.query_row(
         "SELECT json_extract(t.body,'$.thread') FROM events t WHERE t.session=?1 AND json_type(t.body,'$.thread')='text'
-           AND NOT EXISTS(SELECT 1 FROM events p WHERE p.run=t.run AND p.session=t.session AND json_type(p.body,'$.prompt')='text'
-               AND (json_type(p.body,'$.worker')='object' OR json_extract(p.body,'$.side')=1 OR json_extract(p.body,'$.provider')<>?2))
+           AND EXISTS(SELECT 1 FROM events p WHERE p.run=t.run AND p.session=t.session AND p.seq<t.seq
+               AND json_type(p.body,'$.prompt')='text' AND coalesce(json_type(p.body,'$.worker'),'null')='null'
+               AND json_extract(p.body,'$.side') IS NOT 1 AND json_extract(p.body,'$.provider')=?2)
          ORDER BY t.seq DESC LIMIT 1",
         params![session, provider],
         |r| r.get(0),
@@ -1325,6 +1424,19 @@ pub(super) fn cited(b: &Value) -> Vec<&str> {
 pub(super) fn shots(b: &Value) -> usize {
     b["screens"].as_array().or(b["refs"].as_array()).map_or(0, |x| x.iter().filter(|r| r["cite"].is_null()).count())
 }
+/// The team may have ended, or the owner window closed, before it could
+/// answer. Keep this a separate read-only thread even after crash recovery.
+pub(super) fn question_turn(sid: &str, run: &str, body: &Value, paired: bool, phase: Option<&str>) -> Result<Start, Block> {
+    let text = body["text"].as_str().filter(|t| !t.is_empty() && t.len() <= 16000)
+        .ok_or_else(|| Block::Hold(INVALID.into()))?;
+    let choice = if paired { body } else { &body["turn"] };
+    let status = phase.unwrap_or("최신 작업 상태 미확인");
+    let prompt = format!("작업 중에 받은 질문입니다. 사용자의 언어로 확인된 상태만 한두 문장으로 답하세요. 한국어로는 자연스러운 해요체를 쓰세요. 묻지 않은 배정 내역이나 인원은 생략하세요. 결과를 추측하거나 작업을 시작하지 마세요. 현재 상태: {status}\n질문: {text}");
+    let args = json!({"session":sid,"run":run,"remote":paired,"side":true,"request":{},"display":text,"prompt":prompt,
+        "provider":choice["provider"],"model":choice["model"],"effort":choice["effort"],"prior":null,"workspace":null});
+    Ok(Start::Turn { args, room: None })
+}
+
 /// `b` is what this attempt is made of, `run` the id it gets.
 fn local_turn(h: &Host, db: &Connection, item: &Row, b: &Value, run: &str, context: Option<&str>) -> Result<Start, Block> {
     let hold = |e: String| Block::Hold(e);
@@ -1333,6 +1445,9 @@ fn local_turn(h: &Host, db: &Connection, item: &Row, b: &Value, run: &str, conte
         return Err(Block::Hold(INVALID.into()));
     }
     permitted(h, b, &args["workspace"])?;
+    if b["ask"] == true {
+        return question_turn(&item.session, run, b, false, None);
+    }
     let text = b["text"].as_str().unwrap_or("");
     let rest = b["rest"].as_str();
     // Its provider does not know this conversation, or only from before.
@@ -1858,6 +1973,12 @@ impl Host {
                 } else {
                     remote::request_turn(self, &remote, &store, &item.session, &item.device, &run, &body)?
                 };
+                // The original queue author and workspace are validated above.
+                // Only the daemon can bind an ordered joint edit to that team.
+                if !again && item.id == run && !has && check.is_none() && body["ask"] != true {
+                    start = remote::continue_order(self, &remote, db, &item.session, &item.id, &item.device, &body, start)
+                        .map_err(Block::Hold)?;
+                }
                 let (prompt, workspace) = match &mut start {
                     Start::Turn { args, .. } => {
                         let text = args["prompt"].as_str().unwrap_or("").to_owned();
@@ -1865,7 +1986,7 @@ impl Host {
                     }
                     Start::Delegate { room, prompt, .. } => (prompt.clone(), &mut room["workspace"]),
                 };
-                if let Some(id) = check {
+                if let Some(id) = check.filter(|_| body["ask"] != true) {
                     workspace["candidate"] = json!(id);
                 }
                 if !told.is_empty() && !prompt.contains(&told) {
@@ -1878,7 +1999,7 @@ impl Host {
                     }
                 }
                 // A main that took a whole request over may lead workers.
-                if body["fresh"] == true && body["rest"].is_null() {
+                if body["ask"] != true && body["fresh"] == true && body["rest"].is_null() {
                     let known = |used| handoff::known(db, &item, used).map(Value::from).map_err(Block::Hold);
                     match &mut start {
                         Start::Turn { args, .. } => args["known"] = known(given + args["prompt"].as_str().map_or(0, str::len))?,
@@ -1909,7 +2030,7 @@ impl Host {
                     }
                 }
                 // Free to run, so the window may split it now.
-                if item.device == "local" && item.body["window"] == true {
+                if item.device == "local" && item.body["window"] == true && !matches!(&start, Start::Delegate { .. }) {
                     return Err(Block::Wait("window"));
                 }
                 Ok(start)

@@ -359,7 +359,8 @@ impl Origin<'_> {
                 _ => None,
             },
             Self::Peer(Some(room), child)
-                if shared
+                if (!room.bot() || !child && !room.worker && w["tier"] == 2)
+                    && (shared || room.bot() && room.device == "local")
                     && w["project"] == room.project
                     && w["worktree"] != true
                     && (if child {

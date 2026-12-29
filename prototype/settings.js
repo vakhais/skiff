@@ -6,7 +6,7 @@ const settingsBox=$('#settings');
 const settingsFolds=new Map();
 let settingsFrom=null;
 const settingsTab=()=>ui.settingsPage?
- viewTab('settings:'+ui.settings,'<span>설정</span>',true,'설정',{cls:'settingsTab',close:ib('closeSettings','X','설정 닫기','flatIc',13)}):'';
+ viewTab('settings:'+ui.settings,breadcrumb('Skiff')+'<span>설정</span>',true,'설정',{cls:'settingsTab',close:ib('closeSettings','X','설정 닫기','flatIc',13)}):'';
 const setLine=(title,control,cls='',tag='div')=>'<'+tag+' class="setLine row '+cls+'"><span class="grow">'+title+'</span>'+control+'</'+tag+'>';
 const setGroup=(title,lines)=>'<section class="setGroup">'+(title?'<h3>'+title+'</h3>':'')+lines+'</section>';
 const setMore=(id,title,lines)=>'<details class="setMore" data-part="'+id+'"'+(settingsFolds.get(id)?' open':'')+'><summary>'+ic('ChevronRight',14)+title+'</summary>'+lines+'</details>';
@@ -44,7 +44,7 @@ function lookPage(){
   '<label class="setPick setColor row"><i aria-hidden="true"></i><span>'+(t.accent?esc(t.accent.toUpperCase()):'테마 기본')+'</span>'+
   '<input type="color" aria-label="강조색" value="'+(t.accent||'#'+themes[t.id][2].split(' ')[6])+'" data-theme="accent"></label></span>';
  const editor=editors.setting();
- return '<section class="setGroup"><h3>테마</h3>'+swatches+
+ return '<section class="setGroup"><h3>테마</h3>'+setMore('palette','테마<span class="end fg2">'+esc(themes[t.id][0])+'</span>',swatches)+
   setLine('강조색<small id="accentHelp" role="status"></small>',accent)+'</section>'+
   setGroup('글자와 간격',setChoice('글꼴','font',themeFonts,themeFonts.indexOf(t.font))+step('대화 글자 크기','size')+
    setChoice('화면 밀도','density',densities,densities.indexOf(t.density))+
@@ -115,7 +115,8 @@ function drawSettings(){
  const provider=held&&same&&tab===4&&active.closest('.agentLine')?.dataset.provider;
  const at=key?'[data-'+key+'="'+CSS.escape(active.dataset[key])+'"]':part?'[data-part="'+part+'"]>summary':'';
  const y=same?old.scrollTop:0;
- settingsBox.innerHTML='<nav class="settingsNav" aria-label="설정 카테고리"><div class="panelTitle sideHead row"'+(desktop.enabled?' data-tauri-drag-region':'')+'><h2>설정</h2></div>'+
+ settingsBox.innerHTML='<nav class="settingsNav" aria-label="설정 카테고리"><div class="panelTitle sideHead row"'+(desktop.enabled?' data-tauri-drag-region':'')+'><span class="wordmark skiffMark">Skiff</span></div>'+
+  btn('closeSettings',ic('ArrowLeft',14)+'<span>이전 화면으로</span>','navRow backFromSettings')+'<h3>환경설정</h3>'+
   each(pages,([id,name,icon])=>btn('settings:'+id,ic(icon,15)+'<span>'+name+'</span>','navRow'+selected(id===tab),'',id===tab?'aria-current="page"':''))+'</nav>'+
   '<div class="settingsBody scroll" data-panel="'+tab+'"><div class="settingsPage"><h2>'+page[1]+'</h2>'+page[3]()+'</div></div>';
  const slot=$('.settingsDetail',settingsBox);

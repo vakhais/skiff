@@ -91,7 +91,7 @@ function fakeHost(){
    case 'resume':q(s).pause=null;bump(s);h.run(s);return {ok:true,queue:list(s)};
    case 'hold':q(s).held=a.on;if(!a.on&&!a.ok&&waiting(s).length)q(s).pause='failed';bump(s);h.run(s);return {ok:true,queue:list(s)};
    case 'claim':
-    if(x.state!=='waiting'||x.version!==a.version||waiting(s)[0]!==x)return {conflict:true,queue:list(s)};
+    if(x.state!=='waiting'||x.version!==a.version||waiting(s).find(y=>!a.ask||!q(s).held||y.body.ask)!==x)return {conflict:true,queue:list(s)};
     x.state='window';x.version++;q(s).held=true;bump(s);return {ok:true,item:{...x.body,id:x.id,state:x.state,version:x.version},queue:list(s)};
    case 'claimed':
     if(x.state!=='window')return {ok:true,queue:list(s)};
@@ -575,6 +575,21 @@ test('messages of an older version keep their order and wait for a decision',asy
  assert.deepEqual(t.host.started,ids)
 });
 
+test('queue snapshots keep the worker preset even if it is changed before dispatch',()=>{
+ const t=setup({main:true}),{env,s}=t;
+ env.state.projectModels={};
+ env.modelDefault=(_g,worker)=>worker&&env.state.projectModels.review;
+ env.state.projectModels.review={provider:'claude',model:'review-v2',effort:'high'};
+ s.effort='low';
+ const live=env.queueScope(s);
+ env.state.projectModels.review.effort='max';
+ assert.equal(live.workerDefault.effort,'high');
+ assert.equal(live.effort,'low');
+ assert.equal(env.hq.scopeKept(s,{live}),true);
+ s.effort='high';assert.equal(env.hq.scopeKept(s,{live}),false);
+ s.parent=0;assert.equal(env.queueScope(s).workerDefault,null)
+});
+
 test('one that no longer fits its conversation stays here',async()=>{
  const t=setup();
  const live=t.env.queueScope(t.s);live.model='gone';
@@ -756,6 +771,23 @@ test('splitting takes the version that is current, with all that belongs to it',
  const claims=t.host.calls.filter(([,a])=>a.action==='claim').map(([,a])=>a.version);
  assert.equal(new Set(claims).size,2,'the refused version is not asked for again '+claims);
  assert.equal([...t.host.rows.values()][0].state,'done')
+});
+test('progress questions pass pending work without taking instructions or changing their order',async()=>{
+ const t=setup({main:true});await t.start();const answers=[];
+ t.s.team={phase:'working',members:[]};t.env.askMain=(s,text)=>{answers.push(text);return Promise.resolve()};
+ await t.say('오늘 마감도 포함해 줘');await t.say('필터도 수정해 줘');await t.say('어디까지 됐어?');await wait(70);
+ assert.deepEqual(answers,['어디까지 됐어?']);assert.deepEqual(t.host.started,[]);
+ assert.deepEqual(t.rows().map(x=>x.text),['오늘 마감도 포함해 줘','필터도 수정해 줘']);
+ assert.equal(t.s.draft,'')
+});
+test('conversational requests, progress and fragments are distinguished without assigning extra people',()=>{
+ const {env}=setup({main:true});
+ assert.equal(env.routingPreamble('다섯으로 나눕니다.'),true);
+ assert.equal(env.routingPreamble('금액을 둘로 나눠 표시해요.'),false);
+ for(const text of ['몇 분 더 필요해?', '얼마나 더 걸릴 것 같아?', '어디까지 진행했어?', '지금 뭐 하고 있어','지금 뭐해?','진행 상황 알려 줘','어디까지 됐어?','누가 검토 중이야?','어떻게 되고 있어?','what is left?'])assert.equal(env.followIntent(text),'question',text);
+ for(const text of ['오늘 마감도 추가해 줘, 어디까지 했어?', '지금 수정해 줄 수 있어?', '오늘 마감도 포함해 줘','추가하고 실행해','필터도 바꿔 줄래?','Could you include the last day?'])assert.equal(env.followIntent(text),'work',text);
+ for(const text of ['오늘 마감도?', '필터는?', '내일까지', '내일도 가능해?', '필터도 가능해?'])assert.equal(env.followIntent(text),'clarify',text);
+ for(const [text,n] of [['검토해 줘',0],['둘로 나눠',0],['두 명에게 검토시켜 줘',2],['워커 5명으로 진행',5],['워커 3명 쓰지 마',0],['워커 2명이 끝났어?',0]])assert.equal(env.requestedCrew(text),n,text);
 });
 test('a question about running work is the one that was confirmed',async()=>{
  const t=setup({main:true});await t.start();const edited=overtaken(t,'고친 질문'),asked=[];

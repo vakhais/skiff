@@ -5,7 +5,7 @@ use super::*;
 
 const REFUSED: &str = "자동 수정 범위를 벗어나거나 검증한 코드와 달라 병합을 보류했습니다.";
 
-fn source(name: &str) -> bool {
+pub(in crate::project) fn source(name: &str) -> bool {
     let lower = name.to_lowercase();
     if name.contains(['\\', ':', '*', '?', '[', ']'])
         || name.chars().any(char::is_control)

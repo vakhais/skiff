@@ -17,7 +17,7 @@ use std::{
 pub const DEFAULT_MODEL: &str = "default";
 const BRIDGE: &str = include_str!("claude-bridge.mjs");
 const SDK: &str = "@anthropic-ai/claude-agent-sdk";
-const AGENT_RULES: &str = "You are working in the user's local project folder through Skiff. Skiff shows every permission request to the user, who answers each one.";
+use crate::agent::AGENT_RULES;
 const CHAT_RULES: &str = "Text chat only. Do not use tools, access files, or execute commands.";
 const PLAN_STOP: &str = "The user reviews this plan in Skiff. Stop here and make no changes.";
 
@@ -50,6 +50,23 @@ fn bridge() -> Result<PathBuf, String> {
         return Err(format!("Claude Code를 실행할 수 없습니다. {} · 설정 → 에이전트에서 확인하세요.",m.note()));
     }
     let dir=tools_dir().and_then(|p| sdk_dir(&p)).ok_or("Claude Agent SDK를 찾지 못했습니다.")?;
+    #[cfg(feature = "smoke")]
+    if let Ok(id) = std::env::var("SKIFF_RESTART_TEST") {
+        // A killed test daemon skips thread-local cleanup.
+        // Put the bridge under the disposable profile so the fixture cleans
+        // it up even then. Only the installed SDK's import location differs.
+        let key = uuid::Uuid::parse_str(&id).map_err(|_| "temporary profile id")?;
+        let root = std::env::temp_dir().join(format!("skiff-restart-{key}"));
+        if !root.join("registry.json").is_file() {
+            return Err("temporary profile missing".into());
+        }
+        let sdk = dir.join("node_modules").join(SDK).join("sdk.mjs");
+        let url = tauri::Url::from_file_path(sdk).map_err(|_| "temporary SDK import")?;
+        let source = BRIDGE.replacen(&format!("'{SDK}'"), &json!(url.as_str()).to_string(), 1);
+        let path = root.join(format!("bridge-{}.mjs", uuid::Uuid::new_v4()));
+        std::fs::write(&path, source).map_err(|_| "temporary bridge")?;
+        return Ok(path);
+    }
     #[cfg(any(test, feature = "smoke"))]
     if std::env::var("SKIFF_INVENTORY_LIVE").as_deref()==Ok("1") {
         // Let Node find the installed SDK without overwriting a released app's bridge.
@@ -225,8 +242,8 @@ fn models_view(list: &Value) -> Value {
             .iter()
             .filter_map(|m| {
                 let id = m["value"].as_str().filter(|id| crate::agent::valid_model(id))?;
-                Some(json!({"id":id,"name":clip(m["displayName"].as_str().unwrap_or(id), 60),
-                    "description":clip(m["description"].as_str().unwrap_or_default(), 200),"default":id == DEFAULT_MODEL}))
+                Some(crate::agent::effort::options(json!({"id":id,"name":clip(m["displayName"].as_str().unwrap_or(id), 60),
+                    "description":clip(m["description"].as_str().unwrap_or_default(), 200),"default":id == DEFAULT_MODEL}),m,false))
             })
             .take(20)
             .collect::<Vec<_>>())
@@ -386,6 +403,7 @@ fn progress_kind(name: &str) -> Option<&'static str> {
 }
 pub(crate) fn exchange(
     model: &str,
+    effort: Option<&str>,
     prompt: String,
     images: &[String],
     mode: Mode,
@@ -416,11 +434,14 @@ pub(crate) fn exchange(
     start["cwd"] = json!(plain(&dir));
     start["claude"] = json!(claude_path()?);
     start["model"] = json!(model);
+    if let Some(level) = effort { start["effort"] = json!(level); }
     start["resume"] = json!(prior);
     let (_child, mut input, rx) = crate::agent::start_provider(startup_retries, &cancelled, &mut event, || spawn(&dir))?;
     if !event(json!({"sending":true})) {
         return Err("stopped".into());
     }
+    #[cfg(feature = "smoke")]
+    event(json!({"effortProbe":{"model":start.get("model"),"effort":start.get("effort")}}));
     send(&mut input, json!({"start":start}))?;
     let begun = Instant::now();
     let mut last = Instant::now();
@@ -646,7 +667,7 @@ mod tests {
     }
     fn turn(mode: Mode, prompt: &str, answer: &str) -> (Result<String, String>, Vec<Value>) {
         let seen = std::cell::RefCell::new(vec![]);
-        let reply = exchange("haiku", prompt.into(), &[], mode, None, 0, || false, |v| {
+        let reply = exchange("haiku", None, prompt.into(), &[], mode, None, 0, || false, |v| {
             seen.borrow_mut().push(v);
             true
         }, |id| {
@@ -660,7 +681,7 @@ mod tests {
     #[ignore = "uses the Claude Code sign-in on a temporary fixture"]
     fn live_steer() {
         crate::agent::live_steer(|mode, prompt, event, steer| {
-            exchange("haiku", prompt, &[], mode, None, 0, || false, event, |_| None, steer)
+            exchange("haiku", None, prompt, &[], mode, None, 0, || false, event, |_| None, steer)
         });
     }
     #[test]

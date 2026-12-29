@@ -109,7 +109,7 @@ function roleProfileEditor(grants,saving){
     draw(key)
    };
    if(p){
-    const model=field('model'),provider=p.provider||stateProvider();
+    const model=field('model'),provider=p.provider||stateProvider(edit);
     // An offline or changed provider must not silently reset a stored model.
     if(provider&&typeof workerModels==='function')workerModels(provider).then(list=>{
      if(!alive()||field('model')!==model||!Array.isArray(list))return;
@@ -145,9 +145,14 @@ function roleProfileEditor(grants,saving){
   };
   if(panel.open)panel.ontoggle()
  }
- function stateProvider(){
+ function stateProvider(edit){
   if(typeof state==='undefined')return null;
-  return state.workerDefaults?.provider||(typeof cur==='function'&&cur()?.provider)||'codex'
+  const current=typeof cur==='function'&&cur();
+  if(typeof modelDefault==='function'){
+   const active=current&&typeof projectFor==='function'&&projectFor(current)?.id===edit.id;
+   return modelDefault(edit,true)?.provider||(active&&current.provider)||modelDefault(edit)?.provider||'codex'
+  }
+  return state.workerDefaults?.provider||current?.provider||'codex'
  }
  return {group,mount,changes,policy,
   refresh(edit){const s=drafts.get(edit);if(s?.open)s.draw?.()},

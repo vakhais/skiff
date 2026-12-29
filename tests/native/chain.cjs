@@ -30,7 +30,7 @@ async function check([hostId,viewerId]){
  const put=(name,file,text,mode)=>{const at=home.at(name,file);fs.mkdirSync(path.dirname(at),{recursive:true});fs.writeFileSync(at,text);if(mode)fs.chmodSync(at,mode)};
  // What was asked, by the first word of its task.
  const asked=()=>home.calls().filter(c=>c.prompt),count=()=>asked().length;
- const kind=({prompt:p})=>p.startsWith('Decide whether')?'plan':p.startsWith('현재 레포의 담당 작업')?'check':p.includes('작업 결과를 한국어로 종합')?'summary':p.split(/\s/)[0];
+ const kind=({prompt:p})=>p.startsWith('Decide whether')?'plan':p.startsWith('현재 레포의 담당 작업')?'check':p.includes('사용자의 질문에 먼저 답하고')?'summary':p.split(/\s/)[0];
  const kinds=(since=0)=>asked().slice(since).map(kind).sort();
  const of=name=>only(asked().filter(c=>kind(c)===name));
  const team=async id=>{const r=only(await home.read('SELECT state,plan,result FROM finales WHERE id=?',id));return {...r,plan:JSON.parse(r.plan),result:JSON.parse(r.result||'{}')}};
@@ -43,7 +43,7 @@ async function check([hostId,viewerId]){
  const question=async main=>{const a=(await own(main,'status')).applies[0],t=only(a.targets);assert.deepEqual([a.block,t.status,t.hooks,t.granted],['hooks','hooks',[hookFile],false]);return {id:a.id,scope:t.scope}};
  let failed;
  try{
-  const first={'Decide whether to delegate':plan(['step-app',1],['step-hook',2],['step-next',2,2]),'SKIFF_PASS를 단독으로 쓰세요':'SKIFF_PASS','작업 결과를 한국어로 종합':report,
+  const first={'Decide whether to delegate':plan(['step-app',1],['step-hook',2],['step-next',2,2]),'SKIFF_PASS만 쓰세요':'SKIFF_PASS','repairs는 보고 이후':report,
    'step-app':'[write:a.txt] 하나','step-hook':hook('changed.log','[half:note.txt] [write:'+hookFile+']'),'step-next':'[write:next.txt] 이어서 [until:next]'};
   stage('start host');await home.start({SKIFF_CRASH_AT:'follow'});home.say(first);
   // Both repositories have a hook of the user. The combined test wants what

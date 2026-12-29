@@ -5,7 +5,7 @@ const source=fs.readFileSync(path.join(__dirname,'codex.js'),'utf8');
 function setup(){
  const calls=[],drawn=[],ctx={
   desktop:{enabled:true},ui:{},projectHome:()=>false,remoteUI:{current:()=>null},
-  cur:()=>({localId:'one'}),localRoot:()=>({id:'one',name:'repo'}),
+  projectFor:()=>null,cur:()=>({localId:'one'}),localRoot:()=>({id:'one',name:'repo'}),
   localHost:()=>({command:(name,args)=>new Promise((resolve,reject)=>calls.push({name,args,resolve,reject}))}),
   refreshSettings:n=>drawn.push(n)
  };

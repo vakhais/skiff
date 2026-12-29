@@ -36,6 +36,7 @@ const accents=[
  ['티타늄','C7CCD6','E4E7EE','262930','151618 0E0F10 101112 0D0E10 F1F2F4 8E929B C7CCD6 C7CCD6 101113 74B596 DC7E7E D4B274 8DA7C4'],
  ['더스크','A99AD1','C6BAE8','2B243D','181423 110E18 130F1B 0E0B15 F1EEF8 948BA9 A99AD1 A99AD1 120E1A 78BC9D E2828B DBB576 8CA8D8'],
  ['코퍼','CC9E7D','E1BAA0','322921','1A1612 13100D 15120E 100D0A F3EDE6 9A8E82 CC9E7D CC9E7D 14100C 7EB894 E07E77 E0B56E 8AA6BE'],
+ ['차콜','99ACD2','BBCAEA','303236','202123 171819 202123 18191B EAEAEC A0A4AF 99ACD2 99ACD2 171819 83C6A0 EF928E E6B978 90B5D7'],
  ['뉴트럴','8294C4','A3B4DF','2B2B2D','181818 111112 111112 131314 ECECED A2A2A7 8294C4 8294C4 111112 6FBF94 E27D7D D9A956 7B9DBB']
 ];
 const neutralId=slateId+4;
@@ -46,7 +47,8 @@ const surfacePalettes={
  [slateId+1]:{rail:'#09090A',insp:'#101113',user:'#222428',comp:'#1A1C20',compHead:'#141519',hover:'rgba(255,255,255,0.055)',elev:'rgba(255,255,255,0.042)',border:'#24262B',borderSub:'#1C1E22',borderStrong:'#363941',fg2:'#ACAFB8',fg3:'#8B9097',fg4:'#52565F',sendBg:'#ECEEF2',sendFg:'#101113',sendHover:'#FFFFFF',topLight:'rgba(255,255,255,0.06)',shadowComp:'0 12px 32px rgba(0,0,0,0.48)',synKw:'#B5BCC9',synVar:'#D6BA8A',synStr:'#8AC4A7',synOp:'#828791',synFn:'#DCE0E7',synDel:'#DF9999'},
  [slateId+2]:{rail:'#0B0910',insp:'#120F1A',user:'#262038',comp:'#1D182B',compHead:'#161221',hover:'rgba(196,182,240,0.065)',elev:'rgba(196,182,240,0.052)',border:'#29223A',borderSub:'#1F1A2D',borderStrong:'#3C3254',fg2:'#B3ABC7',fg3:'#9189A5',fg4:'#58506B',sendBg:'#BDB0E2',sendFg:'#120E1A',sendHover:'#D4CAF0',topLight:'rgba(225,212,255,0.065)',shadowComp:'0 12px 34px rgba(6,4,12,0.54)',synKw:'#B8A8E2',synVar:'#DDBB88',synStr:'#8EC9AE',synOp:'#8B82A3',synFn:'#DDD7ED',synDel:'#E39AA0'},
  [slateId+3]:{rail:'#0D0B09',insp:'#14110E',user:'#29221B',comp:'#201B16',compHead:'#181410',hover:'rgba(235,206,178,0.06)',elev:'rgba(235,206,178,0.05)',border:'#2E261F',borderSub:'#231D17',borderStrong:'#43372C',fg2:'#B9ADA1',fg3:'#988D81',fg4:'#5C5248',sendBg:'#D9AD8D',sendFg:'#14100C',sendHover:'#EAC6AB',topLight:'rgba(255,232,210,0.06)',shadowComp:'0 12px 34px rgba(8,5,3,0.55)',synKw:'#D9AC8C',synVar:'#DFC08A',synStr:'#93C4A3',synOp:'#8F8276',synFn:'#E5DCD2',synDel:'#E49993'},
- [neutralId]:{rail:'#0C0C0D',insp:'#151516',user:'#262628',comp:'#1F1F20',compHead:'#1A1A1B',hover:'rgba(255,255,255,0.05)',elev:'rgba(255,255,255,0.045)',border:'#2A2A2C',borderSub:'#212123',borderStrong:'#3A3A3D',fg2:'#B4B4B8',fg3:'#A2A2A7',fg4:'#8C8C92',sendBg:'#ECECED',sendFg:'#111112',sendHover:'#FFFFFF',topLight:'rgba(255,255,255,0.055)',shadowComp:'0 12px 32px rgba(0,0,0,0.44)',synKw:'#98A9D9',synVar:'#D4B584',synStr:'#8AC4A6',synOp:'#8A8A90',synFn:'#DCDCDF',synDel:'#DE9595'}
+ [neutralId]:{rail:'#171819',insp:'#1B1C1E',user:'#303134',comp:'#2A2B2E',compHead:'#2A2B2E',hover:'rgba(255,255,255,0.055)',elev:'rgba(255,255,255,0.045)',border:'#2E3033',borderSub:'#282A2C',borderStrong:'#424448',fg2:'#C4C7CF',fg3:'#A0A4AF',fg4:'#8E939D',sendBg:'#EAEAEC',sendFg:'#171819',sendHover:'#FFFFFF',topLight:'rgba(255,255,255,0.05)',shadowComp:'none'},
+ [neutralId+1]:{rail:'#0C0C0D',insp:'#151516',user:'#262628',comp:'#1F1F20',compHead:'#1A1A1B',hover:'rgba(255,255,255,0.05)',elev:'rgba(255,255,255,0.045)',border:'#2A2A2C',borderSub:'#212123',borderStrong:'#3A3A3D',fg2:'#B4B4B8',fg3:'#A2A2A7',fg4:'#8C8C92',sendBg:'#ECECED',sendFg:'#111112',sendHover:'#FFFFFF',topLight:'rgba(255,255,255,0.055)',shadowComp:'0 12px 32px rgba(0,0,0,0.44)',synKw:'#98A9D9',synVar:'#D4B584',synStr:'#8AC4A6',synOp:'#8A8A90',synFn:'#DCDCDF',synDel:'#DE9595'}
 };
 const variables = ['base','surface','bar','code','fg','dim','tone','action','on','ok','err','warn','blue'];
 const auroraId=themes.findIndex(t=>t[0]==='오로라');
@@ -59,6 +61,8 @@ defaultKeys.nextAttention='Ctrl+Shift+U';
 keyNames.nextAttention='다음 확인할 대화';
 defaultKeys.new='Ctrl+N';
 keyNames.new='새 대화';
+defaultKeys.settings='Ctrl+,';
+keyNames.settings='설정';
 const displayKey = v => v?v.replace('Ctrl',mac?'⌘':'Ctrl').replace('Alt',mac?'⌥':'Alt').replace('ArrowUp','↑').replace('Backquote',String.fromCharCode(96)):'미지정';
 const patches = [
  ['scripts/deploy.sh',18,['  PREV=$(current_tag)','- deploy latest','+ deploy "$TAG"','+ healthcheck --tries 3 || rollback "$PREV"']],

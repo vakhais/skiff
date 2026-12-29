@@ -94,7 +94,7 @@ const newChat=(()=>{
   const x=pending(),cap=localRoot(s)?.level||0;
   if(!x||x.id!==s.uid||x.text!==text.trim())return;
   if(x.plan)planSessions.add(s.uid);
-  if(x.model)s.agentModel=x.model;
+  if(x.model)selectModel(s,x.model,x.effort);
   st.choose=!Number.isInteger(x.mode)||x.mode===5||x.mode>cap;
   setMode(s,st.choose?Math.min(2,cap):x.mode)
  }
@@ -120,10 +120,30 @@ const newChat=(()=>{
  const startable=g=>startMembers(g).length>0;
  const groups=()=>explorerModel().groups.filter(startable);
  const any=()=>nativeProjects()&&groups().length>0;
- // Last used project first, so a start from an empty view does not guess.
+ // Keep only opaque IDs here. A suggestion can choose a repository on the
+ // selected owner. It can never switch the owner, revive a grant or redirect
+ // a draft already bound to another target.
+ const lastKey=textKey+'.target';
+ function lastStart(){
+  try{return JSON.parse(localStorage.getItem(lastKey))}catch{return null}
+ }
+ function rememberStart(v){
+  try{localStorage.setItem(lastKey,JSON.stringify({project:v.group.id,member:v.member.id,repo:v.root.id}))}catch{}
+ }
  function suggested(){
-  const model=explorerModel(),own=model.forLocal(projectFor(cur())?.id);
-  return own&&startable(own)?own:groups()[0]
+  const model=explorerModel(),room=remoteUI.current();
+  const own=room?model.forRoom(room):model.forLocal(projectFor(cur())?.id);
+  if(own&&startable(own)&&(room||!projectHome()))return own;
+  const last=lastStart(),all=model.groups.filter(startable);
+  return all.find(g=>g.id===last?.project&&startMembers(g).some(m=>m.id===last.member&&m.roots.some(r=>r.id===last.repo)))||
+   (own&&startable(own)?own:all[0])
+ }
+ function suggestedRepo(project,filter,room){
+  const {member}=pickStart(candidates(project,filter),{},filter);
+  if(!member?.roots.length)return null;
+  const last=lastStart(),id=room?room.target:cur().localId;
+  if(!st&&!ui.botPage&&(room||!projectHome())&&member.peer===(room?.peer||'')&&member.roots.some(r=>r.id===id))return id;
+  return last?.project===project.id&&last.member===member.id&&member.roots.some(r=>r.id===last.repo)?last.repo:null
  }
  function forget(s){
   if(!s||state.sessions.includes(s))return;
@@ -135,11 +155,14 @@ const newChat=(()=>{
   if(!filter&&!candidates(project).length)return toast('이 프로젝트에서 새 대화를 시작할 수 있는 컴퓨터가 없어요.');
   if(filter&&!startMembers(project).some(m=>(m.peer||'local')===filter))return toast('표시 중인 컴퓨터에 이 프로젝트가 없어요.');
   closeProjectPage(false);
+  const room=remoteUI.current();
+  const repo=suggestedRepo(project,filter,room);
+  const origin=ui.botPage||!st?{room:room?remoteUI.bookmark():null,bot:ui.botPage,expanded:ui.expanded}:st.origin;
   remoteUI.leave();
   if(!st||st.project!==project.id||filter&&st.filter!==filter){
    forget(st?.chat);
-   st={project:project.id,key:project.key,filter,member:null,repo:null,hidden:privateDraft,models:new Map(),
-    provider:st?.provider||cur().provider||agentProviders.find(p=>p.ready)?.id||'codex',chat:null};
+   st={project:project.id,key:project.key,filter,member:null,repo,hidden:privateDraft,models:new Map(),efforts:new Map(),choices:new Map(),
+    provider:st?.provider||room?.provider||cur().provider||agentProviders.find(p=>p.ready)?.id||'codex',chat:null};
    settle();
    // Not today's defaults: another computer or agent would run it again.
    const x=pending();
@@ -149,20 +172,59 @@ const newChat=(()=>{
     if(x.peer){
      st.plan=!!x.plan;
      if(![2,4].includes(x.mode))st.choose=true;else st.mode=x.mode;
-     if(x.model)st.models.set(x.provider,x.model)
+     if(x.model){st.models.set(x.provider,x.model);if(x.effort)st.efforts.set(x.provider,{[x.model]:x.effort})}
     }
    }
   }
+  st.origin=origin;
   finishMark();
   ui.botPage=false;ui.expanded=false;ui.drawer=false;ui.mobileTool=false;ui.detail=null;git=null;
   update();focus()
+ }
+ // A provider thread cannot be reopened by another provider. Only an
+ // explicit "새 대화" selection opens this empty start screen.
+ function other(project,host,repo,provider,model,effort){
+  if(!project||sending)return false;
+  const member=startMembers(project).find(m=>(m.peer||'local')===host&&m.roots.some(r=>r.id===repo));
+  if(!member)return toast('이 컴퓨터에서 저장소를 확인할 수 없어요.');
+  open(project,host);
+  if(!st)return false;
+  selectSource(member,{id:repo});
+  Object.assign(st,{member:member.id,repo,provider,fixed:true});
+  rememberModel(provider,model,effort);refresh();focus();
+  return false
+ }
+ // The two machines can report different model lists for the same CLI.
+ // Restore an explicit choice only when returning to its original target.
+ function selectSource(member,root){
+  const id=spot(member,root);
+  if(st.source&&st.source!==id){
+   const {provider,models,efforts,fixed}=st;
+   st.choices.set(st.source,{provider,models,efforts,fixed});
+   Object.assign(st,st.choices.get(id)||{provider,models:new Map(),efforts:new Map(),fixed:false})
+  }
+  st.source=id
+ }
+ function rememberModel(provider,model,effort){
+  const choices={...st.efforts.get(provider)};
+  rememberLevel(choices,provider,model,effort);
+  st.models.set(provider,model);st.efforts.set(provider,choices)
  }
  function close(){
   if(!st)return;
   if(!text)rememberPrivacy(false);
   forget(st.chat);st=null;git=null;ticket++
  }
- function leave(){if(sending)return;close();update();focusDraft()}
+ function leave(){
+  if(sending||!st)return;
+  const origin=st.origin;
+  close();
+  if(origin?.room&&remoteUI.revisit(origin.room))return;
+  ui.botPage=!!origin?.bot;ui.expanded=!!origin?.expanded;
+  update();
+  if(ui.botPage)$('#botDraft')?.focus();
+  else if(!ui.expanded)focusDraft()
+ }
  function focus(){
   const el=$('#newChatText');
   if(!el)return;
@@ -178,25 +240,30 @@ const newChat=(()=>{
   if(member&&!st.member)st.member=member.id;
   if(member&&st.member!==member.id)st.member=member.id;
   if(root&&!st.repo)st.repo=root.id;
+  if(member&&root)selectSource(member,root);
   const offline=!!member?.peer&&remoteUI.offline(member.peer);
   const providers=!root?[]:member.peer?root.choices.map(id=>({id,name:providerNames[id]||id,ready:true})):agentProviders;
-  const ready=providers.filter(p=>p.ready),provider=(ready.find(p=>p.id===st.provider)||(!st.fixed&&ready[0]))?.id||null;
-  const note=member?.pending?'연결 확인 중…':offline&&!(root&&remoteUI.keeps(member.peer))?hostName(member)+' 연결이 끊겼어요.':!member?'실행 컴퓨터를 다시 선택하세요.':!root?'레포를 다시 선택하세요.':!provider?'사용할 수 있는 에이전트가 없어요.':'';
+  const preset=!st.fixed&&root?(member?.peer?root.first?.preferred:modelDefault(projectFor({localId:root.id}))):null;
+  const ready=providers.filter(p=>p.ready),provider=(ready.find(p=>p.id===(preset?.provider||st.provider))||(!st.fixed&&!preset&&ready[0]))?.id||null;
+  const note=member?.pending?'연결 확인 중…':offline&&!(root&&remoteUI.keeps(member.peer))?hostName(member)+' 연결이 끊겼어요.':!member?'실행 컴퓨터를 다시 선택하세요.':!root?'레포를 다시 선택하세요.':!provider?ready.length?'선택한 에이전트를 사용할 수 없어요. 다른 에이전트를 선택하세요.':'사용할 수 있는 에이전트가 없어요.':'';
   const v={all,group,members,member,root,providers,provider,offline,note};
   if(note)return v;
   const peer=member.peer,chat=peer?null:chatFor(root,provider);
   const cap=peer?root.first?.cap:root.level,mode=st.mode??(chat?modeOf(chat):defaultMode(cap??2));
   const plan=st.plan??(chat&&planSessions.has(chat.uid))??false;
   const model=st.models.get(provider)??(peer?root.first?.models?.[provider]:modelOf(chat))??null;
-  const block=peer&&st.hidden?'비공개 대화는 이 기기에서만 시작할 수 있어요. 실행 컴퓨터를 되돌리거나 공유를 선택하세요.':
+  const effort=provider==='antigravity'?undefined:st.efforts.has(provider)?st.efforts.get(provider)?.[model]:
+   preset?.provider===provider&&preset.model===model?preset.effort:chat?.effort;
+  const block=peer&&effort&&!root.first?.effortSupport?'추론 강도를 유지하려면 실행 컴퓨터의 Skiff를 업데이트하세요.':
+   peer&&st.hidden?'비공개 대화는 이 기기에서만 시작할 수 있어요. 실행 컴퓨터를 되돌리거나 공유를 선택하세요.':
    peer&&(!root.first||!root.hosted)?'첫 메시지 설정을 사용하려면 실행 컴퓨터의 Skiff를 업데이트하세요.':
    st.choose||mode>cap||peer&&mode<2?'이 컴퓨터에서 사용할 실행 모드를 선택하세요.':'';
   if(chat&&!block){
    if(st.mode!=null)setMode(chat,mode);
    if(plan)planSessions.add(chat.uid);else planSessions.delete(chat.uid);
-   if(st.models.has(provider))chat.agentModel=model
+   if(st.models.has(provider)){chat.efforts={...st.efforts.get(provider)};selectModel(chat,model,effort)}
   }
-  return {...v,cap,chat,first:{mode,plan,model},block}
+  return {...v,cap,chat,first:{mode,plan,model,...(effort?{effort}:{})},block}
  }
  const hostName=m=>m.peer?m.host||remoteUI.peers()[m.peer]?.name||'기본 컴퓨터':remoteUI.machine();
  // A real session object that is not in the workspace yet. Mode, plan, model
@@ -217,10 +284,10 @@ const newChat=(()=>{
  function bar(v){
   const {all,group,members,member,root}=v;
   const repos=member?.roots||[];
-  return picker('startProject','프로젝트',all.map(g=>[g.id,g.name]),group?.id)+
+  return (members.length?ic('Monitor',13)+picker('startComputer','실행 컴퓨터',members.map(m=>[m.id,hostName(m)]),member?.id):'')+
+   ic('Folder',13)+picker('startProject','프로젝트',all.map(g=>[g.id,g.name]),group?.id)+
    (repos.length>1||repos.length&&repos[0].name!==group.name?'<span class="newSlash" aria-hidden="true">/</span>'+picker('startRepo','시작 레포',repos.map(r=>[r.id,r.name]),root?.id):'')+
-   (root?.branch?fact('브랜치',root.branch):'')+
-   (members.length?picker('startComputer','실행 컴퓨터',members.map(m=>[m.id,hostName(m)]),member?.id):'')+
+   (root?.branch?ic('GitBranch',13)+fact('브랜치',root.branch):'')+
    (member&&root?privacy(root,member.peer):'')
  }
  function privacy(root,peer){
@@ -230,12 +297,12 @@ const newChat=(()=>{
  }
  function foot(v){
   const s=v.chat,agent=!!v.member?.peer||s&&agentOn(s),picked=s&&pickedFiles.get(s.uid);
-  const tools=v.first?ib('newChat:pick','Paperclip',agent?'파일 선택 · 메시지에 경로 참조':picked?'파일 다시 선택 · '+picked.files.length+'개 선택됨':'보낼 파일 선택 · 최대 8개','cIc',15)+
+  const tools=v.first?ib('newChat:pick','Plus',agent?'파일 선택 · 메시지에 경로 참조':picked?'파일 다시 선택 · '+picked.files.length+'개 선택됨':'보낼 파일 선택 · 최대 8개','cIc',15)+
    (picked&&!agent?'<small>'+picked.files.length+'개</small>':'')+
    liveModeTools(v.first.mode,v.first.plan,v.cap==null?'미확인':levelName({level:v.cap}),'newChat:modes',agent):'';
   const label=v.provider?providerNames[v.provider]||v.provider:'에이전트 선택';
-  const agentButton=v.providers.length?btn('newChat:agents',(v.provider?providerMark(v.provider):'')+'<span class="cut">'+esc(label)+'</span>'+ic('ChevronDown',12),'cPill dockAgent','에이전트 · '+label,'aria-haspopup="listbox" aria-expanded="false"'):'';
-  return liveDockBar({tools,agent:agentButton,modelGo:v.first&&'newChat:models',model:dockModelLabel(v.first?.model),
+  const agentButton=!v.first&&v.providers.length?btn('newChat:agents',(v.provider?providerMark(v.provider):'')+'<span class="cut">'+esc(label)+'</span>'+ic('ChevronDown',12),'cPill dockAgent','에이전트 · '+label,'aria-haspopup="listbox" aria-expanded="false"'):'';
+  return liveDockBar({tools,agent:agentButton,provider:v.provider,modelGo:v.first&&'newChat:models',model:pickedModel(v.provider,v.first?.model,v.first?.effort),
    actions:btn('newChat:send',sending?'<i class="spin"></i>':ic('ArrowUp',15),'sendIcon',sending?'대화를 만드는 중':'대화 시작 · Enter',v.note||v.block||sending?'disabled':'')})
  }
  function gitPanel(v){
@@ -275,8 +342,8 @@ const newChat=(()=>{
    '','<div id="newChatGit" class="rvSide newGit">'+panel+'</div>',!v.root,
    '<section class="newChat composer liveComposer" aria-label="새 대화">'+
    '<div id="newChatNote" role="status">'+esc(v.group?v.note||v.block:'프로젝트를 다시 선택하세요.')+'</div>'+
-   '<div id="newChatBar" class="row">'+bar(v)+'</div><div class="entry compDock"><div id="newChatRefs">'+pickedRefs.startChips()+'</div>'+
-   '<textarea id="newChatText" rows="3" aria-label="새 대화 메시지" placeholder="메시지를 입력하세요…"'+(sending?' readonly':'')+'>'+esc(text)+'</textarea>'+
+   '<div class="entry compDock"><div id="newChatBar" class="row">'+bar(v)+'</div><div id="newChatRefs">'+pickedRefs.startChips()+'</div>'+
+   '<textarea id="newChatText" rows="2" aria-label="새 대화 메시지" placeholder="메시지 입력"'+(sending?' readonly':'')+'>'+esc(text)+'</textarea>'+
    '<div id="newChatFoot" class="row inputBar compFoot">'+foot(v)+'</div></div></section>')
  }
  // Catalog updates arrive while the user types. Never replace the text field.
@@ -286,6 +353,7 @@ const newChat=(()=>{
   for(const [id,html] of [['newChatBar',bar(v)],['newChatFoot',foot(v)],['newChatNote',esc(v.group?v.note||v.block:'프로젝트를 다시 선택하세요.')],['newChatRefs',pickedRefs.startChips()],['newChatGit',panel]]){
    const el=$('#'+id),kept=document.createElement('div');kept.innerHTML=html;
    if(!el||el.innerHTML===kept.innerHTML)continue;
+   if(id==='newChatFoot'){patchLiveContent(el,html,true);continue}
    const inside=el.contains(document.activeElement)?document.activeElement:null,key=inside&&(inside.id?'#'+inside.id:'[data-go="'+inside.dataset.go+'"]');
    el.replaceChildren(...kept.childNodes);
    if(key)$(key,el)?.focus({preventScroll:true})
@@ -357,7 +425,7 @@ const newChat=(()=>{
    if(submit)checkpoint(v,id,body,cites);
    if(v.member.peer){
     const made=await remoteUI.start(v.member.peer,v.root.id,v.provider,{id,text:submit?body:'',cites,first:v.first,here,
-     opened:(key,sent)=>{if(submit){setText('');handed()}sent?pickedRefs.clear('@new'):pickedRefs.move('@new',key);ids.drop(at);close()}});
+     opened:(key,sent)=>{rememberStart(v);if(submit){setText('');handed()}sent?pickedRefs.clear('@new'):pickedRefs.move('@new',key);ids.drop(at);close()}});
     // It was made while another view was open. What was picked needs its id.
     if(!made&&!refs.length)ids.drop(at);
     return made
@@ -373,6 +441,7 @@ const newChat=(()=>{
    if(submit){s.draft=body;s.first=first;clearTimeout(saveText);text=''}
    s.refs.push(...refs.map(({at,...r})=>r));
    state.sessions.push(s);sending=false;owned=true;
+   rememberStart(v);
    const kept=release(s,at);
    openSession(state.sessions.length-1);focusDraft();
    if(submit)await send();
@@ -400,20 +469,24 @@ const newChat=(()=>{
    st.mode=n;st.choose=false;refresh()
   },plan:v.first.plan,togglePlan:(v.member.peer||agentOn(s))&&(()=>{if(valid()){st.plan=!v.first.plan;refresh()}})});
   if(go==='models'){
-   const select=id=>{
-    if(!valid())return;
-    st.models.set(v.provider,id);
-    if(s){(state.agentModels||={})[s.provider]=id;save()}
-    refresh()
-   };
-   if(s)return modelMenu(s,anchor,select);
-   if(v.offline||!v.root.first)return toast('실행 컴퓨터에 연결되면 모델을 선택할 수 있어요.');
-   skiffMenus.list(anchor,[{label:'모델 목록을 불러오는 중…',disabled:true}],{name:'모델',width:300});
-   try{
-    const models=await remoteUI.rpc(v.member.peer,{op:'models',target:v.root.id,provider:v.provider});
-    if(valid()&&anchor.isConnected&&skiffMenus.isOpen(anchor))showModelList(anchor,models,v.first.model,providerNames[v.provider],select)
-   }catch(e){if(valid()&&skiffMenus.isOpen(anchor)){skiffMenus.close();toast(String(e))}}
-   return
+   if(v.offline)return toast('실행 컴퓨터에 연결되면 모델을 선택할 수 있어요.');
+   return openModels(anchor,{
+    provider:v.provider,providers:v.providers.map(p=>p.id),valid,
+    model:v.first.model,effort:v.first.effort,efforts:st.efforts.get(v.provider),
+    supported:!v.member.peer||!!v.root.first?.effortSupport,
+    load:id=>{
+     const p=v.providers.find(p=>p.id===id);
+     if(!p?.ready)throw Error(p?agentSetupHint(p):'에이전트 설정을 확인하세요.');
+     return v.member.peer?remoteUI.rpc(v.member.peer,{op:'models',target:v.root.id,provider:id}):workerModels(id)
+    },
+    select:(model,effort,id)=>{
+     if(!valid())return false;
+     rememberModel(id,model,effort);
+     st.provider=id;st.fixed=true;
+     if(!v.member.peer){(state.startModels||={})[id]=model;save()}
+     refresh()
+    }
+   })
   }
   if(go==='pick'){
    if(v.member.peer){
@@ -438,5 +511,5 @@ const newChat=(()=>{
  }
  document.addEventListener('input',e=>{if(e.target.id==='newChatText')setText(e.target.value)});
  document.addEventListener('change',e=>{if(st&&e.target.closest?.('#newChatBar'))choose(e.target.id,e.target.value)});
- return {place,insert,active,any,suggested,open,close,leave,focus,page,refresh,create,action,choose,state:()=>st&&{...st,sending,text},view}
+ return {place,insert,active,any,suggested,open,other,close,leave,focus,page,refresh,create,action,choose,state:()=>st&&{...st,sending,text},view}
 })();

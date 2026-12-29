@@ -361,7 +361,12 @@ fn a_push_that_waited_for_the_decision_goes_on_in_one_request() {
             let v = altered(&l, &s);
             l.remote("remote.git");
             let commit = v["commit"].as_str().unwrap().to_owned();
-            let ask = asks(&l, &s, "커밋하고 올려 줘", wants.len() == 1);
+            let far = wants.len() == 1;
+            let ask = asks(&l, &s, "커밋하고 올려 줘", far);
+            if crash {
+                let path = if far { "$.effort" } else { "$.turn.effort" };
+                l.exec(&format!("UPDATE requests SET body=json_set(body,'{path}','high') WHERE id='{ask}'"));
+            }
             let boot = l.sql(&format!("SELECT json_extract(body,'$.boot') FROM requests WHERE id='{ask}'"));
             with_test_tool_run(&ask, || {
                 let t = l.turn(&s, &ask, json!({}), &[]);
@@ -390,7 +395,11 @@ fn a_push_that_waited_for_the_decision_goes_on_in_one_request() {
             let turn: Value = serde_json::from_str(&turn[0]).unwrap();
             // What was attached to the first one stays with it. Nor does a new
             // host take it for its own, which full access depends on.
-            assert_eq!(turn, json!({"provider":"codex","model":"m","workspace":{"session":s,"agent":true,"project":l.projects[0].0,"tier":4}}));
+            let mut expected = json!({"provider":"codex","model":"m","workspace":{"session":s,"agent":true,"project":l.projects[0].0,"tier":4}});
+            if crash {
+                expected["effort"] = json!("high");
+            }
+            assert_eq!(turn, expected);
             assert_eq!(l.sql(&format!("SELECT json_extract(body,'$.boot') FROM requests WHERE session='{s}' AND id<>'{ask}' AND device='local'")), boot);
             assert_eq!((l.hooks_ran(), l.kinds("commit"), l.picks(&s).len()), (1, vec!["done ".to_owned()], 1));
             // It is about this commit alone, so it does not stand in its way.

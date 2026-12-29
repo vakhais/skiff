@@ -3,6 +3,7 @@
 //! this on for the project. The other computer names no folder and no command.
 //! The work runs as the same durable team that a window starts here.
 use super::*;
+use crate::host::apply::followup::group;
 use crate::host::intent;
 
 const CHANGED: &str = "공유 범위나 실행 권한이 바뀌어 여러 레포 작업을 보류했습니다.";
@@ -49,7 +50,7 @@ fn scope(h: &Host, r: &Remote, room: &Value, sid: &str, device: &str) -> Option<
 }
 
 /// Repositories the message names with @. A Korean particle may follow.
-fn named(prompt: &str, repos: &[Value]) -> Vec<usize> {
+pub(in crate::host) fn named(prompt: &str, repos: &[Value]) -> Vec<usize> {
     let lower = prompt.to_lowercase();
     let mut out = vec![];
     for word in lower.split(|c: char| c.is_whitespace() || c == ',').filter_map(|w| w.strip_prefix('@')) {
@@ -87,6 +88,52 @@ pub(super) fn plan(h: &Host, r: &Remote, room: &Value, sid: &str, device: &str, 
     Some(team)
 }
 
+/// Use the same main planner on the owning computer for either queue author.
+/// Only a server receipt can select this path. The window never supplies
+/// the suite, targets or a grant with the request.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::host) fn continue_order(
+    h: &Host, r: &Remote, db: &rusqlite::Connection, sid: &str, run: &str, device: &str,
+    body: &Value, start: queue::Start,
+) -> R<queue::Start> {
+    use queue::Start;
+    let args = match &start {
+        Start::Turn { args, .. } => args,
+        Start::Delegate { room, .. } => room,
+    };
+    let workspace = &args["workspace"];
+    let Some(project) = workspace["project"].as_str() else { return Ok(start) };
+    let item = queue::Followup {
+        id: run.into(), device: device.into(), text: body["text"].as_str().unwrap_or_default().into(),
+        provider: args["provider"].as_str().unwrap_or_default().into(),
+    };
+    let Some((plan, token)) = group::ordered(db, sid, project, &item)? else { return Ok(start) };
+    if workspace["agent"] != true || workspace["tier"].as_u64().unwrap_or(0) < 4 || workspace["plan"] == true
+        || workspace["worktree"] == true || body["linked"] == true
+    { return Err(CHANGED.into()); }
+    let mut team = if device == "local" {
+        let repos: Vec<_> = plan.members.iter().enumerate().map(|(i,m)|
+            json!({"project":m.project,"name":m.name,"role":"","base":i == 0})).collect();
+        json!({"device":"local","repos":repos,"command":plan.command})
+    } else {
+        let mut shared = scope(h, r, r.rooms.get(sid).ok_or(CHANGED)?, sid, device).ok_or(CHANGED)?;
+        let all = shared["repos"].as_array().ok_or(CHANGED)?;
+        let repos = plan.members.iter().map(|m| all.iter().find(|repo| repo["project"] == m.project).cloned())
+            .collect::<Option<Vec<_>>>().ok_or(CHANGED)?;
+        if shared["command"] != plan.command { return Err(CHANGED.into()); }
+        shared["repos"] = json!(repos);
+        shared
+    };
+    team["followup"] = token;
+    let (mut room, tools) = match start {
+        Start::Turn { args, room } => (json!({"workspace":args["workspace"],"provider":args["provider"],
+            "model":args["model"],"effort":args["effort"]}), room),
+        Start::Delegate { room, tools, .. } => (room, tools),
+    };
+    room["team"] = team;
+    Ok(Start::Delegate { room, tools, prompt: item.text, prior: None, images: vec![] })
+}
+
 /// What the planner is told about where the workers run.
 pub(super) fn brief(team: &Value) -> String {
     if !team.is_object() {
@@ -94,6 +141,11 @@ pub(super) fn brief(team: &Value) -> String {
     }
     let list: Vec<Value> = team["repos"].as_array().into_iter().flatten().enumerate()
         .map(|(i, x)| json!({"repo":i + 1,"name":x["name"],"role":x["role"]})).collect();
+    if let Some(writes) = team["followup"]["writes"].as_array() {
+        let targets: Vec<_> = list.iter().enumerate().filter(|(i,_)| writes.contains(&team["repos"][*i]["project"]))
+            .map(|(_,r)| r).collect();
+        return format!("This is a confirmed joint edit after the previous merge. Plan one independent edit for EACH of these repositories (data): {}. Each object must include its exact integer \"repo\". Cover all the listed repositories and only those. Never return [] for this edit. Describe the requested changes and the user's constraints only. Skiff supplies the worker execution rules separately.", json!(targets));
+    }
     format!("Project repositories (data only): {}. Every object MUST include \"repo\" as the integer index of its target repository, repeating the index for separate tasks in one repository. Choose only relevant repositories by role and goal. When more than one repository is needed, repository 1 MUST have a task, because the combined test runs there. Tasks that depend on each other within one repository may be separate tasks: name the earlier ones in dependsOn, and a task goes on in the worktree of those after they end. Every other worker has its own isolated worktree of its repository and cannot see the others.", json!(list))
 }
 
@@ -106,6 +158,7 @@ fn targets(raw: &str, count: usize) -> Vec<Option<usize>> {
 /// Whether the plan leaves the conversation's own repository. A task without
 /// a clear repository is not guessed: `launch` refuses it.
 pub(super) fn spans(team: &Value, raw: &str, own: &str) -> bool {
+    if team["followup"].is_object() { return true; }
     let Some(repos) = team["repos"].as_array() else { return false };
     targets(raw, repos.len()).iter().any(|t| t.is_none_or(|i| repos[i]["project"] != own))
 }
@@ -116,12 +169,13 @@ pub(super) struct Launch<'a> {
     pub goal: &'a str,
     pub provider: &'a str,
     pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
     pub raw: &'a str,
     pub starts: Value,
 }
 
-fn turn(session: &str, provider: &str, model: Option<&str>, prompt: &str, workspace: Value) -> Value {
-    json!({"run":uuid::Uuid::new_v4().to_string(),"session":session,"provider":provider,"model":model,"prior":null,"prompt":prompt,"workspace":workspace})
+fn turn(session: &str, provider: &str, model: Option<&str>, effort: Option<&str>, prompt: &str, workspace: Value) -> Value {
+    json!({"run":uuid::Uuid::new_v4().to_string(),"session":session,"provider":provider,"model":model,"effort":effort,"prior":null,"prompt":prompt,"workspace":workspace})
 }
 
 /// Who works in whose folder, and whom each waits for. Workers of one repository
@@ -146,6 +200,18 @@ fn folders(specs: &[RemoteWorkerSpec], picked: &[usize]) -> (Vec<usize>, Vec<Vec
     (first, after)
 }
 
+/// Git seats created while preparing a plan do not yet have a durable
+/// owner. Discard only untouched seats if a later repository fails to open.
+struct Preparing<'a>(&'a Host, Vec<Value>);
+impl Drop for Preparing<'_> {
+    fn drop(&mut self) {
+        for mut req in self.1.drain(..) {
+            req["action"] = json!("discardUnstarted");
+            let _ = crate::project::team::step(&self.0.registry, &req);
+        }
+    }
+}
+
 /// Hands the planned work to the daemon's team. The conversation's own turn
 /// ends with the reply: what waits from here on holds no slot and no folder.
 pub(super) fn launch(h: &Arc<Host>, team: &Value, specs: &[RemoteWorkerSpec], a: Launch) -> R<String> {
@@ -153,7 +219,16 @@ pub(super) fn launch(h: &Arc<Host>, team: &Value, specs: &[RemoteWorkerSpec], a:
     let rows = targets(a.raw, repos.len()).into_iter().collect::<Option<Vec<_>>>()
         .filter(|p| p.len() == specs.len()).ok_or("분배된 레포를 확인할 수 없습니다. @레포명으로 지정하세요.")?;
     let picked: Vec<usize> = specs.iter().map(|s| rows[s.row]).collect();
-    let used: Vec<usize> = (0..repos.len()).filter(|i| picked.contains(i)).collect();
+    let mut used: Vec<usize> = (0..repos.len()).filter(|i| picked.contains(i)).collect();
+    let ordered = team["followup"].is_object();
+    if ordered {
+        let assigned = json!(used.iter().map(|&i| &repos[i]["project"]).collect::<Vec<_>>());
+        if assigned != team["followup"]["writes"] {
+            return Err("후속 수정 대상과 배정된 레포가 달라 작업을 보류했습니다.".into());
+        }
+        // Unchanged members still need isolated checkouts for SKIFF_REPOS.
+        used = (0..repos.len()).collect();
+    }
     // One repository has nothing to be tested together with.
     let joint = used.len() > 1;
     if joint && repos[used[0]]["base"] != true {
@@ -169,6 +244,12 @@ pub(super) fn launch(h: &Arc<Host>, team: &Value, specs: &[RemoteWorkerSpec], a:
     origin["grants"] = json!(used.iter().map(|&i| &repos[i]["grant"]).collect::<Vec<_>>());
     origin["group"] = team["group"].clone();
     origin["pair"] = team["pair"].clone();
+    let parent = if ordered {
+        origin["followup"] = team["followup"].clone();
+        let suite = group::current(&h.store.lock().unwrap().db, &origin, a.goal)?;
+        suite.ready(&h.registry, a.session)?;
+        Some(suite)
+    } else { None };
     // Planning took a while. The owner may have changed the share meanwhile.
     allowed(h, &h.remote.lock().unwrap(), &origin)?;
 
@@ -176,17 +257,27 @@ pub(super) fn launch(h: &Arc<Host>, team: &Value, specs: &[RemoteWorkerSpec], a:
     let space = |session: &str, project: &Value| json!({"session":session,"project":project,"agent":true,"toolRole":"worker",
         "tier":4,"worktree":true,"plan":false,"startupRetries":a.starts});
     let mut lanes = vec![];
+    let mut preparing = Preparing(h, vec![]);
     for &i in &used {
         let project = &repos[i]["project"];
         let members: Vec<&String> = ids.iter().enumerate().filter(|(n, _)| picked[*n] == i).map(|(_, s)| s).collect();
+        let pinned = members.is_empty();
         let mut git = json!({"session":a.session,"project":project,"tier":4,"requiresTest":joint,"workers":members});
+        // The Git engine needs a seat for integration even when no agent
+        // runs here. This UUID never becomes a worker, turn or conversation.
+        if pinned { git["workers"] = json!([uuid::Uuid::new_v4().to_string()]); }
         git["action"] = json!("start");
         let crew: serde_json::Map<String, Value> = (0..ids.len()).filter(|&n| picked[n] == i).map(|n| (ids[n].clone(), json!(ids[first[n]]))).collect();
-        git["crew"] = Value::Object(crew);
+        if !pinned { git["crew"] = Value::Object(crew); }
         let made = crate::project::team::step(&h.registry, &git)?;
         let batch = made["id"].as_str().ok_or("Git 저장소가 아닌 폴더는 여러 레포 작업에 포함할 수 없습니다.")?.to_owned();
         ["action", "crew"].iter().for_each(|k| { git.as_object_mut().unwrap().remove(*k); });
-        lanes.push(json!({"name":repos[i]["name"],"batch":batch,"git":git,"trees":made["trees"],"check":turn(&batch, a.provider, a.model, "", space(&batch, project))}));
+        let mut pending = git.clone();
+        pending["id"] = json!(batch);
+        preparing.1.push(pending);
+        let mut lane = json!({"name":repos[i]["name"],"batch":batch,"git":git,"trees":made["trees"],"check":turn(&batch, a.provider, a.model, a.effort, "", space(&batch, project))});
+        if pinned { lane["pinned"] = json!(true); }
+        lanes.push(lane);
     }
     let turns: Vec<Value> = specs.iter().enumerate()
         .map(|(n, s)| {
@@ -197,29 +288,38 @@ pub(super) fn launch(h: &Arc<Host>, team: &Value, specs: &[RemoteWorkerSpec], a:
             if specs.iter().enumerate().any(|(i, job)| first[i] == first[n] && job.needs_environment) {
                 workspace["needsEnvironment"] = json!(true);
             }
-            turn(&ids[n], &s.provider, s.model.as_deref(), &format!("{}{}", s.task, if first[n] == n { "" } else { GOES_ON }), workspace)
+            turn(&ids[n], &s.provider, s.model.as_deref(), s.effort.as_deref(), &format!("{}{}", s.task, if first[n] == n { "" } else { GOES_ON }), workspace)
         }).collect();
     let workers: Vec<Value> = after.iter().enumerate()
         .map(|(n, after)| json!({"turn":turns[n],"after":after.iter().map(|&d| &turns[d]["run"]).collect::<Vec<_>>()})).collect();
-    let summary = turn(&uuid::Uuid::new_v4().to_string(), a.provider, a.model, "", Value::Null);
+    let summary = turn(&uuid::Uuid::new_v4().to_string(), a.provider, a.model, a.effort, "", Value::Null);
     let plan = json!({"goal":a.goal,"command":if joint { team["command"].clone() } else { json!("") },"lanes":lanes,"workers":workers,"summary":summary,"origin":origin});
 
-    let asked = authorize(h, &plan, None)?;
+    let asked = if let Some(suite) = parent {
+        suite.bind(&h.registry, a.session, plan["lanes"].as_array().ok_or(DENY)?)?;
+        Value::Null
+    } else { authorize(h, &plan, None)? };
     let waits = !asked.is_null();
     // The run names the team, so the same start cannot register a second one.
-    h.store.lock().unwrap().db.execute(
-        "INSERT INTO finales(id,batch,after,plan,state,result,at) VALUES(?1,?2,'[]',?3,'asking',?4,?5)",
-        params![a.run, plan["lanes"][0]["batch"].as_str(), plan.to_string(), json!({"phase":"decision","ask":asked}).to_string(), now()],
-    ).map_err(err)?;
-    if !waits {
-        begin(h, a.run, &plan)?;
+    {
+        let store = h.store.lock().unwrap();
+        let tx = store.db.unchecked_transaction().map_err(err)?;
+        if ordered { group::current(&tx, &plan["origin"], a.goal)?; }
+        tx.execute(
+            "INSERT INTO finales(id,batch,after,plan,state,result,at) VALUES(?1,?2,'[]',?3,'asking',?4,?5)",
+            params![a.run, plan["lanes"][0]["batch"].as_str(), plan.to_string(), json!({"phase":"decision","ask":asked}).to_string(), now()],
+        ).map_err(err)?;
+        if !waits && !register(&tx, a.run, &plan)? { return Err(CHANGED.into()); }
+        tx.commit().map_err(err)?;
+        preparing.1.clear();
     }
+    if !waits { h.launch_multi(a.run, &plan); }
     h.publish("", "", json!({"catalogChanged":true}));
-    let intro = specs[0].plan.clone().unwrap_or_else(|| {
-        let names: Vec<&str> = used.iter().filter_map(|&i| repos[i]["name"].as_str()).collect();
-        format!("{}에서 {}개 작업을 나눠 진행하고 결과를 종합할게요.", names.join(", "), specs.len())
-    });
-    Ok(if waits { format!("{intro}\n\n통합 테스트 명령을 실행 컴퓨터에서 허용하면 시작합니다.") } else { intro })
+    let intro = specs[0].plan.clone().unwrap_or_default();
+    Ok(if waits {
+        [intro.as_str(), "통합 테스트 명령을 실행 컴퓨터에서 허용하면 시작합니다."].into_iter()
+            .filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n")
+    } else { intro })
 }
 
 /// Null when this exact command, folders and program are allowed already.
@@ -246,6 +346,7 @@ fn authorize(h: &Host, plan: &Value, once: Option<&Value>) -> R<Value> {
 
 /// The share, the mode and every folder as they were when it was planned.
 fn allowed(h: &Host, r: &Remote, origin: &Value) -> R<()> {
+    if origin["device"] == "local" && origin["followup"].is_object() { return Ok(()); }
     let grants = current_grants(h, r, origin)?;
     if grants != origin["grants"] { return Err(CHANGED.into()); }
     Ok(())
@@ -274,17 +375,30 @@ fn current_grants(h: &Host, r: &Remote, origin: &Value) -> R<Value> {
     Ok(json!(grants))
 }
 
+fn register(db: &rusqlite::Connection, id: &str, plan: &Value) -> R<bool> {
+    let first = json!({"phase":"working","started":[],"merged":{},"applied":[],"checks":[]});
+    if db.execute("UPDATE finales SET state='multi',result=?2 WHERE id=?1 AND state='asking'", params![id, first.to_string()]).map_err(err)? != 1 {
+        return Ok(false);
+    }
+    let gits: Vec<&Value> = plan["lanes"].as_array().ok_or(DENY)?.iter().map(|l| &l["git"]).collect();
+    // The original request may have been claimed by a window. Anchor the
+    // continuation to its own queue entry, not that stale window cursor or
+    // the end of the queue (newer instructions must still be considered).
+    let at = if plan["origin"]["followup"].is_object() {
+        Some(db.query_row("SELECT seq,json_extract(body,'$.head') FROM requests WHERE id=?1 AND session=?2 AND device=?3",
+            params![id,plan["origin"]["session"].as_str(),plan["origin"]["device"].as_str()],
+            |r| Ok((r.get(0)?,r.get(1)?))).map_err(err)?)
+    } else { None };
+    super::super::apply::register_team_at(db, id, &gits, at)?;
+    Ok(true)
+}
+
 /// One caller starts it. A second decision finds it started.
 fn begin(h: &Arc<Host>, id: &str, plan: &Value) -> R<bool> {
     {
         let store = h.store.lock().unwrap();
         let tx = store.db.unchecked_transaction().map_err(err)?;
-        let first = json!({"phase":"working","started":[],"merged":{},"applied":[],"checks":[]});
-        if tx.execute("UPDATE finales SET state='multi',result=?2 WHERE id=?1 AND state='asking'", params![id, first.to_string()]).map_err(err)? != 1 {
-            return Ok(false);
-        }
-        let gits: Vec<&Value> = plan["lanes"].as_array().ok_or(DENY)?.iter().map(|l| &l["git"]).collect();
-        super::super::apply::register_team(&tx, id, &gits)?;
+        if !register(&tx, id, plan)? { return Ok(false); }
         tx.commit().map_err(err)?;
     }
     h.launch_multi(id, plan);

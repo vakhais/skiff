@@ -49,7 +49,7 @@ function lab(sessions,more){
   }}),gitView:quiet({}),chatMarks:quiet({}),chatFind:quiet({}),peerSearch:quiet({}),
   createPeerQueue:()=>quiet({}),createPeerTeam:()=>quiet({}),browserDrafts:quiet({}),conversations:quiet({}),centre:quiet({}),asks:quiet({}),
   sessionModes:new Map(),planSessions:new Set(),testDecisions:new Map(),approvalIds:new Set(),pickedFiles:new Map(),reviewIds:new Set(),readyQueues:new Set(),
-  localRoot:()=>({id:'r',level:4}),agentOn:()=>true,modeOf:()=>4,defaultMode:()=>4,now:()=>'10:00',esc:v=>String(v),confirmRegistration:f=>f(),
+  tag:i=>'W'+i,localRoot:()=>({id:'r',level:4}),agentOn:()=>true,modeOf:()=>4,defaultMode:()=>4,now:()=>'10:00',esc:v=>String(v),confirmRegistration:f=>f(),
   save:async()=>{saved.push(plain(sessions))},
   window:{setInterval:noop,addEventListener:noop},document:{querySelector:()=>null,querySelectorAll:()=>[],getElementById:()=>null,addEventListener:noop},$:()=>null,$$:()=>[],localSessionRequests:()=>[],children:i=>sessions.flatMap((s,j)=>s.parent===i?[j]:[]),setInterval:noop,
   // Not the usage read that follows a turn.
@@ -299,6 +299,20 @@ test('the stop button of a main ends what it is asked about its team',async()=>{
  }
 });
 
+test('progress is task-first, and identities only go with an assignment question',async()=>{
+ const {x,main}=windowTeam(()=>({text:'확인 중이에요.'}),()=>({ask:null}));
+ main.team.phase='working';
+ for(const q of ['지금 어디까지 됐어?','누가 맡았어?'])await x.askMain(main,q);
+ await x.askMain(main,'누가 맡았어?',{sharedAsk:true});
+ const [progress,people,shared]=x.host.turns;
+ const data=t=>JSON.parse(t.prompt.split('\n')[1]);
+ assert.equal(data(progress).tasks.length,3);
+ assert.ok(data(progress).tasks.every(t=>!('provider' in t)&&!('assignee' in t)));
+ assert.ok(data(people).tasks.every(t=>t.assignee&&t.provider));
+ assert.deepEqual(Object.keys(data(shared)),['phase','scope']);
+ assert.ok(x.host.turns.every(t=>t.side&&t.prior===null&&t.workspace===null))
+});
+
 test('the stop button of a main ends its answer beside the team',async()=>{
  let stop,fail;
  const {x,main}=windowTeam(t=>new Promise((_,no)=>{if(t.session==='m')stop=()=>no('stopped');else fail=()=>no('실패')}),()=>({ask:null})),stopped=[];
@@ -329,6 +343,26 @@ function finaleHost(t,x,{old=false}={}){
  t.after(h.hold);
  return h
 }
+
+test('instruction review keeps the same finale and queue lead until the merge',async t=>{
+ const {x,main}=windowTeam(()=>({}),free),h=finaleHost(t,x);
+ x.given.newSession=fresh;
+ x.given.btn=(_,label)=>label;x.given.group=(_,title)=>title;
+ const pending=x.resumeTeam(main);
+ await settle(()=>h.plans.size&&main.team.phase==='integrating');
+ h.state='held';h.result={apply:'b1',block:'instructions',reason:'추가 지시 확인'};
+ await settle(()=>main.team.phase==='review');
+ assert.ok(x.teamBusy(main)&&!x.canResumeTeam(main));
+ assert.match(x.teamBar(main),/순서 선택/);
+ assert.equal(x.host.leads.some(([action])=>action==='over'),false);
+ assert.equal(x.host.turns.some(turn=>turn.session==='m'),false);
+ h.merge();await pending;
+ assert.equal(main.team.phase,'done');
+ assert.equal(main.team.error,undefined);
+ assert.equal(h.plans.size,1);
+ assert.equal(main.messages.filter(m=>m.teamSummary).length,1);
+ assert.deepEqual(x.host.leads.filter(([action])=>action==='over'),[['over',true]])
+});
 
 test('a stop of the whole team reaches its end in the host at once, and the team can go on',async t=>{
  for(const state of ['integrating','checking']){

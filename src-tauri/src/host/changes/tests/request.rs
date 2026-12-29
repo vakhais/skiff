@@ -34,7 +34,7 @@ impl Lab {
         self.h.running.lock().unwrap().insert(run.into());
         let mut w = json!({"session":s,"agent":true,"project":self.projects[0].0,"tier":4,"toolRole":"main"});
         w.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-        let request = ChatRequest { provider: "codex".into(), run: run.into(), session: Some(s.into()), prompt: "test".into(), prior: None, model: None, workspace: Some(w) };
+        let request = ChatRequest { provider: "codex".into(), run: run.into(), session: Some(s.into()), prompt: "test".into(), prior: None, model: None, effort: None, workspace: Some(w) };
         tools::bind(&self.h, &request)
     }
     fn turn(&self, s: &str, run: &str, more: Value, cites: &[String]) -> Turn {
@@ -762,6 +762,10 @@ fn a_push_nobody_saw_the_end_of_is_looked_up_and_never_repeated() {
     let before = pushed(&far);
     let mut l = l;
     let mut commit = String::new();
+    // Loading Git under the full parallel suite can itself take longer
+    // than the real settle window. Advance that boundary explicitly below.
+    let settle = l.registry().with_file_name("settle");
+    steps::short(&settle, Duration::from_secs(3600));
     // Cut right before it reaches the remote, and right after.
     for (n, point) in ["start", "pushed"].into_iter().enumerate() {
         let (turn, stop) = (format!("t{n}"), point.to_owned());
@@ -785,7 +789,7 @@ fn a_push_nobody_saw_the_end_of_is_looked_up_and_never_repeated() {
             assert_eq!(pushed(&far), before);
             // It may still be on its way.
             assert_eq!((check(), l.kinds("push").last().unwrap().as_str()), (json!("unknown"), "unknown interrupted"));
-            steps::short(&l.registry().with_file_name("settle"), Duration::ZERO);
+            steps::short(&settle, Duration::ZERO);
             assert_eq!((check(), l.kinds("push").last().unwrap().as_str(), &l.op(&s, &json!(id))["seen"]), (json!("refused"), "held absent", &json!("remote")));
         } else {
             assert_eq!((check(), l.op(&s, &json!(id))["seen"].clone(), l.kinds("push").last().unwrap().split(' ').next()), (json!("done"), json!("remote"), Some("done")));

@@ -264,7 +264,32 @@
     t.messages=[{me:true,text:'Review',time:'12:01'},{teamPlan:true,text:'Plan',time:'12:02'}];
     localRoots.push(root);state.current=state.sessions.length;state.sessions.push(t,w);
     lay().tool=0;lay().closed=true;render();
-    if(!$('.liveInspector .taskStep')||$('.sideBody .fileTree')||!$('.sessionEntry.selected .sessionExtra')||!$('#app>footer')?.textContent.includes('main'))throw Error('live layout');
+    {
+     if(!$('.liveInspector .taskStep')||$('.sideBody .fileTree')||!$('.sessionEntry.selected')||
+      !$('.compDock .dockLocation')?.textContent.includes('main'))throw Error('live layout');
+     // Native WebView, fixture catalog, no CLI launch. Exercise the shipped
+     // picker rather than directly changing the saved conversation.
+     const initial=agentModels.codex;
+     t.agentModel='sample-a';
+     agentModels.codex=[{id:t.agentModel,name:'Sample A',efforts:['medium','high'],defaultEffort:'medium'},{id:'sample-b',name:'Sample B'}];
+     const anchor=$('[data-go="codexModel"]');
+     anchor.click();await until('effort picker',()=>$('.modelMenu [data-model="sample-a"]'));
+     const menu=$('.modelMenu'),field=$('.strength input',menu),r=menu.getBoundingClientRect();
+     const dock=$('.compDock').getBoundingClientRect();
+     if(r.width>289||r.bottom>dock.top||field.max!=='2'||field.value!=='0'||t.effort)throw Error('model menu position or default');
+     field.focus();field.value=2;field.dispatchEvent(new Event('input',{bubbles:true}));
+     await until('chosen effort',()=>t.effort==='high'&&field.getAttribute('aria-valuetext')==='높음');
+     $('[data-model="sample-b"]',menu).click();await until('no unsupported effort',()=>t.agentModel==='sample-b'&&$('.strength',menu).hidden&&!t.effort);
+     $('[data-model="sample-a"]',menu).click();await until('per-model level',()=>t.effort==='high'&&!$('.strength',menu).hidden);
+     skiffMenus.close(true);
+     if(document.activeElement!==anchor||$('#draft').value!=='draft'||cur()!==t)throw Error('picker focus or draft');
+     if(initial)agentModels.codex=initial;else delete agentModels.codex;
+     delete t.agentModel;delete t.effort;delete t.efforts;refreshDock(t)
+    }
+    // This fixture has no registered directory. Once the host has checked
+    // it, surface the actual warning instead of retaining a stale branch.
+    await places.load(t);
+    if(!$('.compDock .dockLocation')?.textContent.includes(places.label(places.of(t),root.branch)))throw Error('execution location after model change');
     {
      const sid=state.current;
      t.messages.push({crewId:'sample-crew',workerUid:w.uid,workerReport:{name:'Docs',worker:'W1',provider:'claude',status:'완료',reply:'sample'}});
@@ -288,12 +313,8 @@
      pressed.dispatchEvent(new PointerEvent('pointerdown',{button:0,bubbles:true}));
      w.status='실행 중';remoteUI.repaintTree();
      if(pressed!==$('.activeProject .sessionEntry')||!pressed.isConnected)throw Error('catalog refresh lost pointer target');
-     const workers='localWorkers:'+sid;
-     $('.activeProject .workerToggle').focus();
-     click(workers);
-     if(!$('.activeProject .childWorker')||document.activeElement!==$('.activeProject .workerToggle')||$('#draft')!==editor||state.current!==sid)throw Error('worker tree focus or recipient');
-     click(workers);
-     if($('.activeProject .childWorker')||$('.activeProject .workerToggle').getAttribute('aria-expanded')!=='false'||w.draft!=='worker draft'||editor.value!=='draft')throw Error('worker tree fold or drafts');
+     if($('.activeProject .childWorker,.activeProject .workerToggle')||$('#draft')!==editor||state.current!==sid||
+      !$('.liveInspector .taskRecord .jobRow')||w.draft!=='worker draft'||editor.value!=='draft')throw Error('worker activity displaced main or drafts');
      w.status='완료';remoteUI.repaintTree();
      if($('.activeProject .workerToggle'))throw Error('completed worker auto hide');
      click(fold);
@@ -328,9 +349,10 @@
       if(!$('.liveProjects [data-go="session:'+sid+'"]')||t.messages!==history||t.draft!=='draft')throw Error('restore archived chat')
      }
     }
-    if($('.jobRow').getBoundingClientRect().height)throw Error('finished worker not folded');
-    click('inspect:finished');
-    if(!$('.jobRow').getBoundingClientRect().height)throw Error('finished worker not shown');
+    // Reading layout inside a closed details forces a box in some WebViews.
+    if($('.taskRecord').open||$('.jobRow').checkVisibility?.()===true)throw Error('finished worker not folded');
+    $('.liveInspector .taskRecord>summary').click();
+    if(!$('.taskRecord').open||$('.jobRow').checkVisibility?.()===false||!$('.jobRow').getBoundingClientRect().height)throw Error('finished worker not shown');
     $('.jobRow summary').click();
     if(cur()!==t||$('#draft').value!=='draft')throw Error('worker inspection changed recipient');
     if(!$('.jobRow[open] [data-go="session:'+(state.current+1)+'"]'))throw Error('worker link');
@@ -559,9 +581,9 @@
     t.messages=[...Array.from({length:25},(_,n)=>[{runId:'prev'+n,text:'change',workspaceChanges:changed(1)},{...none,runId:'none'+n}]).flat(),
      {me:true,text:'Request '.repeat(30)},...Array.from({length:8},(_,n)=>({teamPlan:true,text:'plan',time:'12:0'+n}))];
     t.team.goal=t.messages[50].text;render();
-    if(!$('.teamStrip [data-go="team:cancel"]')?.textContent.includes('팀 전체 중단 · 워커 1명'))throw Error('cancel scope');
+    if(!$('.teamStrip [data-go="team:cancel"]')?.textContent.includes('전체 작업 중단')||/워커 \d+명/.test($('.teamStrip').textContent))throw Error('cancel scope');
     if($$('.liveInspector .changeSummary').length||$$('.liveInspector .taskStep').length!==6)throw Error('history window');
-    click('inspect:showFlow');
+    if(!$('.liveInspector .taskRecord').open)$('.liveInspector .taskRecord>summary').click();
     if(!$('.liveInspector .taskFlow').closest('details').open||cur()!==t)throw Error('worker flow navigation');
     click('inspect:flow:older');if(!$('.taskFlow').textContent.includes('12:00'))throw Error('older flow');
     click('inspect:changes:newer');
@@ -671,9 +693,12 @@
     for(const [provider,name] of Object.entries({codex:'Codex',claude:'Claude Code',antigravity:'Antigravity'})){
      const t={...newSession('Label',2,null,cur().p,0,'로컬 대화'),provider,uid:crypto.randomUUID()};
      state.sessions.push(t);state.current=state.sessions.length-1;render();
-     if($('.compFoot .providerMark')||!$('.welcome h2')?.textContent.includes(name)||!$('#draft')?.placeholder.includes(name))throw Error(provider+' header');
+     if(!$('.compFoot .mark-'+provider)||!$('.welcome h2')?.textContent.includes(name)||$('#draft')?.placeholder!=='메시지 입력'||!$('#draft').getAttribute('aria-label')?.includes(name))throw Error(provider+' header');
      t.messages.push({model:2,text:'## 결과\n\n~~~js\nconst value = "<button>";\n~~~\n\n![image](https://example.invalid/a)\n\n<button data-go="stop">test</button>',time:'12:00'});render();
      const md=$('#history .markdown');
+     const sample=document.createElement('div');
+     sample.innerHTML=renderReply({text:'[view.ts](file:///example/src/view.ts#L8) [example](javascript:alert%281%29) <svg onload="run()"></svg>'});
+     if(sample.querySelector('a,img,svg[onload]')||sample.querySelector('.mdPath span')?.textContent!=='view.ts:8')throw Error('file path disclosure');
      if(!md?.querySelector('h2')||!md.querySelector('.hljs-keyword')||md.querySelector('img,[data-go="stop"]')||
         md.querySelector('code').textContent!=='const value = "<button>";\n')throw Error('markdown safety or code text');
      click('wrapCode');

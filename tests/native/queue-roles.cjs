@@ -112,8 +112,9 @@ function host({repos=1,profile}={}){
   const ended=new Promise(r=>daemon.once('exit',r));daemon.kill('SIGKILL');await ended
  }
  const me={
-  async start(extra){
+  async start(extra,models){
    fs.mkdirSync(fake);
+   if(models)fs.writeFileSync(path.join(fake,'models.json'),JSON.stringify(models));
    for(const [i,dir] of dirs.entries()){
     fs.mkdirSync(dir);fs.writeFileSync(path.join(dir,'README.md'),names[i]+'\n');
     if(repos>1&&!i){fs.writeFileSync(path.join(dir,'verify.cjs'),verify);fs.writeFileSync(path.join(dir,'list.txt'),lines())}
@@ -121,7 +122,10 @@ function host({repos=1,profile}={}){
    }
    x.register(dirs);
    const roots=Object.keys(JSON.parse(fs.readFileSync(registry,'utf8')).projects);
-   targets=roots.map((root,i)=>({id:randomUUID(),group:'Sample',scope,root,name:names[i],repoCount:repos,choices:[{provider:'codex',model:null},{provider:'claude',model:null}],
+   const choices=(models?Object.keys(models):['codex','claude']).map(provider=>({provider,model:null}));
+   if(models)Object.assign(choices.find(c=>c.provider==='codex'),{model:'gpt-test',effort:'low',preferred:true});
+   targets=roots.map((root,i)=>({id:randomUUID(),group:'Sample',scope,root,name:names[i],repoCount:repos,choices,
+    ...(models?{workerDefault:{provider:'claude',model:'test-claude',effort:'high'}}:{}),
     ...(repos>1?{repoKey:'git/'+names[i],repoOrder:i,team:{command:'node verify.cjs '+x.id,role:''}}:{})}));
    await run(extra);await me.share(names);
    return (await remote('invite')).token
@@ -328,4 +332,38 @@ async function limited(home,away,{options={}}={}){
  assert.deepEqual(heard.map(w=>[w.name,w.state,w.task]),[['W1','완료','화면 정리'],['W2','중단','API 연결 [until:crew]']]);
  assert.equal(await home.sessions(),1)
 }
-module.exports={host,viewer,scenario,cuts,unpaired,limited,plan,points,lines,sleep,wake,left};
+// Run in either direction. The real native window and the paired daemon use
+// different private profiles. Only the computer running these turns knows
+// the test models. No accounts or installed CLIs are involved.
+async function modelScenario(home,away,{options={},log=()=>{}}={}){
+ const models={
+  codex:[{id:'gpt-test',name:'GPT Test',efforts:['low','medium','high','xhigh']}],
+  claude:[{id:'test-claude',name:'Test Claude',efforts:['low','high','max']}],
+  antigravity:['low','high','xhigh'].map(level=>({id:'gemini-4-neon-'+level,name:'Neon ('+level+')'}))
+ };
+ await away.start(await home.start({},models));
+ let gate=Promise.resolve();
+ await away.phase('peer-models-catalog',options,e=>{
+  log(e.diag??e);
+  if(e.gate==='graph')gate=home.gate('graph')
+ });
+ await gate;
+ await away.stopDaemon();
+ await away.phase('peer-models-back',options,e=>log(e.diag??e));
+ const calls=(await home.calls()).filter(c=>c.prompt);
+ const expected=[
+  ['codex','gpt-test','low'],['codex','gpt-test','xhigh'],
+  ['claude','test-claude','high'],['claude','test-claude','max'],
+  ['antigravity','gemini-4-neon-low',null],['antigravity','gemini-4-neon-xhigh',null],
+  ['codex','gpt-test','medium']
+ ];
+ assert.deepEqual(calls.map(c=>[c.provider,c.model,c.effort]),expected);
+ for(const i of [0,2,4]){
+  assert.equal(calls[i].session,calls[i+1].session);
+  assert.ok(calls[i+1].prior)
+ }
+ assert.equal(calls[6].session,calls[0].session);
+ assert.equal(await home.sessions(),3);
+ return {providers:3,requests:calls.length,resumed:true}
+}
+module.exports={host,viewer,scenario,modelScenario,cuts,unpaired,limited,plan,points,lines,sleep,wake,left};

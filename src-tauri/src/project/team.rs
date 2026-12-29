@@ -2,7 +2,9 @@
 mod suite;
 mod repair;
 pub(crate) use repair::correct;
+pub(super) use repair::source;
 pub(super) use suite::{known, npm_files, run_line};
+pub(crate) use suite::followup;
 mod dependencies;
 mod build_output;
 pub(crate) use build_output::BuildOutput;
@@ -119,14 +121,7 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .output()
         .map_err(|e| e.to_string())?;
     if !o.status.success() {
-        return Err(format!(
-            "Git {} · {}",
-            args[0],
-            String::from_utf8_lossy(&o.stderr)
-                .chars()
-                .take(400)
-                .collect::<String>()
-        ));
+        return Err(workspace::git_failure(args, &o));
     }
     Ok(String::from_utf8_lossy(&o.stdout).trim().into())
 }
@@ -738,7 +733,7 @@ impl Batch {
                 if let Some(v) = self.look(store, &joint, &target, "")? { return Ok(v); }
             }
         }
-        git(&target, &["diff", "--check", &self.base, "HEAD"])?;
+        quiet(&target, &["diff", "--check", &self.base, "HEAD"])?;
         self.tip = Some(head(&target)?);
         if let Some(hash) = dependencies::prepare(&self.root, &target)? {
             self.deps_hash = Some(hash);

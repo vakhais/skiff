@@ -20,6 +20,16 @@ const running=(more={})=>({id:'t',state:'multi',phase:'working',repos:[{name:'ap
 const button=t=>/data-go="peer:teamStop:([^"]*)"/.exec(t.api.bar(t.r))?.[1];
 const press=(t,id=button(t))=>t.api.stop(t.r,id);
 
+test('the visible current crew owns progress and stop, with the dock as fallback',async()=>{
+ const t=lab(running({run:'request-1'}));
+ await t.api.tick(t.r);
+ const p=t.api.progress(t.r);
+ assert.equal(p.run,'request-1');assert.match(p.action,/peer:teamStop:t/);
+ assert.equal(t.api.bar(t.r,p.id),'');
+ assert.match(t.api.bar(t.r,'previous'),/peer:teamStop:t/);
+ t.r.offline=true;assert.equal(t.api.progress(t.r),null);assert.equal(t.api.bar(t.r),'')
+});
+
 test('a running team is shown and stopped with the request the host has',async()=>{
  const t=lab(running());
  assert.equal(t.api.bar(t.r),'');

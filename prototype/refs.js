@@ -6,6 +6,22 @@ const citeKinds={message:['메시지','MessageSquare'],session:['세션','Messag
  commit:['커밋','GitCommitHorizontal'],terminal:['터미널','Terminal'],db:['DB','Database'],server:['서버','Server'],memory:['메모리','BookOpen'],
  change:['변경','FileDiff'],rows:['결과','Table2'],output:['출력','SquareTerminal'],page:['브라우저','Globe']};
 const citeMost=12;
+// Only reorder candidates returned by the active host. Hints are never
+// material for a mention on their own, including after a revocation.
+function rankCites(items,recent,query){
+ const text=query.toLowerCase();
+ const rank=x=>{
+  if(x.kind==='file'){
+   const i=recent.indexOf(x.source.path);
+   if(i>=0)return i;
+   if(x.source.path.toLowerCase().split('/').at(-1)===text)return 6;
+   return 9
+  }
+  if(text&&x.label.toLowerCase()===text)return 7;
+  return x.kind==='folder'?10:x.kind==='worker'?14:x.kind==='session'?13:12
+ };
+ return items.sort((a,b)=>rank(a)-rank(b))
+}
 // "src/a.rs#10-20" names lines of a file. Without them it is the file itself.
 function citeQuery(query){
  const m=/^(.+)#L?(\d{1,7})(?:-L?(\d{1,7}))?$/.exec(query);
@@ -288,6 +304,19 @@ else globalThis.pickedRefs=(()=>{
   p.field.dispatchEvent(new Event('input',{bubbles:true}));
   typed(p.field)
  }
+ function recentPaths(to){
+  if(to.fresh||!to.s&&!to.room)return [];
+  const paths=new Set(),file=centre.read();
+  if(file?.kind==='file'&&(to.room?file.room===to.key:!file.peer&&to.s===cur()&&file.repo===to.s.localId))paths.add(file.path);
+  const rows=to.s?.messages||to.room?.rows||[];
+  for(let i=rows.length-1;i>=Math.max(0,rows.length-48)&&paths.size<6;i--){
+   for(const f of rows[i].workspaceChanges?.rows||[]){
+    if(f.path&&f.kind!=='deleted'&&f.kind!=='removed')paths.add(f.path);
+    if(paths.size>=6)break
+   }
+  }
+  return [...paths]
+ }
  function typed(field){
   const to=ownerOf(field),anchor=to&&mentionAnchor(field,to.key);
   if(!anchor)return close();
@@ -296,9 +325,13 @@ else globalThis.pickedRefs=(()=>{
   paint();
   timer=setTimeout(async()=>{
    try{
-    const got=await call(to,{action:'find',query:text,...(lines?{kind:'file'}:{})});
+    const recent=recentPaths(to);
+    const got=await call(to,{action:'find',query:text,...(recent.length?{recent}:{}),...(lines?{kind:'file'}:{})});
     if(!live(mine))return open===mine?close():undefined;
-    mine.items=[...mine.items,...got.items.filter(x=>citeKinds[x.kind]).map(x=>lines&&x.kind==='file'?{...x,detail:lines.from+'–'+lines.to+'줄',source:{...x.source,...lines}}:x)];
+    const selected=mine.at>0?mine.items[mine.at]:null;
+    mine.items=[...mine.items,...got.items.filter(x=>Object.hasOwn(citeKinds,x.kind)).map(x=>lines&&x.kind==='file'?{...x,detail:lines.from+'–'+lines.to+'줄',source:{...x.source,...lines}}:x)];
+    rankCites(mine.items,recent,text);
+    if(selected)mine.at=mine.items.indexOf(selected);
     mine.state='done'
    }catch(e){if(open!==mine)return;mine.state='lost';if(e?.told)mine.note=e.message}
    paint()

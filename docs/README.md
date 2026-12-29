@@ -1,5 +1,7 @@
 # Skiff 설계 노트
 
+v0.5.2 기본 작업 화면은 [차콜 디자인과 대화 흐름](design/CHARCOAL.md)을 따른다. 모델별 추론 강도, 기기 간 전달과 진행 요약의 기준도 여기에 정리했다.
+
 2026-12-21 · C1 데스크톱, 로컬 에이전트와 원격 호스트
 
 [Skiff Lab 만들기](../lab/README.md) · [실측 결과와 검증 절차](20-lab-validation.md) · [Phase 3 연결과 Git](21-phase3.md) · [Phase 4 터미널과 SSH](22-phase4.md) · [Phase 5 DB 연결과 SQL 조회](23-phase5.md) · [데스크톱 사용성 점검](24-ux.md)
@@ -8,7 +10,7 @@
 
 [실행 방법](../README.md) · [프로토타입 사용법](../prototype/README.md)
 
-예시 데이터로 화면과 조작 흐름을 확인할 수 있다. 네이티브 앱에서는 [Codex·Claude Code·Antigravity 대화](17-agent-connections.md)를 시작하고 이 PC의 프로젝트에 등록한 [레포와 Git 이력](08-workspace-tools.md)을 확인할 수 있다.
+[봇과 루틴](06-bot-routine.md)은 실제 대화와 수동 실행까지 지원한다. 예약 실행은 후속 단계다. 예시 데이터로 화면과 조작 흐름을 확인할 수 있다. 네이티브 앱에서는 [Codex·Claude Code·Antigravity 대화](17-agent-connections.md)를 시작하고 이 PC의 프로젝트에 등록한 [레포와 Git 이력](08-workspace-tools.md)을 확인할 수 있다.
 
 Skiff는 여러 AI 코딩 세션과 자동화 봇을 한곳에서 운영하고, 작업 근거와 변경 결과를 직접 확인하는 개인용 개발 환경이다. 한 PC에서 시작하고 필요할 때 다른 작업 PC를 연결한다.
 

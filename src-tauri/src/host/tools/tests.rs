@@ -514,7 +514,7 @@ fn check_offline_recheck_disable_and_restart() {
 pub(super) fn turn(role: &str) -> crate::agent::ChatRequest {
     crate::agent::ChatRequest {
         provider: "codex".into(),
-        model: None,
+        model: None, effort: None,
         prior: None,
         prompt: "test".into(),
         run: Uuid::new_v4().to_string(),

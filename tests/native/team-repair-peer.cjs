@@ -5,6 +5,10 @@
 // For --view, build with node tests/native/team-repair.cjs ui on the viewer.
 // --together requires that build on both computers and uses scripted agents.
 // --first opens one blank chat on both. Add --live for a single real dispatch.
+// --effort <provider> --live uses the EFFORT build and two explicit live flags.
+// Add --during team (one repo), multi (one writer in two) or group (both
+// repositories edited in one request) for a peer question and queued correction, or --during
+// steer for an instruction sent while a command is running.
 const {run,box,boot,clean}=require('./team-repair.cjs');
 const cp=require('node:child_process'),readline=require('node:readline'),assert=require('node:assert/strict');
 const {randomInt}=require('node:crypto');
@@ -46,7 +50,14 @@ async function role(program,send){
  const input=readline.createInterface({input:process.stdin});
  try{
   const iter=input[Symbol.asyncIterator]();
-  const poll=async()=>{const msg=await iter.next();if(msg.done)throw Error('peer ended');return JSON.parse(msg.value)};
+  const poll=async()=>{
+   const msg=await iter.next();
+   if(msg.done)throw Error('peer ended');
+   const data=JSON.parse(msg.value);
+   if(data.abort)throw Error('paired check aborted');
+   return data
+  };
+  if(process.argv.includes('--effort'))return await require('./effort-peer.cjs')(program,send,poll,process.argv[process.argv.indexOf('--effort')+1]);
   if(process.argv.includes('--first'))return await require('./team-first.cjs')(program,send,poll,process.argv.includes('--live'));
   if(program==='observe')return await observe(await poll(),send);
   const together=process.argv.includes('--together');
@@ -67,12 +78,24 @@ async function main(){
  const first=process.argv.includes('--first');
  if(first)assert.ok(owner==='windows'&&!together&&!resume&&!view,'--first requires a Windows main with two CREW WebViews');
  const flags=[...(live?['--live']:[]),...(together?['--together']:view?['--view']:[]),...(resume?['--resume']:[]),...(first?['--first']:[])];
+ const effort=process.argv.includes('--effort');
+ if(effort){
+  const provider=process.argv[process.argv.indexOf('--effort')+1];
+  assert.ok(live&&!first&&!view&&!together&&!resume&&['codex','claude','antigravity'].includes(provider));
+  assert.ok(process.env.SKIFF_REAL_PROVIDERS==='1'&&process.env.SKIFF_EFFORT_LIVE==='1','Enable both live flags first');
+  flags.push('--effort',provider);
+  if(process.argv.includes('--during')){
+   const scenario=process.argv[process.argv.indexOf('--during')+1];
+   assert.ok(['steer','team','choice','multi','group'].includes(scenario),'unknown live interaction');
+   flags.push('--during',scenario)
+  }
+ }
  const remote=role=>{
-  const command='SKIFF_TEST_PEER_PORT='+port+' node tests/native/team-repair-peer.cjs --role '+[role,...flags].join(' ');
+  const command=(effort?'SKIFF_REAL_PROVIDERS=1 SKIFF_EFFORT_LIVE=1 ':'')+'SKIFF_TEST_PEER_PORT='+port+' node tests/native/team-repair-peer.cjs --role '+[role,...flags].join(' ');
   const prefix='cd '+root+' || exit 1; ';
-  if(!live||role!=='host')return prefix+'export PATH=/opt/homebrew/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH; '+command;
-  // AGY needs the signed-in keychain. Only a daemon runs there. Pass
-  // acknowledgements over a private FIFO, without starting a window.
+  if(!effort&&(!live||role!=='host'))return prefix+'export PATH=/opt/homebrew/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH; '+command;
+  // AGY needs the signed-in keychain. The EFFORT test needs a native
+  // WebView at both ends. Pass acknowledgements over a private FIFO.
   return prefix+'set -eu; umask 077; dir=$(mktemp -d /private/tmp/skiff-check.XXXXXXXX); mkfifo "$dir/in"; '+
    'exec 3<&0; cat <&3 >"$dir/in" & pump=$!; trap \'kill "$pump" 2>/dev/null || true; rm -f "$dir/in"; rmdir "$dir"\' EXIT; '+
    'sh mac-gui.sh "'+command+' < $dir/in"'
@@ -89,11 +112,21 @@ async function main(){
   const rl=readline.createInterface({input:from.sub.stdout});
   rl.on('line',s=>{
    if(s.startsWith('@'))to.sub.stdin.write(s.slice(1)+'\n');
-   else if(s.startsWith('RESULT')||s.startsWith('peer ')||s.startsWith('CHECK {"stage":'))console.log(first&&from===peer?'mac':owner,s);
+    else if(s.startsWith('RESULT')||s.startsWith('peer ')||s.startsWith('CHECK {"stage":'))console.log((first||effort)&&from===peer?(owner==='mac'?'windows':'mac'):owner,s);
   });
-  rl.on('close',()=>to.sub.stdin.end());
+  // SSH may keep its stdin open on a redirected FIFO. End the waiting
+  // companion explicitly when one of the two native checks fails.
+  if(effort)from.sub.once('close',code=>to.sub.stdin.end(code===0?undefined:'{"abort":true}\n'));
+  else rl.on('close',()=>to.sub.stdin.end());
  }
  assert.deepEqual(await Promise.all([host.wait,peer.wait]),[0,0]);
 }
 (process.argv[2]==='--role'?role(process.argv[3],obj=>console.log('@'+JSON.stringify(obj))):main())
- .catch(e=>{console.error(e);process.exitCode=1})
+ .catch(e=>{
+  if(process.argv.includes('--role')&&process.argv.includes('--effort')){
+   const stage=e.message?.match(/^Native (effort-[a-z-]+) /)?.[1];
+   const reason=stage?.endsWith('-group')?e.message.match(/signal [^)]+\) "([A-Za-z ,0-9:-]{3,96})/)?.[1]:null;
+   console.log('RESULT failed',e.code||e.name,stage||'paired check',reason||e.stack?.match(/effort-peer\.cjs:\d+/)?.[0]||'')
+  }
+  console.error(e);process.exitCode=1
+ })

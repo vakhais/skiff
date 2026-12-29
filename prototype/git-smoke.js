@@ -237,6 +237,10 @@
   ensure(!$('.gitLive').textContent.includes('NEVER_RENDER'),'protected file in panel');
   click('expandTool');
   await until(()=>!$('.gitPatch')&&$$('.gitFile').length===4,'list only again');
+  const file=$$('.gitFile').find(b=>b.textContent.includes('filters.ts'));
+  file.click();
+  await until(()=>complete()&&$('.gitInline .gitPatch .add')?.offsetHeight,'side-by-side change');
+  ensure($('#draft')&&$('.gitInline [data-go^="vcs:review:"]')&&!$('.gitInline').textContent.includes('NEVER_RENDER'),'safe dock preview');
   click('mode:3');
   const reviewed=()=>$$('.rvFiles>article').map(a=>a.dataset.path);
   await until(()=>$('.rvFiles .rvLine.add')&&!$('.rvBar .spin'),'real review');

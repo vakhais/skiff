@@ -3,6 +3,19 @@
 // editor may open automatically, but only an explicit request can reach a database.
 const pgPanel=(()=>{
  const byRepo=new Map(),views=new Map(),needsChoice=new Set();
+ // SQL typed before picking a connection stays in this window and repository.
+ // A draft cannot run, follow an automatic selection or replace an open tab.
+ const unbound=new Map();
+ function scratch(){
+  if(desktop.child||!root())return '';
+  return '<label class="pgScratch"><span class="small">SQL 초안 · 연결 선택 후 조회 가능</span>'+
+   '<textarea data-sql-for="'+esc(root())+'" spellcheck="false" rows="5" maxlength="16000" placeholder="SELECT …">'+esc(unbound.get(root())||'')+'</textarea></label>'
+ }
+ document.addEventListener('input',e=>{
+  const id=e.target.dataset?.sqlFor;
+  if(!id||id!==root()||current())return;
+  if(e.target.value)unbound.set(id,e.target.value);else unbound.delete(id)
+ });
  let scope;
  const root=()=>desktop.child?scope?.repo:toolSurface.repo();
  const choices=()=>desktop.child?(scope?.choices||[]):toolSurface.entries('database');
@@ -174,9 +187,9 @@ const pgPanel=(()=>{
    needsChoice.add(root());byRepo.delete(root());p=null
   }
   // Do not silently retarget an open editor when a profile is edited or removed.
-  if(!p&&ready.length===1&&!needsChoice.has(root()))p=select(ready[0]);
+  if(!p&&ready.length===1&&!needsChoice.has(root())&&!unbound.has(root()))p=select(ready[0]);
   return p?{p}:{html:toolSurface.panel('database',(needsChoice.has(root())?
-   '<p role="status">사용하던 DB 설정이 변경됐습니다. 연결을 다시 선택하세요.</p>':'')+startList())}
+   '<p role="status">사용하던 DB 설정이 변경됐습니다. 연결을 다시 선택하세요.</p>':'')+startList()+scratch())}
  }
  // SQL opened from the panel stays in the centre until its last tab is closed.
  function opened(){
@@ -198,25 +211,30 @@ const pgPanel=(()=>{
   if(!r)return '';
   if(!r.p)return r.html;
   const {p}=r;
-  if(!centre.wide())return '<div class="dbPanel pgWorkspace pgList" data-service="database">'+explorer(p)+'</div>';
+  if(!centre.wide()){
+   const dock=centre.active()!=='sql';
+   return '<div class="dbPanel pgWorkspace pgList'+(dock?' pgDock':'')+'" data-service="database">'+explorer(p,dock)+
+    (dock?query(p,true):'')+'</div>'
+  }
   const tabs=each(p.tabs,t=>'<div class="row pgTab'+selected(t.id===p.active)+'">'+button('tab:'+t.id,tabLabel(t),'','SQL '+t.n,'aria-pressed="'+(t.id===p.active)+'"')+
     (desktop.inner?ib('dock','PanelRight','원래 탭으로 복귀','flatIc',13):ib('pg:close:'+t.id,'X','SQL '+t.n+' 닫기','flatIc',12))+'</div>');
   return '<div class="dbPanel pgWorkspace pgWide" data-service="database">'+(desktop.inner?'':explorer(p))+
    '<div class="pgSide col"><div class="row pgTabBar"><div class="row pgTabs grow">'+tabs+'</div></div>'+query(p)+'</div></div>'
  }
  const about=p=>[label(p),engine(p),p.env,address(p)].join(' · ');
- function explorer(p){
+ function explorer(p,dock=false){
   const back=innerReturns(4);
   return '<div class="pgExplorer col"><div class="row toolLine">'+
-   button('pick','<b class="cut">'+esc(p.name)+'</b><span class="cut dimText'+(p.prod?' gold':'')+'">'+esc(engine(p)+' · '+p.env)+'</span>'+ic('ChevronDown',12),'pgTarget',about(p)+' · 연결 바꾸기')+'<span class="grow"></span>'+
+   button('pick','<b class="cut">'+esc(p.name)+'</b><span class="cut dimText'+(p.prod?' gold':'')+'">'+esc(dock?p.env:engine(p)+' · '+p.env)+'</span>'+ic('ChevronDown',12),'pgTarget',about(p)+' · 연결 바꾸기')+'<span class="grow"></span>'+
    ib('pg:new','Plus','새 SQL','flatIc',15)+(p.schema.result||p.schema.request?schemaButton(p):'')+'</div>'+
    (back?'<div class="row wrap pgReturns">'+back+'</div>':'')+tree(p)+'</div>'
  }
- function query(p){
+ function query(p,dock=false){
   const v=active(p);
-  return '<div class="pgWorkspace pgQuery"><div class="row rvBar readBar"><b class="cut">'+esc(p.name)+'</b>'+
-    '<small class="cut pgHost'+(p.prod?' gold':'')+'" title="'+esc(about(p))+'">'+esc([engine(p),p.env,p.tls?'TLS':'','읽기 전용'].filter(Boolean).join(' · '))+'</small><span class="grow"></span>'+
+  return '<div class="pgWorkspace pgQuery"><div class="row rvBar readBar">'+(dock?'':'<b class="cut">'+esc(p.name)+'</b>')+
+    '<small class="cut pgHost'+(p.prod?' gold':'')+'" title="'+esc(about(p))+'">'+esc([engine(p),dock?'':p.env,p.tls?'TLS':'','읽기 전용'].filter(Boolean).join(' · '))+'</small><span class="grow"></span>'+
     '<small id="pgScope">'+(v.range&&v.text.slice(...v.range).trim()?'선택 영역':'')+'</small>'+
+    (dock?ib('pg:focus:'+v.id,'Maximize2','가운데에서 SQL 열기','flatIc',14):'')+
     (desktop.inner?'':(p.closed.length?ib('pg:undo','Undo2','닫은 SQL 복원','flatIc',14):'')+ib('pg:history','History','실행 기록','flatIc',14))+runButton(p,v)+'</div>'+
    '<section class="pgEditor"><div class="pgCode row"><pre class="pgLines" aria-hidden="true">1</pre><textarea id="sqlText" data-pg="'+v.id+'" data-repo="'+esc(p.ref.repo)+'" aria-label="'+engine(p)+' 편집기" aria-autocomplete="list" aria-controls="pgSuggest" rows="5" wrap="off" spellcheck="false" maxlength="16000" placeholder="SELECT …">'+esc(v.text)+'</textarea></div><div id="pgSuggest" role="listbox" aria-label="SQL 자동완성" hidden></div></section>'+
    result(v)+'</div>'
@@ -359,9 +377,20 @@ const pgPanel=(()=>{
    if(op==='open'){
     const choice=choices().find(c=>c.ref.id===arg&&allowed(c));
     if(!choice||choice.ref.repo!==repo)return;
-    remember();const next=select(choice);closeModal();return reveal(next)
+    remember();
+    const inCentre=centre.active()==='sql',text=unbound.get(repo);
+    const next=select(choice);
+    if(text){
+     const tab=active(next);
+     if(next.shown||tab.request||tab.result||tab.text!==blank)add(next,text);else tab.text=text;
+     unbound.delete(repo)
+    }
+    closeModal();
+    if(inCentre||centre.wide()||next.tabs.length>1)return reveal(next);
+    displayDatabase();return restore(true)
    }
    const p=current(),v=active(p);if(!v)return;
+   if(op==='focus'&&v.id===arg){remember();reveal(p);return restore(true)}
    if(op==='history')return history(p);
    if(op==='forget'&&ui.modal==='pgHistory'){p.history.length=0;return closeModal()}
    if(op==='recall'&&ui.modal==='pgHistory'){

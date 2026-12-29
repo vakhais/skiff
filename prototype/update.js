@@ -33,8 +33,7 @@ const appUpdate=(()=>{
    button.setAttribute('aria-disabled',String(!!busy));
    $('span',button).textContent=label
   }
-  const nav=$('.rail [data-go="settings"]');
-  if(nav){nav.querySelector('.rdot')?.remove();nav.insertAdjacentHTML('beforeend',badge());nav.title=target?'설정 · 업데이트 '+target:'설정'}
+  for(const nav of $$('.rail [data-go="settings"], .sideSettings')){nav.querySelector('.rdot')?.remove();nav.insertAdjacentHTML('beforeend',badge());nav.title=target?'설정 · 업데이트 '+target:'설정'}
  }
  async function action(op){
   if(!enabled()||busy)return;

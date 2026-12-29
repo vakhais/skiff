@@ -282,6 +282,7 @@ pub(in crate::host) fn commit(h: &Host, db: &Connection, session: &str, by: Read
     body["crew"] = crew::led(db, session)?.iter().filter_map(|(uid, asked)| Some(json!([uid, since(uid, asked.as_deref())?]))).collect();
     let turn = if body["turn"].is_object() { &mut body["turn"] } else { &mut body };
     (turn["provider"], turn["model"]) = (json!(to.0), json!(to.1));
+    turn["effort"] = Value::Null;
     if !turn["prior"].is_null() {
         turn["prior"] = Value::Null;
     }

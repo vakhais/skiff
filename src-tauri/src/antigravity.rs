@@ -15,7 +15,7 @@ use std::{
 
 /// agy's own default model choice.
 pub const DEFAULT_MODEL: &str = "gemini-4-neon-high";
-const AGENT_RULES: &str = "You are working in the user's local project folder through Skiff. Skiff shows every permission request to the user, who answers each one.";
+use crate::agent::AGENT_RULES;
 const CHAT_RULES: &str = "Text chat only. Do not use tools, access files, or execute commands.";
 
 /// agy checks for updates in the background on every launch and, on Windows,
@@ -239,7 +239,7 @@ fn models_view(models: &Value) -> Value {
             .iter()
             .filter_map(|m| {
                 let id = m["modelId"].as_str().filter(|id| crate::agent::valid_model(id))?;
-                Some(json!({"id":id,"name":clip(m["name"].as_str().unwrap_or(id), 60),"description":"","default":id == current}))
+                Some(crate::agent::effort::variant(json!({"id":id,"name":clip(m["name"].as_str().unwrap_or(id), 60),"description":"","default":id == current})))
             })
             .take(40)
             .collect::<Vec<_>>())
@@ -592,9 +592,14 @@ pub(crate) fn exchange(
         return Err("stopped".into());
     }
     rpc.call("session/set_mode", json!({"sessionId":sid,"modeId":session_mode}), 60)?;
-    if model != DEFAULT_MODEL {
-        rpc.call("session/set_model", json!({"sessionId":sid,"modelId":model}), 60)?;
-    }
+    // A resumed session can still be using the previous stop on the graph.
+    // DEFAULT_MODEL is a concrete selection too, not an instruction to inherit.
+    let selection = json!({"sessionId":sid, "modelId":model});
+    #[cfg(feature = "smoke")]
+    let selected = selection["modelId"].clone();
+    rpc.call("session/set_model", selection, 60)?;
+    #[cfg(feature = "smoke")]
+    event(json!({"effortProbe":{"model":selected}}));
     let text_in = if appended { prompt } else { format!("{rules}\n\n{prompt}") };
     let content = crate::agent::prompt_content(crate::agent::ImageFormat::Acp, &text_in, images);
     if !event(json!({"sending":true})) {

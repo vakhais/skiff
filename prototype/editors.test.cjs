@@ -973,7 +973,7 @@ async function paired(room={},feed={}){
  Object.assign(x,{calls,replies:[]});
  x.looks=op=>calls.filter(c=>c.op===op);
  for(const k of ['chatFind','browserDrafts','peerSearch','peerBrowser','browserComputer','chatMarks'])g[k]=quiet;
- Object.assign(g,{queueWait:0,teamPhases:{},toolNames:{},toolTab:(i,go,on,attrs,reason)=>'<'+go+'|'+reason+'>',toolPlace:()=>'',asks:{held(){},settle(){}},refreshTail(){},createPeerQueue:()=>({items:()=>[],unmade:()=>[],status:()=>({}),recovery:()=>[],recovers:()=>false,ready:Promise.resolve(),clear(){},prune(){},dropShots(){},tick(){}}),createPeerTeam:()=>({bar:()=>'',tick(){},stop(){}}),
+ Object.assign(g,{queueWait:0,teamPhases:{},toolNames:{},toolTab:(i,go,on,attrs,reason)=>'<'+go+'|'+reason+'>',toolPlace:()=>'',asks:{held(){},settle(){}},refreshTail(){},createPeerQueue:()=>({items:()=>[],unmade:()=>[],status:()=>({}),recovery:()=>[],recovers:()=>false,ready:Promise.resolve(),clear(){},prune(){},dropShots(){},tick(){}}),createPeerTeam:()=>({progress:()=>null,bar:()=>'',tick(){},stop(){}}),
   conversations:{prepare(){},migrate(){}},syncProjectOwners(){},isArchived:()=>false,refreshRequests(){},Event:class{constructor(type){this.type=type}},
   localHost:()=>({command:async(kind,{request})=>{const {op}=request;calls.push(plain(request));
    if(op==='list')throw 'remote_offline: gone';

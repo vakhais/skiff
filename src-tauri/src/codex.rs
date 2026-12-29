@@ -263,7 +263,7 @@ enum Ask {
     /// The permissions Codex asked for; granting gives exactly these.
     Permissions(Value),
 }
-const AGENT_RULES: &str = "You are working in the user's local project folder through Skiff. Skiff shows every approval request to the user, who answers each one.";
+use crate::agent::AGENT_RULES;
 /// What the user sees for one Codex approval request. Skiff answers none of
 /// them itself, like other Codex clients; it only marks what the request
 /// reaches beyond the sandbox or the project folder.
@@ -518,7 +518,18 @@ fn mcp_approval(p: &Value, items: &HashMap<String,Value>) -> Option<Value> {
 fn steer_request(id: u64, thread: &str, turn: &str, text: &str) -> Value {
     json!({"id":id,"method":"turn/steer","params":{"threadId":thread,"expectedTurnId":turn,"input":[{"type":"text","text":text}]}})
 }
-pub const DEFAULT_MODEL: &str = "gpt-5.6-sol";
+// Skiff's "default" is a preference, not a Codex model id. On both start
+// and resume let the installed CLI resolve it for its own account.
+pub const DEFAULT_MODEL: &str = "default";
+
+fn thread_model<'a>(choice: &'a str, reply: &'a Value) -> Result<&'a str, String> {
+    if choice != DEFAULT_MODEL {
+        return Ok(choice);
+    }
+    reply["model"].as_str()
+        .filter(|id| *id != DEFAULT_MODEL && valid_model(id))
+        .ok_or_else(|| "Codex 기본 모델을 확인하지 못했어요. 입력창에서 모델을 선택하세요.".into())
+}
 #[cfg(test)]
 pub(crate) fn exchange(
     prompt: String,
@@ -528,7 +539,7 @@ pub(crate) fn exchange(
     event: impl FnMut(Value) -> bool,
     decide: impl FnMut(&str) -> Option<Value>,
 ) -> Result<String, String> {
-    exchange_with(DEFAULT_MODEL, prompt, &[], mode, prior, 0, cancelled, event, decide, || None)
+    exchange_with(DEFAULT_MODEL, None, prompt, &[], mode, prior, 0, cancelled, event, decide, || None)
 }
 /// Starts Codex App Server over stdio in `dir`, reading its lines on a thread.
 // A new working folder may be untrusted at config/read, then accepted when
@@ -572,6 +583,7 @@ fn server(dir: &Path, extra: &[&str], cancelled: &dyn Fn() -> bool) -> Result<(P
 }
 pub(crate) fn exchange_with(
     model: &str,
+    effort: Option<&str>,
     prompt: String,
     images: &[String],
     mode: Mode,
@@ -860,6 +872,9 @@ pub(crate) fn exchange_with(
                     None => json!({"cwd":dir,"model":model,"sandbox":"read-only","approvalPolicy":"never","config":config,
                         "developerInstructions":"Text chat only. Do not use tools, access files, or execute commands."}),
                 };
+                if model == DEFAULT_MODEL {
+                    params.as_object_mut().unwrap().remove("model");
+                }
                 let method = if let Some(id) = &prior {
                     params["threadId"] = json!(id);
                     "thread/resume"
@@ -869,6 +884,7 @@ pub(crate) fn exchange_with(
                 send(&mut input, json!({"id":4,"method":method,"params":params}))?;
             }
             Some(4) => {
+                let model = thread_model(model, r)?;
                 thread = r["thread"]["id"].as_str().ok_or("대화 ID 누락")?.into();
                 if !event(json!({"thread":thread})) {
                     return Err("stopped".into());
@@ -889,6 +905,11 @@ pub(crate) fn exchange_with(
                     }
                     Mode::Chat => {}
                 }
+                apply_effort(&mut params, effort);
+                #[cfg(feature = "smoke")]
+                event(json!({"effortProbe":{"model":model,"effort":params.get("effort"),
+                    "settings":{"model":params.pointer("/collaborationMode/settings/model"),
+                                "reasoning_effort":params.pointer("/collaborationMode/settings/reasoning_effort")}}}));
                 if !event(json!({"sending":true})) {
                     return Err("stopped".into());
                 }
@@ -1025,6 +1046,9 @@ pub(crate) fn exchange_with(
                             event(json!({"limit":{"resetsAt":Value::Null}}));
                             Err(crate::agent::LIMIT_REACHED.into())
                         }
+                        _ if p["turn"]["error"]["message"].as_str().is_some_and(|m| m.contains("model is not supported when using Codex")) => {
+                            Err("이 계정에서 선택한 모델을 지원하지 않아요. 입력창의 모델 메뉴에서 Codex 기본 모델이나 사용 가능한 모델을 선택해 주세요.".into())
+                        }
                         _ => Err(p["turn"]["error"]["message"].as_str().map(|m| clip(m, 600)).unwrap_or_else(|| "Codex 응답 실패 · 로그인과 사용 한도를 확인하세요.".into())),
                     }
                 }
@@ -1053,7 +1077,15 @@ pub(crate) fn list_models() -> Result<Value, String> {
                 send(&mut input, json!({"method":"initialized"}))?;
                 send(&mut input, json!({"id":2,"method":"model/list","params":{}}))?;
             }
-            Some(2) => return Ok(models_view(&v["result"])),
+            Some(2) => {
+                let mut list = models_view(&v["result"]);
+                if let Some(rows) = list.as_array_mut().filter(|rows| !rows.is_empty()) {
+                    if !rows.iter().any(|m| m["id"] == DEFAULT_MODEL) {
+                        rows.push(json!({"id":DEFAULT_MODEL,"name":"Codex 기본 모델","default":false}));
+                    }
+                }
+                return Ok(list);
+            }
             _ => {}
         }
     }
@@ -1193,6 +1225,32 @@ fn usage_windows() {
         "rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":5,"windowDurationMins":300,"resetsAt":1},"secondary":{"usedPercent":21,"windowDurationMins":10080,"resetsAt":2}}}});
     assert_eq!(usage_view(&r), json!({"plan":"plus","windows":[{"label":"5시간","used":5.0,"resetsAt":1},{"label":"주간","used":21.0,"resetsAt":2}]}));
 }
+// Collaboration settings take precedence on supported Codex versions.
+fn apply_effort(params: &mut Value, effort: Option<&str>) {
+    if let Some(level) = effort {
+        params["effort"] = json!(level);
+        if params["collaborationMode"].is_object() {
+            params["collaborationMode"]["settings"]["reasoning_effort"] = json!(level);
+        }
+    }
+}
+
+#[test]
+fn explicit_effort_also_reaches_the_active_collaboration_mode() {
+    for mode in ["plan", "default"] {
+        let mut p = json!({"collaborationMode":{"mode":mode,"settings":{"model":"a"}}});
+        let plain = p.clone();
+        apply_effort(&mut p, None);
+        assert_eq!(p, plain);
+        apply_effort(&mut p, Some("high"));
+        assert_eq!(p["effort"], "high");
+        assert_eq!(p["collaborationMode"]["settings"], json!({"model":"a","reasoning_effort":"high"}));
+    }
+    let mut chat = json!({});
+    apply_effort(&mut chat, Some("medium"));
+    assert_eq!(chat, json!({"effort":"medium"}));
+}
+
 fn models_view(r: &Value) -> Value {
     let list: Vec<Value> = r["data"]
         .as_array()
@@ -1201,8 +1259,8 @@ fn models_view(r: &Value) -> Value {
                 .filter(|m| m["hidden"] != true)
                 .filter_map(|m| {
                     let id = m["model"].as_str().or(m["id"].as_str()).filter(|id| valid_model(id))?;
-                    Some(json!({"id":id,"name":clip(m["displayName"].as_str().unwrap_or(id), 60),
-                        "description":clip(m["description"].as_str().unwrap_or_default(), 200),"default":m["isDefault"] == true}))
+                    Some(crate::agent::effort::options(json!({"id":id,"name":clip(m["displayName"].as_str().unwrap_or(id), 60),
+                        "description":clip(m["description"].as_str().unwrap_or_default(), 200),"default":m["isDefault"] == true}),m,true))
                 })
                 .take(20)
                 .collect()
@@ -1246,7 +1304,7 @@ fn live_chat() {
     assert!(!list.is_empty() && list.iter().filter(|m| m["default"] == true).count() == 1);
     // A model picked from the list answers too.
     let pick = list.iter().find(|m| m["default"] == true).unwrap()["id"].as_str().unwrap().to_owned();
-    let other = exchange_with(&pick, "Reply only SKIFF_MODEL".into(), &[], Mode::Chat, None, 0, || false, |_| true, |_| None, || None).unwrap();
+    let other = exchange_with(&pick, None, "Reply only SKIFF_MODEL".into(), &[], Mode::Chat, None, 0, || false, |_| true, |_| None, || None).unwrap();
     assert!(other.contains("SKIFF_MODEL"), "{pick}: {other}");
     let next = exchange(
         "Repeat your last answer exactly.".into(),
@@ -1779,6 +1837,15 @@ rl.on('line',l=>{let m;try{m=JSON.parse(l)}catch{return}
         assert_eq!(review_view(&json!({"review":{"status":"denied"},"action":{"type":"mcpToolCall"}}))["action"], "mcpToolCall");
     }
     #[test]
+    fn default_uses_the_start_or_resume_result_and_explicit_picks_stay_pinned() {
+        let reply = json!({"model":"gpt-current"});
+        assert_eq!(thread_model(DEFAULT_MODEL, &reply).unwrap(), "gpt-current");
+        assert_eq!(thread_model("gpt-pinned", &reply).unwrap(), "gpt-pinned");
+        for invalid in [json!({}), json!({"model":"default"}), json!({"model":"bad id"})] {
+            assert!(thread_model(DEFAULT_MODEL, &invalid).is_err());
+        }
+    }
+    #[test]
     fn model_list_keeps_visible_plain_ids() {
         let r = json!({"data":[
             {"model":"gpt-a","displayName":"GPT A","description":"fast","isDefault":true,"hidden":false},
@@ -1865,7 +1932,7 @@ rl.on('line',l=>{let m;try{m=JSON.parse(l)}catch{return}
     #[ignore = "uses ChatGPT subscription on a temporary fixture"]
     fn live_steer() {
         crate::agent::live_steer(|mode, prompt, event, steer| {
-            exchange_with(DEFAULT_MODEL, prompt, &[], mode, None, 0, || false, event, |_| None, steer)
+            exchange_with(DEFAULT_MODEL, None, prompt, &[], mode, None, 0, || false, event, |_| None, steer)
         });
     }
     #[test]

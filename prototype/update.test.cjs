@@ -7,7 +7,7 @@ const code=require('node:fs').readFileSync(require('node:path').join(__dirname,'
 test('a held installation shows the reason the daemon gave',async()=>{
  const status={},nodes={'#updateInfo':{},'#updateAction':{dataset:{},setAttribute(){}},'#updateHint':{},'#updateStatus':status,'#updateVersion':{},span:{}};
  const ui=vm.runInNewContext(code+'\nappUpdate',{
-  desktop:{enabled:true},$:key=>nodes[key],volatile:false,rememberProject(){},save(){},
+  desktop:{enabled:true},$:key=>nodes[key],$$:()=>[],volatile:false,rememberProject(){},save(){},
   hostStore:{flush(){}},remoteUI:{flushPending(){}},
   // Tauri rejects with the plain text of a Rust error.
   async sourceApi(_,{action}){if(action==='check')return '1.2.3';if(action==='install')throw '실행 중인 터미널이 있습니다. 터미널을 종료하세요.'}
@@ -20,7 +20,7 @@ test('update keeps its action node, rejects duplicate requests and retries safel
  const nodes={'#updateInfo':Object.freeze({}),'#updateAction':button,'#updateHint':{},
   '#updateStatus':{},'#updateVersion':{},span:{}};
  const ui=vm.runInNewContext(code+'\nappUpdate',{
-  desktop:{enabled:true},$:key=>nodes[key],volatile:false,rememberProject(){},save(){},
+  desktop:{enabled:true},$:key=>nodes[key],$$:()=>[],volatile:false,rememberProject(){},save(){},
   hostStore:{flush(){}},remoteUI:{flushPending(){}},
   async sourceApi(_,p){
    calls.push(p.action);

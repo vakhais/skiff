@@ -66,6 +66,7 @@ pub(super) fn overlay(h: &Host, remote: &Remote, rows: &mut [Value]) -> R<()> {
             "integrating" | "checking" if out["phase"] == "repairing" => "repairing",
             "integrating" | "checking" => &state,
             "complete" | "merged" => "done",
+            "held" if out["block"] == "instructions" && out["apply"].is_string() => "review",
             "held" | "stopping" => "interrupted",
             _ => continue,
         };
@@ -73,6 +74,7 @@ pub(super) fn overlay(h: &Host, remote: &Remote, rows: &mut [Value]) -> R<()> {
             "working" | "integrating" | "checking" | "repairing" | "crosscheck" | "finishing"
             | "synthesis" => "실행 중",
             "approval" => "통합 검사 승인 대기",
+            "review" => "반영 순서 확인",
             "done" => "완료",
             "interrupted" => {
                 if out["reason"] == STOPPED {

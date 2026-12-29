@@ -31,7 +31,7 @@ const applyDialog=(()=>{
 
  function target(t){
   // A team of the window runs it with its next attempt.
-  const check=t.status==='script'?t.granted?'검사 실행 허용됨':'검사 실행 전':t.status==='hooks'?t.granted?'훅 실행 허용됨':'훅 실행 전':t.status==='altered'?t.granted?'진행 승인됨':'훅 실행 후':t.status==='passed'?'검사 통과':t.code!=null?'검사 실패 · 종료 코드 '+t.code:t.status?'검사 미통과':'검사 없음';
+  const check=t.status==='script'?t.granted?'검사 실행 허용됨':'검사 실행 전':t.status==='hooks'?t.granted?'훅 실행 허용됨':'훅 실행 전':t.status==='altered'?t.granted?'진행 승인됨':'훅 실행 후':t.status==='reviewed'?'메인 검증 통과':t.status==='reviewing'?'메인 검증 중':t.status==='passed'?'검사 통과':t.code!=null?'검사 실패 · 종료 코드 '+t.code:t.status?'검사 미통과':'검사 없음';
   return '<div class="row setting"><span class="grow cut">'+esc([t.label,t.name,t.target].filter(Boolean).join(' · '))+
    '<small class="cut">'+esc([t.files&&'파일 '+t.files+'개',check,t.commit&&t.commit.slice(0,8)].filter(Boolean).join(' · '))+'</small>'+
    (t.status==='script'&&t.command?'<small>'+esc(t.command)+'</small>':'')+
@@ -52,6 +52,12 @@ const applyDialog=(()=>{
  }
  function instruction(a,i){
   const text=i.hidden?'실행 컴퓨터에서 확인할 지시':i.text||'대화에서 확인할 지시';
+  if(i.queued&&!i.hidden){
+   const actions=[['next','현재 작업 먼저 반영'],['hold','반영 보류']];
+   const attrs='data-id="'+esc(a.id)+'" data-request="'+esc(i.id)+'" data-goal="'+Number(i.goal)+'" data-previous="'+esc(i.class||'')+'"';
+   return '<div class="setting"><div>'+esc(text)+'</div>'+(open?.view?.canDecide===false?'<small>실행 컴퓨터에서 선택할 수 있어요.</small>':
+    '<div class="row wrap">'+each(actions,([id,name])=>act('classify',name,attrs+' data-as="'+id+'" aria-pressed="'+(i.class===id)+'"','flatBtn'))+'</div>')+'</div>'
+  }
   return '<div class="setting"><div>'+esc(text)+'</div>'+(i.hidden?'':mixed(i)?inside(a,i):'<div class="row wrap">'+each(classes,([id,name])=>
    act('classify',name,'data-id="'+esc(a.id)+'" data-request="'+esc(i.id)+'" data-goal="'+Number(i.goal)+'" data-as="'+id+'" aria-pressed="'+(i.class===id)+'"','flatBtn'))+'</div>')+'</div>'
  }
@@ -60,7 +66,10 @@ const applyDialog=(()=>{
   const id='data-id="'+esc(a.id)+'"',over=a.state==='applied'||a.state==='applying'&&!a.reason,busy=a.state==='checking';
   // The host says which ones need an answer; an earlier version did not. An
   // answer stays on screen, so that it can be changed.
-  const ask=a.instructions.filter(i=>i.class||(i.ask??(!i.included||a.policy==='auto')));
+  const ask=a.instructions.filter(i=>!i.automatic&&(i.class||(i.ask??(!i.included||a.policy==='auto'))));
+  if(open?.order&&a.kind==='team'&&ask.length&&ask.every(i=>i.queued)){
+   return '<p class="small fg3">현재 작업을 먼저 반영하면 이어서 수정 요청을 처리해요.</p>'+each(ask,i=>instruction(a,i))
+  }
   const state=a.approved?'승인됨':states[a.state]||a.state;
   return '<section class="repoEntry" aria-label="반영 '+esc(state)+'"><div class="row"><b>'+esc(state)+'</b><small class="fg3 end">'+esc(policies[a.policy]||'')+'</small></div>'+
    (a.reason&&!(a.block==='instructions'&&ask.some(mixed))?'<p class="small gold" role="status">'+esc(a.reason)+'</p>':'')+
@@ -77,6 +86,7 @@ const applyDialog=(()=>{
  // Changes that have to pass one check together. Both sides see the same, and
  // either of them can take it back. A pick (`op`) is not one of them.
  function together(o){
+  if(o.order)return '';
   const j=o.view.joint,name=id=>id&&o.name?.(id)||'다른 작업';
   if(j)return '<section class="repoEntry" aria-label="함께 검사 후 반영"><div class="row"><b>함께 검사 후 반영</b></div>'+
    each(j.members,m=>'<div class="row setting"><span class="grow cut">'+esc(m.own?o.title:name(m.session))+'</span><small class="'+(['failed','cancelled','gone'].includes(m.state)?'gold':'fg3')+'">'+esc(joined[m.state]||m.state)+'</small></div>')+
@@ -102,7 +112,11 @@ const applyDialog=(()=>{
  function draw(){
   const o=open,v=o.view;
   const held=dialog.contains(document.activeElement)?document.activeElement.dataset:null,mark=held?.apply&&[held.apply,held.id,held.request,held.as].join();
-  modal('applies','반영 · '+esc(o.title),(v.work?'<div class="row setting"><span class="grow cut">'+esc(v.work.target||(v.work.ready?'독립 작업':'대상 브랜치 없음'))+'<small>'+esc([v.work.unset&&'설정 안 함',policies[v.work.policy],v.work.setup&&'검사 명령 필요'].filter(Boolean).join(' · '))+'</small></span>'+
+  if(o.order&&!v.applies.length){
+   if(ui.modal==='applies')closeModal();
+   return
+  }
+  modal('applies',o.order?'수정 요청 반영 순서':'반영 · '+esc(o.title),(v.work?'<div class="row setting"><span class="grow cut">'+esc(v.work.target||(v.work.ready?'독립 작업':'대상 브랜치 없음'))+'<small>'+esc([v.work.unset&&'설정 안 함',policies[v.work.policy],v.work.setup&&'검사 명령 필요'].filter(Boolean).join(' · '))+'</small></span>'+
    (v.work.setup?setup():'')+(v.work.ready?act('prepare','검증하고 반영 준비'):'')+'</div>':'')+
    each(v.applies,item)+(!v.work&&!v.applies.length?'<p class="fg3">반영할 작업이 없습니다.</p>':'')+together(o)+settings(o));
   for(const el of dialog.querySelectorAll('[data-apply]')){
@@ -125,7 +139,11 @@ const applyDialog=(()=>{
  // An entry survives a redraw, the caret does not.
  const typing=()=>!!document.activeElement?.closest?.('#applyBranch,#applyPolicy,#applyCommand');
  async function look(o){
-  const view=await o.call({action:'status'}),rules=o.project?(await o.call({action:'policy'})).rules:undefined;
+  const view=await o.call({action:'status'}),rules=o.project&&!o.order?(await o.call({action:'policy'})).rules:undefined;
+  if(o.order){
+   view.applies=view.applies.filter(a=>a.kind==='team'&&['held','ready'].includes(a.state)&&a.instructions.some(i=>i.ask||i.class==='hold'));
+   view.work=null;view.joint=null
+  }
   return {view,rules,branches:[view.work?.target,...view.applies.flatMap(a=>a.targets.map(t=>t.target))].filter(Boolean)}
  }
  const load=async o=>Object.assign(o,await look(o));
@@ -136,7 +154,7 @@ const applyDialog=(()=>{
    if(gone())return;
    // What an answer started here is followed to its end, and once after it.
    const due=o.going,old=o.view;
-   if((due||old.joint||old.applies.some(a=>['checking','applying','open'].includes(a.state)))&&!taken()){
+   if((o.order||due||old.joint||old.applies.some(a=>['checking','applying','open'].includes(a.state)||a.block==='instructions'))&&!taken()){
     const now=await look(o).catch(()=>null);
     if(gone())return;
     // An answer given meanwhile has read a newer one.
@@ -190,7 +208,8 @@ const applyDialog=(()=>{
     const later=o.typed.get(branch);
     if(later&&later!==given)later.version=rules.find(r=>r.branch===branch).version;else o.typed.delete(branch);
     toast('반영 방식을 저장했습니다.')
-   }else await o.call({action,...(id&&{id}),...(request&&{request,goal:Number(goal),as}),...(key&&{key}),...(scope&&{scope})});
+   }else await o.call({action,...(id&&{id}),...(request&&{request,goal:Number(goal),as}),
+    ...(el.dataset.previous!==undefined&&{previous:el.dataset.previous||null}),...(key&&{key}),...(scope&&{scope})});
    sent=true
   }catch(e){toast(String(e))}
   try{await load(o)}catch(e){return toast(String(e))}finally{if(action==='policy')o.saving=false}
@@ -210,5 +229,5 @@ const applyDialog=(()=>{
   open=o;draw();follow(o,++turn)
  }
  const entry=o=>({icon:'Check',label:'반영',divider:true,run:()=>show(o)});
- return {show,entry,local,item}
+ return {show,entry,local,item,review:o=>show({...o,order:true})}
 })();

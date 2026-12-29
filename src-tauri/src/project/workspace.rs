@@ -14,6 +14,8 @@ use std::{
 };
 
 mod lifecycle;
+mod diff_check;
+pub(super) use diff_check::failure as git_failure;
 pub(crate) use lifecycle::*;
 pub(crate) mod editor;
 pub(crate) use editor::in_editor;
@@ -157,6 +159,10 @@ pub(super) fn git_with(dir: &Path, args: &[&str], index: Option<&Path>, objects:
     if let Some(objects) = objects {
         c.env("GIT_OBJECT_DIRECTORY", crate::agent::plain(objects));
     }
+    let check = args.first() == Some(&"diff") && args.iter().take_while(|arg| **arg != "--").any(|arg| *arg == "--check");
+    if check {
+        diff_check::configure(&mut c, dir)?;
+    }
     let o = c
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -166,8 +172,10 @@ pub(super) fn git_with(dir: &Path, args: &[&str], index: Option<&Path>, objects:
         .output()
         .map_err(|e| e.to_string())?;
     if !o.status.success() {
-        let why: String = String::from_utf8_lossy(&o.stderr).trim().chars().take(400).collect();
-        return Err(format!("Git {} · {why}", args[0]));
+        if check {
+            return Err(diff_check::reason(&o));
+        }
+        return Err(git_failure(args, &o));
     }
     Ok(o.stdout)
 }
@@ -446,10 +454,21 @@ fn still(root: &Path, kept: &Kept) -> bool {
     git(root, &args).map_or(true, |out| !out.is_empty())
 }
 
+pub(crate) struct TeamMerge {
+    pub target: String,
+    pub base: String,
+    pub commit: String,
+}
+
+#[cfg(test)]
+pub(crate) fn begin(db: &Path, w: &Value, kept: Option<Kept>) -> Result<bool> {
+    begin_turn(db, w, kept, None)
+}
+
 /// Settles where a turn works, before anything of it starts. Creates
 /// the worktree if this is the first turn that may write. Repeating it, also
 /// after a crash at any point, ends at one worktree. True if it was made now.
-pub(crate) fn begin(db: &Path, w: &Value, kept: Option<Kept>) -> Result<bool> {
+pub(crate) fn begin_turn(db: &Path, w: &Value, kept: Option<Kept>, merged: Option<TeamMerge>) -> Result<bool> {
     if w["agent"] != true || w["worktree"] == true || w["candidate"].is_string() {
         return Ok(false);
     }
@@ -473,19 +492,34 @@ pub(crate) fn begin(db: &Path, w: &Value, kept: Option<Kept>) -> Result<bool> {
         }
         r.kept = None;
     }
-    if let Some(work) = r.work.as_mut().filter(|x| x.state == State::Ready) {
+    let next_repo = if let Some(work) = r.work.as_mut().filter(|x| x.state == State::Ready) {
         work.open(db)?;
         git(&work.path, &["merge-base", "--is-ancestor", &work.base, &format!("refs/heads/{}", work.branch)])
             .map_err(|_| "독립 작업의 시작 커밋이 이력에서 사라져 실행을 보류했습니다.")?;
-        if !over(work) {
+        // A question before delegation can create a writable but untouched
+        // worktree. If this very team landed ahead of it, the next instruction
+        // must see that result. Keep a dirty, pinned or explicitly chosen tree
+        // intact. Never reset it or move it for an unrelated branch advance.
+        let applied = over(work);
+        if !applied && !(r.location == Location::Auto && !r.pinned && merged.as_ref().is_some_and(|m|
+            work.base == m.base && work.target.as_ref() == Some(&m.target) && m.base != m.commit))
+        {
             return save(db, &r).map(|_| false);
         }
         let Some(repo) = probe(&root)? else { return save(db, &r).map(|_| false) };
+        if !applied && (repo.common != work.common || repo.prefix != work.prefix || repo.target != work.target
+            || !merged.is_some_and(|m| m.commit == repo.base) || !untouched(work) || environment::settled(work).is_err())
+        {
+            return save(db, &r).map(|_| false);
+        }
         if follow(db, &mut r, &repo)? {
             return Ok(true);
         }
-    }
-    let Some(repo) = probe(&root)? else {
+        Some(repo)
+    } else {
+        probe(&root)?
+    };
+    let Some(repo) = next_repo else {
         return if r.location == Location::Separate {
             Err("최초 커밋이 있는 Git 저장소에서만 독립 작업을 할 수 있습니다. 원본은 바꾸지 않았습니다.".into())
         } else { Ok(false) };

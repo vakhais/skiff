@@ -25,6 +25,14 @@ function setup(view,rules=[]){
 const apply=more=>({id:'w1',kind:'work',state:'ready',policy:'approval',key:'k1',held:false,block:'approval',reason:'반영하려면 승인이 필요합니다.',
  instructions:[],targets:[{target:'main',files:2,code:0,status:'passed'}],...more});
 
+test('both computers distinguish a main review from a command check',async()=>{
+ for(const local of [true,false]){
+  const t=setup({work:null,applies:[apply({state:'applied',policy:'auto',block:null,reason:null,targets:[{files:2,status:'reviewed'}]})]});
+  await t.show(local);
+  assert.match(t.html(),/메인 검증 통과/);
+  assert.doesNotMatch(t.html(),/검사 미통과|검사 없음|종료 코드/)
+ }
+});
 test('an approval names the result on screen',async()=>{
  const t=setup({work:null,applies:[apply()]});
  await t.show(true);
@@ -97,6 +105,27 @@ test('a stopped team says so and offers nothing that would move it',async()=>{
  const t=setup({work:null,applies:[apply({kind:'team',state:'held',block:'stopped',reason:'작업 중단'})]});
  await t.show(false);
  assert.match(t.html(),/작업 중단/);assert.match(t.html(),/반영 보류/);assert.doesNotMatch(t.html(),/승인하고 반영|다시 확인|다시 검사/)
+});
+test('both ends see only the pending correction and send the order they saw',async()=>{
+ const buttons=t=>[...t.html().matchAll(/<button[^>]*data-apply="(\w+)"[^>]*>([^<]*)</g)].map(m=>m[1]+' '+m[2]);
+ const edit={id:'later',goal:1,queued:true,class:'hold',ask:false,text:'기한 <수정>'};
+ const current=()=>({work:{ready:true},applies:[apply({kind:'team',state:'held',block:'instructions',instructions:[
+  {id:'earlier',goal:1,text:'자동으로 이어갈 항목',class:'next',automatic:true,queued:true},edit
+ ]})]});
+ for(const local of [true,false]){
+  const t=setup(current);
+  await t.show(local,{order:true});
+  assert.match(t.html(),/기한 &lt;수정>/);
+  assert.doesNotMatch(t.html(),/자동으로 이어갈 항목|검사 명령|반영 방식|이 작업|승인하고 반영/);
+  assert.deepEqual(buttons(t),['classify 현재 작업 먼저 반영','classify 반영 보류']);
+  await t.press('classify','next');
+  assert.deepEqual(t.sent.find(a=>a.action==='classify'),{action:'classify',id:'w1',request:'later',goal:1,as:'next',previous:'hold'});
+  assert.ok(!t.sent.some(a=>a.action==='policy'))
+ }
+ const restricted=setup({...current(),canDecide:false});
+ await restricted.show(false,{order:true});
+ assert.deepEqual(buttons(restricted),[]);
+ assert.match(restricted.html(),/실행 컴퓨터에서 선택/)
 });
 test('an open instruction is answered by itself and nothing can be approved over it',async()=>{
  const t=setup({work:null,applies:[apply({state:'held',block:'instructions',reason:'확인하지 않은 지시 1개',

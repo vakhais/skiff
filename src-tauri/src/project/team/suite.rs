@@ -1,4 +1,5 @@
 //! Native integration runner. Only an explicitly approved command may run.
+pub(crate) mod followup;
 use super::*;
 use std::{
     process::Stdio,
@@ -58,9 +59,12 @@ pub(in crate::project) fn known(line: &str) -> Result<()> {
 }
 /// One command of the project in one folder, bounded like a check.
 pub(in crate::project) fn run_line(line: &str, dir: &Path, cancel: &(dyn Fn() -> bool + Sync), limit: Duration) -> Result<Value> {
-    let (cmd, paths, flag) = (command(line)?, json!([dir]), AtomicBool::new(false));
+    run_in(command(line)?, dir, &json!([dir]), cancel, limit)
+}
+fn run_in(cmd: Command, dir: &Path, paths: &Value, cancel: &(dyn Fn() -> bool + Sync), limit: Duration) -> Result<Value> {
+    let flag = AtomicBool::new(false);
     thread::scope(|s| {
-        let job = s.spawn(|| execute(cmd, dir, &paths, &flag, limit));
+        let job = s.spawn(|| execute(cmd, dir, paths, &flag, limit));
         while !job.is_finished() {
             if cancel() {
                 flag.store(true, Ordering::SeqCst);
@@ -208,6 +212,19 @@ pub(super) fn cancel(id: &str) -> Result<Value> {
     }
     Ok(Value::Null)
 }
+// Keep a single definition of which executable, folders and repository order
+// the user allowed. A different node script is a different command too.
+fn approval(targets: &[Value], labels: &[String], line: &str, cmd: &Command, script: Option<&Path>) -> Value {
+    let mut approval = json!({"targets":targets.iter().map(|t|t["project"].clone()).collect::<Vec<_>>(),"repos":labels,"command":line,"executable":cmd.get_program().to_string_lossy()});
+    if let Some(script) = script {
+        approval["script"] = json!(script.to_string_lossy());
+    }
+    approval
+}
+fn saved_grant(db: &Path, first: &str, approval: &Value) -> Result<bool> {
+    let file = db.with_file_name(format!("integration-{}.json", Uuid::parse_str(first).map_err(|_| "레포 ID 오류")?));
+    Ok(fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).as_ref() == Some(approval))
+}
 pub(super) fn run(db: &Path, owner: &str, req: &Value, store: &Path) -> Result<Value> {
     let preflight = req["action"] == "authorizeTest";
     let line = req["command"]
@@ -273,19 +290,8 @@ pub(super) fn run(db: &Path, owner: &str, req: &Value, store: &Path) -> Result<V
             ids.push((id, project, p));
         }
     }
-    let mut approval = json!({"targets":targets.iter().map(|t|t["project"].clone()).collect::<Vec<_>>(),"repos":labels,"command":line,"executable":cmd.get_program().to_string_lossy()});
-    // Only a command that could not run before has this; earlier grants still match.
-    if let Some(script) = &script {
-        approval["script"] = json!(script.to_string_lossy());
-    }
-    let file = db.with_file_name(format!(
-        "integration-{}.json",
-        Uuid::parse_str(ids[0].1).map_err(|_| "레포 ID 오류")?
-    ));
-    let allowed = fs::read(&file)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        == Some(approval.clone());
+    let approval = approval(targets, &labels, line, &cmd, script.as_deref());
+    let allowed = saved_grant(db, ids[0].1, &approval)?;
     #[cfg(feature = "smoke")]
     let allowed = allowed
         || (std::env::var_os("SKIFF_TREE_TEST").is_some()

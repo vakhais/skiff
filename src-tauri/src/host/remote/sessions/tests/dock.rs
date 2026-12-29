@@ -46,6 +46,46 @@ fn paired_turn_uses_displayed_settings_not_the_viewer_workspace() {
 }
 
 #[test]
+fn a_paired_graph_has_the_hosts_choices_and_never_downgrades_a_stale_selection() {
+    let (_tmp, h, mut c) = fixture();
+    let mut r = h.remote.lock().unwrap();
+    let sid = text(&c["items"][0], "id").unwrap().to_owned();
+    c["items"][0]["mode"] = json!(2);
+    catalog(&h, &mut r, &c).unwrap();
+    let entries = json!([
+        {"id":"alpha","name":"Alpha","efforts":["low","high"],"defaultEffort":"low","internal":"omit"},
+        {"id":"basic","name":"Basic"}
+    ]);
+    let models = composer::ModelList::from_catalog(entries);
+    assert!(models.view()[0]["internal"].is_null());
+    assert_eq!(models.view()[0]["defaultEffort"], "low");
+    r.models.insert("codex".into(), models);
+    let original = r.rooms[&sid]["composer"].clone();
+    let mut choice = request(&r, &sid, "model", json!("alpha"));
+    for (model, level) in [("alpha", json!("medium")), ("basic", json!("high")), ("alpha", json!(5))] {
+        choice["value"] = json!(model);
+        choice["effort"] = level;
+        assert!(composer::change(&h, &mut r, &choice, "peer").is_err());
+        assert_eq!(r.rooms[&sid]["composer"], original);
+    }
+    choice["effort"] = json!("high");
+    let high = composer::change(&h, &mut r, &choice, "peer").unwrap();
+    catalog(&h, &mut r, &c).unwrap(); // old owner snapshot
+    assert_ne!(high["rev"], original["rev"]);
+    assert_eq!(high["effortSupport"], true);
+    assert_eq!(high["efforts"]["alpha"], "high");
+    assert_eq!(r.rooms[&sid]["composer"], high);
+    assert_eq!(r.rooms[&sid]["effort"], "high");
+    let reset = request(&r, &sid, "model", json!("alpha"));
+    let automatic = composer::change(&h, &mut r, &reset, "peer").unwrap();
+    assert_ne!(automatic["rev"], high["rev"]);
+    assert!(automatic["effort"].is_null());
+    assert!(automatic["efforts"]["alpha"].is_null());
+    assert!(composer::change(&h, &mut r, &choice, "peer").is_err());
+    assert_eq!(r.rooms[&sid]["composer"], automatic);
+}
+
+#[test]
 fn pending_changes_survive_a_stale_owner_and_reject_stale_peers() {
     let (_tmp, h, mut c) = fixture();
     let mut r = h.remote.lock().unwrap();

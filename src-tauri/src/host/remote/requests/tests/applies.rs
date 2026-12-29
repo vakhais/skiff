@@ -5,6 +5,73 @@ use super::*;
 
 const PASSES: &str = r#"["node","-e","0"]"#;
 
+#[test]
+fn a_busy_main_allows_only_its_held_queue_order_and_rechecks_the_pairing() {
+    let lab = Lab::new();
+    let first = id();
+    let started = lab.op("peer", lab.first(&id(), &first, "첫 지시")).unwrap();
+    let sid = started["room"]["id"].as_str().unwrap();
+    lab.done(&first);
+    lab.mode(sid, 4);
+    let (fid, batch, request) = (id(), id(), id());
+    let room = {
+        let mut r = lab.h.remote.lock().unwrap();
+        let v = r.rooms.get_mut(sid).unwrap();
+        v["blocked"] = json!(true);
+        v["finaleId"] = json!(fid);
+        let room = v.clone();
+        r.save(&lab.h).unwrap();
+        room
+    };
+    {
+        let db = &lab.h.store.lock().unwrap().db;
+        crate::host::apply::register_team(db,&batch,&[&json!({"session":sid,"project":"app","workers":[]})]).unwrap();
+        db.execute("UPDATE applies SET state='held' WHERE id=?1", [&batch]).unwrap();
+        db.execute("INSERT INTO finales(id,batch,after,plan,state,result,at) VALUES(?1,?2,'[]','{}','held',?3,1)",
+            rusqlite::params![fid,batch,json!({"block":"instructions","apply":batch}).to_string()]).unwrap();
+    }
+    let submitted = lab.h.command(&id(), "queue", json!({"action":"submit","id":request,"session":sid,"held":true,
+        "request":{"text":"문구도 수정","window":true,"turn":{"provider":"none","session":sid}}}), "local");
+    assert!(submitted["error"].is_null(), "{submitted}");
+    let call = json!({"action":"classify","id":batch,"request":request,"as":"next","previous":null});
+    assert!(!may_apply(&lab.h,&room));
+    assert!(choosing(&lab.h,sid,&room,&call));
+    for (key, value) in [("as",json!("goal")), ("id",json!(id())), ("request",json!(first)),
+        ("action",json!("approve")), ("action",json!("resume")), ("action",json!("release"))] {
+        let mut other = call.clone();
+        other[key] = value;
+        assert!(!choosing(&lab.h,sid,&room,&other));
+    }
+    for (key, value) in [("parent",json!(id())), ("plan",json!(true)), ("limited",json!(true)), ("finaleId",json!(id()))] {
+        let mut other = room.clone();
+        other[key] = value;
+        assert!(!choosing(&lab.h,sid,&other,&call));
+    }
+    let scope = &[sid.to_owned()];
+    let about = format!("order:{batch}");
+    let authority = {
+        let store = lab.h.store.lock().unwrap();
+        let decisions = Decisions::new(&store.db);
+        assert!(decisions.grant("peer",scope,"").is_none());
+        decisions.grant("peer",scope,&about).unwrap()
+    };
+    let stands = || Decisions::new(&lab.h.store.lock().unwrap().db).stands(Some(&authority),&about,scope);
+    let writer = |project: &str| Decisions::new(&lab.h.store.lock().unwrap().db).writer("peer",sid,project);
+    let project = room["workspace"]["project"].as_str().unwrap();
+    let original = writer(project).unwrap();
+    assert!(writer("not-this-project").is_none());
+    assert!(stands());
+    lab.private(sid,true);
+    assert!(writer(project).is_none());
+    lab.private(sid,false);
+    assert!(!stands());
+    assert_ne!(writer(project).unwrap(), original);
+    let mut r = lab.h.remote.lock().unwrap();
+    r.rooms.get_mut(sid).unwrap()["composer"]["mode"] = json!(2);
+    r.save(&lab.h).unwrap();
+    assert!(writer(project).is_none());
+}
+
 impl Lab {
     /// A conversation of the paired computer that wrote one file on its own.
     fn wrote(&self, file: &str) -> (String, String) {

@@ -43,8 +43,8 @@ const gitView=(()=>{
    grant:grant(room,selected),readGrant:readGrant(room,selected)})
  }
  function currentView(v){return current===v&&enabled()&&v.key===scope(cur())}
- // The panel is a list. Its detail opens in the centre, except where the tool
- // has a window to itself: detached or at full size.
+ // Inspect a chosen working-tree change in the dock. Open its full review
+ // separately so that selecting a row never replaces the conversation.
  const detailed=v=>desktop.child||ui.expanded||!v.remote&&desktop.gitOut;
  function remember(){
   for(const el of document.querySelectorAll('[data-git-scroll]'))positions.set(el.dataset.gitScroll,[el.scrollTop,el.scrollLeft])
@@ -102,7 +102,7 @@ const gitView=(()=>{
   const valid=()=>token===generation&&currentView(v);
   const reset=what==='status',keep=reset&&(v.base||v.sought)?{id:v.commits[v.selected]?.id||v.sought,file:files(v)[v.file],page:v.page}:null;
   v.problem='';v.loading=what;v.stale=false;
-  if(reset){v.base=null;v.commits=[];v.offset=0}
+  if(reset){if(!keep?.file)v.inline=false;v.base=null;v.commits=[];v.offset=0}
   if(reset||what==='filter'){v.selected=-1;v.commits=[];v.offset=0;v.page='list';v.previous=[];v.starts=[]}
   if(!['more','patch'].includes(what)){v.detail=null;v.file=-1}
   if(what!=='more')v.patch=null;
@@ -150,9 +150,10 @@ const gitView=(()=>{
     if(valid())v.detail=detail
    }
    if(!valid())return;
-   if(v.choice==='trees'||!detailed(v))return;
+   if(v.choice==='trees'||!detailed(v)&&!(v.choice==='changes'&&v.inline))return;
    if(what!=='patch'&&(what!=='more'||v.file<0)){
     const index=files(v).findIndex(f=>!f.locked&&f.path===keep?.file?.path&&f.kind===keep.file.kind);
+    if(!detailed(v)&&index<0){v.inline=false;return}
     v.file=index<0?files(v).findIndex(f=>!f.locked):index;
     if(index>=0&&v.choice!=='log')v.page=keep.page
    }
@@ -350,10 +351,15 @@ const gitView=(()=>{
  }
  function changed(v){
   const list=files(v),counts=v.choice==='changes'?reviewView.counts(v.worker||v.id):null,open=centre.read();
+  const seen=new Set(),ambiguous=new Set();
+  if(!detailed(v))for(const f of list){
+   const name=f.path.split('/').pop();if(seen.has(name))ambiguous.add(name);seen.add(name)
+  }
   return '<div class="gitFiles toolRows scroll" data-git-scroll="files">'+each(list,(f,i)=>{
-   const word=flag[f.change]||f.change,label=word+' · '+f.path,on=detailed(v)?v.file===i:open?.type===v.choice&&open.file===f.path&&f.kind===open.fileKind;
+   const word=flag[f.change]||f.change,label=word+' · '+f.path,on=detailed(v)||v.inline?v.file===i:open?.type===v.choice&&open.file===f.path&&f.kind===open.fileKind;
    const n=f.added==null?counts?.get(f.path):f;
-   return btn('vcs:file:'+i,(f.locked?ic('Lock',12):'')+reviewView.pathHtml(f.path)+'<span class="grow"></span>'+
+   const name=detailed(v)||ambiguous.has(f.path.split('/').pop())?reviewView.pathHtml(f.path):'<b class="cut">'+esc(f.path.split('/').pop())+'</b>';
+   return btn('vcs:file:'+i,(f.locked?ic('Lock',12):'')+name+'<span class="grow"></span>'+
     (f.locked?'<small>보호</small>':(f.kind==='index'?'<small>'+chip.index+'</small>':'')+(f.change!=='M'&&f.change!=='A'&&f.change!=='?'?'<small'+(f.change==='U'?' class="gold"':'')+'>'+word+'</small>':'')+
      (n?.added!=null?amounts([n]):f.change==='A'||f.change==='?'?'<small>'+word+'</small>':'')),
     'toolRow gitFile'+(on?' selected':''),f.locked?'보호 경로 · 미리보기 제한':label,f.locked?'disabled':'aria-pressed="'+on+'"')
@@ -374,7 +380,8 @@ const gitView=(()=>{
   const raw=p.text,large=raw.length>100000||raw.split('\n',1802).length>1800;
   const result=large?null:patchRows(raw,f.kind==='new');
   const totals=result?'<span class="good">+'+result.added+'</span><span class="red">−'+result.removed+'</span>':'';
-  const head='<div class="gitPath row"><span class="cut grow" title="'+esc(f.path)+'">'+esc(f.path)+'</span>'+totals+
+  const docked=!detailed(v)&&v.choice==='changes';
+  const head='<div class="gitPath row">'+(docked?'<div class="grow cut" title="'+esc(f.path)+'">'+reviewView.pathHtml(f.path)+'</div>'+icon('review:'+v.file,'Maximize2','전체 변경 검토 열기'):'<span class="cut grow" title="'+esc(f.path)+'">'+esc(f.path)+'</span>'+totals)+
    icon('mention:file','AtSign','파일을 대화에 참조')+icon('mention:diff','FileDiff','변경 내용을 대화에 참조')+citeBtn('cite:file','file',v,v.commits[v.selected],f,v.detail,p)+'</div>';
   if(p.binary||!raw)return head+empty(p.binary?'바이너리 파일입니다.':'내용 차이가 없습니다.');
   // Keep rename, mode and no-newline markers alongside the actual hunks.
@@ -406,6 +413,8 @@ const gitView=(()=>{
 
   const wide=detailed(v),head=header(v)+(v.problem?'<div role="alert" class="gitNote gold">'+esc(v.problem)+'</div>':'')+
     (v.loading?'<div role="status" class="gitWait">Git 조회 중…</div>':'');
+  if(!wide&&v.choice==='changes'&&v.inline&&files(v)[v.file]&&!files(v)[v.file].locked)
+   return head+'<div class="gitStack changes gitInline"><div class="gitList col">'+list+'</div><div class="gitPreview col">'+delta(v)+'</div></div>';
   if(!wide)return head+'<div class="gitList col'+(treesTab?' treesOnly':'')+'">'+list+'</div>';
   if(v.base&&(log||v.choice==='changes'))return head+stack(v,log,list);
   const selection=log&&v.selected>=0?summary(v)+changed(v):'';
@@ -627,7 +636,7 @@ const gitView=(()=>{
   if(action==='cite')return cite(index,v,v.commits[v.selected],files(v)[v.file],v.detail,v.patch);
   if(['log','changes','trees','compare'].includes(action)){
    if(action==='trees'&&v.remote)return;
-   v.choice=action;v.page='list';positions.clear();
+   v.choice=action;v.inline=false;v.page='list';positions.clear();
    return load(v,'filter')
   }
   if(action==='ref'||action==='search'){
@@ -649,8 +658,13 @@ const gitView=(()=>{
    if(!detailed(v)){saveChoice(v);return readCommit(v,v.commits[n],v.commits.slice())}
    positions.delete('files');return load(v,'commit')
   }
-  if(action==='file'&&files(v)[n]&&!files(v)[n].locked){
+  if((action==='file'||action==='review')&&files(v)[n]&&!files(v)[n].locked){
    const f=files(v)[n];
+   if(action==='review'&&(!v.inline||v.choice!=='changes'||v.file!==n))return;
+   if(!detailed(v)&&v.choice==='changes'&&action==='file'){
+    if(v.inline&&v.file===n){v.inline=false;v.file=-1;v.patch=null;return publish(v)}
+    v.inline=true;v.file=n;positions.delete('diff');return load(v,'patch')
+   }
    if(!detailed(v)){
     if(v.choice==='compare')return openRead(v,{type:'compare',range:{from:v.detail.from,to:v.detail.to},title:v.from+' → '+v.to,icon:'GitCompareArrows',file:f.path,fileKind:f.kind});
     if(!v.apart&&reviewView.openFile({id:v.id,worker:v.worker,path:f.path}))return;

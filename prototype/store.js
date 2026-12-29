@@ -82,6 +82,7 @@ const hostStore=(()=>{
   const snapshot=sharedSnapshot();
   if(snapshot){
    state=identify(JSON.parse(snapshot));previous=snapshot;draftCache=undefined;
+   if(typeof bindBots==='function')bindBots();
    if(!starting){recoverCodex();hostQueue.reload();render()}
   }
  }

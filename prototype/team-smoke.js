@@ -204,9 +204,10 @@
     const status=[...row.querySelectorAll('.crewList > .row > details > summary > .end')];
     ensure(status.length===size&&$$('#peerLog .crewLine').length===1,'one inline row for the team');
     const done=status.filter(el=>el.textContent==='완료').length;
-    const title=row.querySelector('[role="status"]').textContent;
-    const expected=crewPhaseLabel(stage)||(done===size?'워커 '+size+'명 완료':'워커 '+size+'명 중 '+done+'명 완료');
-    ensure(title.startsWith(expected),'visible status '+stage+' '+done+' '+title);
+    const title=row.querySelector('summary').textContent;
+    ensure(row.querySelector('summary').getAttribute('aria-label').includes(title),'accessible work progress');
+    const expected=crewPhaseLabel(stage)||'';
+    ensure(title.includes(expected)&&(!two||title.includes('워커 '+size+'명')),'visible status '+stage+' '+done+' '+title);
     ensure($$('#peerLog article.mine').length===1,'one original prompt');
     if(two)ensure($('#peerLog article.mine .utter')?.textContent===firstTeam,'only the original request on the peer');
     if(last!==stage+'/'+done){

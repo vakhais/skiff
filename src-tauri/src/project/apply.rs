@@ -40,6 +40,58 @@ pub(crate) fn valid(command: &str) -> Result<()> {
 pub(crate) fn tip(db: &Path, project: &str, target: &str) -> Result<String> {
     target_of(&root(db, project)?, target)
 }
+/// Only existing non-executable documents and implementation files. Never
+/// send a clipped diff, a protected file, or a working copy as evidence.
+fn review_text(dir: &Path, files: &[String], base: &str, commit: &str) -> Option<Value> {
+    let document = |s: &String| matches!(
+        Path::new(s).extension().and_then(|e| e.to_str()), Some("txt" | "md" | "rst")
+    );
+    if files.len() > 8 || files.iter().any(|s| !document(s) && !team::source(s)) { return None; }
+    let paths = files.iter().map(String::as_str).collect();
+    let old = history::entries(dir, base, &paths).ok()?;
+    let new = history::entries(dir, commit, &paths).ok()?;
+    let mut bytes = 0usize;
+    let mut ids = Vec::new();
+    for path in files {
+        for f in [old.get(path)?, new.get(path)?] {
+            if f.mode != "100644" || f.size? > 2 * 1024 * 1024 { return None; }
+            bytes = bytes.checked_add(f.size?)?;
+            ids.push(f.id.as_str());
+        }
+    }
+    // Code needs its actual hunks, not a shell permission to read Git or
+    // an entire source file. Keep every changed file or use the checkout.
+    if bytes > 16 * 1024 || !files.iter().all(document) {
+        let out = history::git(dir, &["diff","--no-ext-diff","--no-textconv","--no-renames",
+            "--no-color","--no-relative","--unified=3",base,commit,"--"], 24 * 1024).ok()?;
+        if out.clipped { return None; }
+        let diff = std::str::from_utf8(&out.data).ok()?;
+        let chunks = diff.split("\ndiff --git ").collect::<Vec<_>>();
+        if chunks.len() != files.len() || chunks.iter().any(|c| !c.contains("\n@@ "))
+            || diff.chars().any(|c| c.is_control() && !matches!(c,'\r'|'\n'|'\t')) { return None; }
+        return Some(json!({"diff":diff}));
+    }
+    let contents = history::contents(dir, &ids, &[]).ok()?;
+    let text = contents.iter().map(|v| std::str::from_utf8(v).ok().filter(|s|
+        !s.chars().any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
+    )).collect::<Option<Vec<_>>>()?;
+    if text.len() != files.len() * 2 { return None; }
+    let pair = files.iter().zip(text.chunks_exact(2))
+        .map(|(path,t)| json!({"path":path,"before":t[0],"after":t[1]})).collect::<Vec<_>>();
+    Some(json!(pair))
+}
+/// A follow-up must be a real, clean delta on top of the team's result.
+/// Read the objects, not an editor's copy or the output of a provider.
+pub(crate) fn check_delta(db: &Path, project: &str, base: &str, commit: &str) -> Result<(Value, Option<Value>)> {
+    if entry(db, project)?.level < 2 { return Err("프로젝트 실행 권한을 확인하세요.".into()); }
+    let dir = root(db, project)?;
+    let files = candidate::passed(&dir, base, commit)?;
+    if files.is_empty() {
+        return Err("반영할 변경이 없습니다.".into());
+    }
+    git(&dir, &["diff", "--check", "--no-ext-diff", "--no-textconv", base, commit, "--"])?;
+    Ok((json!(files), review_text(&dir, &files, base, commit)))
+}
 fn target_of(root: &Path, target: &str) -> Result<String> {
     line(root, &["rev-parse", "--verify", &format!("refs/heads/{target}^{{commit}}")])
 }
@@ -186,6 +238,31 @@ mod tests {
     }
     fn target(l: &Lab) -> String {
         line(&l.root, &["symbolic-ref", "--short", "HEAD"]).unwrap()
+    }
+
+    #[test]
+    fn followup_evidence_uses_only_complete_hunks_from_the_two_commits() {
+        let l = lab(true);
+        let root = &l.root;
+        let names = vec![String::from("count.cjs"),String::from("note.txt")];
+        let head = || line(root, &["rev-parse","HEAD"]).unwrap();
+        let put = |a: &[u8], b: &str| {
+            fs::write(root.join(&names[0]),a).unwrap();
+            fs::write(root.join(&names[1]),b).unwrap();
+            commit(root,"edit");
+            head()
+        };
+        let base = put(b"module.exports=1\n", "one\n");
+        let tip = put(b"module.exports=2\n", "two\n");
+        let binary = put(b"zero\0byte", "three\n");
+        let large = put(&vec![b'x';30*1024], "four\n");
+        let patch = review_text(root,&names,&base,&tip).unwrap();
+        let diff = patch["diff"].as_str().unwrap();
+        assert!(diff.contains("-module.exports=1") && diff.contains("+module.exports=2") && diff.contains("+two"));
+        assert!(!diff.contains("four"));
+        assert!(review_text(root,&names,&base,&binary).is_none());
+        assert!(review_text(root,&names,&base,&large).is_none());
+        assert!(review_text(root,&[String::from("count.test.js")],&base,&tip).is_none());
     }
 
     #[test]

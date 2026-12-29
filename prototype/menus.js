@@ -14,7 +14,7 @@ const skiffMenus=(()=>{
   box.remove();
   if(anchor.isConnected){
    anchor.removeAttribute('data-menu-open');
-   if(anchor.matches('[data-clock],[aria-haspopup="listbox"],[aria-haspopup="menu"]'))anchor.setAttribute('aria-expanded','false')
+   if(anchor.matches('[data-clock],[aria-haspopup="listbox"],[aria-haspopup="menu"],[aria-haspopup="dialog"]'))anchor.setAttribute('aria-expanded','false')
   }
   if(restore&&target?.isConnected)target.focus({preventScroll:true})
  }
@@ -35,7 +35,7 @@ const skiffMenus=(()=>{
   observer.observe(host,{childList:true,subtree:true});
   const frame=open={box,anchor,target,observer,point};
   anchor.setAttribute('data-menu-open','');
-  if(!point&&anchor.matches('[aria-haspopup="listbox"],[aria-haspopup="menu"]'))anchor.setAttribute('aria-expanded','true');
+  if(!point&&anchor.matches('[aria-haspopup="listbox"],[aria-haspopup="menu"],[aria-haspopup="dialog"]'))anchor.setAttribute('aria-expanded','true');
   box.addEventListener('click',e=>e.stopPropagation());
   frame.place=()=>{
    const r=point||(kind==='clockMenu'?anchor.parentElement:anchor).getBoundingClientRect(),gap=point?0:4,pad=6;
@@ -332,7 +332,12 @@ const skiffMenus=(()=>{
   }else if(on?.closest('.tree')&&go.startsWith('peer:room:')){
    if(on.getAttribute('aria-current')==='true')from(document.querySelector('.appbar [data-go="peer:back"]'),'대화 닫기');
    else from(on,'대화 열기');
-   archiveMenu(add,remoteUI.rooms().find(r=>r.peer&&'peer:room:'+remoteUI.keyOf(r)===go))
+   const room=remoteUI.rooms().find(r=>r.peer&&'peer:room:'+remoteUI.keyOf(r)===go);
+   archiveMenu(add,room);
+   if(room?.bot)items.push(...botPins.choice(room))
+  }else if(on?.closest('.tree')&&/^bot:\d+$/.test(go)){
+   from(on,'봇 열기');
+   items.push(...botPins.choice(Number(go.slice(4))))
   }else if(target.closest('.projectRow')){
    const row=target.closest('.projectRow');
    from(row.querySelector('[data-go^="explorer:start:"],[data-go^="newProjectSession:"]'),'새 대화');
@@ -439,7 +444,7 @@ const skiffMenus=(()=>{
   if(e.defaultPrevented||e.isComposing||e.keyCode===229||ui.record)return;
   const k=e.key;
   if(open){
-   if(k==='Escape'){blocked(e);close(true);return}
+   if(k==='Escape'){blocked(e);if(!open.cancel?.())close(true);return}
    open.key(e);
    if(e.defaultPrevented)return;
    if(k==='Tab'){close(true);return}
@@ -461,5 +466,5 @@ const skiffMenus=(()=>{
  document.addEventListener('close',e=>{if(e.target===dialog&&!dialog.open)close()},true);
  window.addEventListener('resize',()=>close());
  window.addEventListener('blur',()=>close());
- return {close,copy,timeText,list,devicePicker,isOpen:anchor=>!!open&&open.anchor===anchor}
+ return {close,copy,timeText,list,devicePicker,surface,isOpen:anchor=>!!open&&open.anchor===anchor}
 })();

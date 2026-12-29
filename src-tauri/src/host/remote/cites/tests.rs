@@ -225,6 +225,27 @@ fn protected_and_outside_paths_are_no_material() {
 }
 
 #[test]
+fn suggested_files_are_unique_existing_names_bound_to_the_recipient_and_grant() {
+    let lab = Lab::new();
+    std::fs::create_dir(lab.dir.path().join("app").join("src")).unwrap();
+    lab.file("src/a.txt", "must never be part of a suggestion");
+    lab.file("x.txt", "test");
+    lab.file("src/.env", "private");
+    let ask = json!({"action":"find","kind":"file","session":A,"workspace":Lab::workspace(A),"query":"",
+        "recent":["src/a.txt","src/.env","../settings.json","absent","src/a.txt","x.txt"]});
+    let items = command(&lab.h, &ask, "local").unwrap();
+    let labels: Vec<_> = items["items"].as_array().unwrap().iter().map(|x|x["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, ["src/a.txt", "x.txt"]);
+    assert!(!items.to_string().contains("must never"));
+    lab.share();
+    let mut remote = ask.clone();
+    remote["start"] = json!(7);
+    remote.as_object_mut().unwrap().remove("workspace");
+    let paired = command(&lab.h, &remote, "peer").unwrap();
+    assert!(!paired.to_string().contains("a.txt"));
+}
+
+#[test]
 fn a_device_gets_nothing_of_what_it_may_not_open() {
     let lab = Lab::new();
     lab.share();

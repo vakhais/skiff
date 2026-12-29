@@ -5,20 +5,19 @@
 function liveDock({id,target,placeholder,draft='',before='',queue='',attachments='',bar,context}){
  return '<div class="composer liveComposer">'+before+'<div class="entry compDock'+(context.worker?' workerMode':'')+'">'+
   composerContext(context)+queue+attachments+
-  '<textarea id="'+id+'" rows="2" aria-describedby="delivery" aria-label="'+esc(target)+' 메시지" placeholder="'+esc(placeholder)+'에게 메시지 입력…">'+esc(draft)+'</textarea>'+
+  '<textarea id="'+id+'" rows="2" aria-describedby="delivery" aria-label="'+esc(target)+' 메시지" placeholder="'+(context.worker?esc(placeholder)+'에게 메시지 입력':'메시지 입력')+'">'+esc(draft)+'</textarea>'+
   '<div class="row inputBar compFoot">'+bar+'</div></div></div>'
 }
-// Computer, repository and branch are in the status bar. The dock names a
-// worker recipient, and says so when sending does more than usual.
+// Location is the conversation's execution target, independent of the selected tool.
 const plainDelivery=/^(|새 대화|이전 대화 이어서|바로 실행|대기열에 추가|대기열 \d+번째로 추가|현재 작업(에 반영| 중단 후 실행| 종료 후 실행))$/;
 const workerTo=s=>({mark:agentMark(s),tag:tag(state.sessions.indexOf(s)),name:s.name,place:workerPlace(s)});
-function composerContext({delivery,worker,parent}){
+function composerContext({delivery,worker,parent,location}){
  const plain=plainDelivery.test(delivery);
- return '<div class="row dockContext'+(worker?' workerHead':plain?' srOnly':'')+'">'+
-  (worker?worker.mark+'<b class="recvLabel">'+esc(worker.tag)+'</b><span class="cut">'+esc(worker.name)+'</span>':'')+
-  '<span id="delivery"'+(worker&&plain?' class="srOnly"':'')+'>'+esc(delivery)+'</span>'+
-  (worker?.place?'<small class="cut end">'+esc(worker.place)+'</small>':'')+
-  (parent?ib(parent,'CornerUpLeft','메인 대화로 돌아가기','flatIc end',14):'')+'</div>'
+ return '<div class="dockContext'+(worker?' workerHead':plain&&!location?' srOnly':'')+'">'+
+  (location||'')+(worker?'<div class="row recipient">'+worker.mark+'<b class="recvLabel">'+esc(worker.tag)+'</b><span class="cut">'+esc(worker.name)+'</span>'+
+   (worker.place?'<small class="cut end">'+esc(worker.place)+'</small>':'')+
+   (parent?ib(parent,'CornerUpLeft','메인 대화로 돌아가기','flatIc end',14):'')+'</div>':'')+
+  '<span id="delivery"'+(plain?' class="srOnly"':'')+'>'+esc(delivery)+'</span></div>'
 }
 // A menu can discover other model names, but opening it on one device must
 // never rename the current model. Keep provider IDs for unknown versions.
@@ -28,9 +27,9 @@ function dockModelLabel(id){
  return id.replace(/^gemini-4-neon-(low|medium|high|xhigh)$/i,(_,effort)=>
   'Gemini Neon ('+({low:'Low',medium:'Medium',high:'High',xhigh:'Extra High'})[effort.toLowerCase()]+')')
 }
-function liveDockBar({tools,model,modelGo,actions,agent=''}){
+function liveDockBar({tools,model,modelGo,actions,agent='',provider}){
  return (tools||'')+'<span class="grow"></span>'+agent+
-  (modelGo?btn(modelGo,'<span class="cut">'+esc(model)+'</span>'+ic('ChevronDown',12),'cPill dockModel','모델 · '+model,'aria-haspopup="listbox" aria-expanded="false"'):'')+actions
+  (modelGo?btn(modelGo,(provider?providerMark(provider):'')+'<span class="cut">'+esc(model)+'</span>'+ic('ChevronDown',12),'cPill dockModel','모델 · '+(providerNames[provider]?providerNames[provider]+' · ':'')+model,'aria-haspopup="dialog" aria-expanded="false"'):'')+actions
 }
 // `way` is set while a turn runs: the button says what it does, `ways` opens the choice.
 // `label` replaces the arrow when the message carries more than its text.
@@ -44,7 +43,7 @@ function liveSend(go,target,worker,waiting=false,way='',ways='',label=''){
 
 function liveModeTools(n,plan,cap,modes,plans){
  const name=permissionLevels[n].name,on=plans&&plan;
- return btn(modes,'<span>'+esc(name)+'</span>'+(on?'<span class="gold">계획 먼저</span>':'')+ic('ChevronDown',12),'cPill dockMode'+(n===5?' gold':''),
+ return btn(modes,ic('ShieldCheck',14)+'<span>'+esc(name)+'</span>'+(on?'<span class="gold">계획 먼저</span>':''),'cPill dockMode'+(n===5?' gold':''),
   '이 대화의 실행 모드 · '+name+(on?' · 계획 먼저':'')+' · 폴더 상한 '+cap,'aria-haspopup="menu" aria-expanded="false"')
 }
 const addButton=go=>btn(go,ic('Plus',16),'cIc','파일과 화면 추가','aria-haspopup="menu" aria-expanded="false"');

@@ -27,7 +27,26 @@ pub(super) fn outer_team(text: &str) -> Cow<'_, str> {
     }
 }
 
+pub(super) fn routing_preamble(text: &str) -> bool {
+    static PREAMBLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)워커|하위\s*에이전트|병렬\s*작업|^\s*(?:(?:이\s*)?(?:일|작업)(?:을|은)?\s*)?(?:둘|셋|넷|다섯|(?:[0-9]+|두|세|네|다섯)\s*(?:개|갈래|부분))(?:으)?로\s*(?:나눕|나눠|나누|분담|분배)|(?:\d+|한|두|세|네|다섯)\s*(?:명|개\s*작업)|(?-u:\b)(?:workers?|subagents?)(?-u:\b)").unwrap()
+    });
+    PREAMBLE.is_match(text)
+}
+
 pub(super) fn main_only(text: &str) -> bool {
+    static MENTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?i)워커|에이전트|[명개]에게|[명개]한테|병렬|분배|맡겼|시켰|workers?|agents?"
+    ).unwrap());
+    static QUESTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?i)(?:맡겼|시켰|했|나눴|썼|진행 중이|완료됐|끝났)(?:어|나요|니|지|나|어요)[?？.!…\s]*$|(?:누가|몇 명|어디까지)[^.!?]*[?？]\s*$|^\s*(?:why (?:did|are|were)|how many|who (?:is|did)|what are)\b"
+    ).unwrap());
+    static NEGATIVE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?i)(?:(?:[0-9]+|한|두|세|네|다섯)\s*명(?:에게|한테|을|은)?|(?:워커|에이전트)\s*(?:[0-9]+|한|두|세|네|다섯)\s*개(?:를|는)?)\s*(?:쓰지|시키지|맡기지|사용하지|배정하지|나누지)|\b(?:do not|don['’]t|never)\s+use\s+(?:\d+|one|two|three|four|five)\s+workers?\b"
+    ).unwrap());
+    if NEGATIVE.is_match(text) || (MENTION.is_match(text) && QUESTION.is_match(text)) {
+        return true;
+    }
     static NO_WORKERS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"워커(?:를|는|도)?\s*(?:(?:[1-5]|한|두|세|네|다섯)\s*[명개][을를은는도]?\s*)?(?:없이|쓰지|사용하지|만들지|생성하지)").unwrap()
     });

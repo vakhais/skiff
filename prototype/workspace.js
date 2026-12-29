@@ -26,10 +26,12 @@ function viewMenu(){
   {label:'다음 대화',icon:'ChevronRight',hint:displayKey('Alt+→'),go:'nextChat',disabled:!forwardStack.length}
  ];
  const first=items.length;
+ if(s.provider&&!peer)items.push({label:'사용량 및 컨텍스트',icon:'Activity',go:'usage'});
  if(chatFind.target())items.push({label:'대화에서 찾기',icon:'Search',hint:displayKey('Ctrl+F'),go:'find'});
  if($('.reviewTab')?.hidden)items.push({label:modes[3],icon:'FileDiff',go:'mode:3'});
  if(!peer&&!projectHome()){
-  if(!s.provider&&!$('.workerTab'))items.push({label:'워커 추가',icon:layoutIcons[4],go:'worker'});
+  if(children().length&&!$('.workerTab'))items.push({label:'작업 상세',icon:layoutIcons[4],go:'mode:4'});
+  if(!s.provider&&!children().length)items.push({label:'워커 추가',icon:layoutIcons[4],go:'worker'});
   items.push({label:mode===5?'집중 끝내기':modes[5],icon:mode===5?'Minimize2':'Maximize2',go:mode===5?'mode:0':'mode:5'},
    {label:'배치',icon:'PanelsTopLeft',go:'layouts'},
    {label:'제목 수정',icon:'Pencil',hint:'F2',go:'rename',divider:true});
@@ -42,16 +44,17 @@ function viewMenu(){
  skiffMenus.list(anchor,items,{name:'더 보기',width,toggle:true,point:{left:box.right-width,right:box.right,top:box.top,bottom:box.bottom+4}})
 }
 
+const breadcrumb=title=>title?'<span class="row chatCrumb" title="'+esc(title)+'"><span class="cut">'+esc(title)+'</span>'+ic('ChevronRight',12)+'</span>':'';
 function topbar(){
  const drag=desktop.enabled?'data-tauri-drag-region':'';
  const s=cur(),l=lay(),main=s.parent!==null?state.sessions[s.parent]:s,workers=children().length;
  const talking=l.mode!==3&&!centre.active(),atWorkers=s.parent!==null||comparing(),project=s.localId?projectLabel(s):projects[s.p];
  return `<header class="appbar row" ${drag}>
   ${ib(l.mode===5?'focusTree':'tree','PanelLeft','탐색기 열기','flatIc treeOpen',15)}
-  ${viewTabs(viewTab(s.parent!==null?'parent':'showChat','<span class="cut">'+esc(main.name)+'</span>',talking&&!atWorkers,project+' · '+main.name,
+  ${viewTabs(viewTab(s.parent!==null?'parent':'showChat',breadcrumb(project)+'<span class="cut">'+esc(main.name)+'</span>',talking&&!atWorkers,project+' · '+main.name,
     {cls:'chatTab',name:'editTitle',close:nativeProjects()&&s.provider?ib('closeSession','X','대화 닫기','flatIc',13):''})+
    reviewTab(l.mode===3,l.mode!==3&&!!s.provider&&!reviewView.changed())+centre.tabs()+
-   (workers?viewTab('mode:4','<span>워커</span><small>'+workers+'</small>',talking&&atWorkers,modes[4],{cls:'workerTab'}):''))}
+   (workers&&(atWorkers||!s.provider)?viewTab('mode:4','<span>작업 상세</span>',talking&&atWorkers,modes[4],{cls:'workerTab'}):''))}
   <span class="dragSpacer grow" ${drag}></span>
   <div class="row headerActions">
    ${nativeProjects()&&!s.provider?btn('leaveExample','예시 닫기','flatBtn'):''}
@@ -103,15 +106,21 @@ function projectNode(p){
  </section>`
 }
 
-function sideTree(cursor=state.current){
+const sideSettings=()=>btn('settings',ic('Settings',15)+'<span>설정</span>'+appUpdate.badge()+shortKey('settings'),'navRow sideSettings'+selected(ui.settingsPage),'설정');
+function sideTree(cursor=state.current,bots=false){
  const s=cur(),drag=desktop.enabled?'data-tauri-drag-region':'',waiting=inboxCount();
+ const drawer=bots?ui.botDrawer:ui.drawer;
+ const canStart=!bots||ui.botView==='chat'&&!remoteUI.current()&&ui.bot>=0;
+ const first=canStart?btn('new',ic('SquarePen',15)+'<span>새 대화</span>'+(nativeProjects()?shortKey('new'):''),'navRow'+selected(newChat.active()&&projectHome()),bots?'이 봇과 새 대화':'새 대화'):
+  btn('projects',ic('ArrowLeft',15)+'<span>프로젝트</span>','navRow','이전 대화로 돌아가기');
  const wtNames=[...new Set(treeIds().map(i=>state.sessions[i].branch))];
- return `<aside class="tree col ${ui.drawer?'shown':''}" aria-label="프로젝트 탐색기">
+ return `<aside class="tree col ${drawer?'shown':''}" aria-label="프로젝트 탐색기">
   <div class="panelTitle sideHead row" ${drag}>
    <span class="wordmark skiffMark">Skiff</span>
-   ${ib('tree','PanelLeft','탐색기 접기','flatIc end',15)}
+   ${ib(bots?'botList':'tree','PanelLeft','탐색기 접기','flatIc end foldTree',15)}
+   ${ib('search','Search','통합 검색 · '+displayKey(state.keys.search),'flatIc',15)}
   </div>
-  <div class="sideNav">${btn('new',ic('SquarePen',15)+'<span>새 대화</span>'+(nativeProjects()?shortKey('new'):''),'navRow'+selected(newChat.active()&&projectHome()),'새 대화')}${btn('search',ic('Search',15)+'<span>검색</span>'+shortKey('search'),'navRow','통합 검색')}${btn('inbox',ic('Inbox',15)+'<span>확인할 대화</span><b class="end">'+(waiting||'')+'</b>','navRow waiting'+(waiting?' attn':''),inboxTitle(waiting))}</div>
+  <div class="sideNav">${first}${btn('inbox',ic('Inbox',15)+'<span>확인할 대화</span><b class="end">'+(waiting||'')+'</b>','navRow waiting'+(waiting?' attn':''),inboxTitle(waiting))}</div>
   <div class="scroll sideBody">
    <div data-computers="projects">${localTree(cursor)}</div>
    ${nativeProjects()?'':'<div class="projectList">'+each(projects,(_,p)=>projectNode(p))+'</div>'}
@@ -123,8 +132,11 @@ function sideTree(cursor=state.current){
     const isWarn=lastFailure(state.sessions[id]);
     return btn('session:'+id,`<span class="cut${s.branch===name?' fg':''}">${esc(name)}</span><span class="end mono treeMeta ${isWarn?'gold':'fg3'}">${wTag}</span>`,'treeItem wtItem'+(s.branch===name?' accent':''),name+' 대화 열기')
    }),`<span class="projectCount">${wtNames.length}</span>`)}
+   ${bots?botNavigation():btn('bots',ic('Bot',15)+'<span>봇과 루틴</span><span class="end">'+ic('ChevronRight',13)+'</span>','navRow botLink','봇과 루틴','aria-expanded="false"')}
+   ${!bots&&nativeProjects()?'<div data-computers="pins">'+botPins.rows()+'</div>':''}
   </div>
   ${conversationArchive()}
+  ${sideSettings()}
  </aside>`
 }
 
@@ -197,9 +209,9 @@ window.setInterval(()=>{
  for(const el of document.querySelectorAll('#history [data-turn-start]'))
   el.textContent=turnTime(Date.now()-Number(el.dataset.turnStart))
 },1000);
-function group(key,heading,content,open=false,cls=''){
+function group(key,heading,content,open=false,cls='',status=''){
  const lazy=typeof content==='function',expanded=state.folds[key]??open;
- return `<details class="group ${cls}" data-fold="${esc(key)}" ${open?'data-auto-open':''} ${expanded?'open':lazy?'data-lazy':''}><summary>${ic('ChevronRight',13,'caret')}${heading}</summary>${lazy?(expanded?content():''):content}</details>`
+ return `<details class="group ${cls}" data-fold="${esc(key)}" ${open?'data-auto-open':''} ${expanded?'open':lazy?'data-lazy':''}><summary${status?' aria-label="'+esc('작업 상세 · '+status)+'"':''}>${ic('ChevronRight',13,'caret')}${heading}</summary>${lazy?(expanded?content():''):content}</details>${status?'<span class="srOnly" role="status">'+esc(status)+'</span>':''}`
 }
 
 function refHtml(ref,i=-1){
@@ -314,10 +326,10 @@ function contextUsage(s){
  const fmt=n=>n>=1000?Math.round(n/1000)+'k':String(Math.round(n));
  return {used,limit,pct,usedText:fmt(used),limitText:fmt(limit),warn:pct>=75};
 }
-// Context use of the open conversation, in the status bar. `go` '' has no action.
+// Show high context use in the dock. Usage is always available in the menu. `go` '' has no action.
 function contextStatus(s,go='usage'){
  const info=contextUsage(s);
- if(!info)return go?btn(go,ic('Activity',13),'','사용량 및 컨텍스트 상태','id="contextUse"'):'';
+ if(!info?.warn)return go?'<span hidden id="contextUse"></span>':'';
  const tip='컨텍스트 사용량 '+info.pct+'% ('+info.usedText+' / '+info.limitText+')',text='컨텍스트 '+info.pct+'%',cls=info.warn?'gold':'';
  return go?btn(go,text,cls,tip,'id="contextUse"'):'<span id="contextUse" class="row cut '+cls+'" title="'+tip+'">'+text+'</span>'
 }
@@ -433,22 +445,20 @@ function chatPanel(){
   ${composer()}</main>`
 }
 
-function footer(){
- const s=cur(),root=!comparing()&&localRoot(s);
- if(s.provider){
-  const branch=root&&(s.worktree?s.branch:root.branch);
-  // A choice of where to work, for a conversation that may write there.
-  const place=root&&!s.worktree&&agentOn(s)&&desktop.enabled&&!desktop.child;
-  if(place)places.load(s);
-  return `<footer class="row">
-  ${btn('host',ic('Monitor',13)+'<span class="cut">'+esc(remoteUI.machine())+'</span>','cut','컴퓨터 관리')}
+function sessionLocation(s){
+ const root=localRoot(s),branch=root&&(s.worktree?s.branch:root.branch);
+ const place=root&&!s.worktree&&agentOn(s)&&desktop.enabled&&!desktop.child;
+ if(place)places.load(s);
+ return `<div class="row dockLocation" role="group" aria-label="실행 위치">
+  ${btn('host',ic('Monitor',13)+'<span class="cut">'+esc(remoteUI.machine())+'</span>','cut','실행 컴퓨터 · '+remoteUI.machine())}
   ${root?btn('tool:5',ic('Folder',13)+'<span class="cut">'+esc(root.name)+'</span>','cut','파일 · '+root.name):''}
   ${place?places.button('place',places.of(s),root.branch,needLinks.of(s.uid).length):branch?btn('tool:1',ic('GitBranch',13)+'<span class="cut">'+esc(branch)+'</span>','cut','Git · '+branch):''}
-  ${remoteUI.privacyButton(s)}
-  <span class="grow"></span>${usageBar()}
-  ${contextStatus(s)}
- </footer>`
- }
+  ${remoteUI.privacyButton(s)}${contextStatus(s)}
+ </div>`
+}
+function footer(){
+ const s=cur();
+ if(s.provider)return '';
  const count=treeIds().length,running=treeIds().filter(i=>state.sessions[i].status==='실행 중').length;
  return `<footer class="row">
   ${usageBar()}
@@ -491,13 +501,13 @@ function landingIntro(){
  return '<h2>프로젝트로 시작하기</h2><p>이 컴퓨터의 저장소를 추가하거나 공유 컴퓨터에 연결하세요.</p>'
 }
 // With a dock, the input sits where an open conversation has it.
-function landingShell(title,content,aside,bare=false,dock=''){
+function landingShell(title,content,aside,bare=false,dock='',area='home'){
  return `<div class="desk ${lay().hidden?'noTree':''}">${rail()}${sideTree()}<div class="split treeSplit" data-split="tree"></div>
  <div class="stage col"><header class="appbar row" data-tauri-drag-region>
- ${ib('tree','PanelLeft','탐색기 열기','flatIc treeOpen',15)}${title}<span class="dragSpacer grow" data-tauri-drag-region></span><div class="row headerActions">${desktop.out?desktop.recall():''}${menuButton()}</div>${desktop.controls()}</header>
+ ${ib('tree','PanelLeft','탐색기 열기','flatIc treeOpen',15)}${title}<span class="dragSpacer grow" data-tauri-drag-region></span><div class="row headerActions">${desktop.out?desktop.recall():''}${area==='registration'?'':menuButton()}</div>${desktop.controls()}</header>
  <div class="pair"><main class="chat col"><div id="history" class="scroll dialogue"><div class="historyInner">${content}</div></div>${dock}</main>
- <aside class="work col${bare?' bare':''}" data-active="home"><div class="workBody scroll">${aside}</div></aside></div></div></div>
- <footer class="row">${btn('host',ic('Monitor',13)+'<span class="cut">'+esc(remoteUI.machine())+'</span>','cut','컴퓨터 관리')}<span class="grow"></span>${usageBar()}</footer>`
+ <aside class="work col${bare?' bare':''}" data-active="${area}"><div class="workBody scroll">${aside}</div></aside></div></div></div>
+ <!-- The target is shown next to the new draft. -->`
 }
 function projectLanding(){
  const s=cur(),project=projectFor(s);
@@ -511,6 +521,7 @@ function projectLanding(){
   panelTitle('작업')+'<div class="empty">대화를 열면 작업과 변경 내역이 표시됩니다.</div>')
 }
 function workspace(frame){
+ if(projectEdit?.page&&!desktop.child)return projectWorkspace(projectEdit);
  const peer=remoteUI.inline();if(peer)return peer;
  if(ui.botPage)return botWorkspace();
  if(newChat.active()&&projectHome())return newChat.page();

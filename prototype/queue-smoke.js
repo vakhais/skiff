@@ -83,6 +83,76 @@
     browserDrafts.queues().then(list=>diag({stored:list?list.map(([k,v])=>[k.startsWith('new:')?'temporary':'real',v.items.length]):'unreadable'}))
    }
    const written=['하나','둘','셋'];
+   if(phase==='peer-models-catalog'){
+    let token;
+    for(let i=0;i<200&&!token;i++){token=await sourceApi('local_projects',{action:'fixtureCatalog'});await pause(50)}
+    await localHost().command('remote',{op:'join',token,name:'집 PC',device:'노트북'});await remoteUI.refresh();
+    const [target]=remoteUI.targets(),preferred=target?.first?.preferred;
+    ensure(preferred?.provider==='codex'&&preferred.model==='gpt-test'&&preferred.effort==='low','first message settings');
+    ensure(!target.workerDefault&&!target.first.workerDefault,'only the host needs the worker default');
+    for(const [provider,model,effort,max,next,after] of [
+     ['codex','gpt-test','low',4,'gpt-test','xhigh'],
+     ['claude','test-claude','high',3,'test-claude','max'],
+     ['antigravity','gemini-4-neon-low',null,2,'gemini-4-neon-xhigh',null]
+    ]){
+     const hold=provider==='codex',text=provider+' 첫 메시지'+(hold?' [until:graph]':''),draft=provider+' 이어서';
+     await remoteUI.start(target.peer,target.id,provider,{id:crypto.randomUUID(),text,here:()=>true,opened(){},
+      first:{mode:2,plan:false,model,...(effort?{effort}:{})}});
+     await until(()=>room()?.provider===provider&&room().composer?.rev&&
+      (hold?room().run:answers(text)===1&&!room().run),provider+' first message',400);
+     const same=(id,value)=>room().composer?.model===id&&(room().composer.effort??null)===value;
+     ensure(same(model,effort),'frozen first setting '+provider);
+     await step('first setting '+provider)
+     const el=field();el.focus();el.value=draft;el.dispatchEvent(new Event('input',{bubbles:true}));
+     click('peer:dockModel');
+     await until(()=>$('.modelMenu .modelRows [aria-pressed="true"]')?.dataset.model===model,'model on execution host '+provider);
+     const input=$('.modelMenu .strength input');
+     ensure(!input.closest('.strength').hidden&&Number(input.max)===max,'actual steps '+provider);
+     const host=localHost(),command=host.command;
+     let release;
+     const slow=new Promise(r=>release=r);
+     host.command=(kind,args,...rest)=>{
+      const result=command(kind,args,...rest);
+      return kind==='remote'&&args.request?.op==='setComposer'?result.then(async v=>{await slow;return v}):result
+     };
+     try{
+      input.value=max;input.dispatchEvent(new Event('input',{bubbles:true}));
+      skiffMenus.close(true);
+      ensure(field().value===draft,'draft after graph '+provider);
+      // A send during a pending change must not be lost, run twice, or
+      // apply to text subsequently edited by its author.
+      click('peer:send');click('peer:send');
+      if(!hold){el.value=draft+'!';el.dispatchEvent(new Event('input',{bubbles:true}))}
+     }finally{host.command=command;release()}
+     await until(()=>same(next,after)&&!room().setting,'model acknowledged '+provider);
+     if(!hold){ensure(field().value===draft+'!','edited draft retained');await send(draft)}
+     await until(()=>!field().value,'acknowledged send '+provider);
+     await step('model on execution host '+provider);
+     if(hold){
+      await until(()=>rows().includes(draft)&&!head(),'queued for next turn');
+      await step('frozen in queue')
+      click('peer:dockModel');
+      await until(()=>$('.modelMenu .strength input')?.value==='4','maximum on reopening');
+      const graph=$('.modelMenu .strength input');
+      graph.value=2;graph.dispatchEvent(new Event('input',{bubbles:true}));
+      await until(()=>same(model,'medium')&&!room().setting,'later choice');
+      skiffMenus.close(true);await open('graph')
+     }
+     await until(()=>answers(draft)===1&&!room().run,'next message '+provider,400);
+     ensure(same(next,hold?'medium':after),'same settings on reply '+provider);
+     await step('paired graph '+provider)
+    }
+    await save();await hostStore.flush()
+   }
+   if(phase==='peer-models-back'){
+    const target=()=>remoteUI.rooms().find(r=>r.peer&&r.session&&r.provider==='codex'&&!r.offline);
+    await until(target,'sessions on restart',400);
+    await remoteUI.action('room:'+remoteUI.keyOf(target()));
+    await until(()=>connected()&&answers('codex 이어서')===1,'conversation on restart');
+    ensure(room().composer?.model==='gpt-test'&&room().composer?.effort==='medium','selection on restart');
+    await send('다시 열기');await until(()=>answers('다시 열기')===1&&!room().run,'restart turn',400);
+    await step('paired graph restart')
+   }
    if(phase==='peer-join-catalog'){
     let token;
     for(let i=0;i<200&&!token;i++){token=await sourceApi('local_projects',{action:'fixtureCatalog'});await pause(50)}
@@ -365,7 +435,7 @@
      }
      throw Error('no answer to '+flow)
     };
-    const main=()=>remoteUI.rooms().find(r=>r.peer&&r.session&&!r.parent&&r.repo==='app'),strip=()=>$('.teamStrip [role=status]')?.textContent||'';
+    const main=()=>remoteUI.rooms().find(r=>r.peer&&r.session&&!r.parent&&r.repo==='app'),strip=()=>$('.teamStrip [role=status], [data-live-team] .crewLine>summary')?.textContent||'';
     const enter=async()=>{
      await until(()=>main()&&!remoteUI.offline(main().peer),'connected',600);
      await remoteUI.action('room:'+remoteUI.keyOf(main()));await until(connected,'opened',400)
@@ -392,13 +462,16 @@
      chip().click();await until(()=>seen()&&dialog.innerText.includes(line),'its text',400)
     };
     if(phase==='flow-first-catalog'){
+     await step('joining two repositories');
      let token;
      for(let i=0;i<200&&!token;i++){token=await sourceApi('local_projects',{action:'fixtureCatalog'});await pause(50)}
      await localHost().command('remote',{op:'join',token,name:'집 PC',device:'노트북'});await remoteUI.refresh();
      await until(()=>remoteUI.targets().length===2,'both repositories');
+     await step('paired first request');
      const target=remoteUI.targets().find(t=>t.name==='app');
      await remoteUI.start(target.peer,target.id,'codex',{id:crypto.randomUUID(),text:'워커 5명에게 나눠서 맡겨 줘',here:()=>true,opened(){}});
-     await until(()=>room()&&!room().unmade&&strip()==='통합 테스트 승인 대기','waits for the owner '+strip(),600);
+     await step('first message sent');
+     await until(()=>room()&&!room().unmade&&strip()===teamPhases.approval,'waits for the owner '+strip(),600);
      ensure(!rows().length&&$$('#peerLog .mine').length===1&&remoteUI.rooms().filter(r=>r.peer&&r.session).length===1,'one message in one conversation')
     }
     if(phase==='flow-held-catalog'){

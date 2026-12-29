@@ -32,7 +32,10 @@ function hostConnection(transport){
    const e=d.event;
    if(last!==null&&e.seq<=last)return;
    last=e.seq;
-   if((e.body.catalogChanged||(e.body.remote||e.body.request)&&e.body.prompt)&&typeof remoteUI!=='undefined')remoteUI.hostEvent(e);
+   // Bot turns do not belong to the local project runs map. Deliver their
+   // state changes even after the user has switched away from the timeline.
+   if(typeof remoteUI!=='undefined'&&(e.body.catalogChanged||(e.body.remote||e.body.request)&&e.body.prompt||
+    (e.body.approval||e.body.resolved||e.body.done)&&remoteUI.isLocalBot?.(e.session)))remoteUI.hostEvent(e);
    if(e.body.doc&&typeof hostStore!=='undefined')hostStore.changed(e.body.doc);
    if(e.body.conversation&&typeof conversations!=='undefined')conversations.event(e.body.conversation);
    if(e.body.queue&&typeof hostQueue!=='undefined')hostQueue.event(e.body.queue);

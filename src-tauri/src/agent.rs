@@ -3,6 +3,18 @@
 //! provider module only speaks its own protocol and reports the same events
 //! (`thread`, `delta`, `approval`, `question`, `resolved`, `command`,
 //! `fileChange`, `mcp`, `review`, `note`, `usage`, `progress`).
+pub(crate) mod effort;
+
+/// Shared by the three project adapters. Structured or user-specified output
+/// still takes precedence over the conversational default.
+pub(crate) const AGENT_RULES: &str = concat!(
+    "You are working in the user's local project folder through Skiff. Skiff shows every permission request to the user, who answers each one. ",
+    "For conversation, answer the user's actual question first in their language. ",
+    "For Korean, prefer natural 해요체 unless the user requests a different tone. ",
+    "Focus on the result, evidence and anything still unresolved. Omit unrequested ",
+    "staffing, agent labels and process reports. Keep simple answers brief. ",
+    "Use project-relative file names and omit commit hashes unless needed. Respect requested output formats."
+);
 pub(crate) mod inventory;
 pub(crate) mod setup;
 #[cfg(test)]
@@ -839,6 +851,7 @@ pub async fn agent_login(window: tauri::WebviewWindow, provider: String) -> Resu
     // Finding the CLI can take seconds, which must not hold up the window.
     tauri::async_runtime::spawn_blocking(move || {
         let (exe, login, _) = auth_commands(&provider)?;
+        effort::invalidate(&provider);
         let mut cmd = Command::new(exe);
         if provider == "antigravity" {
             crate::antigravity::no_self_update(&mut cmd);
@@ -1003,14 +1016,9 @@ fn provider_ok(id: &str) -> Result<(), String> {
 #[tauri::command]
 pub async fn agent_models(window: tauri::WebviewWindow, provider: String) -> Result<Value, String> {
     main_window(&window)?;
-    scripted_only(&window)?;
+    let registry = crate::project::registry_path(tauri::Manager::app_handle(&window))?;
     let p = self::provider(&provider)?;
-    tauri::async_runtime::spawn_blocking(move || match p.id {
-        "codex" => crate::codex::list_models(),
-        "claude" => crate::claude::list_models(),
-        "antigravity" => crate::antigravity::list_models(),
-        _ => Err("연결되지 않은 에이전트입니다.".into()),
-    })
+    tauri::async_runtime::spawn_blocking(move || effort::catalog(&registry, p.id))
     .await
     .map_err(|_| "에이전트 작업 오류")?
 }
@@ -1127,6 +1135,7 @@ pub struct ChatRequest {
     pub prior: Option<String>,
     pub workspace: Option<Value>,
     pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 /// Runs one turn to its end on this thread. `send` gets each event and
@@ -1177,11 +1186,15 @@ pub(crate) fn chat_with_images(db: &Path, request: ChatRequest, tools:Option<Val
 }
 
 pub(crate) fn chat_prepared(db: &Path, request: ChatRequest, tools:Option<RunTools>, images:&[String], send: &(dyn Fn(Value) -> bool + Sync)) -> Result<Value, String> {
-    let ChatRequest { provider, run, session, prompt, prior, workspace, model } = request;
+    let ChatRequest { provider, run, session, prompt, prior, workspace, model, effort } = request;
     let p = self::provider(&provider)?;
     let model = model.unwrap_or_else(|| p.default_model.into());
     if !valid_model(&model) || prompt.trim().is_empty() || prompt.len() > 64000 || prior.as_deref().is_some_and(|s| !valid_session(s)) {
         return Err("요청을 확인해 주세요. 텍스트는 최대 64KB입니다.".into());
+    }
+    // The executing host checks the frozen choice, including after restart or retry.
+    if let Some(level) = effort.as_deref() {
+        effort::verify(db, p.id, &model, level)?;
     }
     let scope = workspace.as_ref().and_then(|w|w["session"].as_str());
     let session = session.or_else(||scope.map(str::to_owned)).unwrap_or_else(||run.clone());
@@ -1237,6 +1250,8 @@ pub(crate) fn chat_prepared(db: &Path, request: ChatRequest, tools:Option<RunToo
     }
     let id = run.clone();
     let expected = prior.clone();
+    #[cfg(feature = "smoke")]
+    let project_turn = !matches!(&mode, Mode::Chat);
     let answer = (|| {
         let cancelled = || !ACTIVE.lock().unwrap().get(&id).is_some_and(|t| t.running(&id));
         let mismatch = std::cell::Cell::new(false);
@@ -1245,6 +1260,20 @@ pub(crate) fn chat_prepared(db: &Path, request: ChatRequest, tools:Option<RunToo
         // keeps that before it is true, or nothing is sent.
         let unmarked = std::cell::Cell::new(false);
         let event = |v: Value| {
+            #[cfg(feature = "smoke")]
+            if let Some(wire) = v.get("effortProbe") {
+                // An opt-in fixture may check the actual adapter parameters. Never
+                // export the prompt, CLI session handle, account or project path.
+                if std::env::var("SKIFF_EFFORT_LIVE").as_deref() == Ok("1") {
+                    use std::io::Write;
+                    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(db.with_extension("effort")) {
+                        let probe = json!({"run":id,"provider":p.id,"resume":expected.is_some(),
+                            "project":project_turn,"model":model,"effort":effort,"wire":wire});
+                        let _ = f.write_all(format!("{probe}\n").as_bytes());
+                    }
+                }
+                return true;
+            }
             if let Some(sid) = v["thread"].as_str() {
                 if !matches_session(expected.as_deref(), sid) {
                     mismatch.set(true);
@@ -1311,15 +1340,15 @@ pub(crate) fn chat_prepared(db: &Path, request: ChatRequest, tools:Option<RunToo
             diff
         };
         #[cfg(any(test, feature = "smoke"))]
-        if let Some(reply) = scripted(db, p.id, &id, &saved_session, &prompt, prior.as_deref(), images.len(), &mode, &cancelled, &event, &decide, &steer) {
+        if let Some(reply) = scripted(db, p.id, (&model, effort.as_deref()), &id, &saved_session, &prompt, prior.as_deref(), images.len(), &mode, &cancelled, &event, &decide, &steer) {
             // As below, for a window that shows what an answer changed.
             #[cfg(feature = "smoke")]
             if let Some(before) = before.filter(|_| ["[write:", "[half:"].iter().any(|t| prompt.contains(t))) { changed(before); }
             return reply.map(|text| (text, None));
         }
         let reply = match p.id {
-            "codex" => crate::codex::exchange_with(&model, prompt, images, mode, prior, retries, cancelled, event, decide, steer),
-            "claude" => crate::claude::exchange(&model, prompt, images, mode, prior, retries, cancelled, event, decide, steer),
+            "codex" => crate::codex::exchange_with(&model, effort.as_deref(), prompt, images, mode, prior, retries, cancelled, event, decide, steer),
+            "claude" => crate::claude::exchange(&model, effort.as_deref(), prompt, images, mode, prior, retries, cancelled, event, decide, steer),
             "antigravity" => crate::antigravity::exchange(&model, prompt, images, mode, prior, retries, cancelled, event, decide),
             _ => Err("연결되지 않은 에이전트입니다.".into()),
         };
@@ -1408,7 +1437,7 @@ fn held(db: &Path, hold: &str, there: &str) {
 /// started, for a check that uses them itself. Real builds do not contain it.
 #[cfg(any(test, feature = "smoke"))]
 #[allow(clippy::too_many_arguments)]
-fn scripted(db: &Path, provider: &str, run: &str, session: &str, prompt: &str, prior: Option<&str>, images: usize, mode: &Mode,
+fn scripted(db: &Path, provider: &str, choice: (&str, Option<&str>), run: &str, session: &str, prompt: &str, prior: Option<&str>, images: usize, mode: &Mode,
     cancelled: &dyn Fn() -> bool, event: &dyn Fn(Value) -> bool, decide: &dyn Fn(&str) -> Option<Value>, steer: &dyn Fn() -> Option<(String, String)>) -> Option<Result<String, String>> {
     use std::io::Write;
     let dir = db.with_extension("fake");
@@ -1416,7 +1445,7 @@ fn scripted(db: &Path, provider: &str, run: &str, session: &str, prompt: &str, p
         return None;
     }
     let (tier, plan, root) = match mode { Mode::Agent { tier, plan, root, .. } => (json!(tier), *plan, Some(root)), _ => (Value::Null, false, None) };
-    let call = json!({"provider":provider,"run":run,"session":session,"prompt":prompt,"prior":prior,"images":images,"tier":tier,"plan":plan,"root":root});
+    let call = json!({"provider":provider,"model":choice.0,"effort":choice.1,"run":run,"session":session,"prompt":prompt,"prior":prior,"images":images,"tier":tier,"plan":plan,"root":root});
     // One write each, so calls made at once stay whole lines. A call that
     // cannot be noted fails here: it must never go on to a real provider.
     let noted = std::fs::File::options().create(true).append(true).open(dir.join("calls"))

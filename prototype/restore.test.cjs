@@ -15,7 +15,7 @@ const attrs=tag=>Object.fromEntries([...tag.matchAll(/([\w-]+)="([^"]*)"/g)].map
 const text=html=>html.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim();
 
 // What the page has besides and these do not ask about.
-const silent=`agentLabel askBar composerContext each group ib ic inspectorFiles inspectorHistory inspectorRequest isArchived dockModelLabel liveDockBar liveSend now pane patchLiveContent
+const silent=`agentLabel askBar composerContext each group ib ic inspectorFiles inspectorHistory inspectorRequest isArchived dockModelLabel pickedModel liveDockBar liveSend now pane patchLiveContent
  pendingQueue providerMark providerNames queueWait refreshRequests refreshTail rememberHistory render requestTrail showsChanges stateOf
  syncProjectOwners teamPhases toolPlace toolTab`;
 const page=(files,given,expose)=>scope.page(files.join('\n')+'\nreturn '+expose,given,silent);
@@ -50,7 +50,7 @@ function desk({files=[file('src/a.js',['b1','b2']),file('src/b.js',['b3'])],rest
   d.sent.push(plain(a));
   if(d.fail)throw d.fail;
   if(a.action==='blocks')return a.of.scope?plain({of:a.of,files:d.open_work||[],workers:[],why:d.open_work?null:'other'}):plain({of:a.of,...d.blocks,files:d.blocks.files.filter(f=>!a.worker||f.worker===a.worker)});
-  if(a.action==='status')return plain({ops:d.ops});
+  if(a.action==='status')return plain({ops:d.ops,followups:d.followups});
   return plain(await d[a.action](a))
  };
  const root=element(),dialog=element(),doc={activeElement:null,addEventListener:(name,fn)=>{(d.events[name]??=[]).push(fn)},createElement:element,documentElement:{classList:{toggle(){}}},getSelection:()=>null};
@@ -491,6 +491,20 @@ test('blocks of uncommitted work are chosen for a request only',async()=>{
 });
 
 const room=more=>({key:'mac/s',id:'s',start:1,peer:'mac',host:'Mac',session:true,gitRead:true,live:true,provider:'codex',name:'대화',...more});
+test('only the last queued edit shows its own live review and landing on both computers',async()=>{
+ for(const peer of [null,room({changes:'1'})]){
+  const d=desk({peer}),s=peer?{peer}:d.s;
+  for(const [state,label] of [['checking','메인 검증 중'],['held','반영 보류'],['applying','반영 중'],['applied','자동 반영 완료']]){
+   d.followups=[{run:'r2',state}];
+   if(peer){peer.changes=state;await d.restores.sync(peer)}
+   else if(!d.sent.length){d.restores.rows(s,['r1','r2']);await settle()}
+   else{d.restores.event('main');await settle()}
+   assert.equal(text(d.restores.head(s,'r2',true)),label+' 변경 검토');
+   assert.equal(text(d.restores.head(s,'r1',true)),'변경 검토');
+   assert.equal(d.restores.head(s,'r2',false),'')
+  }
+ }
+});
 test('an older version offers nothing of it, here and on a paired computer',async()=>{
  for(const peer of [null,room()]){
   const d=desk({restore:0,peer}),s=peer?{peer}:d.s;

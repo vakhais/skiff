@@ -785,6 +785,9 @@ pub(in crate::host) fn label(db: &Connection, run: &str, body: &mut Value) {
         if list[n].kind == "handoff" {
             let turn = quota::turn_of(&item.body);
             body["attempt"]["agent"] = json!({"provider":turn["provider"],"model":turn["model"]});
+            if let Some(effort) = turn["effort"].as_str() {
+                body["attempt"]["agent"]["effort"] = Value::from(effort);
+            }
         }
         // Nothing to see in these, so they need no place of their own.
         let unsent: Vec<&str> = list[..n].iter().filter(|a| !a.sent && a.touched != Some(true)).map(|a| a.run.as_str()).collect();

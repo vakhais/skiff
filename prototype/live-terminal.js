@@ -84,14 +84,14 @@ const liveTerm=(()=>{
   const n=leaves(currentTab().root).find(x=>x.id===id),v=viewers.get(id);
   if(!n?.live||!v)return;
   try{
-   if(v.granted){await send(n,'reclaim');v.mode(false);return}
+   if(v.granted)return await v.transfer();
    const s=cur();
    if(!s.uid||s.localId!==n.live.repo||!s.provider)return toast('같은 레포의 에이전트 대화를 선택하세요.');
    if(!confirm)return modal('handoff','이 셸에 한 줄 입력 허용',
      '<p>'+esc(n.live.name)+' → '+esc(s.name||'현재 대화')+'</p><p>빈 프롬프트인지 확인하세요. 3분 동안 사용자 입력이 잠깁니다. 명령 원문을 승인하면 한 줄만 전송하고 제어를 돌려줍니다. 화면과 기존 입력은 공유하지 않습니다.</p>'+
      btn('termGrant:'+id,'현재 대화에 한 번 허용','primary act'));
    closeModal();
-   await send(n,'grant',{session:s.uid,role:s.parent===null?'main':'worker'});v.mode(true)
+   await v.transfer(s)
   }catch(e){toast(String(e))}
  }
  // What can be done with a selection sits just under it.
@@ -152,21 +152,44 @@ const liveTerm=(()=>{
    }
    if(at<until)await write(bytes.subarray(at-from))
   };
+  // Keep the final output selectable. Only shorten unused rows of a stopped
+  // shell, after xterm has parsed the final bytes (never resize a live PTY).
+  const positionEnd=()=>{
+   if(dead||!finished||!el.isConnected)return;
+   const buffer=term.buffer.active,screen=$('.xterm-screen',el);
+   if(!screen?.offsetHeight||!term.rows)return;
+   let last=term.rows;
+   if(!buffer.baseY&&buffer.type==='normal'){
+    while(last>0&&!buffer.getLine(last-1)?.translateToString(true))last--;
+   }
+   if(last===term.rows)return;
+   const height=Math.ceil((last+1)*screen.offsetHeight/term.rows);
+   const parent=el.parentElement;
+   parent.style.maxHeight=(height+parent.clientHeight-el.clientHeight+2)+'px'
+  };
+  let transferring=false,controlRevision=0;
   const show=s=>{
    status=s;
    const bar=el.closest('.termLeaf')?.querySelector('.ptyFoot');
    if(!bar)return;
-   $('small',bar).textContent=s;
+   const note=$('small',bar);
+   note.textContent=s;
+   note.title=s;
+   if(finished)positionEnd();
    bar.dataset.state=finished?'ended':v?.granted?'granted':ready?'user':'wait';
    const [control,reopen]=$$('button',bar);
    if(!control)return;
    const same=n.live.repo===toolSurface.repo();
    control.hidden=finished;control.textContent=v?.granted?'제어 회수':'제어 넘기기';
-   control.disabled=!v?.granted&&(!same||!agentOn(cur())||!ready);
+   control.disabled=transferring||(!v?.granted&&(!same||!agentOn(cur())||!ready));
    reopen.hidden=!finished;reopen.disabled=!same;
    control.title=reopen.title=same||v?.granted?'':repoName(n)+' 레포의 대화에서 사용할 수 있습니다.'
   };
-  const stop=s=>{finished=true;ready=false;clearTimeout(timer);show(s)};
+  const stop=s=>{
+   if(dead||finished)return;
+   finished=true;ready=false;clearTimeout(timer);term.options.disableStdin=true;
+   show(s);term.write('',positionEnd)
+  };
   const queue=(op,data)=>{
    if(dead||!ready)return;
    chain=chain.then(()=>dead||finished?null:send(n,op,data)).catch(e=>stop(String(e)))
@@ -179,7 +202,7 @@ const liveTerm=(()=>{
    clearTimeout(fitTimer);
    fitTimer=setTimeout(()=>{
     if(dead||!el.isConnected)return;
-    if(!ready||finished)return resize();
+    if(!ready||finished){resize();if(finished)positionEnd();return}
     // Read old-width output before changing the emulator width. Two zsh
     // prompt redraws may otherwise share the same (stale) byte offset.
     fitDue=true;awakeUntil=Date.now()+2000;clearTimeout(timer);poll()
@@ -194,7 +217,7 @@ const liveTerm=(()=>{
    clearTimeout(timer);delay=35;timer=setTimeout(poll,35)
   });
   term.onData(text=>{
-   if(!ready)return;
+   if(!ready||transferring||v?.granted)return;
    awakeUntil=Date.now()+2000;
    queue('write',{seq:++seq,text});delay=35;clearTimeout(timer);timer=setTimeout(poll,35)
   });
@@ -206,6 +229,7 @@ const liveTerm=(()=>{
    if(!el.isConnected||(ready&&document.hidden&&Date.now()>awakeUntil)){timer=setTimeout(poll,650);return}
    polling=true;
    try{
+    const revision=controlRevision;
     const r=await send(n,'read',{from:pos});
     if(dead)return;
     if(r.from>pos)term.writeln('\r\n[이전 출력 생략]');
@@ -224,7 +248,7 @@ const liveTerm=(()=>{
      seq=r.seq;resize();rememberSize(term);ready=true;queue('resize',{cols:term.cols,rows:term.rows});
      show('사용자 제어')
     }
-    if(r.granted!==v.granted)v.mode(r.granted);
+    if(!transferring&&revision===controlRevision&&r.granted!==v.granted)v.mode(r.granted);
     pos=layout.through=r.next;
     if(!replaying&&bytes.length){
      if(fitDue)await new Promise(done=>term.write(bytes,done));
@@ -237,8 +261,26 @@ const liveTerm=(()=>{
    }catch(e){return stop(String(e))}finally{polling=false}
    clearTimeout(timer);timer=setTimeout(poll,delay)
   }
-  v={term,granted:false,canPaste:()=>ready&&!dead&&!finished&&!v.granted&&el.isConnected,
-   mode(value){v.granted=value;term.options.disableStdin=value;show(value?'에이전트 입력 대기':'사용자 제어')},
+  v={term,granted:false,canPaste:()=>ready&&!dead&&!finished&&!transferring&&!v.granted&&el.isConnected,
+   async transfer(s){
+    if(!ready||transferring||dead||finished)return;
+    // Drain accepted writes before granting. A late write would be refused
+    // by the host and turn a live shell into an apparent closed terminal.
+    transferring=true;controlRevision++;term.options.disableStdin=true;show(status);
+    try{
+     await chain;
+     if(dead||finished||!el.isConnected)return;
+     if(s){
+      if(cur()?.uid!==s.uid||s.localId!==n.live.repo)return;
+      await send(n,'grant',{session:s.uid,role:s.parent===null?'main':'worker'})
+     }else await send(n,'reclaim');
+     if(!dead&&!finished)v.mode(!!s)
+    }finally{
+     controlRevision++;transferring=false;
+     if(!dead&&!finished){term.options.disableStdin=v.granted;show(status)}
+    }
+   },
+   mode(value){if(finished)return;v.granted=value;term.options.disableStdin=value;show(value?'에이전트 입력 대기':'사용자 제어')},
    recolor(){
     if(!el.isConnected)return;
     const next=palette(),prior=term.options.theme;

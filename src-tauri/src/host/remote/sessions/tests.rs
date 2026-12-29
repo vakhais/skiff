@@ -85,6 +85,15 @@ fn merged_history_requires_the_current_pair_of_grants_and_a_finished_lane() {
 }
 
 #[test]
+fn a_joint_plan_shares_only_text_and_its_display_flag() {
+    let show = |flag: Value| display_event(json!({"done":{"result":{
+        "text":"","teamPlan":flag,"thread":"private","changes":["private"]
+    }}}), false).unwrap();
+    assert_eq!(show(json!(true)),json!({"done":{"result":{"text":"","teamPlan":true}}}));
+    assert_eq!(show(json!("not a flag")),json!({"done":{"result":{"text":""}}}));
+}
+
+#[test]
 fn a_paired_viewer_sees_what_is_asked_and_that_an_outcome_is_open() {
     let mut ask = json!({"approval":{"id":"a","kind":"tool","summary":"Lab","cause":"connection","computer":"Mac"}});
     let shown = ask.clone();
@@ -157,6 +166,7 @@ fn the_window_can_leave_after_announcing_a_crew() {
     c["items"][0]["blocked"]=json!(true);
     c["items"][0]["crewId"]=json!(crew);
     c["items"][0]["crewPhase"]=json!("working");
+    c["items"][0]["crewSize"]=json!(1);
     c["items"][0]["finaleId"]=json!(task);
     c["items"][1]["crewId"]=json!(crew);
     c["items"][1]["status"]=json!("선행 작업 대기");
@@ -171,6 +181,8 @@ fn the_window_can_leave_after_announcing_a_crew() {
     let get=|v:&Value,id:&str| v["rooms"].as_array().unwrap().iter().find(|t| t["id"]==id).cloned().unwrap_or_default();
     let first=list(&h,&r,&json!({}),"peer").unwrap();
     assert_eq!(get(&first,&child)["status"],"선행 작업 대기");
+    assert_eq!(get(&first,main.as_str().unwrap())["crewComplete"],true);
+    assert!(!first.to_string().contains("crewSize"));
     h.publish(&child,&run,json!({"done":{"error":"stopped"}}));
     h.publish(&child,&next,json!({"prompt":"private payload"}));
     let live=list(&h,&r,&json!({"since":first["revision"]}),"peer").unwrap();
@@ -185,7 +197,10 @@ fn the_window_can_leave_after_announcing_a_crew() {
     h.team_changed();
     let v=list(&h,&r,&json!({"since":v["revision"]}),"peer").unwrap();
     assert_eq!(get(&v,main.as_str().unwrap())["crewPhase"],"repairing");
-    assert!(get(&list(&h,&r,&json!({}),"other").unwrap(),&child).is_null());
+    let limited = list(&h,&r,&json!({}),"other").unwrap();
+    assert!(get(&limited,&child).is_null());
+    assert_ne!(get(&limited,main.as_str().unwrap())["crewComplete"],true);
+    assert!(!limited.to_string().contains("crewSize"));
     r.rooms.get_mut(&child).unwrap()["crewId"]=json!(id());
     assert_eq!(get(&list(&h,&r,&json!({}),"peer").unwrap(),&child)["status"],"선행 작업 대기");
     r.private.insert(child.clone());

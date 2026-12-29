@@ -173,6 +173,7 @@ impl Host {
             .and_then(|s| s.parse::<usize>().ok())
             .and_then(|n| n.checked_sub(1))
             .and_then(|n| lanes.get(n))
+            .filter(|l| l["pinned"] != true)
             .ok_or_else(|| failure(&reply))?;
         going(&self.store.lock().unwrap().db, id)?;
         self.origin_allows(p)?;
@@ -198,6 +199,11 @@ impl Host {
         let original = key(&lane["check"]["run"])?;
         let mut resume = recovering;
         let mut data = data.clone();
+        let request = if p["origin"]["followup"].is_object() {
+            data["userRequest"] = p["goal"].clone();
+            data["repo"] = lane["name"].clone();
+            "userRequest는 사용자의 후속 요청 원문입니다. 그중 repo에 해당하는 요구사항을 검증하세요. 사용자가 중단·병합 금지를 요청했으면 HOLD 하세요. 워커가 통합 검사와 커밋·병합을 Skiff에 맡긴다는 역할 구분 자체는 사용자의 병합 금지 요청이 아닙니다. "
+        } else { "" };
         loop {
             let run = out["attempts"][original]
                 .as_str()
@@ -257,7 +263,11 @@ impl Host {
                 }) {
                     data["previousFailure"] = prior["diagnostic"].clone();
                 }
-                turn["prompt"]=json!(format!("현재 레포의 담당 작업과 변경 결과만 검증하세요. {again} 아래 JSON의 inputIndexes는 inputs에 있는 선행 작업 보고의 0 기반 인덱스입니다. {scope}다른 레포 접근, 수정, 설치, 커밋, 병합, 푸시, 통합 명령 실행은 하지 마세요. 가능한 관련 검사를 실행하세요. {}\n{data}",repair::RULE));
+                turn["prompt"]=json!(format!("현재 레포의 담당 작업과 변경 결과만 검증하세요. {again} 아래 JSON의 inputIndexes는 inputs에 있는 선행 작업 보고의 0 기반 인덱스입니다. {request}{scope}다른 레포 접근, 수정, 설치, 커밋, 병합, 푸시, 통합 명령 실행은 하지 마세요. 가능한 관련 검사를 실행하세요. {}\n{data}",repair::RULE));
+                if !repair_required && p["lanes"][0]["batch"] == lane["batch"] {
+                    crate::host::apply::order::append_for_repos(&self.store.lock().unwrap().db, id, &tip, &mut turn,
+                        p["lanes"].as_array().map(Vec::as_slice).unwrap_or_default())?;
+                }
                 out["phase"] = json!(if repair_required {
                     "repairing"
                 } else {

@@ -3,6 +3,7 @@
 use super::*;
 
 const ASKED: &str = "워커 하나가 사용 한도로";
+const REPORT: &str = "사용자의 질문에 먼저 답하고";
 
 impl Lab {
     /// Two workers, the second after the first. The marks of the first are
@@ -15,7 +16,7 @@ impl Lab {
         self.h.remote.lock().unwrap().rooms.get_mut(&sid).unwrap()["composer"]["mode"] = json!(2);
         let plan = json!([{"task":first,"plan":"둘로 나눕니다."},{"task":"둘째 작업","provider":"claude","dependsOn":[1]}]).to_string();
         let plan = first.split(' ').next().map(|marks| plan.replace(marks, &marks.replace('[', "\\u005b"))).unwrap();
-        std::fs::write(self.dir.path().join("projects.fake/say.json"), json!({"Decide whether to delegate":plan,ASKED:answer,"원격 지시의 워커 실행 결과":"종합"}).to_string()).unwrap();
+        std::fs::write(self.dir.path().join("projects.fake/say.json"), json!({"Decide whether to delegate":plan,ASKED:answer,REPORT:"종합"}).to_string()).unwrap();
         let (key, _) = self.send("peer", &sid, "워커에게 나눠서 맡겨 줘. 둘째는 클로드로");
         (sid, key)
     }
@@ -47,7 +48,9 @@ fn another_agent_of_the_plan_finishes_the_worker_in_the_same_turn() {
     assert_eq!(first.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["codex", "claude"]);
     assert!(first[1].1.contains("npm run build") && first[1].1.contains("src/a.txt"), "{first:?}");
     assert_eq!(lab.with("둘째 작업").iter().filter(|c| c.1.starts_with("You are the assigned")).count(), 1);
-    let summary = &lab.with("원격 지시의 워커 실행 결과")[0].1;
+    let summaries = lab.with(REPORT);
+    assert_eq!(summaries.len(), 1);
+    let summary = &summaries[0].1;
     assert!(summary.contains("\"provider\":\"claude\",\"reply\":\"답변") && !summary.contains("\"status\":\"한도\""), "{summary}");
 }
 
@@ -75,7 +78,9 @@ fn a_worker_nobody_takes_over_ends_the_request_within_the_turn() {
         assert_eq!((first, asked), match how { "hold" => (1, 1), "twice" => (2, 1), _ => (1, 0) }, "{how}");
         // What depends on it is skipped, and the report says until when.
         assert!(lab.with("둘째 작업").iter().all(|c| !c.1.starts_with("You are the assigned")), "{how}");
-        let summary = &lab.with("원격 지시의 워커 실행 결과")[0].1;
+        let summaries = lab.with(REPORT);
+        assert_eq!(summaries.len(), 1);
+        let summary = &summaries[0].1;
         assert!(summary.contains("\"status\":\"한도\"") && summary.contains("\"status\":\"중단\""), "{how} {summary}");
         assert_eq!(summary.contains("약 120분 뒤"), how != "twice", "{how} {summary}");
         // Nothing is reserved for it, and nothing runs after the reset.

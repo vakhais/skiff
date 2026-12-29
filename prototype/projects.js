@@ -59,6 +59,17 @@ function projectTab(){
  const label=projectEdit?.editing?'프로젝트 설정':'프로젝트 추가';
  return viewTab('localFocus',ic('Folder',14)+'<span>'+label+'</span>',!!projectEdit,label,{cls:'projectTab',close:ib('localCancel','X',label+' 닫기','flatIc',13)})
 }
+function projectSelection(g){
+ const names=g.ids.map(id=>projectRepo(g,id)).filter(Boolean);
+ if(!names.length)return '<div class="projectWaiting col">'+ic('Folder',21)+'<span>폴더를 선택하면<br>저장소가 여기에 표시돼요.</span></div>';
+ return '<section class="projectPreview">'+panelTitle(esc(g.name||'저장소'))+
+  each(names,(r,i)=>'<div class="row" title="'+esc(r.path)+'">'+ic('Folder',14)+'<span class="cut">'+esc(r.name)+'</span>'+
+   (i?'':'<small class="end fg3">기본</small>')+'</div>')+'</section>'
+}
+function projectWorkspace(g){
+ const back=viewTab('showChat',ic('ArrowLeft',15),false,'이전 화면으로 돌아가기',{cls:'chatTab'});
+ return landingShell(viewTabs(back),'',projectSelection(g),false,'','registration')
+}
 function closeProjectPage(discard=true){
  if(!projectEdit)return;
  if(!discard&&!projectEdit.editing){
@@ -73,6 +84,7 @@ function leaveProjectPage(){
  closeProjectPage(true);render();
  const button=$('.tree [data-go="'+(edit.editing?'localEdit:'+CSS.escape(edit.id):'localCreate')+'"]');
  if(button?.getClientRects().length)button.focus({preventScroll:true});
+ else if(ui.botPage)$('#botDraft')?.focus();
  else focusDraft()
 }
 function projectDetail(edit,body){
@@ -85,6 +97,8 @@ function projectDetail(edit,body){
   edit.page.setAttribute('aria-label',edit.editing?'프로젝트 설정':'프로젝트 추가');
   render()
  }
+ const preview=$('.work[data-active="registration"] .workBody');
+ if(preview)preview.innerHTML=projectSelection(edit);
  const page=edit.page,top=page.scrollTop,hadName=!!$('#projectTitle',page);
  const prior=page.contains(document.activeElement)&&document.activeElement.dataset.go;
  page.innerHTML=body;
@@ -171,11 +185,12 @@ function projectEditor(){
  };
  if(dialog.open)closeModal();
  const empty=!g.ids.length&&!g.editing;
- const page=projectDetail(g,'<div class="repoEditor">'+
-  '<header class="row"><h2>'+(g.editing?'프로젝트 설정':'프로젝트 추가')+'</h2><span class="row fg3">'+ic('Monitor',13)+'<span class="cut">'+esc(remoteUI.machine())+'</span></span></header>'+
-  (empty?'<div class="projectSources">'+
+ const page=projectDetail(g,'<div class="repoEditor'+(empty?' projectStart':'')+'">'+
+  '<header class="row"><h2>'+(g.editing?'프로젝트 설정':'프로젝트 추가')+'</h2>'+
+  (empty?'':'<span class="row fg3">'+ic('Monitor',13)+'<span class="cut">'+esc(remoteUI.machine())+'</span></span>')+'</header>'+
+  (empty?'<div class="projectSources"><div class="navRow row">'+ic('Monitor',14)+'실행 컴퓨터<small class="end cut">'+esc(remoteUI.machine())+'</small></div>'+
    btn('localAdd',ic('Folder',15)+'폴더 선택<small class="end">여러 폴더 선택 가능</small>'+ic('ChevronRight',13),'navRow','프로젝트에 추가할 레포 폴더 선택')+
-   btn('localManifest',ic('FileText',15)+'구성 불러오기<small class="end">skiff.project.json</small>'+ic('ChevronRight',13),'navRow','skiff.project.json 선택')+'</div>':
+   btn('localManifest',ic('FileText',15)+'프로젝트 설정 가져오기<small class="end">skiff.project.json</small>'+ic('ChevronRight',13),'navRow','skiff.project.json 선택')+'</div>':
    '<label>프로젝트 이름<input id="projectTitle" maxlength="80" placeholder="폴더 이름 사용" value="'+esc(g.name)+'"></label>'+
    '<div class="row wrap"><b>레포지토리 <span class="fg3">'+g.ids.length+'</span></b>'+
    (g.preview?btn('localReset','다시 선택','flatBtn'):'')+
@@ -223,20 +238,10 @@ function syncProjectOwners(){
  }
  newChat.refresh()
 }
-function workerToggle(action,open,states){
- const count=(name,test,cls)=>{const n=states.filter(test).length;return n?[name+' '+n,cls]:null};
- const marks=[count('승인 대기',v=>v==='승인 대기','gold'),count('질문 대기',v=>v==='질문 대기','gold'),count('실패',v=>v==='실패','red'),count('재시도',v=>/재시도/.test(v),'gold')].filter(Boolean);
- const label='워커 '+states.length;
- return btn(action,ic(open?'ChevronDown':'ChevronRight',12)+'<span class="grow">'+label+'</span>'+(marks.length?'<small class="'+marks[0][1]+'">'+marks[0][0]+'</small>':''),
-  'treeItem workerToggle',label+(open?' 접기':' 보기')+(marks.length?' · '+marks.map(m=>m[0]).join(' · '):''),'aria-expanded="'+open+'"')
-}
-// Workers stay behind one row until all of them are done; their tab shows them.
+// The explorer follows the main conversation. Jobs are reachable from its
+// timeline and task history, including finished workers.
 function sessionBranch(i,cursor=state.current){
- const main=state.sessions[i],kids=children(i).filter(id=>!verificationOf(main,state.sessions[id]));
- if(kids.every(id=>workerState(state.sessions[id])==='완료'))return liveTreeRow(i,cursor,true);
- const expanded=!!state.folds['workers-'+main.uid];
- return liveTreeRow(i,cursor,!expanded)+workerToggle('localWorkers:'+i,expanded,kids.map(id=>workerState(state.sessions[id])))+
-  (expanded?each(kids,id=>liveTreeRow(id,cursor)):'')
+ return liveTreeRow(i,cursor,true)
 }
 const explorerFolds=new Map();
 let explorerHost=null;
@@ -250,11 +255,6 @@ function explorerModel(){
 function explorerAction(go){
  const [,op,token]=go.split(':');
  const key=decodeURIComponent(token||'');
- if(op==='children'){
-  const button=$$('.workerToggle').find(b=>b.dataset.go===go);
-  if(button)explorerFolds.set(key,button.getAttribute('aria-expanded')!=='true');
-  return remoteUI.repaintTree()
- }
  if(op==='fold'){
   const id=explorerModel().groups.find(g=>g.key===key)?.id;
   if(id)explorerFolds.set(id,!explorerFolds.get(id));
@@ -297,17 +297,16 @@ function explorerRow(go,mark,title,host,detail,on,status='',remote=false,time=''
  const activity=/^(?:완료|대기)$/.test(status)?'':status||'';
  const badge=activity==='실행 중'?'<i class="spin" role="img" aria-label="실행 중"></i>':activity?'<small class="sessionState '+statusColor(activity)+'">'+esc(activity)+'</small>':'';
  const lock=privateChat?ic('Lock',12,'gold'):'';
- const tail=!activity&&time?'<small class="sessionTime">'+esc(time)+'</small>':'';
- const label=remote?'<span class="row sessionHost"><span class="cut">'+esc(host)+'</span></span>':'';
- return btn(go,(unread?'<i class="unreadDot" role="img" aria-label="안 읽은 결과"></i>':'')+'<span class="row sessionLine"><span class="cut grow">'+esc(title)+'</span>'+lock+badge+extra+tail+'</span>'+
-   '<span class="row sessionExtra">'+label+'<span class="cut grow">'+esc(detail)+'</span>'+mark+'</span>',
+ const device=remote&&!activity?'<small class="sessionHost cut">'+esc(host)+'</small>':'';
+ return btn(go,(unread?'<i class="unreadDot" role="img" aria-label="안 읽은 결과"></i>':'')+'<span class="row sessionLine"><span class="cut grow">'+esc(title)+'</span>'+lock+badge+extra+device+'</span>'+
+   '<span class="sessionExtra srOnly">'+esc(detail)+mark+'</span>',
    'treeItem sessionEntry'+(unread||asksUser(activity)?' strong':'')+selected(on),[title,host,detail,activity,unread?'안 읽은 결과':'',time].filter(Boolean).join(' · '),on?'aria-current="true"':'')
 }
 function sessionTime(s){
  return s.messages.findLast(m=>m.time)?.time||s.storedTime||''
 }
 function liveTreeRow(i,cursor,folded=false){
- const t=state.sessions[i],on=(i===cursor||folded&&state.sessions[cursor]?.parent===i)&&!projectHome()&&!remoteUI.current();
+ const t=state.sessions[i],on=(i===cursor||folded&&state.sessions[cursor]?.parent===i)&&!ui.botPage&&!projectHome()&&!remoteUI.current();
  if(t.parent!==null)return btn('session:'+i,dot(statusColor(t.status))+agentMark(t)+'<span class="workerTag">'+tag(i)+'</span><span class="cut">'+esc(t.name)+'</span><small class="end">'+esc(workerState(t))+'</small>','treeItem childWorker'+selected(on),agentLabel(t)+' · '+t.name,on?'aria-current="true"':'');
  const root=localRoot(t),detail=[root?.name,root?root.branch:agentLabel(t)].filter(Boolean).join(' · ');
  const hidden=remoteUI.isPrivate(t);
@@ -316,7 +315,12 @@ function liveTreeRow(i,cursor,folded=false){
 }
 function localTree(cursor=state.current){
  if(!nativeProjects())return '';
- const archived=archivedChats(),model=explorerModel(),peer=remoteUI.current(),local=!projectHome()&&projectFor(cur());
+ // The registration view owns the center and the preview. Remember the
+ // conversation for Back, but don't present it as the current destination.
+ const registering=!!projectEdit?.page;
+ if(registering)cursor=null;
+ const archived=archivedChats(),model=explorerModel(),peer=registering?null:remoteUI.current();
+ const local=!registering&&!ui.botPage&&!projectHome()&&projectFor(cur());
  const filter=explorerHost==='local'?remoteUI.machine():[...remoteUI.rooms(),...remoteUI.targets()].find(r=>r.peer===explorerHost)?.host;
  const rows=each(model.groups,g=>{
   const localHere=g.local&&(!explorerHost||explorerHost==='local');
@@ -328,23 +332,16 @@ function localTree(cursor=state.current){
   const suggest=g.members.some(model.suggested);
   const hasPeers=g.members.some(p=>p.peer);
   const row=r=>explorerRow('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider),remoteUI.title(r),r.peer?r.host:remoteUI.machine(),
-    [r.repo||r.name,r.branch].filter(Boolean).join(' · '),peer?.key===remoteUI.keyOf(r),
+    [r.repo||r.name,r.branch].filter(Boolean).join(' · '),peer?.key===remoteUI.keyOf(r)||!!peer?.parent&&peer.peer===r.peer&&peer.parent===r.id,
     r.status===teamPhases.approval?'승인 대기':r.status,!!r.peer,r.time,false,chatMarks.unread(remoteUI.keyOf(r)));
-  const branch=r=>{
-   const kids=rooms.filter(k=>k.peer===r.peer&&k.parent===r.id&&!k.verification&&k.status!=='완료');
-   if(!kids.length)return row(r);
-   const token='remote/'+remoteUI.keyOf(r),open=explorerFolds.get(token)??kids.some(k=>peer?.key===remoteUI.keyOf(k));
-   return row(r)+workerToggle('explorer:children:'+encodeURIComponent(token),open,kids.map(k=>k.status))+
-    (open?each(kids,(k,i)=>btn('peer:room:'+remoteUI.keyOf(k),providerMark(k.provider)+'<span class="workerTag">'+esc(k.worker||'W'+(i+1))+'</span><span class="cut">'+esc(k.name)+'</span><small class="end">'+esc(remoteUI.statusOf(k)||'')+'</small>','treeItem childWorker'+selected(peer?.key===remoteUI.keyOf(k)),k.host+' · '+k.name,peer?.key===remoteUI.keyOf(k)?'aria-current="true"':'')):'')
-  };
   const mains=rooms.filter(r=>!r.parent&&!archived.has(remoteUI.keyOf(r)));
   return '<section class="projectNode'+(current?' activeProject':'')+'"><div class="row projectRow">'+
-    btn('explorer:fold:'+key,ic(expanded?'ChevronDown':'ChevronRight',12,'projectCaret')+'<span class="cut">'+esc(g.name)+'</span><span class="projectCount">'+(chats.length+mains.length)+'</span>','projectLink grow',g.name,'aria-expanded="'+expanded+'"')+
+    btn('explorer:fold:'+key,ic(expanded?'ChevronDown':'ChevronRight',12,'projectCaret')+ic(g.members.length>1||g.local?.ids?.length>1?'Layers':'Folder',14)+'<span class="cut">'+esc(g.name)+'</span>','projectLink grow',g.name,'aria-expanded="'+expanded+'"')+
     (localHere?ib('localEdit:'+g.local.id,'Settings','프로젝트 설정 · '+remoteUI.machine(),'flatIc',13):'')+
     (hasPeers?ib('explorer:links:'+key,'Link2',suggest?'공통 저장소가 있어요 · 연결 추천':'그룹화 설정','flatIc'+(suggest?' accent':''),14):'')+
     ib('explorer:start:'+key,'Plus','새 대화','flatIc',14)+'</div>'+
     (expanded&&suggest?btn('explorer:links:'+key,ic('Link2',12)+'공통 저장소 · 연결 추천','flatBtn accent'):'')+
-    (expanded?'<div class="sessionList">'+each(chats,i=>sessionBranch(i,cursor))+each(mains,branch)+'</div>':'')+'</section>'
+    (expanded?'<div class="sessionList">'+each(chats,i=>sessionBranch(i,cursor))+each(mains,row)+'</div>':'')+'</section>'
  });
  return '<div class="projectList liveProjects"><div class="row projectHeading">프로젝트'+btn('explorer:filter',(explorerHost?'<span class="cut">'+esc(filter||'오프라인')+'</span>':'')+ic('ListFilter',14),(explorerHost?'flatBtn accent':'flatIc')+' end','컴퓨터로 거르기 · '+(explorerHost?filter||'오프라인':'모든 컴퓨터'))+ib('localCreate','Plus','프로젝트 추가','flatIc',14)+'</div>'+
   (rows||'<p class="small">'+(explorerHost?'이 컴퓨터에 표시할 프로젝트가 없어요.':'프로젝트를 추가해 대화를 시작하세요.')+'</p>')+'</div>'
@@ -354,9 +351,9 @@ function conversationArchive(){
  const archived=archivedChats();
  const peers=remoteUI.rooms().filter(r=>r.peer&&!r.parent&&(!explorerHost||explorerHost===r.peer)&&archived.has(remoteUI.keyOf(r)));
  const loose=explorerHost&&explorerHost!=='local'?[]:state.sessions.map((t,i)=>t.parent===null&&(t.localId?!localRoot(t)||archived.has(t.uid):t.provider)?i:-1).filter(i=>i>=0);
- const here=!projectHome()&&!remoteUI.current()&&loose.includes(topId())?'<span class="foldCurrent cut">'+esc(cur().name)+'</span>':'';
+ const here=!projectEdit?.page&&!ui.botPage&&!projectHome()&&!remoteUI.current()&&loose.includes(topId())?'<span class="foldCurrent cut">'+esc(cur().name)+'</span>':'';
  const examples=explorerHost?'':group('examples','예시 프로젝트',each(projects,(_,p)=>projectNode(p)));
- return group('archive',ic('Archive',14)+'대화 보관함'+here+'<span class="end projectCount">'+(loose.length+peers.length||'')+'</span>',
+ return group('archive',ic('Archive',14)+'보관함'+here+'<span class="end projectCount">'+(loose.length+peers.length||'')+'</span>',
   '<div class="sessionList">'+each(loose,i=>sessionBranch(i))+each(peers,r=>explorerRow('peer:room:'+remoteUI.keyOf(r),providerMark(r.provider),remoteUI.title(r),r.host,r.repo,remoteUI.current()?.key===remoteUI.keyOf(r),r.status,true,r.time,false,chatMarks.unread(remoteUI.keyOf(r))))+examples+'</div>',false,'conversationArchive')
 }
 // Folder listings carry names only. File contents leave the PC only when a
@@ -960,19 +957,6 @@ function inspectorAction(action){
  const room=remoteUI.current(),page=inspectorPage(room||cur());
  const [key,op]=action.split(':');
  if(key==='workerGit')return gitView.reviewWorker(op);
- if(key==='finished'){
-  page.finished=!page.finished;
-  return room?remoteUI.refreshTasks():refreshInspector()
- }
- if(key==='showFlow'){
-  const flow=$('.liveInspector .taskFlow')?.closest('details');
-  if(flow){
-   flow.open=true;
-   flow.querySelector('summary').focus({preventScroll:true});
-   flow.scrollIntoView({block:'nearest'})
-  }
-  return
- }
  if(['flow','changes'].includes(key)){
   page[key]=op==='latest'?0:op==='close'?-1:Math.max(0,page[key]+(op==='older'?1:-1))
  }else return;
@@ -989,7 +973,7 @@ function inspectorRequest(owner,text){
 // Build only the requested page, even when older records contain large diffs.
 function inspectorHistory(owner,key,items,draw,extra=''){
  const page=inspectorPage(owner),total=items.length;
- if(!total){page[key]=key==='changes'?-1:0;return extra?group('flow-'+(owner.uid||owner.key),'작업 기록',extra):''}
+ if(!total){page[key]=key==='changes'?-1:0;return extra?workHistory(owner,extra):''}
  const changes=key==='changes',size=changes?10:6;
  const n=page[key]=Math.min(page[key],Math.ceil(total/size)-1);
  const control=(op,text)=>btn('inspect:'+key+':'+op,text,'link');
@@ -1001,7 +985,7 @@ function inspectorHistory(owner,key,items,draw,extra=''){
    (n>0?control('newer','다음 '+size+'건'):'')+(n>1?control('latest','최신'):''):'')+'</div>';
  if(n<0)return nav;
  const rows=items.slice(start,end).map(draw).join('');
- return changes?nav+rows:group('flow-'+(owner.uid||owner.key),'작업 기록 · '+total,extra+'<ol class="taskFlow">'+rows+'</ol>'+(total>size?nav:''))
+ return changes?nav+rows:workHistory(owner,extra+'<ol class="taskFlow">'+rows+'</ol>'+(total>size?nav:''))
 }
 function refreshInspector(){
  refreshRequests();
@@ -1013,9 +997,8 @@ function refreshInspector(){
   patchLiveContent(panel,html);panel.renderedInspector=html
  }
 }
-function completedToggle(owner,n){
- const open=!!inspectorPage(owner).finished;
- return btn('inspect:finished',ic(open?'ChevronDown':'ChevronRight',13)+'완료 워커 '+n+'명','flatBtn','완료 워커 '+(open?'접기':'보기'),'aria-expanded="'+open+'"')
+function workHistory(owner,body){
+ return group('flow-'+(owner.uid||owner.key),ic('History',14)+'작업 기록',body,false,'taskRecord')
 }
 function commandPanel(id,counts,result){
  const {unresolved,retested,passed}=counts;
@@ -1032,30 +1015,23 @@ function projectInspector(){
  const s=cur(),root=localRoot(s),main=state.sessions[topId()];
  const team=main.team, members=team?.members||[],allChildren=children(topId());
  const ids=allChildren.filter(i=>!verificationOf(main,state.sessions[i]));
- let done=0,total=0;
  const own=s.parent!==null;
  const beforeOf=t=>(members.includes(t.uid)?t.needs||[]:[]).map(index=>state.sessions.findIndex(x=>x.uid===members[index])).filter(id=>id>=0);
  // A worker's panel is about that worker: what it waits for, asked and changed.
- let finished=0;
  const activeJobs=each(own?beforeOf(s):ids,i=>{
   const t=state.sessions[i],repo=localRoot(t)?.name||'등록 해제됨';
-  const currentMember=members.includes(t.uid);
   const before=beforeOf(t);
   const note=before.length?before.map(tag).join(', ')+' → ':'';
   const label=workerState(t),warn=['질문 대기','승인 대기','실패','중단'].includes(label);
   const last=t.messages.findLast(m=>!m.me);
-  if(currentMember){total++;if(label==='완료')done++}
   const summary=agentMark(t)+'<span class="mono">'+tag(i)+'</span><span class="cut grow" title="'+esc(t.name)+'">'+esc(t.name)+'</span><small class="'+(warn?'gold':statusColor(label))+'">'+(label==='완료'?ic('Check',12):'')+esc(label)+'</small>';
   const detail='<div class="jobInfo"><small>'+esc(note+tag(i)+' · '+agentLabel(t)+' · '+repo)+'</small>'+
    '<p>'+esc((last?.text||t.replyPreview||t.assignment||t.name).slice(0,240))+'</p>'+
    btn('session:'+i,tag(i)+' 대화 열기 '+ic('ArrowUpRight',12),'flatBtn accent',t.name)+
    (t.worktree&&!desktop.child&&modeOf(s)>=2&&localRoot(t)?.level>=2?
     btn('inspect:workerGit:'+t.uid,ic('GitBranch',12)+' 변경 검토','flatBtn',tag(i)+' · 워크트리 또는 정리된 브랜치 보기'):'')+'</div>';
-  const complete=!own&&label==='완료';
-  if(complete)finished++;
-  return group('inspect-'+t.uid,summary,detail,false,'jobRow'+(complete&&!inspectorPage(s).finished?' finishedWorker':''))
+  return group('inspect-'+t.uid,summary,detail,false,'jobRow')
  });
- const jobs=activeJobs+(finished?completedToggle(s,finished):'');
  const currentTeam=s===main&&team&&(teamBusy(main)||team.error||s.messages.findLast(m=>m.me)?.text===team.goal);
  const planIndex=currentTeam?s.messages.findLastIndex(m=>m.teamPlan):-1;
  const start=planIndex>=0?s.messages.findLastIndex((m,i)=>i<=planIndex&&m.me):s.messages.findLastIndex(m=>m.me);
@@ -1077,10 +1053,10 @@ function projectInspector(){
   return taskRequest('session:'+i,sessionTitle(i),[remoteUI.machine(),localRoot(t)?.name].filter(Boolean).join(' · '),st)
  });
  const reason=currentTeam&&teamReason(team.error);
- const alert=needs+unresolved+(reason?'<p class="gold">'+esc(reason.startsWith(cutShort)?cutShort:reason)+'</p>':'')+review;
+ const alert=needs+unresolved+review;
  inspectorRequest(s,request||'');
- const progress=total&&currentTeam?done+'/'+total+' 완료':String(ids.length);
  const steps=[],results=[],records=[];
+ if(reason)records.push('<pre class="logs gold">'+esc(team.error)+'</pre>');
  for(const m of recent){
   if(m.activity?.length){
    const result=commandResults(m.activity);
@@ -1100,20 +1076,27 @@ function projectInspector(){
   const active=ids.filter(i=>running(state.sessions[i])||workerState(state.sessions[i])==='실행 중');
   if(active.length)steps.push(['진행 중',active.map(i=>tag(i)).join(' · ')])
  }else if(running(s)||currentTeam&&teamBusy(main))steps.push([status,agentLabel(s)]);
- const timeline=inspectorHistory(s,'flow',steps,args=>inspectorStep(...args),records.join(''));
+ const timeline=inspectorHistory(s,'flow',steps,args=>inspectorStep(...args),(own?'':activeJobs)+records.join(''));
  const reports=recent.flatMap(m=>m.workerReport?.files?.map(path=>({path,report:m.workerReport}))||[]);
- const files=each(reports,({path,report})=>'<div class="row commandLine">'+ic('FileText',13)+'<span class="cut grow" title="'+esc(path)+'">'+esc(path)+'</span><small>'+esc(report.worker+' · '+(report.repo||'워커 보고'))+'</small></div>');
+ const files=each(reports,({path,report})=>'<div class="row commandLine">'+ic('FileText',13)+'<span class="cut grow" title="'+esc(path)+'">'+esc(path)+'</span><small>'+esc(report.repo||'보고')+'</small></div>');
  const older=s.messages.slice(0,Math.max(0,start)).filter(showsChanges);
  const previous=inspectorHistory(s,'changes',older,m=>changeSummary(m,'inspector'));
- const stage=currentTeam||running(s)?'<div class="row commandLine"><b class="cut grow">'+esc(status)+'</b>'+(currentTeam&&total?'<small>'+progress+'</small>':'')+'</div>':'';
  // The timeline keeps every attempt. The current result must not show an
  // old hold beside the successful retry of that same integration.
  const lastCheck=new Map();
  for(const m of recent)if(m.crewId&&m.testResult)lastCheck.set(m.crewId,m);
  const checks=recent.filter(m=>m.mergeResult||m.testResult&&(!m.crewId||lastCheck.get(m.crewId)===m));
- const verified=checks.length?pane('검증·병합',each(checks,m=>'<div class="sourcePath '+(m.testResult&&(m.testResult.code!==0||m.testResult.status!=='passed')?'gold':'')+'">'+esc(m.text)+'</div>')):'';
- return '<div class="pad liveInspector">'+(alert?pane('확인 필요',alert):'')+stage+results.join('')+verified+(jobs?own?pane('먼저 끝나야 할 워커',jobs):pane('워커',jobs,(currentTeam?'':'<small>'+progress+'</small>')+(timeline?btn('inspect:showFlow','흐름','flatBtn','작업 기록 펼치기'):'')):'')+
-  inspectorFiles(recent,previous,root,files)+
+ const verified=checks.length?pane('확인한 동작',each(checks,m=>{
+  const failed=m.testResult&&(m.testResult.code!==0||m.testResult.status!=='passed');
+  const label='<span class="sourcePath">'+esc(m.text)+'</span>';
+  if(!m.testResult)return '<div class="row commandLine">'+ic('GitMerge',13)+label+'</div>';
+  const t=m.testResult,log=[t.command,t.reason,t.stdout,t.stderr].filter(Boolean).join('\n');
+  return group('result-'+s.uid+'-'+(t.id||m.crewId||s.messages.indexOf(m)),ic(failed?'CircleAlert':'Check',13,failed?'gold':'good')+label,
+   ()=>'<pre class="sourceDiff">'+esc(log)+'</pre>',false,'checkStep')
+ })):'';
+ return '<div class="pad liveInspector">'+(alert?pane('확인 필요',alert):'')+
+  inspectorFiles(recent,previous,root,files)+results.join('')+verified+
+  (own&&activeJobs?pane('먼저 끝나야 할 작업',activeJobs):'')+
   timeline+(desktop.child?ib('dock','PanelRight','도킹하여 설정 열기','flatIc',14):'')+'</div>'
 }
 function changePreview(data){
@@ -1135,11 +1118,6 @@ async function localAction(action,key,repoId){
  const s=cur(),r=localRoots.find(x=>x.id===key);
  try{
   const g=projectCatalog().find(x=>x.id===key);
-  if(action==='localWorkers'){
-   const i=Number(key),main=state.sessions[i],fold='workers-'+main.uid;
-   state.folds[fold]=!state.folds[fold];save();
-   return main.localId&&localRoot(main)?remoteUI.repaintTree():render()
-  }
   if(action==='localCancel'){
    if(projectEdit)return leaveProjectPage();
    registrationDraft=null;return render()

@@ -28,6 +28,44 @@ pub(crate) fn commit(dir: &Path, message: &str) {
     git(dir, &["add", "-A"]).unwrap();
     git(dir, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", message]).unwrap();
 }
+#[test]
+fn a_team_can_advance_only_its_untouched_automatic_workspace() {
+    for case in ["clean", "pinned", "edited", "ignored", "other", "different", "other_target", "separate"] {
+        let l = lab(true);
+        let old = l.go("s", "question").unwrap();
+        let work = l.work("s");
+        fs::write(l.root.join("base.txt"), "team result").unwrap();
+        commit(&l.root, "team");
+        let mut team = TeamMerge {
+            target: "main".into(),
+            base: work.base.clone(),
+            commit: line(&l.root, &["rev-parse", "HEAD"]).unwrap(),
+        };
+        match case {
+            "pinned" => l.put("s", |r| r.pinned = true),
+            "separate" => l.put("s", |r| r.location = Location::Separate),
+            "edited" => fs::write(old.join("base.txt"), "manual edit").unwrap(),
+            "ignored" => {
+                fs::create_dir(old.join("cache")).unwrap();
+                fs::write(old.join("cache/private"), "keep").unwrap()
+            }
+            "other_target" => team.target = "elsewhere".into(),
+            "different" => team.commit = "different".into(),
+            _ => (),
+        }
+        let original = fs::read(old.join("base.txt")).unwrap();
+        let advanced = begin_turn(&l.db, &l.w("s", false), None, (case != "other").then_some(team)).unwrap();
+        let current = l.work("s");
+        assert_eq!(advanced, case == "clean", "{case}");
+        assert_eq!(current.path != old, advanced, "{case}");
+        assert_eq!(fs::read(old.join("base.txt")).unwrap(), original);
+        if advanced {
+            assert_eq!(fs::read_to_string(current.path.join("base.txt")).unwrap(), "team result");
+            assert_eq!(current.generation, 2);
+        }
+    }
+}
+
 impl Lab {
     pub fn w(&self, session: &str, plan: bool) -> Value {
         json!({"session":session,"project":self.project,"agent":true,"tier":4,"plan":plan})

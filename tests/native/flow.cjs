@@ -19,8 +19,8 @@ const report='두 레포의 다섯 작업을 병합했습니다.\n확인 문구 
 // another way in the plan, or the one who plans would act on them.
 const say={
  'Decide whether to delegate':JSON.stringify(tasks.map((task,i)=>({task,...(i?{}:{plan:'다섯으로 나눕니다.'}),repo:i<2?1:2,...(i===4?{dependsOn:[1]}:{})}))).replaceAll('[write','\\u005bwrite'),
- 'SKIFF_PASS를 단독으로 쓰세요':'SKIFF_PASS',
- '작업 결과를 한국어로 종합':report
+ '현재 레포의 담당 작업과 변경 결과만 검증하세요':'SKIFF_PASS',
+ '사용자의 질문에 먼저 답하고':report
 };
 const instruction='병합은 아직 하지 마. 결과만 보여 줘';
 const verify='현재 레포의 담당 작업',answer=task=>'답변: '+task;
@@ -40,7 +40,7 @@ const kinds=async home=>{
   if(prompt.startsWith('Decide whether to delegate'))out.plan++;
   else if(tasks.some(t=>prompt.startsWith(t)))out.worker++;
   else if(prompt.startsWith(verify))out.check++;
-  else if(prompt.includes('작업 결과를 한국어로 종합'))out.summary++;
+  else if(prompt.includes('사용자의 질문에 먼저 답하고'))out.summary++;
   else out.other.push({prompt,run})
  }
  return out

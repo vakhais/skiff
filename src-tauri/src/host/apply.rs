@@ -11,6 +11,8 @@ use crate::project::{apply as git, candidate, checkpoint, workspace};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) mod joint;
+pub(super) mod order;
+pub(super) mod followup;
 mod line;
 
 type R<T> = Result<T, String>;
@@ -112,13 +114,16 @@ fn register(db: &Connection, id: &str, kind: &str, session: &str, project: &str,
 }
 /// The conversations of a team from the request that names its workers.
 pub(super) fn register_team(db: &Connection, id: &str, git: &[&Value]) -> R<()> {
+    register_team_at(db, id, git, None)
+}
+pub(super) fn register_team_at(db: &Connection, id: &str, git: &[&Value], seen: Option<(i64,i64)>) -> R<()> {
     let first = git.first().ok_or(GONE)?;
     let owner = text(first, "session")?;
     let mut sessions = vec![owner.to_owned()];
     for g in git {
         sessions.extend(g["workers"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
     }
-    register(db, id, "team", owner, first["project"].as_str().unwrap_or(""), &sessions, None)?;
+    register(db, id, "team", owner, first["project"].as_str().unwrap_or(""), &sessions, seen)?;
     widen(db, id, &sessions)
 }
 /// The plan of a team over several repositories. What a window registered for
@@ -230,6 +235,19 @@ fn policy<'a>(kind: &str, rules: impl Iterator<Item = &'a Rule>) -> &'static str
     found
 }
 
+/// Only a landed result of this conversation and repository can advance
+/// an otherwise untouched main worktree. The caller checks the Git refs too.
+pub(super) fn last_team_merge(db: &Connection, session: &str, project: &str) -> Option<workspace::TeamMerge> {
+    db.query_row(
+        "SELECT json_extract(l.value,'$.target'), json_extract(l.value,'$.base'), json_extract(l.value,'$.commit')
+         FROM applies a, json_each(a.proof,'$.lanes') l
+         WHERE a.session=?1 AND a.kind='team' AND a.state='applied' AND json_extract(l.value,'$.project')=?2
+         ORDER BY a.at DESC,a.rowid DESC LIMIT 1",
+        params![session, project],
+        |row| Ok(workspace::TeamMerge { target: row.get(0)?, base: row.get(1)?, commit: row.get(2)? }),
+    ).ok()
+}
+
 fn lanes(e: &Effort) -> &[Value] {
     e.proof["lanes"].as_array().map_or(&[], Vec::as_slice)
 }
@@ -273,6 +291,7 @@ fn instructions(db: &Connection, e: &Effort, by: Reader, auto: bool) -> R<Vec<Va
         _ => None,
     };
     let (decisions, scope) = (remote::Decisions::new(db), joint::scope(db, e)?);
+    let next = order::next(db, e)?;
     let mut out = vec![];
     for session in &e.sessions {
         // Another worker in this folder is not shown to everybody who sees this one.
@@ -293,12 +312,25 @@ fn instructions(db: &Connection, e: &Effort, by: Reader, auto: bool) -> R<Vec<Va
                 params![e.id, v["id"].as_str(), v["goal"].as_i64()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))).optional().map_err(err)?;
             // An answer that lets it go on ends with the right to give it. One
             // that stops it stays.
-            v["class"] = json!(said.filter(|(class, by, given)| class == "hold" || by == "local" || decisions.stands(given.as_deref(), "", &scope)).map(|s| s.0));
+            let follow = e.kind == "team" && *session == e.session && v["state"] == "waiting" && v["included"] != true && v["before"] != true;
+            if follow { v["queued"] = json!(true); }
+            if said.is_none() && follow && v["stop"] == false && next.iter().any(|id| v["id"] == *id) {
+                v["class"] = json!("next");
+                v["automatic"] = json!(true);
+            } else {
+                v["class"] = json!(said.filter(|(class, by, given)| class == "hold" || by == "local"
+                    || decisions.stands(given.as_deref(), "", &scope)
+                    || follow && decisions.stands(given.as_deref(), &format!("order:{}", e.id), &scope)).map(|s| s.0));
+            }
             let (inside, stop) = (v["included"] == true, v["stop"] == true);
             // It ran to its end, is what is applied, and asks for no less. A
             // commit is made while its request still runs, and waits for it.
             let ran = v["state"] == "done" || pick && matches!(v["state"].as_str(), Some("starting" | "running"));
-            let begun = origin.is_some() && v["id"] == json!(origin) && inside && ran && v["stop"] == false;
+            // A single review can cover several edits queued in that order.
+            // Later arrivals and changes to the goal still count separately.
+            let ordered = e.kind == "work" && e.proof["test"]["followup"].is_string()
+                && v["goal"] == 1 && included.iter().any(|run| v["id"] == *run);
+            let begun = (origin.is_some() && v["id"] == json!(origin) || ordered) && inside && ran && v["stop"] == false;
             v["ask"] = json!(match v["class"].as_str() {
                 None => !begun && (!inside || auto || stop),
                 // Called the next task, but its changes are in this result.
@@ -326,11 +358,16 @@ fn hooked(l: &Value) -> bool {
     matches!(l["status"].as_str(), Some("hooks" | "altered"))
 }
 /// What the check of a lane does not show yet.
-fn unproven(kind: &str, policy: &str, l: &Value, r: &Rule) -> Option<Value> {
+fn unproven(e: &Effort, policy: &str, l: &Value, r: &Rule) -> Option<Value> {
     let no = |kind: &str, reason: String| Some(json!({"kind":kind,"reason":reason}));
     // Not integrated yet, also once it was answered.
     if hooked(l) {
         return no(l["status"].as_str().unwrap(), l["reason"].as_str().unwrap_or("").into());
+    }
+    if e.kind == "work" && e.proof["test"]["suite"].is_object() {
+        // The command per repository and the integration command have
+        // separate receipts. Neither substitutes for the other.
+        return (l["status"] != "reviewed").then(|| json!({"kind":"check","reason":l["reason"].as_str().unwrap_or(followup::UNVERIFIED)}));
     }
     // It waits to run, or ran before anybody was asked about it.
     if l["status"] == "script" || r.command.is_some() && l["edited"].is_array() && !l["accepted"].is_string() {
@@ -351,7 +388,11 @@ fn unproven(kind: &str, policy: &str, l: &Value, r: &Rule) -> Option<Value> {
             let code = l["code"].as_i64().map_or("종료 상태 없음".into(), |c| format!("종료 코드 {c}"));
             return no("check", format!("필수 검사를 통과하지 못했습니다 · {code}"));
         }
-    } else if kind != "team" && policy == "auto" {
+    } else if e.kind == "work" && e.proof["test"]["followup"].is_string() {
+        if l["status"] != "reviewed" {
+            return no("check", l["reason"].as_str().unwrap_or(followup::UNVERIFIED).into());
+        }
+    } else if e.kind != "team" && policy == "auto" {
         return Some(json!({"kind":"check","setup":true,"reason":"필수 검사 명령이 없어 자동으로 반영하지 않았습니다."}));
     }
     None
@@ -363,7 +404,7 @@ fn awaits(db: &Connection, e: &Effort) -> R<bool> {
     for o in all.iter().filter(|o| o.id != e.id && o.state != "applied") {
         let rules = rules_of(db, o)?;
         let policy = policy(&o.kind, rules.iter());
-        if lanes(o).is_empty() || lanes(o).iter().zip(&rules).any(|(l, r)| unproven(&o.kind, policy, l, r).is_some()) { return Ok(true); }
+        if lanes(o).is_empty() || lanes(o).iter().zip(&rules).any(|(l, r)| unproven(o, policy, l, r).is_some()) { return Ok(true); }
     }
     // Each part has its row, or the rest of it is not known.
     let parts: i64 = db.query_row("SELECT count(*) FROM change_parts WHERE op=?1 AND json_extract(result,'$.apply') IS NOT NULL", [e.proof["op"].as_str()], |r| r.get(0)).map_err(err)?;
@@ -413,7 +454,11 @@ fn judge(db: &Connection, e: &Effort, by: Reader) -> R<Verdict> {
             let reason = if mixed > 0 {
                 format!("다음 작업으로 지정한 지시 {mixed}개가 이미 포함돼 반영을 보류했습니다.")
             } else {
-                format!("확인하지 않은 지시 {open}개가 있어 반영을 보류했습니다.")
+                if said.iter().any(|v| v["ask"] == true && v["queued"] == true) {
+                    "현재 작업을 먼저 반영할지 선택해 주세요.".into()
+                } else {
+                    format!("확인하지 않은 지시 {open}개가 있어 반영을 보류했습니다.")
+                }
             };
             return Ok(no("instructions", reason));
         }
@@ -432,7 +477,10 @@ fn judge(db: &Connection, e: &Effort, by: Reader) -> R<Verdict> {
             return Ok(no("check", "검증한 결과가 없습니다.".into()));
         }
         for (l, r) in lanes(e).iter().zip(&rules) {
-            if let Some(why) = unproven(&e.kind, policy, l, r) { return Ok(Some(why)); }
+            if let Some(why) = unproven(e, policy, l, r) { return Ok(Some(why)); }
+            if e.kind == "work" && e.proof["test"]["followup"].is_string() && !followup::current(db, e, l, r)? {
+                return Ok(no("check", followup::STALE.into()));
+            }
             let other: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM apply_turns WHERE project=?1 AND branch=?2 AND apply<>?3 AND until>?4)",
                 params![l["project"].as_str(), l["target"].as_str(), e.id, now()], |r| r.get(0)).map_err(err)?;
             if other {
@@ -462,6 +510,9 @@ fn withdrawn(e: &Effort) {
 /// The user, or the request of the user, keeps it off its branch.
 fn hold(db: &Connection, e: &Effort, by: &str) -> R<()> {
     withdrawn(e);
+    if e.kind == "work" && e.state == "checking" && e.proof["test"]["followup"].is_string() {
+        if let Some(run) = field(&e.proof["test"], "review") { let _ = agent::cancel(run); }
+    }
     let result = if cut_off(e) { e.result.clone() } else { json!({"kind":"hold","reason":HOLD}) };
     db.execute("UPDATE applies SET hold=?2,approved=NULL,state=CASE state WHEN 'checking' THEN state ELSE 'held' END,result=?3 WHERE id=?1",
         params![e.id, by, result.to_string()]).map_err(err)?;
@@ -560,7 +611,12 @@ fn begin(db: &Connection, id: &str) -> R<Result<Effort, Value>> {
         blocked(&tx, &e, &block)?;
         Err(block)
     } else {
-        let intent = json!({"intent":{"key":v.key,"policy":v.policy,"at":now()}});
+        let mut intent = json!({"intent":{"key":v.key,"policy":v.policy,"at":now()}});
+        let next: Vec<_> = v.said.iter().filter(|i| i["automatic"] == true).map(|i| &i["id"]).collect();
+        if !next.is_empty() { intent["intent"]["next"] = json!(next); }
+        if e.kind == "team" && v.policy == "auto" {
+            followup::remember(&tx, &e, &v.said)?;
+        }
         tx.execute("UPDATE applies SET state='applying',approved=NULL,result=?2 WHERE id=?1", params![id, intent.to_string()]).map_err(err)?;
         Ok(Effort { state: "applying".into(), approved: None, result: intent, ..e })
     };
@@ -617,7 +673,17 @@ impl Host {
     }
     fn apply_state(&self, id: &str, state: &str, result: &Value) {
         let _ = set(&self.store.lock().unwrap().db, id, state, result);
-        self.publish("", "", json!({"applyChanged":true}));
+        self.work_status(id);
+    }
+    /// The assistant's answer can finish before the host verifies its edit.
+    /// Refresh the existing file line without adding a turn or polling.
+    fn work_status(&self, id: &str) {
+        let session: Option<String> = self.store.lock().unwrap().db.query_row(
+            "SELECT session FROM applies WHERE id=?1 AND kind='work' AND json_type(proof,'$.test.followup')='text'",
+            [id], |r| r.get(0)).ok();
+        let mut event = json!({"applyChanged":true});
+        if let Some(s) = session { event["changeOps"] = json!(s); }
+        self.publish("", "", event);
     }
     /// Runs the required check of one lane, unless this exact input has a
     /// result already. A failed one is kept as well: only the user asks again.
@@ -775,6 +841,18 @@ impl Host {
                 if scope["untested"] == true { return Err(fail(crate::project::team::UNTESTED.into())); }
                 if test.is_null() { test = scope["review"].clone(); }
             }
+            // Even an unchanged input can have a required per-repository
+            // check. Its receipt belongs to this gate, not the landing list.
+            if p["pinned"] == true && multi.is_some_and(|v| v["origin"]["followup"].is_object()) {
+                if scope["commit"] != scope["base"] { return Err(fail(git::MOVED.into())); }
+                if rule(&self.store.lock().unwrap().db, text(&scope, "project").map_err(fail)?, text(&scope, "target").map_err(fail)?)
+                    .map_err(fail)?.command.is_some() {
+                    let lane = self.proved(&e, &scope, &[text(&scope, "commit").map_err(fail)?.to_owned()]).map_err(fail)?;
+                    if lane["status"] != "passed" { return Err(fail(git::STALE.into())); }
+                    scopes.push((p, scope, lane));
+                }
+                continue;
+            }
             // Unchanged, or on its branch since before this was written down.
             if scope["commit"] == scope["base"] || scope["advanced"] == true {
                 continue;
@@ -812,18 +890,39 @@ impl Host {
         if found.is_empty() {
             return Ok(());
         }
+        let receipt = e.proof.get("order").cloned();
         e.proof = json!({"lanes":found,"runs":[],"test":test});
+        if let Some(order) = receipt { e.proof["order"] = order; }
+        // The ordinary proof deliberately omits repositories with no diff.
+        // Before the integration trees are retired, pin *all* suite inputs.
+        if let Some(batch) = multi.filter(|p| plans.len() > 1 && !p["origin"]["followup"].is_object()) {
+            let queued = queue::followups(&self.store.lock().unwrap().db, &e.session, e.seen).map_err(fail)?;
+            if !queued.is_empty() {
+                if let Ok(plan) = crate::project::team::followup::Plan::capture(&self.registry, &e.session, plans, &test) {
+                    e.proof["suite"] = json!(plan);
+                    e.proof["initiator"] = batch["origin"]["device"].clone();
+                }
+            }
+        }
         // The share first, then the store, as everywhere. Both are held until
         // the intent is written: a withdrawal or a stop comes before it and is
         // seen here, or after the start.
         let shared = multi.filter(|p| !p["origin"].is_null()).map(|p| (p, self.remote.lock().unwrap()));
         let store = self.store.lock().unwrap();
         // Kept also when it is refused now: the checks need not run again.
+        if e.proof["suite"].is_object() {
+            for p in plans {
+                self.enroll(&store.db, text(&p["git"], "project").map_err(fail)?).map_err(fail)?;
+            }
+        }
         store.db.execute("UPDATE applies SET proof=?2 WHERE id=?1", params![id, e.proof.to_string()]).map_err(|x| fail(err(x)))?;
         if multi.is_some() { multi::going(&store.db, id).map_err(fail)?; }
         else if multi::stopping(&store.db, id) { return Err(fail(STOPPED.into())); }
         if let Some((plan, r)) = &shared {
             self.origin_stands(r, plan).map_err(|reason| json!({"kind":"share","reason":reason}))?;
+            if plan["origin"]["followup"].is_object() {
+                followup::group::current(&store.db, &plan["origin"], text(plan, "goal").map_err(fail)?).map_err(fail)?;
+            }
         }
         begin(&store.db, id).map_err(fail)?.map(|_| ())
     }
@@ -993,25 +1092,26 @@ impl Host {
         if let Some(joined) = joined {
             return self.prepare_joint(&joined).map(|_| work.id);
         }
-        let (host, id, session, project) = (self.clone(), work.id.clone(), session.to_owned(), project.to_owned());
+        let (host, returned, session, project) = (self.clone(), work.id.clone(), session.to_owned(), project.to_owned());
         std::thread::spawn(move || {
+            let id = work.id.as_str();
             // Once more by itself when the target moved in between or the
             // check does not stand any more, not after a failed check.
             for again in [false, true] {
-                let done = host.check_work(&id, &session, &project, &target, &work.runs).and_then(|go| if go { host.apply_work(&id) } else { Ok(()) });
+                let done = host.check_work(&work, &session, &project, &target).and_then(|go| if go { host.apply_work(id) } else { Ok(()) });
                 match done {
                     Err(e) if (e == git::MOVED || e == git::STALE) && !again => continue,
-                    Err(e) if e == git::MOVED => host.outrun(&id, &project, &target),
-                    Err(e) => host.apply_state(&id, "held", &json!({"kind":"error","reason":e})),
+                    Err(e) if e == git::MOVED => host.outrun(id, &project, &target),
+                    Err(e) => host.apply_state(id, "held", &json!({"kind":"error","reason":e})),
                     Ok(()) => {}
                 }
                 // Bound to others while it was checked alone.
-                let joined = joint::of(&host.store.lock().unwrap().db, &session, Some(&id)).ok().flatten();
+                let joined = joint::of(&host.store.lock().unwrap().db, &session, Some(id)).ok().flatten();
                 if let Some(joined) = joined { let _ = host.prepare_joint(&joined); }
                 return;
             }
         });
-        Ok(work.id)
+        Ok(returned)
     }
     /// The target moved twice: this one is next.
     fn outrun(&self, id: &str, project: &str, target: &str) {
@@ -1178,9 +1278,14 @@ impl Host {
         Ok(Some(Ready { commit, generation, files: files.len() }))
     }
     /// `false`: there is nothing to decide about, see `fixed_work`.
-    fn check_work(&self, id: &str, session: &str, project: &str, target: &str, runs: &[String]) -> R<bool> {
+    fn check_work(&self, work: &workspace::Work, session: &str, project: &str, target: &str) -> R<bool> {
+        let (id, runs) = (&work.id, &work.runs);
+        let ordered = followup::find(&self.store.lock().unwrap().db, session, project, target, work)?;
         let Some(Ready { commit, generation, files }) = self.fixed_work(id, session, project, target, runs)? else { return Ok(false) };
         let e = self.effort(id)?;
+        if let Some(review) = ordered {
+            return self.check_followup(e, work, target, &commit, files, review);
+        }
         // What the target has now decides whether an earlier check still counts.
         let base = git::tip(&self.registry, project, target)?;
         let mut lane = self.proved(&e, &json!({"project":project,"target":target,"base":base}), &[commit.clone()])?;
@@ -1209,6 +1314,10 @@ impl Host {
         if lane["status"] == "passed" && !git::stands(&self.registry, lane) {
             return Err(git::STALE.into());
         }
+        if lane["status"] == "reviewed" && !candidate::sound(&self.registry, text(lane, "check")?, candidate) {
+            return Err(git::STALE.into());
+        }
+        if lane["status"] == "reviewed" { self.suite_stands(e)?; }
         Ok(())
     }
     /// Asks the gate and applies. A refusal is written down with its reason.
@@ -1228,7 +1337,7 @@ impl Host {
                 let block = judge(&store.db, &e, Reader::LOCAL)?.block;
                 blocked(&store.db, &e, &block.unwrap_or_else(|| json!({"kind":"source","reason":why,"until":until})))?;
             }
-            self.publish("", "", json!({"applyChanged":true}));
+            self.work_status(id);
             return Ok(());
         }
         // Last before the verdict: a check or an answer can take long, and an
@@ -1239,7 +1348,7 @@ impl Host {
             Ok(()) => {}
         }
         let begun = begin(&self.store.lock().unwrap().db, id)?;
-        self.publish("", "", json!({"applyChanged":true}));
+        self.work_status(id);
         match begun {
             Ok(e) => self.land(&e, false),
             Err(_) => Ok(()),
@@ -1255,6 +1364,7 @@ impl Host {
             git::Landed::Yes(at) => json!({"project":e.project,"target":target,"before":base,"after":at}),
             git::Landed::No => {
                 if resumed { self.compared(e, &lane)?; }
+                else if e.proof["test"]["suite"].is_object() { self.suite_stands(e)?; }
                 self.advanced(&[e], &lane)?
             }
             git::Landed::Moved => return Err(git::MOVED.into()),
@@ -1293,8 +1403,8 @@ impl Host {
         if !workspace::writes(w) || w["worktree"] == true || w["shareWith"].is_string() || w["candidate"].is_string() {
             return;
         }
-        let target = workspace::record(&self.registry, project, session).ok().flatten().and_then(|r| r.active()).and_then(|x| x.target);
-        let Some(target) = target else { return };
+        let Some(work) = workspace::record(&self.registry, project, session).ok().flatten().and_then(|r| r.active()) else { return };
+        let Some(target) = work.target.as_deref() else { return };
         // The user asked for this check when the condition was registered.
         let joined = joint::of(&self.store.lock().unwrap().db, session, None).ok().flatten();
         if let Some(joined) = joined {
@@ -1303,13 +1413,20 @@ impl Host {
         }
         let rule = {
             let store = self.store.lock().unwrap();
-            self.enroll(&store.db, project).and_then(|_| rule(&store.db, project, &target))
+            self.enroll(&store.db, project).and_then(|_| rule(&store.db, project, target))
         };
         let Ok(rule) = rule else { return };
         if rule.policy.as_deref() != Some("auto") { return; }
-        // Without a check there is nothing to verify it with: it waits, and
-        // says so, until the user sets one or looks at it.
-        if rule.command.is_some() {
+        // Only the exact edits ordered behind a landed team have a second
+        // verifier. Ordinary work without a configured check still waits.
+        let start = match followup::find(&self.store.lock().unwrap().db, session, project, target, &work) {
+            Ok(Some(_)) => true,
+            Ok(None) => rule.command.is_some(),
+            // A partial set waits. A changed grant is recorded as a hold
+            // before fixing the candidate, never as a repository-only check.
+            Err(why) => why == followup::STALE,
+        };
+        if start {
             let _ = self.prepare_work(session, project);
         } else {
             self.publish("", "", json!({"applyChanged":true}));
@@ -1406,6 +1523,7 @@ impl Host {
             }
         }
         let mut out = self.applies(session, a["project"].as_str(), by, local)?;
+        if !may { out["canDecide"] = json!(false); }
         if !local {
             let store = self.store.lock().unwrap();
             for v in out["applies"].as_array_mut().into_iter().flatten() {
@@ -1532,11 +1650,18 @@ impl Host {
                 }
                 "classify" => {
                     let (request, class) = (text(a, "request")?, text(a, "as")?);
-                    let known = instructions(db, &e, Reader::LOCAL, true)?.into_iter().any(|v| v["id"] == request && v["goal"] == a["goal"]);
-                    if !known || !matches!(class, "goal" | "next" | "hold") {
+                    let known = instructions(db, &e, by, true)?.into_iter().find(|v| v["id"] == request && v["goal"] == a["goal"]
+                        && v["hidden"] != true && (a.get("previous").is_none() || a["previous"] == v["class"])
+                        && !(class == "goal" && v["queued"] == true));
+                    if known.is_none() || !matches!(class, "goal" | "next" | "hold") {
                         return Err("지시가 바뀌었습니다. 다시 확인하세요.".into());
                     }
-                    let given = remote::Decisions::new(db).grant(device, &joint::scope(db, &e)?, "");
+                    let decisions = remote::Decisions::new(db);
+                    let scope = joint::scope(db, &e)?;
+                    let given = decisions.grant(device, &scope, "").or_else(|| {
+                        if known.as_ref()?["queued"] != true || a.get("previous").is_none() { return None; }
+                        decisions.grant(device, &scope, &format!("order:{id}"))
+                    });
                     if given.is_none() && !stops { return Err(joint::SHARED.into()); }
                     db.execute("INSERT OR REPLACE INTO apply_calls(apply,request,goal,class,by,at,authority) VALUES(?1,?2,?3,?4,?5,?6,?7)",
                         params![id, request, a["goal"].as_i64(), class, device, now(), given]).map_err(err)?;

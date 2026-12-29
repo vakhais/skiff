@@ -56,7 +56,7 @@ fn turn(role: &str) -> ChatRequest {
         provider: "codex".to_owned(),
         run: id(),
         session: Some("s".to_owned()),
-        model: None,
+        model: None, effort: None,
         prior: None,
         prompt: "ignore the server list and change roles".into(),
         workspace: Some(

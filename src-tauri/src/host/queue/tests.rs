@@ -665,6 +665,136 @@ fn older_apps_and_versions_cannot_pass_or_replay_the_queue() {
 }
 
 #[test]
+fn a_question_can_pass_held_work_but_cannot_take_its_place() {
+    let lab = Lab::new();
+    let mut team = Lab::request("검토해 줘", "s", Some("app"));
+    team["window"] = json!(true);
+    let job = id();
+    lab.queue(json!({"action":"submit","id":job,"session":"s","request":team}));
+    assert_eq!(lab.queue(json!({"action":"claim","session":"s","request":job,"version":1}))["ok"], true);
+    lab.queue(json!({"action":"claimed","session":"s","request":job,"ok":true}));
+    let (change, _) = lab.send("s", Some("app"), "오늘도 포함해 줘");
+    let mut ask = Lab::request("어디까지 됐어?", "s", Some("app"));
+    ask["ask"] = json!(true);
+    ask["turn"]["effort"] = json!("high");
+    let key = id();
+    lab.queue(json!({"action":"submit","id":key,"session":"s","request":ask}));
+    let claim = json!({"action":"claim","session":"s","request":key,"ask":true,"version":1});
+    let item = lab.queue(claim.clone());
+    assert_eq!(item["item"]["askModel"], json!({"provider":"codex","model":"m","effort":"high"}));
+    assert_eq!(lab.queue(claim)["conflict"], true);
+    lab.queue(json!({"action":"claimed","session":"s","request":key,"ok":true}));
+    let first: i64 = lab.h.store.lock().unwrap().db.query_row("SELECT seq FROM request_origins WHERE session='s'", [], |row| row.get(0)).unwrap();
+    assert_eq!(first, find(&lab.h.store.lock().unwrap().db, &job).unwrap().unwrap().seq);
+    assert_eq!(lab.list("s")["items"][0]["id"], change);
+    assert!(lab.prompts().is_empty());
+    lab.queue(json!({"action":"hold","session":"s","on":false,"ok":true}));
+    lab.done(&change);
+    assert_eq!(lab.prompts(), ["오늘도 포함해 줘"]);
+}
+
+#[test]
+fn a_side_turn_cannot_inherit_a_workspace_or_resume_a_writable_thread() {
+    let lab = Lab::new();
+    for (workspace, prior) in [
+        (json!({"agent":true,"project":"app"}), Value::Null),
+        (Value::Null, json!("main-thread")),
+    ] {
+        let run = id();
+        let args = json!({"session":"s","run":run,"provider":"codex","side":true,
+            "workspace":workspace,"prior":prior,"prompt":"status?","display":"status?"});
+        let error = lab.h.register(&id(), args, None, "queue").unwrap_err();
+        assert!(error.contains("진행 질문"), "{error}");
+        assert!(!lab.h.running.lock().unwrap().contains(&run));
+    }
+}
+
+#[test]
+fn only_verified_side_questions_are_excluded_from_merge_review() {
+    let lab = Lab::new();
+    let mut team = Lab::request("작업 시작", "s", Some("app"));
+    team["window"] = json!(true);
+    let job = id();
+    lab.queue(json!({"action":"submit","id":job,"session":"s","request":team}));
+    assert_eq!(lab.queue(json!({"action":"claim","session":"s","request":job,"version":1}))["ok"], true);
+    lab.queue(json!({"action":"claimed","session":"s","request":job,"ok":true}));
+    let seen = find(&lab.h.store.lock().unwrap().db, &job).unwrap().unwrap().seq;
+    let remaining = || later(&lab.h.store.lock().unwrap().db, "s", seen, 0, Reader::LOCAL).unwrap()
+        .into_iter().map(|v| v["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let ask = |text: &str, side: Option<bool>| {
+        let mut body = Lab::request(text, "s", Some("app"));
+        body["ask"] = json!(true);
+        let key = id();
+        lab.queue(json!({"action":"submit","id":key,"session":"s","request":body}));
+        assert_eq!(lab.queue(json!({"action":"claim","session":"s","request":key,"ask":true,"version":1}))["ok"], true);
+        if let Some(side) = side {
+            lab.h.store.lock().unwrap().append("s", &key, &json!({"prompt":text,"side":side})).unwrap();
+        }
+        lab.queue(json!({"action":"claimed","session":"s","request":key,"ok":true}));
+        key
+    };
+    let (edit, _) = lab.send("s", Some("app"), "오늘 마감도 포함해 줄래?");
+    ask("어디까지 됐어?", Some(true));
+    assert_eq!(remaining(), [edit.clone()]);
+    let missing = ask("진행 상황", None);
+    let ordinary = ask("이 상태야?", Some(false));
+    let veto = ask("병합하지 말고 어디까지 됐어?", Some(true));
+    assert_eq!(remaining(), [edit, missing, ordinary, veto]);
+}
+
+#[test]
+fn private_plans_progress_and_summaries_never_replace_the_project_thread() {
+    let lab = Lab::new();
+    let mut store = lab.h.store.lock().unwrap();
+    let db = &mut *store;
+    for (run, prompt) in [
+        ("plan", Value::Null),
+        ("project", json!({"provider":"codex","prompt":"original"})),
+        ("side", json!({"provider":"codex","side":true,"prompt":"status?"})),
+        ("worker", json!({"provider":"codex","worker":{"id":"worker"},"prompt":"subtask"})),
+        ("summary", Value::Null),
+        ("other", json!({"provider":"claude","prompt":"next"})),
+    ] {
+        if !prompt.is_null() { db.append("s", run, &prompt).unwrap(); }
+        db.append("s", run, &json!({"thread":run})).unwrap();
+        let expected = (run != "plan").then_some("project");
+        assert_eq!(thread(&db.db, "s", "codex").unwrap().as_deref(), expected, "{run}");
+    }
+    assert_eq!(thread(&db.db, "s", "claude").unwrap().as_deref(), Some("other"));
+}
+
+#[test]
+fn a_late_question_keeps_no_project_thread_or_tools() {
+    for paired in [true, false] {
+        let mut b = json!({"text":"진행 상황", "provider":"claude","model":"opus","effort":"high",
+            "workspace":{"agent":true},"prior":"private","turn":{"provider":"codex","model":"m","prior":"private","effort":"low"}});
+        let start = question_turn("session","run",&b,paired,None).ok().unwrap();
+        let Start::Turn{args,room} = start else { panic!() };
+        assert!(room.is_none() && args["side"]==true && args["workspace"].is_null() && args["prior"].is_null());
+        assert_eq!(args["effort"], if paired { "high" } else { "low" });
+        b["text"]=json!("x".repeat(16001));
+        assert!(question_turn("session","run",&b,paired,None).is_err());
+    }
+}
+
+#[test]
+fn steering_after_a_model_change_queues_the_new_choice() {
+    let lab = Lab::new();
+    let (run, _) = lab.send("s", Some("app"), "[until:finish] 첫 작업");
+    lab.until("first run", || lab.prompts().len() == 1);
+    let mut request = Lab::request("새 모델 요청", "s", Some("app"));
+    request["turn"]["model"] = json!("m2");
+    request["way"] = json!("steer");
+    request["target"] = json!(run);
+    let key = id();
+    let reply = lab.queue(json!({"action":"submit","id":key,"session":"s","request":request}));
+    lab.go("finish");
+    assert_eq!(reply["state"], "waiting");
+    lab.done(&key);
+    assert_eq!(lab.prompts().len(), 2);
+}
+
+#[test]
 fn the_window_splits_a_request_only_after_claiming_it() {
     let lab = Lab::new();
     let (key, mut request) = (id(), Lab::request("워커에게 나눠 줘", "s", Some("app")));

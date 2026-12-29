@@ -17,6 +17,7 @@ function fixture(){
   setInterval:fn=>{timers.add(fn);return fn},clearInterval:fn=>timers.delete(fn),setTimeout:()=>1,
   settingsAt:()=>ctx.ui.settingsPage,toast(){},queueMicrotask,$:()=>null,skiffMenus:{list:(_,items)=>menus.push(items)},
   esc:s=>String(s).replaceAll('<','&lt;'),ic:()=>'',each:(xs,f)=>xs.map(f).join(''),
+  settingsFolds:new Map(),hostQueue:{limits:()=>null},workerRetries:()=>3,setMore:(_id,title,body)=>title+body,
   setGroup:(name,body)=>name+body,setLine:(k,v)=>k+v,btn:(go,txt)=>'['+go+'|'+txt+']',ib:go=>'['+go+']',
   refreshSettings(){if(ctx.ui.settingsPage)ctx.html=ctx.agentSettings()},
   window:{__TAURI__:{core:{invoke:async(name,args)=>{

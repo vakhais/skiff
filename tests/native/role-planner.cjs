@@ -9,7 +9,7 @@ const source=['scheduler.js','project-roles.js','team.js'].map(read).join('\n')+
 module.exports=function planner({command,turn,models,roots,defaults,mode=2}){
  const env={desktop:{enabled:true},crypto:{randomUUID},localHost:()=>({command,turn}),
   liveRuns:new Map(),planSessions:new Set(),pickedFiles:new Map(),places:{main:()=>null},
-  state:{workerDefaults:defaults},agentModels:models,agentProviders:Object.keys(models).map(id=>({id,ready:true})),
+  modelDefault:()=>defaults,state:{workerDefaults:defaults},agentModels:models,agentProviders:Object.keys(models).map(id=>({id,ready:true})),
   modelOf:s=>s.agentModel||models[s.provider][0].id,modeOf:()=>mode,agentOn:()=>mode>=2,projectFor:()=>({roots,ids:roots.map(r=>r.id),testCommand:'node smoke.mjs'}),
   promptTitle:t=>t,providerIndex:()=>0,newSession:(name,model,parent)=>({name,model,parent}),
   reviewView:{beforeTeam(){}},turnRefs:()=>[],imagePayload:()=>({}),turnText:s=>s.draft,

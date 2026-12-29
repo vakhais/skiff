@@ -128,7 +128,7 @@ fn worker(session: &str, choice: &Value) -> ChatRequest {
         session: Some(session.into()),
         prior: None,
         prompt: "ok".into(),
-        model: None,
+        model: None, effort: None,
         workspace: Some(
             json!({"session":session,"project":"a","agent":true,"tier":2,"toolRole":"worker","roleChoice":choice}),
         ),

@@ -243,7 +243,7 @@ fn takeover_interlocks_with_pending_approval_and_fresh_refs() {
     save(&h, &mut profile);
     let agent = ChatRequest {
         provider: "codex".into(),
-        model: None,
+        model: None, effort: None,
         prior: None,
         prompt: "test".into(),
         run: Uuid::new_v4().to_string(),

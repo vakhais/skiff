@@ -2,8 +2,10 @@ use super::*;
 use crate::project::{checkpoint, team};
 use std::path::{Path, PathBuf};
 mod gate;
+mod followup;
 mod hooks;
 mod joint;
+mod ordering;
 mod stop;
 
 const LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
@@ -12,8 +14,9 @@ fn uid() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 struct Lab {
-    dir: tempfile::TempDir,
     host: Arc<Host>,
+    // On Windows the store must release SQLite files before TempDir drops.
+    dir: tempfile::TempDir,
     projects: Vec<(String, PathBuf)>,
     owner: String,
 }
@@ -232,6 +235,9 @@ fn a_later_instruction_stops_every_lane_until_the_user_says_what_it_is() {
     assert!(class(&uid(), goal, "next")["error"].is_string());
     assert!(class(&l.owner, goal + 1, "next")["error"].is_string());
     class(&l.owner, goal, "hold");
+    assert_eq!(l.settled()["block"], "hold");
+    let stale = l.call(json!({"action":"classify","session":l.owner,"id":id,"request":said,"goal":goal,"as":"next","previous":null}));
+    assert!(stale["error"].is_string());
     assert_eq!(l.settled()["block"], "hold");
     assert!(l.ask("resume", json!({"id":id}))["error"].is_null());
     assert_eq!(l.finale(&id)["state"], "held");

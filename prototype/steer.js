@@ -12,7 +12,8 @@ const stoppedToSend=new Set();
 const openTurn=s=>s.messages.findLast(m=>m.streaming&&m.runId===s.run?.id);
 const choosesWay=s=>!!s.provider&&running(s)&&!teamBusy(s)&&!s.batchRunning&&!canAskMain(s)&&
  !(s.worktree&&teamBusy(state.sessions[s.parent]||{}))&&!!openTurn(s);
-const steers=s=>steerProviders.includes(s.provider)&&agentOn(s);
+const steers=s=>steerProviders.includes(s.provider)&&agentOn(s)&&
+ (!s.run?.requestModel||s.run.requestModel===modelOf(s))&&(s.run?.requestEffort??null)===(s.effort??null);
 function sendWay(s){return pickedWay(s.run?.id,steers(s),s.refs.length)}
 // Shared with paired conversations.
 const wayIcons={Steer:'CornerUpLeft',Queue:'ListPlus',Interrupt:'CircleStop'};
