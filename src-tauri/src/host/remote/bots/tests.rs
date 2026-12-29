@@ -26,6 +26,100 @@ fn add_turn(db: &Store, run: &str) {
 }
 
 #[test]
+fn only_the_current_home_can_grant_workers_and_paired_connections_to_topics() {
+    let tmp = tempfile::tempdir().unwrap();
+    let h = host(tmp.path());
+    let mut req = catalog(item());
+    let topic = uuid::Uuid::new_v4().to_string();
+    req["items"].as_array_mut().unwrap().push(json!({
+        "id":topic, "scope":"b:a", "provider":"codex","name":"Topic",
+        "workerLimit":5,"deviceTools":true
+    }));
+    local(&h, req.clone()).unwrap();
+    let current = || grant(&h.remote.lock().unwrap(), &topic, "local");
+    assert!(current().is_none());
+    for bad in [json!(6), json!(-1), json!(2.5), json!("1")] {
+        req["items"][0]["workerLimit"] = bad;
+        assert!(local(&h, req.clone()).is_err());
+        assert!(current().is_none());
+    }
+    req["items"][0]["workerLimit"] = json!(2);
+    local(&h, req.clone()).unwrap();
+    let team = current().unwrap();
+    assert!(team.project.is_empty() && !team.bot_policy.device_tools);
+    assert_eq!(team.bot_policy.workers, 2);
+    req["items"][0]["deviceTools"] = json!(true);
+    local(&h, req.clone()).unwrap();
+    let both = current().unwrap();
+    assert!(both.bot_policy.device_tools);
+    assert!(!h.remote.lock().unwrap().permits_tools_on(&h,&team));
+    req["items"][0]["workerLimit"] = json!(0);
+    local(&h, req.clone()).unwrap();
+    assert_eq!(current().unwrap().bot_policy.workers,0);
+    req["items"][0]["workerLimit"] = json!(2);
+    local(&h, req.clone()).unwrap();
+    let mut r = h.remote.lock().unwrap();
+    assert!(!r.permits_tools_on(&h,&both));
+    assert!(grant(&r,&topic,"unknown").is_none());
+    r.private.insert(topic.clone());
+    assert!(grant(&r,&topic,"local").is_none());
+}
+
+#[test]
+fn each_bot_turn_gets_only_its_own_grants_and_cannot_pass_a_project_to_a_worker() {
+    use crate::host::tools;
+    let tmp = tempfile::tempdir().unwrap();
+    let h = host(tmp.path());
+    h.tools.port.store(1234, std::sync::atomic::Ordering::Release);
+    let mut request = catalog(item());
+    let bind = |room: &ToolRoom, child: bool, workspace: Option<Value>| {
+        let req = crate::agent::ChatRequest {
+            provider: "codex".into(),
+            run: if child { "worker" } else { "main" }.into(),
+            session: Some(if child { "task" } else { SID }.into()),
+            prompt: "sample".into(),
+            prior: None,
+            effort: None,
+            model: None,
+            workspace,
+        };
+        tools::bind_shared(&h, &req, Some(room), child.then_some("main"))
+            .filter(|b| b.offered())
+            .map(|b| b.config()["env"].clone())
+    };
+    let grant_for = |settings: &Value| {
+        local(&h, settings.clone()).unwrap();
+        let mut r = h.remote.lock().unwrap();
+        r.peers.insert("other".into(), json!({"pk":"paired","name":"example"}));
+        grant(&r, SID, "local")
+    };
+    assert!(grant_for(&request).is_none());
+    request["items"][0]["workerLimit"] = json!(1);
+    let team = grant_for(&request).unwrap();
+    let env = bind(&team, false, None).unwrap();
+    assert_eq!(env["SKIFF_LOOKUP_WORKERS"], "1");
+    assert_eq!(env["SKIFF_LOOKUP_LINKS"], "0");
+    assert!(bind(&team, true, None).is_none());
+    request["items"][0]["deviceTools"] = json!(true);
+    let both = grant_for(&request).unwrap();
+    assert!(bind(&team, false, None).is_none());
+    let env = bind(&both, true, None).unwrap();
+    assert_eq!(env["SKIFF_LOOKUP_WORKERS"], "0");
+    assert_eq!(env["SKIFF_LOOKUP_PEERS"], "1");
+    assert_eq!(env["SKIFF_LOOKUP_CONTEXT"], "0");
+    assert_eq!(env["SKIFF_LOOKUP_CHANGES"], "0");
+    let fabricated = json!({"agent":true,"session":"task","tier":2,"project":""});
+    assert!(bind(&both, true, Some(fabricated)).is_none());
+    request["items"][0]["workerLimit"] = json!(0);
+    let alone = grant_for(&request).unwrap();
+    assert!(bind(&both, true, None).is_none());
+    assert!(bind(&alone, true, None).is_none());
+    let env = bind(&alone, false, None).unwrap();
+    assert_eq!(env["SKIFF_LOOKUP_WORKERS"], "0");
+    assert_eq!(env["SKIFF_LOOKUP_PEERS"], "1");
+}
+
+#[test]
 fn offline_identity_and_history_survive_pruning_reload_and_a_new_grant() {
     let tmp = tempfile::tempdir().unwrap();
     let h = host(tmp.path());

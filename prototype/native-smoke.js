@@ -155,6 +155,8 @@
     if($('.contextMenu')||editor.selectionEnd!==6)throw Error('context selection lost');
     editor.setSelectionRange(0,0);
     click('bots');click('routines');click('routineForm');
+    const cycle=$('[data-select="routineRepeat"]');
+    if(cycle){cycle.value='daily';cycle.dispatchEvent(new Event('change',{bubbles:true}))}
     fill($('#routineTime'),'907');$('[data-clock]').click();
     if($('.clockFoot output')?.textContent!=='09:07')throw Error('clock format');
     key('ArrowDown');key('ArrowRight');key('End');

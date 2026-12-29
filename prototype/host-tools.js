@@ -125,7 +125,7 @@ const hostTools=(()=>{
    '<label id="pgAccess">'+toggle('queries',p?.queries)+'스키마·SQL 조회</label></div>'+
    '<small id="actorNote" aria-live="polite"></small>'+
    '<label class="row">'+toggle('shared',p?.shared)+'공유 대화·기기 간 에이전트 사용 허용</label>'+
-   '<small id="hostToolAudience">이 프로젝트를 공유받은 기기에서도 대화에 나온 연결 정보를 볼 수 있습니다.</small>'+
+   '<small id="hostToolAudience"></small>'+
    '<label class="row" id="peerBrowserAccess">'+toggle('peerBrowser',p?.peerBrowser??true)+'허용한 기기에서 브라우저 보기·조작</label>'+
    '<small id="peerBrowserNote">기기별로 끄려면 컴퓨터 → 해당 기기 더보기 → 공유 예외를 여세요. 에이전트 화면을 이어받으려면 브라우저 조작과 공유 프로젝트 대화도 허용하세요.</small>'+
    '<label class="row" id="peerAccess">'+toggle('peerUser',p?.peerUser??true)+'허용된 기기에서 사용자가 직접 실행</label>'+
@@ -222,6 +222,9 @@ const hostTools=(()=>{
    el.shared.disabled=!el.main.checked&&!el.workers.checked;
    if(el.shared.disabled)el.shared.checked=false;
    $('#hostToolAudience').hidden=!el.shared.checked;
+   $('#hostToolAudience').textContent=el.computerWide.checked?
+    '연결한 기기의 에이전트와 도구 사용을 허용한 봇이 선택한 역할로 사용합니다.':
+    '이 프로젝트를 공유받은 기기에서도 대화에 나온 연결 정보를 볼 수 있습니다.';
    $('#accessSummary').textContent=[
     actors?actors+(sql?(el.queries.checked?' SQL 조회':' 정보만'):''):'사용자만',el.shared.checked?'공유 에이전트':'',
     !el.peerUser.disabled&&el.peerUser.checked?'원격 사용자 실행':''

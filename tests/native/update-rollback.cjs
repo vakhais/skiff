@@ -1,7 +1,8 @@
 'use strict';
 // One synthetic profile opened by the previous, the new, the previous and the
 // new daemon in turn. Pass two folders with a skiffd. No provider, network,
-// credential store or real profile is used.
+// credential store or real profile is used. --bots exercises 0.5.3 -> 0.6.
+// It may be combined with --projects.
 const {fixture}=require('./fixture.cjs');
 const {connect}=require('./host-client.cjs');
 const {randomUUID,randomBytes}=require('node:crypto');
@@ -66,6 +67,81 @@ function projects(dir,project){
  }
 }
 
+// Save an old, enabled but unscheduled routine and a bot topic. Later the
+// candidate adds an explicit future clock. Re-publish the actual saved
+// document as a new window would, even if an older daemon rewrote its meta.
+function botSettings(doc){
+ const shareId=randomUUID(),roomId=randomUUID(),scope='b:'+shareId;
+ const home={id:roomId,scope,provider:'codex',name:'Sample bot',botName:'Sample bot',home:true,instruction:'Sample rules'};
+ doc.botProfiles=[{shareId,name:home.name,model:2,prompt:home.instruction,projects:[],projectLinks:[]}];
+ doc.botThreads=[{uid:randomUUID(),bot:0,botId:shareId,roomId,home:true,
+  draft:'Keep local',messages:[{me:true,text:'Keep message'},{text:'Old reply'}]}];
+ doc.routines=[{uid:randomUUID(),bot:0,botId:shareId,name:'Legacy',time:'09:00',enabled:true,scheduleState:'draft'}];
+ const legacy=structuredClone(doc);
+ const clock=require('../../prototype/bot-schedule.js');
+ const publish=(cmd,items,schedules)=>cmd('remote',{op:'catalog',localOnly:true,version:2,botSync:1,targets:[],history:[],items,schedules});
+ const catalog=async(cmd,owner,data)=>{
+  const bot=data.botProfiles[0];
+  await publish(cmd,[{...home,workerLimit:bot.workerLimit,deviceTools:bot.deviceTools}],clock.catalog(data,owner));
+  const status=await cmd('remote',{op:'status'});
+  assert.equal(status.computer,false);
+  assert.equal(status.rooms.filter(r=>r.bot&&r.id===roomId).length,1);
+  return status.schedules
+ };
+ let due;
+ return {
+  seed:cmd=>publish(cmd,[home]),
+  seedHistory(d){
+   const push=d.prepare('INSERT INTO events(session,run,at,body) VALUES(?,?,?,?)');
+   const run=randomUUID(),at=Date.now();
+   push.run(roomId,run,at,JSON.stringify({prompt:'Prior bot turn',provider:'codex'}));
+   push.run(roomId,run,at+1,JSON.stringify({done:{result:{text:'Prior bot answer'}}}))
+  },
+  async history(cmd){
+   const page=await cmd('remote',{op:'here',request:{op:'sync',session:roomId,from:0}});
+   assert.equal(page.events.length,2,'lost or duplicated previous bot history');
+   assert.equal(page.events[0].body.prompt,'Prior bot turn');
+   assert.equal(page.events[1].body.done.result.text,'Prior bot answer');
+   assert.equal(page.events[0].run,page.events[1].run)
+  },
+  async upgrade(cmd,owner){
+   assert.deepEqual(await catalog(cmd,owner,doc),[],'draft became an active clock');
+   Object.assign(doc.botProfiles[0],{deviceTools:true,workerLimit:2});
+   doc.routines.push({uid:randomUUID(),bot:0,botId:shareId,revision:randomUUID(),enabled:true,
+    scheduleHost:owner,scheduleState:'active',name:'Future',time:'12:00',instruction:'No execution in this check',
+    rule:{repeat:'once',date:clock.day(new Date(Date.now()+7*86400000)),grace:10,overlap:'queue',missed:'once'}});
+   const scheduled=await catalog(cmd,owner,doc);
+   assert.equal(scheduled.length,1);due=scheduled[0].next;
+   assert.ok(due>Date.now()+86400000);
+  },
+  check(saved){
+   for(const k of ['botProfiles','botThreads','routines'])assert.deepEqual(saved[k],doc[k]);
+   assert.deepEqual(saved.botThreads,legacy.botThreads);
+   assert.deepEqual(saved.routines[0],legacy.routines[0])
+  },
+  async verify(cmd,owner,republish){
+   const {docs}=await cmd('docs',{since:0});
+   const saved=JSON.parse(docs.find(d=>d.key===DOC).value);
+   this.check(saved);
+   // An old daemon may omit schedules. The candidate window republishes from
+   // the saved document. On its next restart the daemon must stand alone.
+   const schedules=republish?await catalog(cmd,owner,saved):(await cmd('remote',{op:'status'})).schedules;
+   assert.equal(schedules.length,1);
+   assert.equal(schedules[0].id,doc.routines[1].uid);
+   assert.equal(schedules[0].next,due);
+   assert.equal(schedules[0].revision,doc.routines[1].revision);
+   assert.equal(schedules[0].waiting,0);
+   assert.equal(schedules[0].notice,null)
+  },
+  stored(d){
+   const {rooms}=JSON.parse(d.prepare("SELECT value FROM meta WHERE key='remote-v1'").get().value);
+   assert.equal(rooms[roomId].deviceTools,true);
+   assert.equal(rooms[roomId].workerLimit,2);
+   assert.equal(d.prepare('SELECT count(*) AS n FROM active_turns').get().n,0);
+   console.log('Bot draft, conversation, grants and single future clock survived republishing and daemon restart')
+  }
+ }
+}
 async function run(){
  const [before,after]=process.argv.slice(2,4).map(p=>fs.realpathSync.native(p));
  if(!after)throw Error('Pass the folders of the previous and the new skiffd');
@@ -105,9 +181,11 @@ async function run(){
   const put=(cmd,key,value)=>cmd('put',{entries:[{key,value:JSON.stringify(value)}]});
   const store=(cmd,from,...messages)=>cmd('transcript',{op:'store',groups:[{session,from,messages,turns:[]}]});
   // Previous version: an ordinary profile.
-  const projectSettings=process.argv[4]==='--projects'?projects(dir,repo):null;
+  const projectSettings=process.argv.includes('--projects')?projects(dir,repo):null;
+  const bots=process.argv.includes('--bots')?botSettings(doc):null;
   let cmd=await open(before);const owner=link.owner;
   await projectSettings?.seed(cmd);
+  await bots?.seed(cmd);
   await put(cmd,DOC,doc);await put(cmd,DOC+'.draft.'+session,{text:'초안'});
   await store(cmd,0,{me:true,text:'질문',runId:'r1'},{text:'답변',runId:'r1'});
   await cmd('tools',{op:'save',owner,id:tool,revision:0,profile:{name:'Sample DB',driver:'postgres',environment:'development',enabled:true,repos:[repo],address:'127.0.0.1',port:55439,database:'sample',login:'reader'}});
@@ -115,8 +193,10 @@ async function run(){
   // Pairing without any listener, and a reference to a password kept elsewhere.
   db(d=>{
    const device={name:'Sample Mac',id:peer,pk:randomBytes(32).toString('base64url'),ip:'192.0.2.10',computer:true,gitRead:true,fileRead:true,browserAccess:false,directTools:false};
+   bots?.seedHistory(d);
+   const rooms=bots?JSON.parse(d.prepare("SELECT value FROM meta WHERE key='remote-v1'").get().value).rooms:{};
    const remote={seed:randomBytes(32).toString('base64url'),computer:false,excluded:[],devices:{[peer]:device},alias:'작업실',
-    peers:{[peer]:{...device,name:'맥북',sharedName:'Sample Mac',namePinned:true}},rooms:{},targets:{},private:[],generation:1};
+    peers:{[peer]:{...device,name:'맥북',sharedName:'Sample Mac',namePinned:true}},rooms,targets:{},private:[],generation:1};
    d.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('remote-v1',?)").run(JSON.stringify(remote));
    assert.equal(d.prepare('UPDATE tool_connections SET credential_ref=? WHERE id=?').run('os:'+randomUUID(),tool).changes,1)
   });
@@ -131,6 +211,8 @@ async function run(){
    assert.equal(page.messages.length,count);
    const {docs}=await cmd('docs',{since:0});
    const saved=JSON.parse(docs.find(d=>d.key===DOC).value);
+   bots?.check(saved);
+   await bots?.history(cmd);
    for(const k of ['theme','keys'])assert.deepEqual(saved[k],doc[k]);
    assert.equal(saved.sessions[0].model,'sample-model');assert.equal(saved.sessions[0].mode,'plan');
    return page.messages
@@ -138,6 +220,7 @@ async function run(){
   // New version: opening alone changes nothing, then it adds its own data.
   cmd=await open(after);await check(cmd,2);assert.equal(dump(),base);
   await projectSettings?.edit(cmd);
+  await bots?.upgrade(cmd,owner);
   await store(cmd,2,{me:true,text:'새 버전 질문',runId:'r2'},{text:'새 버전 답변',runId:'r2',steers:[{text:'추가 지시',at:1}]});
   await put(cmd,DOC,{...doc,laterSetting:{kept:true}});
   await close();
@@ -158,9 +241,18 @@ async function run(){
   cmd=await open(after);
   const final=await check(cmd,6);
   await projectSettings?.verify(cmd);
+  await bots?.verify(cmd,owner,true);
+  await bots?.history(cmd);
   assert.equal(final[3].steers[0].text,'추가 지시');assert.equal(final[5].text,'되돌린 뒤 답변');
   await close();
+  if(bots){
+   cmd=await open(after);
+   await bots.verify(cmd,owner,false);
+   await bots.history(cmd);
+   await close()
+  }
   db(d=>{
+   bots?.stored(d);
    assert.equal(d.prepare('SELECT body FROM peer_queue').get().body,'{"text":"대기"}');
    assert.equal(d.prepare('PRAGMA integrity_check').get().integrity_check,'ok')
   });

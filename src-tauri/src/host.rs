@@ -773,6 +773,10 @@ impl Host {
         if kind=="remote" && device=="local" {
             return remote::local(self,args).unwrap_or_else(|e|json!({"error":e}));
         }
+        #[cfg(windows)]
+        if kind=="routineClick" && device=="local" {
+            return json!({"key":crate::notice::windows_click::take()});
+        }
         if kind=="transcript" && device=="local" {
             return transcript::local(&self.store, &args)
                 .unwrap_or_else(|e|json!({"error":e}));
@@ -1727,6 +1731,7 @@ impl Host {
             return Err("진행 질문은 작업 폴더와 기존 실행 없이 별도로 보냅니다.".into());
         }
         let slot=args["slot"]==true;
+        let scheduled = slot && args["routine"] == true && device == "local" && !side;
         // Decided before anything is registered, so no provider can start in
         // the original while its own folder is missing.
         let free = || if changes::taken_by(&self.store.lock().unwrap().db, &args["workspace"]) { Err(changes::refusal(queued)) } else { Ok(()) };
@@ -1867,7 +1872,8 @@ impl Host {
                         } else if remote || by!="local" || room.as_ref().is_some_and(|g|g.device!="local") {
                             mcp::Origin::Peer(room.as_ref(),false)
                         } else {mcp::Origin::Local};
-                        let said = mcp::chat(&host, request, origin, tools.as_ref(), &images, &|v| {
+                        let said = mcp::chat(&host, request, origin, tools.as_ref(), &images, scheduled, &|mut v| {
+                            if scheduled { approvals::scheduled_deadline(&mut v, approvals::millis()); }
                             // A lost piece of text is a gap. A lost request would
                             // leave the run waiting for nobody.
                             let asks = approvals::asks(&v);
@@ -1884,6 +1890,9 @@ impl Host {
                             }
                             host.publish(&session, &run, v) || !asks
                         });
+                        if scheduled && said.is_err() && approvals::routine_expired(&host.store.lock().unwrap().db, &run) {
+                            return Err("승인이나 답변 기한이 지나 예약 실행을 중단했습니다.".into());
+                        }
                         ended.into_inner().map_or(said, Err)
                     })
                 }

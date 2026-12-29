@@ -64,6 +64,8 @@ fn connection(host: Arc<Host>, stream: TcpStream) -> Result<(), String> {
     ws.get_ref().set_read_timeout(Some(Duration::from_millis(25))).map_err(|e| e.to_string())?;
     let (tx, rx) = mpsc::channel::<String>();
     let mut joined = false;
+    #[cfg(windows)]
+    let mut _desktop = None;
     let started = Instant::now();
     loop {
         match ws.read() {
@@ -91,6 +93,12 @@ fn connection(host: Arc<Host>, stream: TcpStream) -> Result<(), String> {
                         host.subscribe(hello["from"].as_i64(), tx.clone())?
                     };
                     ws.send(Message::text(json!({"welcome":{"host":host.id,"head":head}}).to_string())).map_err(|e| e.to_string())?;
+                    #[cfg(windows)]
+                    if hello["events"] == true {
+                        if let Some(pid)=hello["desktop"].as_u64().and_then(|n|u32::try_from(n).ok()) {
+                            _desktop=Some(crate::notice::windows_click::listen(pid,tx.clone()));
+                        }
+                    }
                     joined = true;
                     continue;
                 }

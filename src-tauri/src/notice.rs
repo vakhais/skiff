@@ -1,11 +1,17 @@
 //! Desktop notifications for conversations that need the user. The text is a
 //! conversation title and its state. Requests, logs and queries stay in the app.
 use serde_json::{json, Value};
+mod routines;
+pub(crate) use routines::{routine, withdraw};
+#[cfg(windows)]
+pub(crate) use routines::windows_click;
+#[cfg(target_os="macos")]
+pub(crate) use routines::run_if_requested;
 
 /// `show` {key,title,body}, `status`, `ask` for the system's permission, and
 /// `opened` for a click that started the app. On macOS notifications outlive
 /// the app and `read` {key} removes the one of a conversation on screen.
-/// Elsewhere `clear` removes them all. Clicking a notification brings the
+/// Windows `clear` removes only window-owned alerts. Clicking one brings the
 /// window forward and names its conversation in a `notice-open` event. States:
 /// on, ask (not decided yet), blocked, seen (Skiff was in front), away (it was
 /// not), unsupported and off.
@@ -20,6 +26,17 @@ pub async fn notice(window: tauri::WebviewWindow, request: Value) -> Result<Valu
     }
     let text = |k: &str, max| crate::agent::clip(request[k].as_str().unwrap_or_default(), max);
     match request["action"].as_str() {
+        #[cfg(windows)]
+        Some("routine") => {
+            let result = tauri::async_runtime::spawn_blocking(|| crate::host::ask("routineClick", json!({})))
+                .await.map_err(|e|e.to_string())??;
+            if result["key"].is_string() {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            Ok(result)
+        }
         Some("status") => os::status(),
         #[cfg(not(target_os = "macos"))]
         Some("clear") => os::clear(),
@@ -47,8 +64,7 @@ pub async fn notice(window: tauri::WebviewWindow, request: Value) -> Result<Valu
 pub use os::{returned, start};
 
 /// One notification per conversation: a newer state replaces the older one.
-#[cfg(any(windows, target_os = "macos"))]
-fn tag(key: &str) -> String {
+pub(crate) fn tag(key: &str) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(key).iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
@@ -166,11 +182,14 @@ mod os {
         if in_front() {
             return Ok(json!({"state":"seen"}));
         }
+        post(key,title,body,"chat",open)
+    }
+    pub(super) fn post(key:&str,title:&str,body:&str,group:&str,open:impl Fn(String)+Send+'static)->Result<Value,String>{
         register()?;
         let run = || {
             let toast = ToastNotification::CreateToastNotification(&document(title, body)?)?;
             toast.SetTag(&HSTRING::from(tag(key)))?;
-            toast.SetGroup(&HSTRING::from("chat"))?;
+            toast.SetGroup(&HSTRING::from(group))?;
             let target = key.to_owned();
             toast.Activated(&TypedEventHandler::new(move |_, _| {
                 open(target.clone());
@@ -187,8 +206,15 @@ mod os {
         register()?;
         // Fails when Windows has never shown one, so there is nothing to clear.
         // One left by an earlier process can no longer open its conversation.
-        let _ = Manager::History().and_then(|h| h.ClearWithId(&HSTRING::from(APP)));
+        // The daemon still owns the click handlers of the routine group.
+        let _ = Manager::History().and_then(|h| h.RemoveGroupWithId(&HSTRING::from("chat"), &HSTRING::from(APP)));
         Ok(json!({"state":"on"}))
+    }
+    #[cfg(not(feature = "smoke"))]
+    pub(super) fn withdraw(key:&str)->Result<(),String>{
+        OPEN.lock().unwrap().remove(key);
+        Manager::History().and_then(|h| h.RemoveGroupedTagWithId(&HSTRING::from(tag(key)),
+            &HSTRING::from("routine"),&HSTRING::from(APP))).map_err(err)
     }
 
     #[test]
@@ -448,10 +474,37 @@ mod os {
         if !in_front().ok_or(LATE)? {
             return state("away");
         }
-        let ids = NSArray::from_slice(&[&*NSString::from_str(&tag(key))]);
+        remove(&center, &tag(key));
+        state("on")
+    }
+    fn remove(center:&AnyObject, id:&str) {
+        let ids = NSArray::from_slice(&[&*NSString::from_str(id)]);
         let _: () = unsafe { msg_send![&*center, removePendingNotificationRequestsWithIdentifiers: &*ids] };
         let _: () = unsafe { msg_send![&*center, removeDeliveredNotificationsWithIdentifiers: &*ids] };
-        state("on")
+    }
+    // Running as the bundle's main executable, without Tauri or a WebView.
+    pub(super) fn scheduled(key:&str, message:Option<(&str,&str)>)->Result<(), String>{
+        let center=center().ok_or("macOS 앱 번들이 필요합니다.")?;
+        let Some((title,body))=message else {
+            remove(&center,&tag(key));
+            return Ok(());
+        };
+        let workspace:&AnyObject=unsafe{msg_send![class!(NSWorkspace),sharedWorkspace]};
+        let active:Option<Retained<AnyObject>>=unsafe{msg_send![workspace,frontmostApplication]};
+        let front:Option<Retained<NSString>>=active.and_then(|app|unsafe{msg_send![&*app,bundleIdentifier]});
+        if front.is_some() && front==NSBundle::mainBundle().bundleIdentifier(){return Ok(())}
+        let status=decided(&center)?;
+        if status == Status::NotDetermined {
+            let (tx,rx)=mpsc::channel();
+            request(&center,ALERT|SOUND,move|allowed|{let _=tx.send(allowed);});
+            if !rx.recv_timeout(WAIT).map_err(|_|LATE)?? {return Ok(())}
+        } else if status == Status::Denied {return Ok(())}
+        let (tx,rx)=mpsc::channel();
+        post(&center,key,title,body,move|error|{let _=tx.send(error);});
+        match rx.recv_timeout(WAIT).map_err(|_|LATE)? {
+            None=>Ok(()),
+            Some(error)=>Err(error),
+        }
     }
     /// A Skiff window has the keyboard again. The page only hears about its own
     /// focus, not about a detached tool window or an embedded browser. It also

@@ -386,7 +386,7 @@ fn named_mcp(call:&Value)->Option<(&str,&str)>{
 }
 fn connection_tool(call:&Value)->Option<&str>{
     let (server,tool)=named_mcp(call)?;
-    (server=="skiff_connections" && matches!(tool,"list_connections"|"connection_status"|"check_connection"|"run_command"|"postgres_schema"|"query_postgres"|"database_schema"|"query_database"|"browser_action"|"search_context"|"read_context"|"read_skill"|"select_changes"|"git_action")).then_some(tool)
+    (server=="skiff_connections" && matches!(tool,"list_connections"|"connection_status"|"check_connection"|"run_command"|"postgres_schema"|"query_postgres"|"database_schema"|"query_database"|"browser_action"|"search_context"|"read_context"|"read_skill"|"select_changes"|"git_action"|"delegate_work"|"worker_results")).then_some(tool)
 }
 /// What the user sees for one permission request.
 fn approval_view(call: &Value, root: &Path) -> Value {
@@ -564,7 +564,7 @@ pub(crate) fn exchange(
 ) -> Result<String, String> {
     let proposal = matches!(mode, Mode::Propose);
     let (dir, root, session_mode, rules, allow_all) = match &mode {
-        Mode::Agent { root, plan, tier, .. } => (root.clone(), Some(root.clone()), session_mode(*plan, *tier), mode.instructions(AGENT_RULES), *tier == 5 && !plan),
+        Mode::Agent { root, plan, tier, .. } => (root.clone(), Some(root.clone()), session_mode(*plan, *tier), mode.turn_rules(AGENT_RULES, "ask_question"), *tier == 5 && !plan),
         Mode::Propose => (
             scratch()?,
             None,
@@ -573,6 +573,7 @@ pub(crate) fn exchange(
             false,
         ),
         Mode::Chat => (scratch()?, None, "default", CHAT_RULES.to_owned(), false),
+        Mode::ScheduledChat | Mode::ToolChat(_) => (scratch()?, None, "default", mode.turn_rules(CHAT_RULES, "ask_question"), false),
     };
     // ACP stores conversations per app-data directory. Keep new threads in one
     // permission-capable profile across every mode, including planning.
@@ -641,6 +642,7 @@ pub(crate) fn exchange(
             return stop(&mut rpc, &mut pending);
         }
         let idle = match &root {
+            None if mode.scheduled() => pending.is_empty() && last.elapsed() > Duration::from_secs(180),
             Some(_) => pending.is_empty() && last.elapsed() > Duration::from_secs(600),
             None => begun.elapsed() > Duration::from_secs(180),
         };
@@ -743,6 +745,10 @@ pub(crate) fn exchange(
             "session/request_permission" => {
                 let call = &p["toolCall"];
                 let (allow, reject) = (option_id(&p["options"], "allow_once"), option_id(&p["options"], "reject_once"));
+                if matches!(mode, Mode::ToolChat(_)) && connection_tool(call).is_some_and(|name|mode.automatic_lookup(name)) {
+                    rpc.reply(&v["id"], answer(&Ask::Permission(allow, reject), &json!("accept")).0)?;
+                    continue;
+                }
                 let Some(r) = &root else {
                     // Text turns have no tools; anything asked is refused.
                     rpc.reply(&v["id"], answer(&Ask::Permission(allow, reject), &json!("decline")).0)?;
@@ -778,7 +784,7 @@ pub(crate) fn exchange(
                 event(json!({"approval":view}))
             }
             "elicitation/create" | "session/elicitation" => {
-                if root.is_none() || p["mode"] != "form" {
+                if (root.is_none() && !mode.scheduled()) || p["mode"] != "form" {
                     rpc.reply(&v["id"], json!({"action":"cancel"}))?;
                     continue;
                 }

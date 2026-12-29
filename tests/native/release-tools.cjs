@@ -113,6 +113,18 @@ async function run(){
   const skills=version==='0.4.4'?[]:['read_skill'];
   discover(['SKILLS'],skills);
   discover(['LINKS','SKILLS'],[...links,...skills]);
+  if(process.argv.includes('--bots')){
+   // Exercise feature filtering in the packaged stdio process too. A worker
+   // can have links without having permission to launch another worker.
+   const team=['delegate_work','worker_results'];
+   const shared=['connection_status','database_schema','list_connections','query_database','run_command'];
+   discover(['BOT'],[]);
+   discover(['BOT','WORKERS'],team);
+   discover(['BOT','LINKS'],shared);
+   discover(['BOT','LINKS','BROWSER'],[...shared,'browser_action']);
+   discover(['BOT','LINKS','BROWSER','WORKERS'],[...shared,'browser_action',...team]);
+   console.log('Packaged bot tool catalogs passed',version)
+  }
   console.log('Release skiffd passed: production DB, local check, restart, profile retained, health reset, MCP discovery')
  }finally{
   try{await stop()}finally{await x.cleanup()}

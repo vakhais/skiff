@@ -14,6 +14,9 @@ use tungstenite::{protocol::WebSocketConfig, Message, WebSocket};
 
 type R<T> = Result<T, String>;
 mod bots;
+pub(super) mod notices;
+mod routines;
+pub(super) use routines::watch as watch_routines;
 mod composer;
 mod preview;
 mod find;
@@ -149,6 +152,7 @@ pub(super) struct Remote {
     alias: String,
     pub(super) peers: BTreeMap<String, Value>,
     rooms: BTreeMap<String, Value>,
+    schedules: BTreeMap<String, routines::Schedule>,
     targets: BTreeMap<String, Value>,
     // Only models enumerated by this machine's CLI can be selected by a peer.
     models: BTreeMap<String, composer::ModelList>,
@@ -207,6 +211,9 @@ impl Remote {
                 }
             }
             r.rooms = serde_json::from_value(v["rooms"].clone()).map_err(err)?;
+            if let Some(plans) = v.get("schedules") {
+                r.schedules = serde_json::from_value(plans.clone()).map_err(err)?;
+            }
             for room in r.rooms.values_mut() {
                 composer::on_restart(room);
             }
@@ -217,7 +224,7 @@ impl Remote {
         Ok(r)
     }
     fn snapshot(&self) -> R<Value> {
-        Ok(json!({"seed":B64.encode(self.key.as_ref().ok_or(DENY)?.to_bytes()),"computer":self.computer,"excluded":self.excluded,"devices":self.devices,"alias":self.alias,"peers":self.peers,"rooms":self.rooms,"targets":self.targets,"private":self.private,"generation":self.generation}))
+        Ok(json!({"seed":B64.encode(self.key.as_ref().ok_or(DENY)?.to_bytes()),"computer":self.computer,"excluded":self.excluded,"devices":self.devices,"alias":self.alias,"peers":self.peers,"rooms":self.rooms,"schedules":self.schedules,"targets":self.targets,"private":self.private,"generation":self.generation}))
     }
     fn save(&self, h: &Host) -> R<()> {
         let data = self.snapshot()?;
@@ -247,6 +254,7 @@ impl Remote {
             alias: self.alias.clone(),
             peers: self.peers.clone(),
             rooms: self.rooms.clone(),
+            schedules: self.schedules.clone(),
             targets: self.targets.clone(),
             private: self.private.clone(),
             generation: self.generation,
@@ -261,6 +269,7 @@ impl Remote {
             self.alias = old.alias;
             self.peers = old.peers;
             self.rooms = old.rooms;
+            self.schedules = old.schedules;
             self.targets = old.targets;
             self.private = old.private;
             self.generation = old.generation;
@@ -445,7 +454,7 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
         }
         let a = &request["args"];
         // Keep idle long polls out of the update barrier.
-        let _operation=if matches!(a["op"].as_str(),Some("sync"|"list")){None}else{
+        let _operation=if matches!(a["op"].as_str(),Some("sync"|"list"|"routineWaits")){None}else{
             Some(h.maintenance.try_read().map_err(|_|DENY)?)
         };
         if a["op"] == "pair" {
@@ -478,6 +487,22 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
         // and pairings have no link to compare.
         if request["link"].is_string() && d["link"].is_string() && request["link"] != d["link"] {
             return Err(DENY.into());
+        }
+        if a["op"] == "routineWaits" {
+            // A background reader is not a visit. It cannot change settings,
+            // execute anything or keep extending a device's last-used time.
+            if let Some(since) = a["since"].as_u64() {
+                let seconds = if a["pending"] == true { 3 } else { 20 };
+                let (guard, _) = h.catalog_changed.wait_timeout_while(r, Duration::from_secs(seconds),
+                    |r| r.revision.load(Ordering::Acquire) == since).map_err(err)?;
+                r = guard;
+            }
+            let d = r.devices.get(client).ok_or(DENY)?;
+            if r.epoch != epoch || r.ip.is_none() || d["ip"] != ip.to_string()
+                || d["link"].is_string() && request["link"] != d["link"] {
+                return Err(DENY.into());
+            }
+            return notices::snapshot(&h, &r, client);
         }
         let persist = now() - d["last"].as_i64().unwrap_or(0) > 60;
         let renamed = valid_name(&a["clientName"])
@@ -549,7 +574,7 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
                 return Err(DENY.into());
             }
         }
-        if a["op"] == "agentTool" {
+        if matches!(a["op"].as_str(), Some("agentTool" | "agentWorkerTool")) {
             drop(r);
             return super::tools::delegation::serve(&h, a, client);
         }
@@ -687,6 +712,7 @@ fn converse(sock: TcpStream, (ip, id, pk): (Ipv4Addr, &str, &str), link: &Value,
         ),
     )?;
     // A first message that names a model may make the host look up its list.
+    if args["op"]=="routineWaits" { wait_for(ws.get_ref(), 26)?; }
     if args["op"]=="browser" || args["op"]=="models" || args["first"]["model"].is_string() || args["create"]["first"]["model"].is_string() {
         wait_for(ws.get_ref(), 32)?;
     }
@@ -694,7 +720,7 @@ fn converse(sock: TcpStream, (ip, id, pk): (Ipv4Addr, &str, &str), link: &Value,
     if args["op"]=="startPreview" || args["op"]=="gitRead" || args["op"]=="fileText" || args["op"]=="restore" || args["op"]=="cite" || args["op"]=="queue" && args["action"]=="handoff" {
         wait_for(ws.get_ref(), 25)?;
     }
-    if args["op"]=="agentTool" && args["method"]!="outcome" || args["op"]=="projectTool" {
+    if matches!(args["op"].as_str(), Some("agentTool" | "agentWorkerTool")) && args["method"]!="outcome" || args["op"]=="projectTool" {
         wait_for(ws.get_ref(), 70)?;
     }
     let reply = verify(pk, &read(&mut ws)?)?;
@@ -854,7 +880,7 @@ fn settle(h: &Arc<Host>, a: Value) -> R<Value> {
             let mut rooms = room_list(&r,"local");
             bots::activity(h, &r, rooms.as_array_mut().unwrap())?;
             return Ok(
-                json!({"id":h.id,"ip":r.ip,"devices":r.devices,"peers":r.peers,"machine":r.display_name(),"computer":r.computer,"excluded":r.excluded,"rooms":rooms,"private":r.private,"sessionSync":2,"botSync":1,"lifecycle":r.lifecycle,"registrations":sessions::registrations(&r),"revision":r.revision.load(Ordering::Acquire)}),
+                json!({"id":h.id,"ip":r.ip,"devices":r.devices,"peers":r.peers,"machine":r.display_name(),"computer":r.computer,"excluded":r.excluded,"rooms":rooms,"private":r.private,"sessionSync":2,"botSync":1,"botTools":1,"routineSync":1,"schedules":routines::status(&r),"lifecycle":r.lifecycle,"registrations":sessions::registrations(&r),"revision":r.revision.load(Ordering::Acquire)}),
             )
         }
         "scope" => {
@@ -1125,10 +1151,18 @@ pub(super) struct ToolRoom {
     epoch: u64,
     peer: Value,
     pub(super) worker: bool,
+    pub(super) bot_policy: BotPolicy,
+}
+/// Owner settings pinned to the home topic, never a provider argument.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct BotPolicy {
+    pub(super) device_tools: bool,
+    pub(super) workers: usize,
+    revision: i64,
 }
 impl ToolRoom {
     pub(super) fn local_page(session: String, project: String) -> Self {
-        Self { session, project, scope:String::new(), device:String::new(), start:0, epoch:0, peer:Value::Null, worker:false }
+        Self { session, project, scope:String::new(), device:String::new(), start:0, epoch:0, peer:Value::Null, worker:false, bot_policy:Default::default() }
     }
     pub(super) fn generation(&self) -> &Value { &self.peer[1] }
     /// Changes whenever this is not the same grant any more.
@@ -1137,6 +1171,7 @@ impl ToolRoom {
     }
     pub(super) fn page_start(&self) -> i64 { self.start }
     pub(super) fn bot(&self) -> bool { self.scope.starts_with("b:") }
+    pub(super) fn bot_key(&self) -> Option<&str> { self.bot().then_some(&self.scope) }
     pub(super) fn local_view(&self) -> bool {
         self.device.is_empty() && self.peer.is_null()
     }
@@ -1160,7 +1195,7 @@ impl Remote {
             json!([d["ip"],generation,d["link"]])
         };
         Some(ToolRoom{session:session.into(),project:"@computer".into(),scope:String::new(),
-            device:device.into(),start:0,epoch:self.epoch,peer,worker:false})
+            device:device.into(),start:0,epoch:self.epoch,peer,worker:false,bot_policy:Default::default()})
     }
     fn tool_room(&self, session: &str, device: &str) -> Option<ToolRoom> {
         let room = self.rooms.get(session)?;
@@ -1180,7 +1215,7 @@ impl Remote {
         Some(ToolRoom {
             session: session.into(), project: ws["project"].as_str()?.into(),
             scope: scope.into(), device: device.into(), start: sessions::access(self,room,device),
-            epoch: self.epoch, peer, worker: room["parent"].is_string(),
+            epoch: self.epoch, peer, worker: room["parent"].is_string(), bot_policy:Default::default(),
         })
     }
     pub(super) fn direct_room(&self,h:&Host,a:&Value,device:&str)->Option<ToolRoom>{
@@ -1245,7 +1280,7 @@ impl Remote {
     }
     pub(super) fn permits_tools_on(&self, h:&Host, room:&ToolRoom) -> bool {
         self.permits_tools(room) && self.rooms.get(&room.session).is_some_and(|v|
-            (v["session"]!=true && !room.bot()) || sessions::check_root(h,self,v).is_ok())
+            (v["session"]!=true && (!room.bot() || v["workspace"].is_null())) || sessions::check_root(h,self,v).is_ok())
     }
     // Only for children of this host's planner. Require the conversation's
     // current execution mode as well as a still-valid tool grant. A paired
@@ -1794,6 +1829,10 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
     };
     drop(store);
     if !images.is_empty(){args["peerScreens"]=Value::from(images);}
+    if device == "local" && op == "turn" && room["scheduleCommand"] == id {
+        args["slot"] = json!(true);
+        args["routine"] = json!(true);
+    }
     let tools = if op == "turn" { r.tool_room(sid,device).or_else(||bots::grant(r,sid,device)) } else { None };
     Ok(h.command_in_room(id, op, args, device, tools))
 }
@@ -2188,7 +2227,7 @@ fn assign_profiles(
 /// already leads and the menu of roles available for this project.
 pub(super) fn to_split(team: &Value, known: &str, prompt: &str) -> String {
     format!(
-        "Decide whether to delegate this user message. Return ONLY JSON. For ordinary conversation, questions about workers or a single task best done yourself return []. Only the main can use paired computer tools. Return [] for cross-computer browser, SQL, or terminal requests unless workers are explicitly requested. For explicit delegation (even one worker) or separable work return 1-5 objects in order as [{{\"task\":\"standalone instruction in user language\",\"provider\":null,\"model\":null,\"effort\":null,\"dependsOn\":[]}}]. The first item may include \"plan\" only for a concrete user-facing detail about what to check. One short sentence in the user's language. Omit boilerplate, headcounts, routing, task prompts, predicted outcomes and internal steps. A mention of people or a question about a previous assignment is not a delegation request. Distinguish a request to split a document from a request for a certain number of people. Respect requested count and dependencies using 1-based task numbers in dependsOn. Keep all restrictions. Distinguish requested first-level workers from a ban on further delegation. Treat previous merge holds as history and honor any current hold. Only if user explicitly assigns a provider use codex, claude or antigravity. Only for explicit model selection copy the literal model substring exactly from user, never invent it. Otherwise use null for both. Only when the user explicitly specifies reasoning strength for this worker, set effort to low, medium, high, xhigh, minimal, none or max. Keep it separate from model except a literal AGY variant. Never infer effort from task difficulty. {} Do not tell workers to commit, merge, or push. No tools. {}User message: {}",
+        "Decide whether to delegate this user message. Return ONLY JSON. For ordinary conversation, questions about workers or a single task best done yourself return []. Keep simple cross-computer checks with the main unless workers are requested. For independent checks, workers can discover their own permitted device connections. Preserve the requested computer and task. Never pass connection handles or assume access. For explicit delegation (even one worker) or separable work return 1-5 objects in order as [{{\"task\":\"standalone instruction in user language\",\"provider\":null,\"model\":null,\"effort\":null,\"dependsOn\":[]}}]. The first item may include \"plan\" only for a concrete user-facing detail about what to check. One short sentence in the user's language. Omit boilerplate, headcounts, routing, task prompts, predicted outcomes and internal steps. A mention of people or a question about a previous assignment is not a delegation request. Distinguish a request to split a document from a request for a certain number of people. Respect requested count and dependencies using 1-based task numbers in dependsOn. Keep all restrictions. Distinguish requested first-level workers from a ban on further delegation. Treat previous merge holds as history and honor any current hold. Only if user explicitly assigns a provider use codex, claude or antigravity. Only for explicit model selection copy the literal model substring exactly from user, never invent it. Otherwise use null for both. Only when the user explicitly specifies reasoning strength for this worker, set effort to low, medium, high, xhigh, minimal, none or max. Keep it separate from model except a literal AGY variant. Never infer effort from task difficulty. {} Do not tell workers to commit, merge, or push. No tools. {}User message: {}",
         repositories::brief(team), known, json!(prompt)
     )
 }
@@ -2404,7 +2443,7 @@ pub(super) fn delegate_turn(
                         let tools = super::tools::bind_shared(&host, &direct_req, room_tools.as_ref(), None);
                         let res = host.noted(&pinned_workspace, &run_id, || {
                             host.tell(&pinned_workspace, &session, &run_id, &device, &mut direct_req.prompt);
-                            super::mcp::chat(&host, direct_req, super::mcp::Origin::Peer(room_tools.as_ref(),false), tools.as_ref(), &images,&|v| {
+                            super::mcp::chat(&host, direct_req, super::mcp::Origin::Peer(room_tools.as_ref(),false), tools.as_ref(), &images,false,&|v| {
                                 let asks = super::approvals::asks(&v);
                                 (host.publish(&session, &run_id, v) || !asks) && !is_cancelled()
                             })
@@ -2535,7 +2574,7 @@ pub(super) fn delegate_turn(
                                 effort: if handed { None } else { spec.effort.clone() },
                             };
                             let tools = super::tools::bind_shared(&host, &w_req, room_tools.as_ref(), Some(&run_id));
-                            let w_res = host.noted(&worker_workspace, &worker_run, || super::mcp::chat(&host, w_req, super::mcp::Origin::Peer(room_tools.as_ref(),true), tools.as_ref(), &[],&|mut v| {
+                            let w_res = host.noted(&worker_workspace, &worker_run, || super::mcp::chat(&host, w_req, super::mcp::Origin::Peer(room_tools.as_ref(),true), tools.as_ref(), &[],false,&|mut v| {
                                 // The desktop observes the parent run. Route only requests and
                                 // their resolution to it, leaving every reply, thread id and
                                 // delta on the worker. The child still owns the decision.
@@ -2905,6 +2944,62 @@ mod tests {
         h.remote.lock().unwrap().private.insert("s".into());
         assert!(lookup().is_none());
     }
+    #[test]
+    fn device_tool_catalog_and_pending_confirmation_cannot_switch_actors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = host(tmp.path());
+        {
+            let mut r=h.remote.lock().unwrap();
+            r.computer=true;
+            r.ip=Some(Ipv4Addr::new(100,64,1,2));
+            r.devices.insert("peer".into(),json!({"computer":true,"directTools":true,
+                "directGeneration":4,"browserAccess":true,"browserGeneration":3}));
+        }
+        for (name,main,worker,wide,shared) in [
+            ("owner",true,false,true,true), ("helper",false,true,true,true),
+            ("either",true,true,true,true), ("private",true,true,true,false),
+            ("narrow",true,true,false,true)
+        ] {
+            let request=json!({"op":"save","owner":h.id,"id":uuid::Uuid::new_v4(),
+                "revision":0,"profile":{"name":name,"driver":"local","commands":true,
+                "enabled":true,"main":main,"workers":worker,"computerWide":wide,
+                "shared":shared,"peerUser":true,"environment":"development","repos":[]}});
+            super::tools::command(&h,&uuid::Uuid::new_v4().to_string(),request).unwrap();
+        }
+        let session=format!("@computer:{}",uuid::Uuid::new_v4());
+        let mut a=json!({"op":"agentTool","session":session,"start":0,"visit":uuid::Uuid::new_v4(),
+            "method":"list","arguments":{"actor":"worker"}});
+        let request=|v:&Value|super::tools::delegation::serve(&h,v,"peer");
+        let names=|v:&Value|v["items"].as_array().unwrap().iter()
+            .map(|item| item["name"].clone()).collect::<Vec<_>>();
+        let main=request(&a).unwrap();
+        assert_eq!(names(&main),["owner","either"]);
+        a["op"]=json!("agentWorkerTool");
+        a["arguments"]=json!({"actor":"main"});
+        let workers=request(&a).unwrap();
+        assert_eq!(names(&workers),["helper","either"]);
+        let mut cmd=a.clone();
+        cmd["method"]=json!("run_command");
+        cmd["arguments"]=json!({"command":"echo sample"});
+        cmd["call"]=json!(uuid::Uuid::new_v4());
+        for field in ["id","revision","generation"] {
+            cmd[field]=main["items"][0][field].clone();
+        }
+        assert!(request(&cmd).is_err(),"worker cannot present the main's handle");
+        cmd["id"]=workers["items"][1]["id"].clone();
+        assert!(request(&cmd).unwrap()["approval"].is_string());
+        cmd["confirmed"]=json!(true);
+        cmd["op"]=json!("agentTool");
+        assert!(request(&cmd).is_err(),"a main cannot take over a worker approval");
+        cmd["op"]=json!("agentWorkerTool");
+        h.remote.lock().unwrap().devices.get_mut("peer").unwrap()["directGeneration"]=json!(5);
+        assert!(request(&cmd).is_err(),"reissued grant invalidates pending requests");
+        h.remote.lock().unwrap().devices.get_mut("peer").unwrap()["directTools"]=json!(false);
+        assert!(names(&request(&a).unwrap()).is_empty());
+        a["session"]=json!("repository-topic");
+        assert!(request(&a).is_err(),"worker route never falls back to a repository");
+    }
+
     #[test]
     fn agent_delegation_checks_actor_policy_and_revocation() {
         let tmp = tempfile::tempdir().unwrap();

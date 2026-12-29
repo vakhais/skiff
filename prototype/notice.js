@@ -24,6 +24,7 @@ function noticeWatch(){
    next.set(r.key,{...r,teamed,last:r.result??old?.last});
    if(!known||settling||!old&&back)continue;
    const over=r.plans?.find(p=>!p.open&&p.over&&old?.plans?.some(x=>x.id===p.id&&x.open));
+   if(r.wait&&r.daemonWait)continue;
    if(r.wait&&(r.wait!==old?.wait||r.count>old.count))events.push({key:r.key,type:/^(질문|판단)/.test(r.wait)?'question':'approval'});
    else if(over)events.push({key:r.key,type:'error',plan:over.id});
    else if(old&&r.result&&(old.result===null||back)){
@@ -44,12 +45,15 @@ const notices=(()=>{
  // Runs that went on without a window replay their requests right after start.
  let status='',settled=Infinity,target=null;
  // macOS keeps notifications after Skiff quits, so each one goes only when its
- // own conversation is read. Windows cannot reopen one and clears them all.
+ // own conversation is read. Windows clears only window-owned chat alerts.
  let ready=false,reading=0,last=null;
  const native=()=>desktop.enabled&&!desktop.child;
  const call=request=>window.__TAURI__.core.invoke('notice',{request});
  const wants=type=>state.notices?.[type]??noticeTypes[type][1];
  const usable=()=>native()&&['on','ask','blocked'].includes(status);
+ const selectedBot=()=>remoteUI.botRoom?.()?.key||(remoteUI.current?.()?.bot?remoteUI.current().key:null);
+ const selected=()=>selectedBot()||openChat();
+ const mainKey=()=>selectedBot()||openMain();
  // Why a request that waited for its plan needs the user.
  const remotePlans=r=>(r.limits||[]).map(l=>({id:l.id,last:l.last,open:l.open,over:l.over||'',text:l.over?limitText(limitOf({limit:l})):recoverClass.quota}));
  function rows(){
@@ -61,13 +65,18 @@ const notices=(()=>{
    add(s.uid,{title:s.name,where:projectFor(s)?.name,...localResult(s,teamBusy(s),plans),plans,
     failed:['failed','stopped'].includes(s.run?.phase),team:teamResult(s)||s.team?.phase,teamBusy:teamBusy(s)})
   }
-  const rooms=remoteUI.rooms().filter(r=>r.peer&&!remoteUI.offline(r.peer)),teams=remoteTeams(rooms);
+  const allRooms=remoteUI.rooms(),rooms=allRooms.filter(r=>r.peer&&!remoteUI.offline(r.peer)),teams=remoteTeams(rooms);
   for(const r of rooms)if(!r.parent)
    add(remoteUI.keyOf(r),{source:r.peer,title:remoteUI.title(r),where:r.host,...remoteResult(r),plans:remotePlans(r),failed:r.status==='실패',
     team:{완료:'done',실패:'failed'}[r.status],teamBusy:teams.has(r.peer+'/'+r.id)});
   for(const key of waits.keys()){
    const source=key.includes('/')?key.split('/')[0]:'';
    if(!all.has(key)&&!(source&&remoteUI.offline(source)))add(key,{source,result:null})
+  }
+  // The owner AND each paired daemon observe the original scheduled turn.
+  // Its follow-ups go back to the usual desktop notification rules.
+  for(const r of allRooms)if(r.bot&&r.daemonWait){
+   const row=all.get(remoteUI.keyOf(r));if(row)row.daemonWait=true
   }
   return [...all.values()]
  }
@@ -78,7 +87,7 @@ const notices=(()=>{
   else if(target&&!target.found&&find(target.key)){
    const t=target;t.found=true;setTimeout(()=>{if(target===t)open(t.key)},0)
   }
-  if(mac){const key=openMain();if(key!==last){last=key;look()}}
+  if(mac){const key=mainKey();if(key!==last){last=key;look()}}
   if(!realWorkspace())return;
   const list=rows();
   for(const {key,type,plan} of watch(list,Date.now()<settled)){
@@ -94,7 +103,12 @@ const notices=(()=>{
   if(row)return row.go;
   const i=state.sessions.findIndex(s=>s.uid===key&&!s.deleted);
   if(i>=0)return 'session:'+i;
-  return remoteUI.rooms().some(r=>r.peer&&remoteUI.keyOf(r)===key)?'peer:room:'+key:''
+  const room=remoteUI.rooms().find(r=>remoteUI.keyOf(r)===key);
+  if(room?.bot&&!room.peer){
+   const thread=threads.findIndex(t=>liveBots.matches(t,room));
+   return thread>=0?'thread:'+thread:''
+  }
+  return room?.peer?'peer:room:'+key:''
  }
  function open(key){
   // The latest click wins over one still waiting for its computer.
@@ -102,9 +116,9 @@ const notices=(()=>{
   const go=find(key);
   if(dialog.open)closeModal();
   if(go){look();return perform(go)}
-  if(key.includes('/'))target={key,until:Date.now()+30000,from:openChat()}
+  if(key.includes('/'))target={key,until:Date.now()+30000,from:selected()}
  }
- function awaited(){return !!target&&Date.now()<=target.until&&openChat()===target.from}
+ function awaited(){return !!target&&Date.now()<=target.until&&selected()===target.from}
  // A click brings Skiff forward before it names its conversation. The wait
  // keeps the one that was open until then from counting as read.
  function look(){
@@ -113,13 +127,18 @@ const notices=(()=>{
  }
  function read(){
   if(awaited())return look();
-  const key=openMain();
+  const key=mainKey();
   // The host does nothing unless Skiff is in front.
   if(key&&!document.hidden)call({action:'read',key}).catch(()=>{})
  }
  function clear(){
   if(!shown.size)return;
   shown.clear();call({action:'clear'}).catch(()=>{})
+ }
+ async function routine(){
+  if(mac||!native())return;
+  const result=await call({action:'routine'}).catch(()=>null);
+  if(result?.key)open(result.key)
  }
  async function start(){
   if(!native())return;
@@ -142,7 +161,7 @@ const notices=(()=>{
    const {key}=await call({action:'opened'}).catch(()=>({}));
    if(key)open(key);
    ready=true;look()
-  }
+  }else await routine();
   await checked
  }
  const check=(action='status')=>call({action}).then(r=>{status=r.state},error=>{
@@ -157,6 +176,9 @@ const notices=(()=>{
  const view=()=>(status==='blocked'?'<p class="gold">'+(mac?'macOS 시스템 설정':'Windows 설정')+'에서 Skiff 알림이 꺼져 있습니다.</p>':'')+
   setGroup('',(status==='ask'?setLine('macOS 알림',btn('noticeAsk','허용','setPick')):'')+
    each(Object.entries(noticeTypes),([type,[name]])=>setToggle(name,'data-notice="'+type+'"',wants(type))));
- function set(type,on){(state.notices||={})[type]=on;save()}
- return {sync,start,view,set,usable,open,ask:()=>refresh('ask')}
+ async function set(type,on){
+  (state.notices||={})[type]=on;await save();
+  if(native()&&['approval','question'].includes(type))await hostStore.flush()
+ }
+ return {sync,start,view,set,usable,open,routine,ask:()=>refresh('ask')}
 })();

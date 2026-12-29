@@ -87,7 +87,7 @@ fn unknown_tables_and_fields_survive_reopening() {
 /// Opt-in preflight on the executing computer. Never start a Host (which could
 /// resume real work), open the source for writes, or print a row or a path.
 #[test]
-#[ignore = "set SKIFF_COMPAT_DB to a local v0.4.4 host.db; verifies a disposable copy"]
+#[ignore = "set SKIFF_COMPAT_DB to a local host.db; verifies a disposable copy"]
 fn existing_profile_opens_on_a_copy() {
     let source = std::env::var_os("SKIFF_COMPAT_DB").expect("supply a local profile");
     let db = Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -98,7 +98,8 @@ fn existing_profile_opens_on_a_copy() {
     let path = temp.path().join("host.db");
     db.execute("VACUUM main INTO ?1", [path.to_str().unwrap()]).expect("consistent snapshot");
     drop(db);
-    let tables = ["docs", "session_history", "session_messages", "session_lifecycle", "tool_connections"];
+    // Bot replies and their approval state live outside session_messages.
+    let tables = ["docs", "session_history", "session_messages", "session_lifecycle", "tool_connections", "events", "approvals"];
     let inspect = |db: &Connection| {
         let check: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0)).unwrap();
         assert!(check == "ok", "snapshot integrity");

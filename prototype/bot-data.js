@@ -125,10 +125,17 @@ function botCatalog(data,order,model){
   const memory=p.useMemory&&p.memory?.trim();
   const instruction=[p.prompt,memory&&'봇 전용 메모\n'+memory].filter(Boolean).join('\n\n');
   items.push({id:t.roomId||t.uid,scope:'b:'+p.shareId,botName:p.name,icon:p.icon,
-   home:!!t.home,projectHome:!!t.projectHome,runAt:t.runAt,name:t.home?p.name:t.wasLocal?'이전 대화':t.name,provider,
+   home:!!t.home,projectHome:!!t.projectHome,runAt:t.runAt,routineId:t.routineId,
+   ...(t.home?{deviceTools:p.deviceTools===true,workerLimit:botWorkerLimit(p)}:{}),
+   ...(t.home||t.projectHome?{profileModel:p.agentModel||model(provider)||null,profileEffort:p.effort||null}:{}),
+   name:t.home?p.name:t.wasLocal?'이전 대화':t.name,provider,
    model:choice.model,...(choice.effort?{effort:choice.effort}:{}),instruction,
    ...(link?{botProject:link.root,projectScope:'p:'+link.id}:{}),
    blocked:!bound||!!p.host})
  }
  return items
+}
+// Only a saved, explicit limit on this bot enables work delegation.
+function botWorkerLimit(p){
+ return Number.isInteger(p.workerLimit)&&p.workerLimit>0&&p.workerLimit<=5?p.workerLimit:0
 }

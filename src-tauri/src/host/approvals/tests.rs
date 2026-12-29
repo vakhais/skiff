@@ -16,6 +16,41 @@ fn uid() -> String {
 fn answer(h: &Arc<Host>, run: &str, id: &str, decision: Value, device: &str) -> Value {
     h.command(&uid(), "answer", json!({"run":run,"id":id,"decision":decision}), device)
 }
+#[test]
+fn only_unanswered_scheduled_requests_expire_at_the_persisted_deadline() {
+    let (_dir,h)=host();
+    let now=millis();
+    let mut q=json!({"question":{"id":"q","questions":[]}});
+    let mut a=json!({"approval":{"id":"a","expires":now+5}});
+    let mut auto=json!({"approval":{"id":"auto","status":"자동 승인"}});
+    for item in [&mut q,&mut a,&mut auto] { scheduled_deadline(item,now); }
+    assert_eq!(q["question"]["expires"],now+86_400_000);
+    assert_eq!(a["approval"]["expires"],now+5);
+    assert!(auto["routineWait"].is_null());
+    sql(&h,"INSERT INTO active_turns VALUES('one','s1','c1'),('two','s2','c2'),('three','s3','c3'),('four','s4','c4')");
+    assert!(h.publish("s1","one",q));
+    assert!(h.publish("s2","two",a));
+    assert!(h.publish("s3","three",json!({"approval":{"id":"ordinary","expires":now}})));
+    let mut saved=json!({"approval":{"id":"saved"}});
+    scheduled_deadline(&mut saved,now);
+    assert!(h.publish("s4","four",saved));
+    sql(&h,"UPDATE approvals SET decision='\"accept\"',device='local' WHERE id='saved';
+             UPDATE approval_flow SET state='saved' WHERE id='saved'");
+    expire_routines(&h,now+4).unwrap();
+    assert_eq!(stored(&h,"a").1,"open");
+    expire_routines(&h,now+5).unwrap();
+    assert_eq!(stored(&h,"a"),(json!("expired"),"closed".to_owned()));
+    assert_eq!(stored(&h,"q").1,"open");
+    expire_routines(&h,now+86_400_000).unwrap();
+    assert_eq!(stored(&h,"q").1,"closed");
+    assert_eq!(stored(&h,"ordinary").1,"open");
+    assert_eq!(stored(&h,"saved").1,"saved");
+    let db=&h.store.lock().unwrap().db;
+    assert!(routine_expired(db,"one") && routine_expired(db,"two"));
+    assert!(!routine_expired(db,"three") && !routine_expired(db,"four"));
+    assert_eq!(late(db,"q","one","s1"),Some(EXPIRED));
+}
+
 /// What is decided, and what became of it.
 fn stored(h: &Host, id: &str) -> (Value, String) {
     let item = find(&h.store.lock().unwrap().db, id).unwrap().unwrap();

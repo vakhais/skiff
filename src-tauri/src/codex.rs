@@ -259,6 +259,7 @@ enum Ask {
     /// as a refusal and goes on; `cancel` would stop the run.
     Approval,
     Mcp,
+    RoutineQuestion,
     Question(Vec<String>),
     /// The permissions Codex asked for; granting gives exactly these.
     Permissions(Value),
@@ -417,6 +418,13 @@ fn answer(ask: &Ask, decision: &Value) -> (Value, Value) {
             json!({"action":word,"content":if word == "accept" {json!({})} else {Value::Null}}),
             json!(word),
         ),
+        Ask::RoutineQuestion => {
+            let text = decision["answers"]["reply"][0].as_str()
+                .filter(|s| !s.trim().is_empty()).map(|s| clip(s, 4000));
+            let status = if text.is_some() { "answered" } else if word == "cancel" { "cancel" } else { "skipped" };
+            let reply = text.as_deref().unwrap_or("The user skipped the question. Do not ask again.");
+            (json!({"success":text.is_some(),"contentItems":[{"type":"inputText","text":reply}]}),json!(status))
+        }
         Ask::Question(ids) => {
             let mut answers = serde_json::Map::new();
             if let Some(given) = decision["answers"].as_object() {
@@ -620,7 +628,7 @@ pub(crate) fn exchange_with(
     send(
         &mut input,
         // Plan mode is part of Codex's experimental API.
-        json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"skiff","version":"0.1.0"},"capabilities":{"experimentalApi":agent.is_some()}}}),
+        json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"skiff","version":"0.1.0"},"capabilities":{"experimentalApi":agent.is_some() || mode.scheduled()}}}),
     )?;
     let start = Instant::now();
     let mut last = Instant::now();
@@ -669,6 +677,7 @@ pub(crate) fn exchange_with(
             return stopped(&mut input, &pending, &thread, &turn);
         }
         let idle = match agent {
+            None if mode.scheduled() => pending.is_empty() && last.elapsed() > Duration::from_secs(180),
             Some(_) => pending.is_empty() && last.elapsed() > Duration::from_secs(600),
             None => start.elapsed() > Duration::from_secs(180),
         };
@@ -727,7 +736,7 @@ pub(crate) fn exchange_with(
             // MCP correlates an elicitation with the turn only when it can.
             let ours_mcp = !turn.is_empty() && p["threadId"] == thread && (p["turnId"].is_null() || p["turnId"] == turn);
             match &agent {
-                Some(_) if ours_mcp && method == "mcpServer/elicitation/request" => {
+                _ if (agent.is_some() || matches!(mode, Mode::ToolChat(_))) && ours_mcp && method == "mcpServer/elicitation/request" => {
                     let id = uuid::Uuid::new_v4().to_string();
                     let report = match mcp_approval(p,&mcp_items) {
                         Some(view) if p["serverName"] == "skiff_connections"
@@ -752,7 +761,18 @@ pub(crate) fn exchange_with(
                         return stopped(&mut input, &pending, &thread, &turn);
                     }
                 }
-                Some(_) if ours && method == "item/tool/requestUserInput" => {
+                _ if ours && mode.scheduled() && method == "item/tool/call" && p["tool"] == "skiff_ask_user" && p["namespace"].is_null() => {
+                    let Some(question) = p["arguments"]["question"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                        send(&mut input, json!({"id":rpc,"result":answer(&Ask::RoutineQuestion,&json!("decline")).0}))?;
+                        continue;
+                    };
+                    let id = uuid::Uuid::new_v4().to_string();
+                    pending.insert(id.clone(), (rpc.clone(), Ask::RoutineQuestion));
+                    if !event(json!({"question":{"id":id,"item":p["callId"],"questions":[{"id":"reply","question":clip(question,2000)}]}})) {
+                        return stopped(&mut input, &pending, &thread, &turn);
+                    }
+                }
+                _ if (agent.is_some() || mode.scheduled()) && ours && method == "item/tool/requestUserInput" => {
                     let view = question_view(p);
                     let id = uuid::Uuid::new_v4().to_string();
                     let ids = view.as_array().map(|q| q.iter().filter_map(|x| x["id"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
@@ -868,12 +888,22 @@ pub(crate) fn exchange_with(
                         "sandbox":if tier >= 5 {"danger-full-access"} else {"workspace-write"},
                         "approvalPolicy":match tier {4 => "on-request", 5 => "never", _ => "untrusted"},
                         "approvalsReviewer":if tier == 4 {"auto_review"} else {"user"},
-                        "config":config,"developerInstructions":mode.instructions(AGENT_RULES)}),
-                    None => json!({"cwd":dir,"model":model,"sandbox":"read-only","approvalPolicy":"never","config":config,
-                        "developerInstructions":"Text chat only. Do not use tools, access files, or execute commands."}),
+                        "config":config,"developerInstructions":mode.turn_rules(AGENT_RULES, "skiff_ask_user")}),
+                    None => json!({"cwd":dir,"model":model,"sandbox":"read-only","approvalPolicy":if matches!(mode, Mode::ToolChat(_)) {"untrusted"} else {"never"},"config":config,
+                        "developerInstructions":if mode.scheduled() || matches!(mode, Mode::ToolChat(_)) {mode.turn_rules("", "skiff_ask_user")} else {"Text chat only. Do not use tools, access files, or execute commands.".to_owned()}}),
                 };
                 if model == DEFAULT_MODEL {
                     params.as_object_mut().unwrap().remove("model");
+                }
+                // Native request_user_input may finish a default-mode turn with
+                // plain text instead of waiting. Provide a question-only tool,
+                // scoped to the fresh scheduled thread, with no command access.
+                if mode.scheduled() && prior.is_none() {
+                    params["dynamicTools"] = json!([{
+                        "type":"function","name":"skiff_ask_user","deferLoading":false,
+                        "description":"Ask the user a required question and wait for their reply. Include any choices in the question. Never request credentials.",
+                        "inputSchema":{"type":"object","properties":{"question":{"type":"string"}},"required":["question"],"additionalProperties":false}
+                    }]);
                 }
                 let method = if let Some(id) = &prior {
                     params["threadId"] = json!(id);
@@ -903,7 +933,7 @@ pub(crate) fn exchange_with(
                         // Every turn names its mode, so a plan turn does not carry over.
                         params["collaborationMode"] = json!({"mode":if *plan {"plan"} else {"default"},"settings":{"model":model}});
                     }
-                    Mode::Chat => {}
+                    Mode::Chat | Mode::ScheduledChat | Mode::ToolChat(_) => {}
                 }
                 apply_effort(&mut params, effort);
                 #[cfg(feature = "smoke")]
@@ -974,9 +1004,13 @@ pub(crate) fn exchange_with(
                         (Some("agentMessage"), _) => {
                             let text = item["text"].as_str().unwrap_or_default().to_owned();
                             let note = agent.is_some() && item["phase"] == "commentary" && !text.is_empty();
-                            result = text.clone();
-                            if item["phase"] == "final_answer" {
-                                answers.push(text.clone());
+                            // A trailing empty item must not overwrite an answer.
+                            // Commentary by itself is not a completed answer.
+                            if item["phase"] != "commentary" && !text.trim().is_empty() {
+                                result = text.clone();
+                                if item["phase"] == "final_answer" {
+                                    answers.push(text.clone());
+                                }
                             }
                             note.then(|| json!({"note":text}))
                         }
@@ -1573,6 +1607,20 @@ sleep 60"#);
         assert_eq!(inside(&r, &os_path(r"\\?\C:\Work\프로젝트\b")).as_deref(), Some("b"));
         for bad in [r"C:\Work", r"C:\Work\프로젝트2\a", r"C:\Work\프로젝트\..\x", r"D:\x", "", r"C:\Work\프"].map(os_path) {
             assert_eq!(inside(&r, &bad), None, "{bad}");
+        }
+    }
+    #[test]
+    fn scheduled_question_delivers_only_the_text_reply_or_a_refusal() {
+        let ask = Ask::RoutineQuestion;
+        let (result, status) = answer(&ask, &json!({"answers":{"reply":["Beta"],"other":["ignored"]}}));
+        assert_eq!(status, "answered");
+        assert_eq!(result, json!({"success":true,"contentItems":[{"type":"inputText","text":"Beta"}]}));
+        for decision in [json!("cancel"),json!("accept"),json!({"answers":{"other":["ignored"]}}),
+            json!({"answers":{"reply":["  "]}})] {
+            let (res, status) = answer(&ask, &decision);
+            assert_eq!(res["success"],false);
+            assert_eq!(status, if decision=="cancel" {"cancel"} else {"skipped"});
+            assert!(!res.to_string().contains("ignored"));
         }
     }
     #[test]

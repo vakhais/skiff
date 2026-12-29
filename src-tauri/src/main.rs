@@ -120,6 +120,8 @@ fn unattended_test() -> bool {
 
 fn main() {
     #[cfg(target_os = "macos")]
+    notice::run_if_requested();
+    #[cfg(target_os = "macos")]
     update::exchange::run_if_requested();
     env_path::restore();
     let mut context = tauri::generate_context!();

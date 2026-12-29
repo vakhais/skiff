@@ -213,7 +213,7 @@ function botHome(b){
  const p=profiles[b],runs=botRuns(t=>t.bot===b);
  return '<div class="botId row">'+botIcon(b,28)+'<span class="grow"><b class="cut">'+esc(p.name)+'</b><small>'+esc(nextRun(b))+'</small></span></div>'+
   '<h3>루틴'+ib('routineForm','Plus','루틴 추가','flatIc end',14)+'</h3>'+
-  each(state.routines,(r,i)=>r.bot===b?btn('routineEdit:'+i,'<span class="cut grow">'+esc(r.name)+'</span><small>'+(nativeProjects()?r.instruction?'수동':'초안':r.enabled?'매일 '+r.time:'중지')+'</small>','toolRow'+((nativeProjects()?r.instruction:r.enabled)?'':' off'),r.name+' · 루틴 수정'):'')+
+  each(state.routines,(r,i)=>r.bot===b?btn('routineEdit:'+i,'<span class="cut grow">'+esc(r.name)+'</span><small>'+(nativeProjects()?esc(routineUI.label(r)):r.enabled?'매일 '+r.time:'중지')+'</small>','toolRow'+((nativeProjects()?r.instruction:r.enabled)?'':' off'),r.name+' · '+(nativeProjects()?routineUI.detail(r):'루틴 수정')):'')+
   (runs.length?'<h3>최근 실행'+btn('botPanel:1','모두','flatBtn end','실행 기록 모두 보기')+'</h3>'+each(runs.slice(0,3),i=>runRow(i,threads[i].name,nearDay(threads[i].date)+' '+threads[i].time)):'')+
   (nativeProjects()?(p.projectLinks.length?'<h3>프로젝트</h3>'+each(p.projectLinks,(l,i)=>btn('botLink:'+i,ic('Folder',14)+'<span class="cut">'+esc(l.name)+'</span>','toolRow'+selected(currentThread().projectLink?.root===l.root),l.name+' 봇 대화')):''):p.projects.length?'<h3>프로젝트</h3>'+each(p.projects,i=>btn('botProject:'+i,'<span class="cut grow">'+esc(projects[i])+'</span>','toolRow',projects[i]+' 열기')):'')
 }
@@ -236,7 +236,8 @@ function botInspector(){
  <div class="scroll toolRows" data-scroll="bot:${b}:${at}:${ui.botRoutine??''}">${body}</div></aside>`
 }
 
-/* Forms. A saved bot or routine is written when a field is left; a new one waits for its button.
+/* Native routine edits always wait for explicit confirmation, including on blur.
+   Saved bot profiles and demo routine edits are written when a field is left.
    Fields have ids so typing survives a redraw of the workspace. */
 const botField=(name,control,hint='')=>'<label>'+name+(hint?'<small>'+hint+'</small>':'')+control+'</label>';
 function botFields(p,live){
@@ -262,23 +263,26 @@ function readBot(form){
 }
 const blankBot=()=>({name:'',icon:pixelBots.list.find(c=>!profiles.some(p=>p.icon===c.icon))?.icon||'Bot',model:2,host:0,projects:[],projectLinks:[],prompt:'',memory:'',mcp:'',skills:''});
 function routineForm(id,live){
+ const native=nativeProjects();
+ if(native)live=false;
  const kept=!live&&ui.routineDraft?.row===String(id)&&ui.routineDraft;
  const r=kept||state.routines[id]||{name:'',time:'09:00',bot:ui.botView==='chat'?ui.bot:-1,
   projectLink:ui.botView==='chat'?currentThread()?.projectLink:null};
+ const clock='<div class="timeField"><label for="routineTime">'+(native?'실행 시각':'예시 시각')+'</label><div><input id="routineTime" name="time" inputmode="numeric" maxlength="5" placeholder="09:00" autocomplete="off" value="'+esc(r.time)+'" required>'+
+  '<button type="button" data-clock aria-label="시와 분 선택" aria-expanded="false" class="flatIc" title="시와 분 선택">'+ic('Clock3',15)+'</button></div></div>';
  return '<form id="routine" class="botForm" data-row="'+id+'"'+(live?' data-live':'')+' novalidate>'+
   botField('이름','<input id="routineName" name="routineName" value="'+esc(r.name)+'" placeholder="예: 오전 업무 확인" maxlength="60" required>')+
-  '<div class="timeField"><label for="routineTime">'+(nativeProjects()?'기록용 시각 · 자동 실행 안 함':'예시 시각')+'</label><div><input id="routineTime" name="time" inputmode="numeric" maxlength="5" placeholder="09:00" autocomplete="off" value="'+esc(r.time)+'" required>'+
-  '<button type="button" data-clock aria-label="시와 분 선택" aria-expanded="false" class="flatIc" title="시와 분 선택">'+ic('Clock3',15)+'</button></div></div>'+
-  botField('실행할 봇','<select data-select="routineBot" aria-label="실행할 봇">'+options(['봇 없음',...profiles.map(p=>p.name)],r.bot+1)+'</select>')+
-  (nativeProjects()?liveBots.routineTarget(r.bot,r.projectLink)+botField('지시문','<textarea name="instruction" id="routineInstruction" rows="2" placeholder="봇에 보낼 내용">'+esc(r.instruction||'')+'</textarea>','기본 대화와 분리해 수동으로 실행합니다.'):'')+
+  (native?routineUI.fields(r,clock):clock)+
+  '<label data-field="bot">실행할 봇<select data-select="routineBot" aria-label="실행할 봇">'+options(['봇 없음',...profiles.map(p=>p.name)],r.bot+1)+'</select></label>'+
+  (nativeProjects()?liveBots.routineTarget(r.bot,r.projectLink)+botField('지시문','<textarea name="instruction" id="routineInstruction" rows="2" placeholder="봇에 보낼 내용">'+esc(r.instruction||'')+'</textarea>'):'')+
   '<p id="routineError" class="red" role="alert" hidden></p>'+
-  (live?nativeProjects()?'':setLine('예약 켜기',setSwitch('data-routine="'+id+'"',r.enabled,'예약 켜기'),'','label'):
+  (native?routineUI.footer(r):live?setLine('예약 켜기',setSwitch('data-routine="'+id+'"',r.enabled,'예약 켜기'),'','label'):
    '<div class="row botFormEnd">'+btn('routineCancel','취소','flatBtn')+'<button class="setPick primary">'+(state.routines[id]?'저장':'추가')+'</button></div>')+'</form>'
 }
 function readRoutine(form){
  const bot=pickedIndex(form,'routineBot')-1;
  return {name:form.elements.routineName.value.trim(),time:form.elements.time.value,bot,botId:profiles[bot]?.shareId,
-  ...(form.elements.instruction?{instruction:form.elements.instruction.value.trim(),projectLink:liveBots.routineLink(form)}:{} )}
+  ...(form.elements.instruction?{instruction:form.elements.instruction.value.trim(),projectLink:liveBots.routineLink(form),...routineUI.read(form)}:{} )}
 }
 function routineError(form,field,text){
  const error=$('#routineError');
@@ -298,6 +302,7 @@ function storeRoutine(form,quiet=false){
  return true
 }
 function submitRoutine(form){
+ if(nativeProjects())return routineUI.submit(form);
  if(!storeRoutine(form))return;
  if('live' in form.dataset)return leftField(form);
  ui.botRoutine=ui.routineDraft=null;update()
@@ -345,7 +350,7 @@ function keepBotForms(){
 }
 function keepNew(form){
  if(form.id==='botProfile')ui.newBot=readBot(form);
- else ui.routineDraft={row:form.dataset.row,...readRoutine(form)}
+ else if(form.dataset.row===String(ui.botRoutine))ui.routineDraft={row:form.dataset.row,...readRoutine(form)}
 }
 document.addEventListener('input',e=>{
  const form=e.target.closest('#routine');
@@ -359,6 +364,7 @@ document.addEventListener('change',e=>{
   state.routines[el.dataset.routine].enabled=el.checked;save();
   el.closest('.botRoutine')?.classList.toggle('off',!el.checked);return
  }
+ if(nativeProjects()&&form?.id==='routine')routineUI.change(form);
  if(nativeProjects()&&form?.id==='routine'&&el.dataset.select==='routineBot'){
   form.querySelector('.routineTarget').outerHTML=liveBots.routineTarget(el.selectedIndex-1)
  }
@@ -399,7 +405,7 @@ function routinesPage(){
   return '<div class="botRoutine'+(native?' manual':r.enabled?'':' off')+'">'+
    btn('routineEdit:'+i,name,'',[r.name,note,where,'루틴 수정'].filter(Boolean).join(' · '),'aria-expanded="'+(ui.botRoutine===i)+'"')+
    '<span class="cut" title="'+esc([botName(r.bot),where].filter(Boolean).join(' · '))+'">'+esc(botName(r.bot))+(where?'<small class="cut">'+esc(where)+'</small>':'')+'</span>'+
-   '<span>'+(native?note?'수동':'초안':esc(r.time))+'</span>'+last(i)+
+   (native?'<span class="cut" title="'+esc(routineUI.detail(r))+'">'+esc(routineUI.label(r))+'</span>':'<span>'+esc(r.time)+'</span>')+last(i)+
    (native?(routineAction(i,r,'실행','flatBtn')||'<span></span>'):routineAction(i,r,'실행','flatBtn')+setSwitch('data-routine="'+i+'"',r.enabled,r.name+' 예약'))+'</div>'+
    (ui.botRoutine===i?routineForm(i,false):'')
  });
@@ -408,7 +414,7 @@ function routinesPage(){
   return btn('thread:'+id,'<span class="cut">'+esc(t.name)+'</span><span class="cut">'+esc(botName(t.bot))+'</span><span>'+t.time+'</span><span>'+esc(runState(t))+'</span>','botRoutine run',t.name+' · '+t.time)
  });
  return '<div class="botTitle row"><h2 class="grow">모든 루틴</h2>'+btn('routineForm','루틴 추가','setPick')+'</div>'+
-  '<p class="routineMode">'+ic(nativeProjects()?'Play':'Clock3',14)+(nativeProjects()?'수동 실행 · 예약 시각에 자동으로 시작하지 않아요.':'예시 일정 · 실제 작업은 실행되지 않아요.')+'</p>'+
+  (native?'':'<p class="routineMode">'+ic('Clock3',14)+'예시 일정 · 실제 작업은 실행되지 않아요.</p>')+
   (ui.botRoutine==='new'?routineForm('new',false):'')+
   '<div class="botRoutine head'+(nativeProjects()?' manual':'')+'" aria-hidden="true"><span>이름</span><span>봇</span><span>'+(nativeProjects()?'방식':'시각')+'</span><span>마지막 실행</span></div>'+rows+
   (runs?'<h3 class="botRunsHead">실행 기록</h3>'+runs:'')
@@ -429,7 +435,7 @@ function botWorkspace(){
  return `<div class="desk botDesk${ui.botFold?' noTree':''}">${botSide()}<div class="stage col">${botBar()}<div class="pair botPair${ui.botHide?' noInfo':''}">${chat?botChatPanel()+botInspector():botPage()}</div></div></div>${botFooter()}`
 }
 function sendBot(){
- if(nativeProjects())return remoteUI.sendBot(currentThread());
+ if(nativeProjects())return routineUI.suggest(currentThread())||remoteUI.sendBot(currentThread());
  const t=currentThread(),text=t.draft.trim();
  if(!text)return;
  nameOnFirstSend(t,text);
@@ -441,12 +447,12 @@ function sendBot(){
 }
 // Escape steps back once: a routine, then a page, then whatever slid over the conversation.
 function botEscape(){
- if(ui.botRoutine!=null)ui.botRoutine=ui.routineDraft=null;
+ if(ui.botRoutine!=null)ui.botRoutine=ui.routineOrigin=ui.routineDraft=null;
  else if(ui.botView!=='chat')ui.botView='chat';
  else ui.botDetails=ui.botDrawer=false;
  render()
 }
-const botActions=['botThreadModel','botRole','botPickModel','botTarget','botLink','bots','bot','thread','threadClose','botList','botDetails','botPanel','botProject','botAdd','botBack','botCancel','botEdit','botChat','botSend','routines','runRoutine','routineForm','routineEdit','routineCancel'];
+const botActions=['botThreadModel','botRole','botPickModel','botTarget','botLink','bots','bot','thread','threadClose','botList','botDetails','botPanel','botProject','botAdd','botBack','botCancel','botEdit','botChat','botSend','routines','runRoutine','routineForm','routineEdit','routineCancel','routineMessage'];
 function botAction(a,i){
  switch(a){
  case 'bots':return ui.botPage&&!remoteUI.current()&&ui.botView==='chat'?update():openThread(ui.bot>=0&&currentThread()?.bot===ui.bot?ui.thread:homeId(Math.max(ui.bot,0)));
@@ -492,11 +498,12 @@ function botAction(a,i){
  case 'botSend':return sendBot();
  case 'routines':return openBotPage('routines');
  case 'runRoutine':return nativeProjects()?liveBots.manual(i):openThread(threads.push(runRecord(i))-1);
- case 'routineForm':ui.routineDraft=null;ui.botRoutine='new';ui.botPanel=0;update();return $('#routineName').focus();
+ case 'routineMessage':return routineUI.asMessage();
+ case 'routineForm':ui.routineOrigin=ui.routineDraft=null;ui.botRoutine='new';ui.botPanel=0;update();return $('#routineName').focus();
  case 'routineEdit':
-  ui.routineDraft=null;
+  ui.routineOrigin=ui.routineDraft=null;
   ui.botRoutine=ui.botView==='routines'&&ui.botRoutine===i?null:i;ui.botPanel=0;break;
- case 'routineCancel':ui.botRoutine=ui.routineDraft=null;break;
+ case 'routineCancel':ui.botRoutine=ui.routineOrigin=ui.routineDraft=null;break;
  }
  update()
 }

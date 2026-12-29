@@ -17,6 +17,10 @@ function hostConnection(transport){
   timer=setTimeout(()=>{timer=0;open().catch(reconnect)},Math.min(5000,250*2**retry++))
  }
  function receive(d){
+  if(d.routineOpen){
+   if(typeof notices!=='undefined')notices.routine();
+   return
+  }
   if(d.welcome){
    if(last===null)last=d.welcome.head;
    return
@@ -35,7 +39,7 @@ function hostConnection(transport){
    // Bot turns do not belong to the local project runs map. Deliver their
    // state changes even after the user has switched away from the timeline.
    if(typeof remoteUI!=='undefined'&&(e.body.catalogChanged||(e.body.remote||e.body.request)&&e.body.prompt||
-    (e.body.approval||e.body.resolved||e.body.done)&&remoteUI.isLocalBot?.(e.session)))remoteUI.hostEvent(e);
+    (e.body.approval||e.body.question||e.body.resolved||e.body.done)&&remoteUI.isLocalBot?.(e.session)))remoteUI.hostEvent(e);
    if(e.body.doc&&typeof hostStore!=='undefined')hostStore.changed(e.body.doc);
    if(e.body.conversation&&typeof conversations!=='undefined')conversations.event(e.body.conversation);
    if(e.body.queue&&typeof hostQueue!=='undefined')hostQueue.event(e.body.queue);

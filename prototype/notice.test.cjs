@@ -95,7 +95,7 @@ function app({mac=true,state='on',opened=null,askError=null,toast=()=>{}}={}){
  const page={mac,toast,desktop:{enabled:true},state:{sessions:c.sessions},dialog:{open:false},ui:{},
   document,Date:{now:()=>c.now},setTimeout:f=>{timers.set(++timer,f);return timer},clearTimeout:id=>timers.delete(id),
   window:{addEventListener:(name,f)=>heard[name]=f,__TAURI__:{event:{listen:async(name,f)=>{heard[name]=f}},
-   core:{invoke:async(_,{request})=>{calls.push(request);if(askError&&request.action==='ask')throw askError;return request.action==='opened'?{key:opened}:{state}}}}},
+   core:{invoke:async(_,{request})=>{calls.push(request);if(askError&&request.action==='ask')throw askError;return request.action===(mac?'opened':'routine')?{key:opened}:{state}}}}},
   waitingChats:()=>c.waits,unreadChats:()=>[],openChat:()=>c.open,openMain:()=>c.main??c.open,realWorkspace:()=>true,projectFor:()=>({name:'Skiff Lab'}),
   teamBusy:s=>s.team?.phase==='working',hostQueue:{plans:s=>s.plans||[]},perform:go=>performed.push(go),
   setLine:(a,b)=>a+b,setToggle:a=>a,setGroup:(_,lines)=>lines,btn:(go,label)=>'['+go+' '+label+']',each:(a,f)=>a.map(f).join(''),save(){},
@@ -106,6 +106,39 @@ function app({mac=true,state='on',opened=null,askError=null,toast=()=>{}}={}){
  const read=()=>calls.filter(r=>r.action==='read').map(r=>r.key);
  return {...c,c,page,notices,calls,heard,performed,shown,read,run:()=>{for(const [id,f] of [...timers])if(timers.delete(id))f()}}
 }
+test('a scheduled wait belongs to the daemon, a later manual request belongs to the window',()=>{
+ const watch=noticeWatch();
+ run(watch,{});
+ for(const wait of ['승인 대기','질문 대기'])assert.deepEqual(run(watch,{wait,daemonWait:true,count:1}),[]);
+ run(watch,{result:'1/completed'});
+ assert.deepEqual(run(watch,{wait:'질문 대기',count:1}),['question'])
+});
+test('a cold click on a scheduled bot waits for the right catalog, on both platforms',async()=>{
+ for(const mac of [true,false])for(const peer of ['','other']){
+  const key=peer+'/topic/0',a=app({mac,opened:key});
+  a.page.threads=[{id:'unrelated'},{id:'topic'}];
+  a.page.liveBots={matches:(t,r)=>r.id===t.id};
+  await a.notices.start();a.run();
+  assert.deepEqual(a.performed,[]);
+  a.rooms.push({id:'topic',peer,bot:true,name:'예약',status:'완료'});
+  a.notices.sync();a.run();a.notices.sync();a.run();
+  assert.deepEqual(a.performed,[peer?'peer:room:'+key:'thread:1'])
+ }
+});
+test('a click waiting on another host does not interrupt a subsequent bot selection',async()=>{
+ const a=app({mac:false,opened:'p/topic/0'});
+ await a.notices.start();
+ a.page.remoteUI.botRoom=()=>({key:'/another/1'});
+ a.rooms.push({id:'topic',peer:'p',bot:true,name:'예약'});
+ a.notices.sync();a.run();assert.deepEqual(a.performed,[])
+});
+test('save the user’s wait preferences before the last window exits',async()=>{
+ const a=app(),actions=[];
+ a.page.hostStore={flush:async()=>actions.push('flush')};
+ a.page.save=async()=>actions.push('save');
+ await a.notices.set('approval',false);await a.notices.set('question',false);
+ assert.deepEqual(actions,['save','flush','save','flush'])
+});
 const main=extra=>({uid:'main',name:'필터 개선',parent:null,provider:'codex',run:{id:'1',phase:'completed'},...extra});
 test('an authorization error is visible and leaves the macOS retry button available',async()=>{
  const errors=[],a=app({state:'ask',askError:'unavailable',toast:e=>errors.push(e)});
@@ -247,12 +280,12 @@ test('requests kept across a restart are not announced again',async()=>{
  await a.notices.start();a.notices.sync();a.c.now+=6000;a.notices.sync();
  assert.deepEqual(a.shown(),[])
 });
-test('Windows still clears every notification on return',async()=>{
+test('Windows clears desktop chat notifications and asks for a pending daemon click on startup',async()=>{
  const a=app({mac:false});a.sessions.push(main());
  await a.notices.start();a.notices.sync();a.c.now+=6000;a.notices.sync();
  a.c.waits=[{key:'main',kind:'승인 대기',count:1,title:'필터 개선',go:'session:0'}];a.notices.sync();
  a.heard.focus();a.run();
- assert.deepEqual(a.calls.map(r=>r.action),['clear','status','show','clear'])
+ assert.deepEqual(a.calls.map(r=>r.action),['clear','status','routine','show','clear'])
 });
 test('settings name the system that blocks notifications',async()=>{
  const text=async options=>{const a=app(options);await a.notices.start();return a.notices.usable()?a.notices.view():''};
@@ -262,7 +295,7 @@ test('settings name the system that blocks notifications',async()=>{
  assert.doesNotMatch(await text({state:'on'}),/허용|꺼져/);
  assert.equal(await text({state:'unsupported'}),'');
  const windows=app({mac:false});await windows.notices.start();
- assert.deepEqual(windows.calls.map(r=>r.action),['clear','status'])
+ assert.deepEqual(windows.calls.map(r=>r.action),['clear','status','routine'])
 });
 test('defaults follow the notification document',()=>{
  assert.deepEqual(Object.entries(noticeTypes).filter(([,v])=>v[1]).map(([k])=>k),['approval','question','error','team'])

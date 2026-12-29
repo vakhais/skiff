@@ -48,6 +48,37 @@ function writeLegacyRows(base){
   db.exec('COMMIT')
  }finally{db.close()}
 }
+// Check the owner journal after both clients have finished their second
+// turn. Neither a matching answer on a new thread nor duplicated messages
+// from retrying a paired send count as a successful resume.
+function checkLiveResume(base){
+ const db=new (require('node:sqlite').DatabaseSync)(path.join(base,'host-test.db'),{readOnly:true});
+ try{
+  db.exec('PRAGMA busy_timeout=3000;BEGIN');
+  const {rooms}=JSON.parse(db.prepare("SELECT value FROM meta WHERE key='remote-v1'").get().value);
+  const read=db.prepare('SELECT run,body FROM events WHERE session=? ORDER BY seq');
+  for(const provider of ['codex','claude','antigravity']){
+   const found=Object.entries(rooms).filter(([,r])=>r.bot&&r.home&&r.provider===provider&&r.name==='Test '+provider);
+   assert.equal(found.length,1,provider+' bot home');
+   const rows=read.all(found[0][0]).map(e=>({run:e.run,b:JSON.parse(e.body)}));
+   const prompts=rows.filter(e=>e.b.prompt);
+   assert.equal(prompts.length,2,provider+' prompt count');
+   assert.notEqual(prompts[0].run,prompts[1].run);
+   const sample=prompts[0].b.prompt.match(/code ([0-9a-f]{8})/)?.[1];
+   assert.ok(sample&&!prompts[1].b.prompt.includes(sample),'sample must only be in the first message');
+   const ids=prompts.map(({run})=>{
+    const events=rows.filter(e=>e.run===run).map(e=>e.b);
+    const done=events.filter(e=>e.done);
+    assert.ok(done.length===1&&done[0].done.result&&!done[0].done.error,provider+' must finish once');
+    const threads=new Set(events.map(e=>e.thread).filter(Boolean));
+    assert.equal(threads.size,1,provider+' provider thread per turn');
+    return [...threads][0]
+   });
+   assert.ok(ids[0]===ids[1],provider+' provider thread changed on resume');
+   console.log(provider,'same provider thread and two distinct completed turns')
+  }
+ }finally{db.close()}
+}
 async function run(){
  const x=fixture(),at=(...p)=>path.join(x.base,...p),repo=at('sample');
  const extra={SKIFF_REAL_PROVIDERS:live?'1':'0',SKIFF_TEST_BACKGROUND:'1',...(pair?{SKIFF_TEST_PEER_PORT:port}:{})};
@@ -104,6 +135,7 @@ async function run(){
   }
   await phase('resume');
   if(pair)await pair.barrier('finished',true);
+  if(pair&&live)checkLiveResume(x.base);
   if(!live){
    const seen=calls();
    for(const a of seen.slice(0,3)){

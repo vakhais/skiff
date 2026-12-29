@@ -29,6 +29,22 @@ function saved(){
   botThreads:[{home:true,name:'Home',messages:[{text:'old local example',time:'08:01'}],draft:'unsent draft',bot:0},
    {name:'Old chat',bot:0,messages:[{text:'legacy question',me:true}]},{name:'Result',bot:0,routine:0,messages:[{text:'example result'}]}]}
 }
+test('only a bot home can grant device tools and a bounded worker limit',()=>{
+ const s=saved();init(s);bind(s);
+ const p=s.botProfiles[0],scope='b:'+p.shareId;
+ const home=()=>catalog(s).find(x=>x.scope===scope&&x.home);
+ assert.equal(home().deviceTools,false);assert.equal(home().workerLimit,0);
+ p.deviceTools=true;p.workerLimit=3;
+ assert.equal(home().deviceTools,true);assert.equal(home().workerLimit,3);
+ s.botThreads.push({botId:p.shareId,bot:0,uid:id(),live:true,name:'Run',workerLimit:5,deviceTools:true});
+ const topic=catalog(s).find(x=>x.scope===scope&&x.name==='Run');
+ assert.ok(topic&&!('workerLimit' in topic)&&!('deviceTools' in topic));
+ p.deviceTools='true';
+ for(const v of [null,'2',0,-1,1.5,6,Infinity]){
+  p.workerLimit=v;
+  assert.equal(home().workerLimit,0);assert.equal(home().deviceTools,false)
+ }
+});
 test('each bot is counted once on a paired computer with multiple topics or runs',()=>{
  const rooms=[{id:'plain'},{scope:'p:one'},{scope:'b:a',home:true},{scope:'b:a',runAt:100},
   {scope:'b:a',projectHome:true},{scope:'b:b'}];

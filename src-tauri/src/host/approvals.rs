@@ -39,6 +39,47 @@ pub(super) fn millis() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
+// The clock belongs to this request, not to a window or notification.
+// An existing tool deadline may be shorter and must never be extended.
+const ROUTINE_WAIT_MS: i64 = 24 * 60 * 60 * 1000;
+pub(super) fn scheduled_deadline(body: &mut Value, at: i64) {
+    let kind = if body["question"]["id"].is_string() { "question" }
+        else if body["approval"]["id"].is_string() && body["approval"]["status"].is_null() { "approval" }
+        else { return };
+    let limit = at.saturating_add(ROUTINE_WAIT_MS);
+    let deadline = body[kind]["expires"].as_i64().unwrap_or(limit).min(limit);
+    body[kind]["expires"] = json!(deadline);
+    body["routineWait"] = json!(true);
+}
+
+pub(super) fn expire_routines(host: &Host, at: i64) -> R<()> {
+    let store = host.store.lock().unwrap();
+    let db = &store.db;
+    let due: Vec<(String, String)> = db.prepare_cached(
+        "SELECT f.id,t.run FROM active_turns t CROSS JOIN approval_flow f ON f.run=t.run AND f.session=t.session
+         JOIN approvals a ON a.id=f.id AND a.run=t.run AND a.session=t.session
+         WHERE f.state='open' AND f.expires<=?1 AND a.decision IS NULL AND json_extract(a.body,'$.routineWait')=1"
+    ).and_then(|mut q| q.query_map([at], |r| Ok((r.get(0)?,r.get(1)?)))?.collect()).map_err(err)?;
+    if due.is_empty() { return Ok(()) }
+    // The same store lock serializes a last-moment reply and expiry. Stop
+    // only the owning run. No "yes", no retry, no synthetic user answer.
+    durable(db, |db| {
+        for (id, _) in &due { close(db, id, &json!("expired"))?; }
+        Ok(())
+    })?;
+    for (_, run) in due { let _ = agent::cancel(&run); }
+    host.team_changed();
+    Ok(())
+}
+
+pub(super) fn routine_expired(db: &Connection, run: &str) -> bool {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM approvals WHERE run=?1 AND device='host'
+         AND decision=?2 AND json_extract(body,'$.routineWait')=1)",
+        params![run, json!("expired").to_string()], |r| r.get(0),
+    ).unwrap_or(false)
+}
+
 /// One transaction that also survives a power loss once it returns. Used only
 /// for what must be on disk before something irreversible starts.
 pub(super) fn durable<T>(db: &Connection, work: impl FnOnce(&Connection) -> R<T>) -> R<T> {
@@ -115,7 +156,7 @@ pub(super) fn open(db: &Connection, id: &str, run: &str, session: &str, body: &V
     }
     db.execute(
         "INSERT OR IGNORE INTO approval_flow(id,run,session,state,expires,at) VALUES(?1,?2,?3,'open',?4,?5)",
-        params![id, run, session, body["approval"]["expires"].as_i64(), now()],
+        params![id, run, session, body["approval"]["expires"].as_i64().or(body["question"]["expires"].as_i64()), now()],
     )
     .map_err(err)?;
     Ok(())
@@ -305,6 +346,9 @@ impl Host {
             set_state(db, id, "saved")
         })
         .map_err(|e| if e == SETTLED { e } else { NOT_SAVED.into() })?;
+        // Withdraw the prompt on every device when the decision is durable,
+        // even if the provider takes a while to acknowledge it.
+        self.team_changed();
         let handed = || agent::answer(run, id, decision).is_ok();
         let handed = match &consent {
             Some(consent) => tools::decided(consent, id, decision == "accept", handed),

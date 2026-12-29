@@ -69,8 +69,10 @@ async function start(s){
   ...(s.mcpServers||s.projectMcp?{mcpServers:s.mcpServers||{}}:s.skiffTools?{mcpServers:{skiff_connections:s.skiffTools}}:{}),
   ...(s.permissionMode==='bypassPermissions'?{allowDangerouslySkipPermissions:true}:{}),
   }:{
-  // Text only: no tools, no settings, no MCP servers.
-  settingSources:[],tools:[],mcpServers:{},strictMcpConfig:true,permissionMode:'dontAsk',includePartialMessages:true,
+  // No checkout: no local built-ins, project/user settings or third-party MCP.
+  settingSources:[],mcpServers:s.mode==='connections'?s.mcpServers:{},strictMcpConfig:true,includePartialMessages:true,
+  tools:s.questions?['AskUserQuestion']:[],
+  ...(s.questions||s.mode==='connections'?{permissionMode:'default',canUseTool}:{permissionMode:'dontAsk'}),
   ...(s.schema?{outputFormat:{type:'json_schema',schema:s.schema}}:{}),
   };
  if(s.resume)extra.resume=s.resume;

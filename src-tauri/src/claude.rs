@@ -417,10 +417,12 @@ pub(crate) fn exchange(
     let (dir, start) = match &mode {
         Mode::Agent { root, plan, tier, .. } => (
             root.clone(),
-            json!({"mode":"agent","permissionMode":permission_mode(*plan, *tier),"rules":mode.instructions(AGENT_RULES)}),
+            json!({"mode":"agent","permissionMode":permission_mode(*plan, *tier),"rules":mode.turn_rules(AGENT_RULES, "AskUserQuestion")}),
         ),
         Mode::Propose => (scratch()?, json!({"mode":"chat","schema":crate::project::schema(),"rules":CHAT_RULES})),
         Mode::Chat => (scratch()?, json!({"mode":"chat","rules":CHAT_RULES})),
+        Mode::ScheduledChat => (scratch()?, json!({"mode":"chat","questions":true,"rules":mode.turn_rules(CHAT_RULES, "AskUserQuestion")})),
+        Mode::ToolChat(_) => (scratch()?, json!({"mode":"connections","questions":mode.scheduled(),"rules":mode.turn_rules("", "AskUserQuestion")})),
     };
     let root = matches!(mode, Mode::Agent { .. }).then(|| dir.clone());
     let mut start = start;
@@ -472,6 +474,7 @@ pub(crate) fn exchange(
             return stop(&mut input, &rx);
         }
         let idle = match &root {
+            None if mode.scheduled() => pending.is_empty() && last.elapsed() > Duration::from_secs(180),
             Some(_) => pending.is_empty() && last.elapsed() > Duration::from_secs(600),
             None => begun.elapsed() > Duration::from_secs(180),
         };
@@ -525,7 +528,17 @@ pub(crate) fn exchange(
             let bridge_id = ask["id"].as_str().unwrap_or_default().to_owned();
             let id = uuid::Uuid::new_v4().to_string();
             let report = match (&root, tool) {
-                // Text turns have no tools; anything asked is refused.
+                (_, "AskUserQuestion") if root.is_some() || mode.scheduled() => {
+                    let (view, ids) = question_view(&ask["input"]);
+                    pending.insert(id.clone(), (bridge_id, Ask::Question(ask["input"].clone(), ids)));
+                    json!({"question":{"id":id,"item":ask["toolUseId"],"questions":view}})
+                }
+                (None, tool) if matches!(mode, Mode::ToolChat(_)) && tool.strip_prefix("mcp__skiff_connections__").is_some_and(|name|mode.automatic_lookup(name)) => {
+                    let (result, _) = answer(&Ask::Tool(ask["input"].clone()), &json!("accept"));
+                    send(&mut input, json!({"answer":{"id":bridge_id,"result":result}}))?;
+                    continue;
+                }
+                // Even a scheduled text turn cannot approve any other tool.
                 (None, _) => {
                     send(&mut input, json!({"answer":{"id":bridge_id,"result":{"behavior":"deny","message":"Tools are not available in this chat."}}}))?;
                     continue;
@@ -539,11 +552,6 @@ pub(crate) fn exchange(
                     let (result, _) = answer(&Ask::Tool(ask["input"].clone()), &json!("accept"));
                     send(&mut input, json!({"answer":{"id":bridge_id,"result":result}}))?;
                     continue;
-                }
-                (Some(_), "AskUserQuestion") => {
-                    let (view, ids) = question_view(&ask["input"]);
-                    pending.insert(id.clone(), (bridge_id, Ask::Question(ask["input"].clone(), ids)));
-                    json!({"question":{"id":id,"item":ask["toolUseId"],"questions":view}})
                 }
                 (Some(r), _) => {
                     let mut view = approval_view(ask, r);

@@ -1,4 +1,5 @@
-//! Local main turns discover paired hosts. Shared turns can only call back their authenticated requester.
+//! Local turns discover paired hosts. Shared turns can only call back their
+//! authenticated requester. Worker RPCs fail closed on a main-only host.
 use super::*;
 use crate::host::effects::{Call, Effect, Side};
 use crate::host::remote::{agent_deliver, agent_peer, agent_request};
@@ -24,15 +25,16 @@ pub(super) struct Routes {
     captures: Mutex<u8>,
 }
 impl Routes {
-    pub(super) fn new(h: &Host, w: &Value, enabled: bool, requester:Option<&str>) -> Self {
+    pub(super) fn new(h: &Host, w: &Value, enabled: bool, requester:Option<&str>, worker: bool) -> Self {
         let mut routes = Self::default();
         if enabled {
             let peers=h.remote.lock().unwrap().peers.clone();
             for peer in peers.into_values().filter(|p|requester.is_none_or(|key|p["pk"]==key)).take(12){
-                let request=json!({"op":"agentTool","session":format!("@computer:{}",uuid::Uuid::new_v4()),"start":0,"visit":uuid::Uuid::new_v4().to_string(),"method":"list"});
+                let op = if worker { "agentWorkerTool" } else { "agentTool" };
+                let request=json!({"op":op,"session":format!("@computer:{}",uuid::Uuid::new_v4()),"start":0,"visit":uuid::Uuid::new_v4().to_string(),"method":"list"});
                 routes.targets.push(Target{peer,request,repo:Value::Null});
             }
-            if requester.is_some(){return routes}
+            if requester.is_some() || worker {return routes}
             for v in w["peerTools"].as_array().into_iter().flatten().take(12) {
                 let Ok(peer) = agent_peer(h, v["peer"].as_str().unwrap_or("")) else {
                     continue;
@@ -179,7 +181,7 @@ impl Routes {
             let environment = serde_json::from_value::<policy::Environment>(handle.row["environment"].clone())
                 .map_err(|_| INVALID)?;
             let open = confirm(open, json!({
-                "summary":format!("{computer} · {name} · {} · {}\n{note}", environment.label(), Actor::Main.label()),
+                "summary":format!("{computer} · {name} · {} · {}\n{note}", environment.label(), actor(&a).label()),
                 "computer":computer
             }))?;
             if !valid() {
@@ -301,6 +303,12 @@ fn call_id(a: &Value) -> Result<Option<&str>> {
     }
 }
 
+// The operation is chosen by the execution host from its lease. Never take
+// an actor from the arguments sent by an MCP client.
+fn actor(a: &Value) -> Actor {
+    if a["op"] == "agentWorkerTool" { Actor::Worker } else { Actor::Main }
+}
+
 pub(in crate::host) fn serve(h: &Arc<Host>, a: &Value, device: &str) -> Result<Value> {
     let method = field(a, "method")?;
     // Its own calls only, and nothing but whether they ran. A permission that
@@ -310,9 +318,13 @@ pub(in crate::host) fn serve(h: &Arc<Host>, a: &Value, device: &str) -> Result<V
     }
     let visit = uuid::Uuid::parse_str(field(a, "visit")?).map_err(|_| INVALID)?;
     let session = field(a, "session")?;
+    let worker = actor(a) == Actor::Worker;
+    if worker && !session.starts_with("@computer:") {
+        return Err(INVALID.into());
+    }
     let key = format!(
         "peer:{}",
-        json!([device, session, a["start"], a["browserGeneration"], visit])
+        json!([device, session, a["start"], a["browserGeneration"], visit, worker])
     );
     if method == "finish" {
         h.tools.visits.0.lock().unwrap().remove(&key);
@@ -327,12 +339,13 @@ pub(in crate::host) fn serve(h: &Arc<Host>, a: &Value, device: &str) -> Result<V
             r.direct_room(h, a, device)
         }
         .filter(|g| !g.worker)
+        .map(|mut g| { g.worker = worker; g })
     };
     let direct = grant(false);
     let web = grant(true);
     let room = direct.as_ref().or(web.as_ref()).ok_or(STALE)?;
     let scope = Scope {
-        actor: Actor::Main,
+        actor: actor(a),
         repo: room.project.clone(),
         tier: 2,
         plan: false,

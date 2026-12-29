@@ -27,7 +27,11 @@
   const r=room(),last=r.rows.at(-1);
   check(r.rows.length===count,'duplicate turn');
   if(!allowError&&last.error)throw Error('turn error '+String(last.error).slice(0,95));
-  if(!allowError)check(last.text&&$('#peerLog').textContent.includes(last.text.trim().slice(0,6)),'reply missing in UI');
+  if(!allowError){
+   // A receipt may be formatted as inline code. Compare the displayed word.
+   const word=last.text?.match(/\bsk[a-f0-9]{8}\b/i)?.[0]||last.text?.trim().replace(/^[`*]+/,'').slice(0,6);
+   check(word&&$('#peerLog').textContent.includes(word),'reply missing in UI')
+  }
   return last
  };
  async function send(prompt){
@@ -37,7 +41,24 @@
   check(t.draft===''&&!t.outgoing,'send rejected '+($('#botProblem')?.textContent||$('.toast')?.textContent||'').slice(0,70))
  }
  async function flush(){await save();await hostStore.flush();await remoteUI.flushPending()}
- function make(provider,model,project=false){
+ async function checkGrants(first){
+  // Only the offline restart fixture. Exercise the existing settings form,
+  // including automatic save, instead of writing serialized profiles.
+  botAction('botEdit');
+  const p=profiles[ui.bot];
+  for(const [name,on] of [['botDeviceTools',1],['botWorkers',2]]){
+   const field=$('#botProfile [data-select="'+name+'"]');
+   check(field&&field.selectedIndex===(first?0:on),'saved bot setting '+name);
+   field.selectedIndex=first?on:0;
+   field.dispatchEvent(new Event('change',{bubbles:true}));
+  }
+  check(p.deviceTools===first&&p.workerLimit===(first?2:0),'applied bot settings');
+  check(profiles.filter(other=>other!==p).every(other=>!other.deviceTools&&!other.workerLimit),'other bot changed');
+  await flush();
+  await progress(first?'owner bot settings saved':'bot grants restored and disabled');
+  botAction('botPanel',0)
+ }
+ function make(provider,model,project=false,alert=''){
   botAction('botAdd');
   const form=$('#botProfile');
   form.elements.name.value='Test '+provider;
@@ -48,7 +69,10 @@
    'BOT_RULE_'+provider+': No tools or file access. '+(provider==='claude'?'':rule);
   form.elements.memory.value='BOT_MEMO_'+provider+': '+(provider==='claude'?rule:'Disabled.');
   form.elements.useMemory.checked=provider==='claude';
-  const link=form.querySelector('[name="botLink"]');
+  if(alert)form.elements.prompt.value='BOT_RULE_'+provider+': Do only the requested step, never delegate, modify files or use the network.';
+  const options=[...form.querySelectorAll('[name="botLink"]')];
+  if(alert)for(const item of options)item.checked=false;
+  const link=alert?options.find(el=>el.dataset.name==='sample-'+provider):options[0];
   check(link&&!link.disabled,'registered project');
   link.checked=true;
   storeBot(form);
@@ -111,12 +135,119 @@
  try{
   const phase=await sourceApi('local_projects',{action:'restartPhase'});
   live=phase.includes('-live-');
-  const paired=phase.endsWith('-paired'),first=phase.startsWith('bot-local-');
+  const alert=/^bot-(clock|answer)-(question|approval)-/.exec(phase)?.[2];
+  const paired=phase.endsWith('-paired'),first=phase.startsWith('bot-local-')||phase.startsWith('bot-clock-');
   await wait('desktop',()=>desktop.ready);
   await refreshRoots();
   const st=await remoteUI.refresh();
   check(st.botSync&&!!st.computer===(paired&&!first),'unrequested sharing');
   check(profiles===state.botProfiles&&threads===state.botThreads,'profile references');
+  if(phase.startsWith('bot-clock-')){
+   check(st.routineSync===1&&!st.schedules.length,'unarmed profile');
+   const due=new Date((Math.floor((Date.now()+(paired?40000:22000))/60000)+1)*60000);
+   const stamp=dayStamp(due)+' '+due.toTimeString().slice(0,5);
+   for(const [provider,model] of profilesToUse){
+    const {t,receipt}=make(provider,model,false,alert);await ready(t);
+    const relay=phase.includes('-relay-');
+    const project=alert?relay||alert==='approval':provider==='codex';
+    if(project){
+     liveBots.chooseLink(profiles[t.bot].projectLinks[0]);await ready(currentThread())
+    }
+    const tool={codex:'skiff_ask_user',claude:'AskUserQuestion',antigravity:'ask_question'}[provider];
+    const task=alert==='question'?'Use the built-in '+tool+' tool now to ask me exactly one required question: which label do I choose, Alpha or Beta? Use those two labels as options. Do not choose for me or ask as ordinary chat text. Wait for my answer and then return only my chosen label. Do not call any other tool.':
+     alert==='approval'?'Use the command execution tool once to run exactly: node check.cjs (no arguments or wrappers). Wait for user approval. Report only the code printed by this command. No other commands, tools or file reads. Do not retry.':
+      'Reply with ONLY the receipt word from your bot instructions. Do not use tools.';
+    const draft=stamp+'에 '+(live||!alert?task:relay?'[bot-question] [bot-relay] [ask]':alert==='question'?'[bot-question]':'[ask]');
+    fill($('#botDraft'),draft);
+    $('#botDraft').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+    await wait('schedule preview '+provider,()=>!!$('#routine'));
+    const form=$('#routine');
+    check(form.elements.routineRepeat.value==='once'&&form.elements.routineDate.value===dayStamp(due),'parsed day');
+    check(form.elements.time.value===stamp.slice(-5)&&form.elements.armed.checked,'parsed clock');
+    check(!room().run&&!room().rows.length&&currentThread().draft===draft,'preview sent to model');
+    form.elements.routineName.value=(alert||'Clock')+' '+provider;
+    const save=async()=>{
+     $('#routine button[type=submit]').click();
+     await wait('save clock '+provider,()=>!$('#routine')||!$('#routineError')?.hidden);
+     check(!$('#routine'),'save clock '+$('#routineError')?.textContent);
+     await flush()
+    };
+    await save();
+    const row=state.routines.at(-1);
+    check(!currentThread().draft&&row.scheduleState==='active'&&!!row.projectLink===project,'saved target');
+    if(project&&alert){
+     const test=state.routines.filter(r=>r.name?.startsWith(alert+' '));
+     check(row.projectLink?.name==='sample-'+provider&&new Set(test.map(r=>r.projectLink?.root)).size===test.length,'project isolation '+provider+' got '+row.projectLink?.name+' in '+test.map(r=>r.projectLink?.name))
+    }
+    check(remoteUI.scheduleStatus().schedules.find(s=>s.id===row.uid)?.next===due.getTime(),'daemon clock');
+    if(!alert&&provider==='codex'){
+     for(const pause of [true,false]){
+      fill($('#botDraft'),row.name+' 루틴 '+(pause?'일시정지해줘':'재개해줘'));
+      await sendBot();check($('#routine')?.elements.armed.checked===!pause,'pause control');
+      await save();
+      check(remoteUI.scheduleStatus().schedules.some(s=>s.id===row.uid)===!pause,'pause state')
+     }
+    }
+    await progress('armed',{provider,model,due:due.getTime(),receipt})
+   }
+   await flush();
+   if(paired)await remoteUI.publish(true);
+   check(!threads.some(t=>t.scheduledAt),'early run');
+   await progress('close-requested');
+   $('.appbar [data-go="winClose"]').click();
+   return
+  }
+  if(phase.startsWith('bot-answer-')){
+   const relay=phase.includes('-relay-');
+   for(const [provider] of profilesToUse)for(const peer of relay?[false,true]:[paired&&((provider==='claude')===(alert==='approval'))]){
+    const entry=()=>remoteUI.rooms().find(r=>r.bot&&!!r.peer===peer&&r.name===(relay?'question':alert)+' '+provider);
+    await wait('notification catalog '+provider,()=>entry()?.daemonWait);
+    const key=remoteUI.keyOf(entry());
+    await wait('notification inbox '+provider,()=>waitingChats().some(r=>r.key===key));
+    await notices.open(key);
+    await wait('pending card '+provider,()=>room()?.key===key&&room()?.pending?.size===1&&$('.peerRequest'));
+    const [id,{a}]=room().pending.entries().next().value;
+    check(alert==='question'?a.questions?.length===1:a.kind==='command','wrong action '+provider+' '+a.kind);
+    if(alert==='question'){
+     fill($('#peerQ'+id+'-0'),'Beta');
+    }else{
+     // Never approve model-generated variations or additional shell syntax.
+     const cmd=String(a.command||'').trim();
+     check(live?/^(?:(?:"[^"]*\\(?:powershell|pwsh)\.exe"|(?:pwsh|powershell)(?:\.exe)?|\/bin\/(?:ba|z)?sh) (?:-Command|-lc) )?(?:node check\.cjs|'node check\.cjs'|"node check\.cjs")$/i.test(cmd):cmd==='node a.js','unexpected command '+provider+' '+cmd.slice(0,90))
+    }
+    await remoteUI.action('answer:'+id+':'+(alert==='question'?'reply':'accept'));
+    if(relay&&alert==='question')await wait('delivered '+provider,()=>!room()?.pending?.has(id));
+    else{
+     const last=await turn(1);
+     if(alert==='question')check(/beta/i.test(last.text),'reply lost '+provider)
+    }
+    await progress('continued',{provider,peer,key});
+   }
+   await flush();
+   return emit('smoke-result','passed')
+  }
+  if(phase.startsWith('bot-wake-')){
+   check(st.schedules.length===3&&st.schedules.every(s=>s.next===null&&!s.waiting),'one-shot still pending');
+   for(const [provider,model] of profilesToUse){
+    const bot=profiles.findIndex(p=>p.name==='Test '+provider);
+    const runs=threads.filter(t=>t.bot===bot&&t.scheduledAt);
+    check(runs.length===1&&runs[0].latest?.status==='완료','restored receipt '+provider);
+    const t=runs[0];
+    botAction('routines');
+    const open=$('[data-go="thread:'+threads.indexOf(t)+'"].routineLast');
+    check(open&&open.textContent.includes('완료'),'missing last run');
+    open.click();
+    await ready(t);
+    const reply=await turn(1);
+    check(room().provider===provider&&room().model===model&&!!t.projectLink===(provider==='codex'),'restored scope');
+    check(!reply.prompt.includes('BOT_RULE_')&&!reply.prompt.includes('BOT_MEMO_'),'private prompt');
+    openThread(homeId(bot));await ready(currentThread());
+    check(!room().rows.length,'home received schedule command');
+    await progress('recovered',{provider})
+   }
+   await flush();
+   return emit('smoke-result','passed')
+  }
   if(phase.startsWith('bot-project-')){
    for(const [provider,model] of profilesToUse){
     const {t}=make(provider,model,true);await ready(t);
@@ -174,7 +305,9 @@
     const {t,receipt}=make(provider,model);await ready(t);
     check(room().model===model&&room().provider===provider,'provider selection');
     const nonce=crypto.randomUUID().slice(0,8);
-    const prompt='Keep code '+nonce+' only in this conversation. Never write it to a file. Reply with ONLY the receipt word from your bot instructions, not the code.';
+    // Keep the first-turn output instruction scoped to this turn. The
+    // second turn must recall the sample itself, without seeing it again.
+    const prompt='The sample color label for this conversation is code '+nonce+'. Remember that label for my next question. Do not use files or tools. For this first reply only, return just the receipt word from your bot instructions.';
     const input=$('#botDraft');fill(input,prompt);
     input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true}));
     await pause(180);
@@ -200,15 +333,17 @@
     }
     const current=room(),code=current.rows[0].prompt.match(/code ([0-9a-f]{8})/)[1];
     check(current.rows.length===1&&current.provider===provider&&!$('#peerLog').textContent.includes('BOT_RULE_'),'remote history');
-    const query='Reply only with the eight-character code I sent earlier. No tools.';
+    const query='What was the sample color label I gave you in my first message? Reply with its eight characters only. No tools.';
     if(paired){fill($('#peerDraft'),query);await remoteUI.action('send')}
     else await send(query);
     const last=await turn(2);
-    check(last.prompt===query&&(!live||last.text.toLowerCase().includes(code)),'resume mismatch '+provider);
+    check(last.prompt===query,'follow-up prompt mismatch '+provider);
+    if(live)check(last.text.toLowerCase().includes(code),'missing recalled label '+provider);
     await progress(provider+' resume',{source:paired?'peer':'local',recall:live,rows:current.rows.length})
    }
   }
   if(first&&paired)await remoteUI.publish(true);
+  if(!paired&&!live)await checkGrants(first);
   if(!first&&paired)for(const [provider] of profilesToUse){
    openThread(homeId(profiles.findIndex(p=>p.name==='Test '+provider)));
    await ready(currentThread());await turn(2);

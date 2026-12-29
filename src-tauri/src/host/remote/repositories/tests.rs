@@ -482,8 +482,13 @@ impl Lab {
     }
     fn becomes(&self, team: &str, state: &str) {
         let start = std::time::Instant::now();
-        while self.state(team).as_deref() != Some(state) {
-            assert!(start.elapsed().as_secs() < 180 && self.state(team).is_some_and(|s| matches!(s.as_str(), "multi" | "recovering")), "{:?} {}", self.state(team), self.stored(team).1);
+        // Completion can arrive between any two reads of the daemon DB.
+        loop {
+            let observed = self.state(team);
+            if observed.as_deref() == Some(state) {
+                return;
+            }
+            assert!(start.elapsed().as_secs() < 180 && matches!(observed.as_deref(), Some("multi" | "recovering")), "{observed:?} {}", self.stored(team).1);
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }

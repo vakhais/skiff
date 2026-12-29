@@ -7,6 +7,8 @@ mod claude;
 mod codex;
 mod env_path;
 mod host;
+#[cfg_attr(target_os = "macos", allow(unused_imports))]
+mod notice;
 mod project;
 
 #[cfg(target_os = "macos")]

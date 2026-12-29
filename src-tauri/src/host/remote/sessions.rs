@@ -53,7 +53,7 @@ pub(super) const SHARED_TURN: &str = "EXISTS(SELECT 1 FROM events q WHERE q.run=
         AND json_type(q.body,'$.prompt')='text' AND json_extract(q.body,'$.prompt')=json_extract(t.body,'$.prompt'))
     AND NOT EXISTS(SELECT 1 FROM events q WHERE q.run=t.run AND q.seq<=?4)";
 
-fn next_generation(r: &mut Remote) -> i64 {
+pub(super) fn next_generation(r: &mut Remote) -> i64 {
     r.generation = (r.generation + 1).max(now() * 1000);
     r.generation
 }
@@ -334,6 +334,12 @@ pub(super) fn summary(r: &Remote, id: &str, v: &Value, device: &str) -> Value {
         "repoCount":v["repoCount"],"id":id,"name":v["name"],"provider":v["provider"],
         "start":v["start"],"gitRead":git_allowed(r,v,device),"directTools":r.devices.get(device).is_some_and(|d|d["directTools"]==true) && r.tool_room(id,device).is_some_and(|g|!g.worker) && v["plan"]!=true && v["worktree"]!=true && v["limited"]!=true && v["blocked"]!=true});
     if v["bot"] == true {
+        if device == "local" && v["scheduledAt"].is_number() {
+            for field in ["scheduledAt","routineId","projectScope","scheduleError","scheduledFrom","scheduledCount"] {
+                item[field] = v[field].clone();
+            }
+            item["botProject"] = v["workspace"]["project"].clone();
+        }
         item["start"] = json!(access(r, v, device));
         for key in ["bot", "home", "botName", "icon", "model", "effort", "repo", "blocked", "projectHome", "runAt"] {
             item[key] = v[key].clone();
@@ -694,12 +700,14 @@ pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
         carry(&mut v, &old, item);
         next.insert(sid.into(), v);
     }
+    routines::retain_runs(r, &mut next);
+    let schedules = routines::catalog(h, r, a, &next)?;
     if local_bots {
         // Saving a local bot must not start a listener, modify peer grants,
         // publish a project transcript, or turn on computer sharing.
-        if r.rooms != next {
+        if r.rooms != next || r.schedules != schedules {
             r.identity(h)?;
-            r.commit(h, |r| { r.rooms = next; Ok(()) })?;
+            r.commit(h, |r| { r.rooms = next; r.schedules = schedules; Ok(()) })?;
         }
         return Ok(json!({"sessionSync":2,"localBots":true}));
     }
@@ -716,13 +724,15 @@ pub(super) fn catalog(h: &Arc<Host>, r: &mut Remote, a: &Value) -> R<Value> {
         r.identity(h)?;
         listen(h, r)?
     }
-    if !r.computer || next != r.rooms || targets != r.targets {
+    if !r.computer || next != r.rooms || targets != r.targets || schedules != r.schedules {
         let was = r.computer;
+        let old_schedules = std::mem::replace(&mut r.schedules, schedules);
         let rooms = std::mem::replace(&mut r.rooms, next);
         let old = std::mem::replace(&mut r.targets, targets);
         r.computer = true;
         if let Err(e) = r.save(h) {
             r.computer = was;
+            r.schedules = old_schedules;
             r.rooms = rooms;
             r.targets = old;
             return Err(e);

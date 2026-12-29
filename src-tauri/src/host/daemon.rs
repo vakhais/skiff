@@ -63,11 +63,13 @@ pub fn run(registry: PathBuf) -> Result<(), String> {
     host.recover_finales()?;
     host.advance();
     host.watch_requests();
+    super::remote::watch_routines(&host);
     host.watch_folders();
     host.watch_effects();
     // Production uses this standalone daemon, not the embedded smoke host.
     // Resume only an explicitly enabled computer share with its original key.
     super::remote::resume(&host);
+    super::remote::notices::watch(&host);
     publish(&file, port, &host.token)?;
     #[cfg(unix)]
     graceful_shutdown(host.clone());
@@ -93,7 +95,7 @@ fn connect(from: Option<i64>, events: bool) -> Result<(Socket, Value), String> {
     let (mut ws, _) = tungstenite::client(format!("ws://127.0.0.1:{port}/"), stream)
         .map_err(|e| e.to_string())?;
     ws.send(tungstenite::Message::text(
-        json!({"hello":{"token":data["token"],"from":from,"events":events}}).to_string(),
+        json!({"hello":{"token":data["token"],"from":from,"events":events,"desktop":events.then(std::process::id)}}).to_string(),
     ))
     .map_err(|e| e.to_string())?;
     let welcome = read(&mut ws)?["welcome"].clone();

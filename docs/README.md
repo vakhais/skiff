@@ -10,7 +10,7 @@ v0.5.2 기본 작업 화면은 [차콜 디자인과 대화 흐름](design/CHARCO
 
 [실행 방법](../README.md) · [프로토타입 사용법](../prototype/README.md)
 
-[봇과 루틴](06-bot-routine.md)은 실제 대화와 수동 실행까지 지원한다. 예약 실행은 후속 단계다. 예시 데이터로 화면과 조작 흐름을 확인할 수 있다. 네이티브 앱에서는 [Codex·Claude Code·Antigravity 대화](17-agent-connections.md)를 시작하고 이 PC의 프로젝트에 등록한 [레포와 Git 이력](08-workspace-tools.md)을 확인할 수 있다.
+[봇과 루틴](06-bot-routine.md)은 대화와 수동 실행을 지원한다. v0.6.0부터 봇 대화로 일정을 저장하면 창을 닫아도 실행 컴퓨터의 데몬이 예약을 처리한다. [예약 중 승인과 질문](06-bot-routine.md#v060--3단계-예약-중-승인과-질문)은 실행 컴퓨터와 페어링한 컴퓨터 어느 쪽에서든 처리할 수 있다. 봇마다 [다른 기기의 도구와 워커](06-bot-routine.md#v060--4단계-다른-기기-도구와-봇-워커)를 허용할 수 있다. 예시 데이터로 화면과 조작 흐름을 확인할 수 있다. 네이티브 앱에서는 [Codex·Claude Code·Antigravity 대화](17-agent-connections.md)를 시작하고 이 PC의 프로젝트에 등록한 [레포와 Git 이력](08-workspace-tools.md)을 확인할 수 있다.
 
 Skiff는 여러 AI 코딩 세션과 자동화 봇을 한곳에서 운영하고, 작업 근거와 변경 결과를 직접 확인하는 개인용 개발 환경이다. 한 PC에서 시작하고 필요할 때 다른 작업 PC를 연결한다.
 

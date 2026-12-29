@@ -2073,7 +2073,9 @@ impl Host {
     pub(super) fn used_slots(&self, running: &std::collections::HashSet<String>) -> usize {
         let children = self.delegated_active.lock().unwrap().iter()
             .filter(|(main, child)| child.as_ref().is_some_and(|c| c != *main && running.contains(c))).count();
-        running.len().saturating_sub(children).max(agent::active())
+        // Bot workers run alongside their provider. Count from admission
+        // through teardown, including the gap before the CLI enters ACTIVE.
+        (running.len().saturating_sub(children) + self.tools.running_bot_workers()).max(agent::active())
     }
     /// Permissions, free folders and slots also change without a turn ending.
     pub(super) fn watch_requests(self: &Arc<Self>) {

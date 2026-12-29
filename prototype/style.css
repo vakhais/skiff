@@ -1934,7 +1934,7 @@ dialog.palette::backdrop{background:none;backdrop-filter:none}
 /* One form for the panel and the pages */
 .botForm{display:block;font-size:13px}
 .botInfo .botForm{padding:0 8px}
-.botForm>label:not(.setLine),.botForm .routineTarget>label,.botForm .timeField,.botForm fieldset{display:block;min-width:0;margin:0 0 12px;padding:0;border:0;font-size:12px;line-height:18px;color:var(--fg3)}
+.botForm>label:not(.setLine),.botForm .routineTarget>label,.botForm .routineTiming label:not(.setLine,[for]),.botForm .timeField,.botForm fieldset{display:block;min-width:0;margin:0 0 12px;padding:0;border:0;font-size:12px;line-height:18px;color:var(--fg3)}
 .botForm legend{padding:0}
 .botForm label:not(.setLine)>small{display:block;font-size:12px;line-height:17px}
 .botForm :is(input:not([type=checkbox],[type=radio]),textarea,label:not(.setLine)>select){display:block;width:100%;margin-top:4px;border:1px solid transparent;border-radius:6px;background-color:color-mix(in srgb,var(--fg) 7%,transparent);font-size:13px;line-height:20px;color:var(--fg)}
@@ -1946,6 +1946,17 @@ dialog.palette::backdrop{background:none;backdrop-filter:none}
 .botForm .setLine{border:0;min-height:36px;padding:3px 0;color:var(--fg)}
 .botForm .setLine+label:not(.setLine){margin-top:12px}
 .botForm .timeField>div{position:relative}
+.routineTiming{grid-column:1/-1;min-width:0}
+.routineMoment{gap:10px;align-items:flex-end;flex-wrap:wrap}
+.routineMoment>div{flex:1 1 104px;min-width:0}
+.routineTiming .setLine small{display:block;color:var(--fg3);font-size:12px}
+.routinePolicy{margin-block:6px 12px}
+.routinePolicy summary{font-size:12px;color:var(--fg2)}
+.routinePolicy>label:first-of-type{margin-top:8px}
+#routine .botFormEnd{flex-wrap:wrap}
+#routine[aria-busy=true] button[type=submit]{opacity:.6}
+@container botPage (min-width:601px){.botPage>div:not(.narrow) #routine>[data-field=bot]{grid-area:1/3}}
+.botPage .routineTiming{max-width:460px}
 #routineTime{padding-right:34px;font-variant-numeric:tabular-nums}
 .botForm [data-clock]{position:absolute;inset:1px 1px auto auto;width:28px;height:28px;color:var(--fg2)}
 .botForm [data-clock][aria-expanded=true]{background:var(--sel);color:var(--fg)}
@@ -1976,7 +1987,7 @@ dialog.palette::backdrop{background:none;backdrop-filter:none}
 .routineMode>.ic{flex:none}
 .botTitle h2{font-size:16px;font-weight:600;line-height:24px;margin:0}
 .botRoutine{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) 46px 96px 46px 30px;align-items:center;gap:12px;width:100%;min-height:40px;border-top:1px solid var(--border);font-size:12px;color:var(--fg3);border-radius:0;font-variant-numeric:tabular-nums}
-.botRoutine.manual{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) 46px 96px 54px}
+.botRoutine.manual{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) 98px 96px 54px}
 .botRoutine>button:first-child{height:39px;font-size:13px;color:var(--fg);background:none}
 .botRoutine.manual>button:first-child,.botRoutine.manual>.routineLast{min-width:0;height:50px;display:grid;align-content:center;text-align:start;justify-items:stretch;gap:2px}
 .botRoutine.manual>span:nth-child(2){color:var(--fg2)}
@@ -1997,6 +2008,7 @@ dialog.palette::backdrop{background:none;backdrop-filter:none}
  .botRoutine.manual,.botRoutine.run{grid-template-columns:minmax(0,1fr) 46px 54px}
  .botRoutine.manual{grid-template-columns:minmax(0,1fr) 88px 44px;gap:6px}
  .botRoutine.manual>span:nth-child(3){display:none}
+ .botRoutine.manual>button:first-child small{max-width:100%}
  .botRoutine>span:is(:nth-child(2),:nth-child(4)):not(.run>:nth-child(4)){display:none}
  .botPage>div:not(.narrow) .botForm{grid-template-columns:minmax(0,1fr)}
 }

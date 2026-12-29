@@ -17,10 +17,10 @@ function publish(name,data){
  if(win)ssh('umask 077; set -C; test ! -e '+f+' && cat > '+f+'.tmp && mv '+f+'.tmp '+f,JSON.stringify(data));
  else{fs.writeFileSync(f+'.tmp',JSON.stringify(data),{flag:'wx',mode:0o600});fs.renameSync(f+'.tmp',f)}
 }
-async function barrier(name,data,check=async()=>{}){
+async function barrier(name,data,check=async()=>{},maxPolls=230){
  publish(name,data);
  const f=exchange+'/'+other+'-'+name,err=exchange+'/'+other+'-error';
- for(let n=0;n<230;n++){
+ for(let n=0;n<maxPolls;n++){
   await check();
   const s=win?ssh('if test -f '+err+';then printf abort;elif test -f '+f+';then cat '+f+';fi'):
    fs.existsSync(err)?'abort':fs.existsSync(f)?fs.readFileSync(f,'utf8'):'';

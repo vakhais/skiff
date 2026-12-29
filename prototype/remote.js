@@ -140,7 +140,10 @@ const remoteUI=(()=>{
    if(host.sessionSync!==2||host.botSync!==1)throw Error('대화 동기화를 위해 이 컴퓨터의 Skiff 데몬을 업데이트해 주세요.');
    const localOnly=!enable&&!host.computer;
    const {items,targets,sessions}=catalog(localOnly);
-   const key=JSON.stringify([localOnly,items,targets]),history=[],advance=[];
+   if(items.some(v=>v.home&&(v.deviceTools||v.workerLimit))&&host.botTools!==1)throw Error('봇의 기기 도구와 워커 설정을 적용하려면 Skiff 데몬을 업데이트하세요.');
+   const schedules=botClock.catalog(state,host.id);
+   if(schedules.length&&host.routineSync!==1)throw Error('예약을 실행하려면 Skiff 데몬을 업데이트하세요.');
+   const key=JSON.stringify([localOnly,items,targets,schedules]),history=[],advance=[];
    for(const {id,parent} of items){
     const s=sessions.get(id);
     if(localOnly||!s||privateIds.has(id)||privateIds.has(parent))continue;
@@ -154,7 +157,7 @@ const remoteUI=(()=>{
     advance.push([id,{messages:new WeakRef(messages),index}])
    }
    if(enable||key!==catalogKey||history.length){
-    const result=await api('catalog',{version:2,botSync:1,items,targets,history,enable,localOnly});
+    const result=await api('catalog',{version:2,botSync:1,items,targets,history,enable,localOnly,schedules});
     if(result.disabled){catalogKey='';return}
     if(result.sessionSync!==2)throw Error('이 컴퓨터의 Skiff 데몬을 업데이트해 주세요.');
     catalogKey=key;
@@ -174,8 +177,9 @@ const remoteUI=(()=>{
  }
  // Never leave the last rename, completed message or new session in a
  // WebView timer after the user closes the owner window.
- async function flushPending(){
+ async function flushPending(force=false){
   if(!(status?.computer||status?.botSync)||desktop.child)return;
+  if(force===true)catalogKey='';
   clearTimeout(flushTimer);flushTimer=null;
   await publish()
  }
@@ -381,6 +385,7 @@ const remoteUI=(()=>{
   }
  }
  async function adopt(st){
+  const runs=st.routineSync===1&&botClock.adopt(state,st.rooms);
   let added=false;
   for(const r of st.rooms){
    if(!r.session||(!r.pending&&!r.pendingComposer&&!r.pendingProvider)||!localRoots.some(t=>t.id===r.root))continue;
@@ -411,6 +416,10 @@ const remoteUI=(()=>{
    }
    composerAcks.set(s,c.rev);added=true
   }
+  if(runs){
+   await save();
+   routineUI.repaint()
+  }
   if(added){
    // Store the host session before acknowledging a peer-created identity.
    await save();await hostStore.flush();catalogKey=''
@@ -418,7 +427,7 @@ const remoteUI=(()=>{
  }
  async function readLocal(){
   let st=await api('status');
-  const wasReady=!!status;
+  const wasReady=!!status,previousClocks=status?.schedules;
   status=st;privateIds=new Set(st.private||[]);queue.sift();
   conversations.status(st);
   await adopt(st);
@@ -426,6 +435,7 @@ const remoteUI=(()=>{
    const old=catalogKey;await publish();
    if(old!==catalogKey){st=await api('status');status=st;await adopt(st)}
   }else catalogKey='';
+  if(wasReady&&JSON.stringify(previousClocks)!==JSON.stringify(st.schedules))routineUI.repaint();
   for(const el of $$('[data-device-name]')){
    const device=st.devices[el.dataset.deviceName];
    if(device)el.textContent=device.name
@@ -2153,7 +2163,7 @@ const remoteUI=(()=>{
   // A pre-restore notification cannot publish a blank project catalog.
   // Startup and reconnect use the same ordered cursor as live deliveries.
   if(!status)return;
-  if(isLocalBot(e.session)&&(e.body.prompt||e.body.approval||e.body.done||e.body.resolved)){
+   if(isLocalBot(e.session)&&(e.body.prompt||e.body.approval||e.body.question||e.body.done||e.body.resolved)){
    liveBots.background(e);
    if(!e.body.catalogChanged){
     reloadLocal().catch(e=>console.warn('bot state',String(e)));
@@ -2191,5 +2201,6 @@ const remoteUI=(()=>{
  const takesAsk=r=>queues(r)&&!!r.hosted&&!r.unmade&&!r.offline&&!r.parent&&takesCites(r.peer);
  return {keeps,pickFrom,searches,read,texts,text,restores:takesRestores,restoreCall,applies,asks:takesAsk,asking:key=>!!queue.edit(key)?.ask,free,ask,
   restored:key=>{if(active?.key===key&&active.rows&&$('#peerLog'))paint(active,active.rows)},cites:takesCites,cite:(peer,request)=>rpc(peer,{...request,op:'cite'}),search:searchPeer,repaint:()=>active&&updatePeerDock(active),earlier,mode,resume,notes,reviewable,restoreDirect,forget:uid=>cursors.delete(uid),reloadPeer:peer=>refreshPeer(feeds.get(peer)),
+  scheduleStatus:()=>status,localStatus:reloadLocal,
   machine,registeredAt,start,sharesLocal,offline,pendingPeer,mountDirect,peers:()=>status?.peers||{},changed,flushPending,hostEvent,isLocalBot,repaintTree,makePrivate,isPrivate,privacyButton,targets,title:titleOf,statusOf,rooms:()=>rooms,current:()=>active?.botThread?null:active,botRoom:()=>active?.botThread?active:null,sendBot,loadBot,keyOf,inline,tree,leave,bookmark,revisit,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
 })();

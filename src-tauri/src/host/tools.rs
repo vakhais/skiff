@@ -68,9 +68,13 @@ pub(super) struct Runtime {
     tabs: browser::Tabs,
     checks: Mutex<HashMap<String, Check>>,
     leases: Mutex<HashMap<String, bridge::Lease>>,
+    bot_workers: bridge::Workers,
     pub(super) port: std::sync::atomic::AtomicU16,
 }
 impl Runtime {
+    pub(super) fn running_bot_workers(&self) -> usize {
+        self.bot_workers.running()
+    }
     /// Drops what panels showed paired devices under a grant that has ended.
     pub(super) fn shown_to(&self, still: &dyn Fn(&str, &str, &Value) -> bool) {
         self.results.keep(still);
@@ -79,7 +83,9 @@ impl Runtime {
         self.sessions.within(path)
     }
     pub(super) fn update_blocker(&self) -> Option<&'static str> {
-        if self.browsers.active() {
+        if self.running_bot_workers() > 0 {
+            Some("blocked_run")
+        } else if self.browsers.active() {
             Some("blocked_browser")
         } else if self.sessions.active() {
             Some("blocked_terminal")

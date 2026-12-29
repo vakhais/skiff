@@ -222,6 +222,9 @@ async function exercise({page,resize,capture,widths}){
  await click('bots');await click('routines');await has('[data-go="routineForm"]');
  await click('routineForm');
  await get('#routine [name=routineName]').fill('아침 업무 확인');
+ await get('[data-select=routineRepeat]').selectOption('daily');
+ await get('#routineInstruction').fill('할 일을 요약해 줘.');
+ await get('#routine [name=armed]').uncheck();
  await get('#routineTime').fill('24:61');
  await get('#routine [type=submit],#routine button.primary').click();
  await has('#routineError');
@@ -246,21 +249,21 @@ async function exercise({page,resize,capture,widths}){
  })));
  await get('.clockFoot .softBtn').click();
  assert.equal(await get('#routineTime').inputValue(),'23:59');
- const bots=get('#routine select');
+ const bots=get('#routine [data-select=routineBot]');
  await bots.click();await has('.selectMenu');await inside();await capture('choices');
  await key('ArrowDown');await key('Enter');await gone(menu);
  assert.equal(await bots.inputValue(),'1');
  await bots.press('Space');await has(menu);await key('ArrowDown');await key('Escape');
  assert.equal(await bots.inputValue(),'1');
  await get('#routine .primary').click();
- await has('[data-go^="routineEdit:"]');
+ await gone('#routine');await has('[data-go^="routineEdit:"]');
  assert.deepEqual(await page.evaluate(()=>{const r=state.routines.at(-1);return [r.time,r.bot]}),['23:59',0]);
  await page.locator('[data-go^="routineEdit:"]').last().click();
  await get('[data-clock]').click();await key('ArrowDown');await key('ArrowRight');await key('ArrowDown');
- await get('#routine .primary').click();await has('[data-go^="routineEdit:"]');
+ await get('#routine .primary').click();await gone('#routine');await has('[data-go^="routineEdit:"]');
  assert.equal(await page.evaluate(()=>state.routines.at(-1).time),'00:00');
  await page.locator('[data-go^="routineEdit:"]').last().click();
- await get('#routineTime').fill('0001');await key('Enter');await has('[data-go^="routineEdit:"]');
+ await get('#routineTime').fill('0001');await key('Enter');await gone('#routine');await has('[data-go^="routineEdit:"]');
  assert.equal(await page.evaluate(()=>state.routines.at(-1).time),'00:01');
  await key('Escape');
  await gone('dialog');
@@ -617,9 +620,21 @@ async function bots({page,resize,capture,widths}){
  await click('botAdd');await has('#bot_name');
  await get('#bot_name').fill('업무 정리');
  await get('#bot_prompt').fill('업무 목록과 진행 상황을 정리해 주세요.');
+ for(const [name,count] of [['botDeviceTools',1],['botWorkers',2]]){
+  const control=get('#botProfile [data-select="'+name+'"]');
+  assert.equal(await control.inputValue(),'0');
+  await control.click();await has('.selectMenu');
+  for(let i=0;i<count;i++)await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');await gone('.selectMenu');
+  assert.equal(await control.inputValue(),String(count))
+ }
  await get('#botProfile input[name=botLink]').check();
  await get('button[form=botProfile]').click();
  await has('#botDraft');await has('[data-go="botLink:0"]');
+ assert.deepEqual(await page.evaluate(()=>{
+  const p=state.botProfiles.find(p=>p.name==='업무 정리');
+  return [p?.deviceTools,p?.workerLimit]
+ }),[true,2]);
  await get('#botDraft').fill('아직 보내지 않은 메모');
  await page.evaluate(()=>{
   agentModels.codex=[{id:'gpt-5.5',name:'GPT-5.5',efforts:['low','medium','high','xhigh']}]
@@ -648,7 +663,7 @@ async function bots({page,resize,capture,widths}){
  await resize(1366,820);await click('routineForm');await has('#routineInstruction');
  await get('#routineName').fill('업무 확인');await get('#routineInstruction').fill('현재 작업 상태를 정리해 줘.');
  assert.ok(await get('select[data-select=routineProject]').inputValue());
- await capture('bot-routine');await get('#routine .primary').click();
+ await capture('bot-routine');await get('#routine .primary').click();await gone('#routine');
  await get('[data-go^="routineEdit:"]:visible').click();await has('[data-go^="runRoutine:"]');
  await get('[data-go^="runRoutine:"]').click();await has('#peerLog .reply:not(.live)');
  assert.equal(await page.locator('#peerLog .mine').count(),1);
@@ -659,6 +674,31 @@ async function bots({page,resize,capture,widths}){
  assert.ok((await entry.innerText()).includes('완료'));
  await entry.click();await has('#botDraft');
  assert.ok(await page.evaluate(()=>!!currentThread().runId),'the last result opens in its original conversation');
+ await get('#botDraft').fill('매주 금요일 오후 6시에 이번 주 업무를 요약해 줘.');
+ await get('#botDraft').press('Enter');await has('#routine');
+ assert.equal(await get('[name=routineRepeat]').inputValue(),'weekly');
+ assert.equal(await get('[name=weekday]').inputValue(),'5');
+ await get('.routinePolicy summary').click();
+ for(const [w,h] of [[1366,820],[1024,720],[820,720],[390,844]]){
+  await resize(w,h);await has('#routine');await capture('bot-clock-'+w);
+  assert.ok(await page.evaluate(()=>['.botInfo','#routine','.routineTiming','.routineMoment','.botFormEnd'].every(sel=>{
+   const el=document.querySelector(sel);return el&&el.scrollWidth<=el.clientWidth+1
+  })),'routine overflow '+w)
+ }
+ await resize(1366,820);await click('routineCancel');await gone('#routine');
+ assert.match(await get('#botDraft').inputValue(),/매주 금요일/);
+ await click('routines');await click('routineForm');
+ await get('#routineName').fill('주간 요약');
+ await get('[name=routineRepeat]').selectOption('once');
+ await get('#routine [name=armed]').uncheck();
+ await get('#routineInstruction').fill('이번 주 업무를 요약해 줘.');
+ await get('#routine [data-select=routineBot]').selectOption('1');
+ for(const [w,h] of [[1366,820],[390,844]]){
+  await resize(w,h);await capture('bot-clock-list-'+w);
+  assert.ok(await page.evaluate(()=>document.getElementById('routine').scrollWidth<=document.getElementById('routine').clientWidth+1),'list form overflow '+w)
+ }
+ await resize(1366,820);await get('#routine .primary').click();await gone('#routine');
+ assert.ok(await page.evaluate(()=>state.routines.at(-1).scheduleState==='paused'));
  await click('projects');await has('#draft');assert.deepEqual(errors,[])
 }
 module.exports={exercise,bots,database,terminal};

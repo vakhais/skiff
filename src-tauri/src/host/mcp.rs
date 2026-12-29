@@ -104,11 +104,15 @@ pub(super) fn chat(
     origin: Origin<'_>,
     builtin: Option<&tools::Binding>,
     images: &[String],
+    scheduled: bool,
     send: &(dyn Fn(Value) -> bool + Sync),
 ) -> R<Value> {
     let offered = builtin.filter(|b| b.offered()).map(|b| b.config());
     let role = roles::for_turn(h, &request, origin)?;
     let mut tools = prepare_for(h, &request, origin, offered, role.as_ref())?;
+    if scheduled {
+        tools.get_or_insert_with(Default::default).scheduled = true;
+    }
     let mut guidance = role
         .as_ref()
         .map(roles::Snapshot::guide)
