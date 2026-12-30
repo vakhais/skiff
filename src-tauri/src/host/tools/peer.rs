@@ -27,31 +27,53 @@ pub(in crate::host) fn direct(h: &Host, a: &Value, grant: ToolRoom) -> Result<Va
             .as_ref()
             == Some(&grant)
     };
+    let device_scope = Scope { repo: "@computer".into(), actor: Actor::User, tier: 2, plan: false };
+    let access = |c: &Connection| {
+        // Pair-wide profiles already belong to this computer. Retain a
+        // checkout's own context when the profile explicitly names it.
+        if c.profile.computer_wide && !c.profile.repos.contains(&scope.repo) {
+            &device_scope
+        } else {
+            &scope
+        }
+    };
     let permitted = |c: &Connection| {
         let op = match c.profile.driver {
             Driver::Local | Driver::Ssh => Op::Command,
-            _ if database::available(c, &scope) => Op::Query,
+            _ if database::available(c, access(c)) => Op::Query,
             _ => return false,
         };
-        (grant.device=="local" || c.profile.peer_user) && c.profile.decision(&scope, op) != Policy::Deny
+        (grant.device=="local" || c.profile.peer_user) && c.profile.decision(access(c), op) != Policy::Deny
     };
     let context = json!({"session":grant.session,"project":grant.project,"tier":2});
     let root = tool_root(h,&context)?;
     if a["action"] == "list" {
-        let rows:Vec<_>=list(h)?.into_iter().filter(permitted).map(|c|json!({"id":c.id,"revision":c.revision,"name":c.profile.name,"driver":c.profile.driver,"environment":c.profile.environment})).collect();
+        let mut profiles = list(h)?;
+        if builtin::shell_available(&profiles, &scope) {
+            profiles.insert(0, builtin::connection(&scope, builtin::TERMINAL)?);
+        }
+        let rows: Vec<_> = profiles.into_iter().filter(permitted).map(|c| {
+            let p = &c.profile;
+            let op = if p.driver.sql() { Op::Query } else { Op::Command };
+            let confirm = p.environment == policy::Environment::Production
+                || p.overrides.get(&op) == Some(&Policy::Ask);
+            json!({"id":c.id,"revision":c.revision,"name":p.name,"driver":p.driver,
+                "environment":p.environment,"confirm":confirm})
+        }).collect();
         if !current() {
             return Err(STALE.into());
         }
         return Ok(json!({"connections":rows}));
     }
-    let c = get(
+    let c = builtin::for_user(
         h,
+        &grant.project,
         field(a, "connection")?,
         a["revision"].as_i64().ok_or(INVALID)?,
     )?;
     let valid = || {
         current()
-            && get(h, &c.id, c.revision).is_ok()
+            && builtin::current(h, &c)
             && tool_root(h,&context).is_ok_and(|p| p == root)
     };
     if !permitted(&c) || a["confirmed"] != true || !valid() {
@@ -67,23 +89,14 @@ pub(in crate::host) fn direct(h: &Host, a: &Value, grant: ToolRoom) -> Result<Va
         Some("query") if c.profile.driver.sql() => database::execute(
             h,
             &c,
-            &scope,
+            access(&c),
             Op::Query,
             database::statement(a)?,
             None,
             valid,
         ),
         Some("command") if matches!(c.profile.driver, Driver::Local | Driver::Ssh) => {
-            let cmd = a["command"]
-                .as_str()
-                .filter(|v| {
-                    !v.trim().is_empty()
-                        && v.len() <= 4096
-                        && !v
-                            .chars()
-                            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
-                })
-                .ok_or(INVALID)?;
+            let cmd = terminal::command_text(&a["command"])?;
             // The user typed it and sees what comes back. Nothing repeats it.
             terminal::execute(&c, &root, cmd, valid, || Ok(()), &mut false)
         }

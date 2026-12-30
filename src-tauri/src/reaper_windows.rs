@@ -2,31 +2,10 @@
 //! confirmed descendants so PID reuse cannot redirect cleanup.
 use std::{
     collections::{HashMap, HashSet},
-    mem::size_of,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
 };
-use windows_sys::Win32::{
-    Foundation::{FILETIME, INVALID_HANDLE_VALUE},
-    System::{Diagnostics::ToolHelp::*, Threading::*},
-};
-fn snapshot() -> HashMap<u32, u32> {
-    unsafe {
-        let h = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if h == INVALID_HANDLE_VALUE {
-            return HashMap::new();
-        }
-        let _owner = OwnedHandle::from_raw_handle(h);
-        let mut entry = PROCESSENTRY32W::default();
-        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        let mut table = HashMap::new();
-        let mut ok = Process32FirstW(h, &mut entry);
-        while ok != 0 {
-            table.insert(entry.th32ProcessID, entry.th32ParentProcessID);
-            ok = Process32NextW(h, &mut entry);
-        }
-        table
-    }
-}
+use windows_sys::Win32::{Foundation::FILETIME, System::Threading::*};
+use crate::host::windows_process::snapshot;
 fn process(pid: u32, access: u32) -> Option<(OwnedHandle, u64)> {
     unsafe {
         let raw = OpenProcess(

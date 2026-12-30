@@ -11,31 +11,30 @@ const liveTerm=(()=>{
   try{
    const {owner,profiles}=await localHost().command('tools',{op:'catalog'});
    if(!available()||cur()?.uid!==session||localRoot(cur())?.id!==root.id)return;
-   choices=profiles.filter(({profile:p})=>p.enabled&&p.repos.includes(root.id)&&['local','ssh'].includes(p.driver)&&p.overrides?.command!=='deny')
+   choices=profiles.filter(({profile:p})=>p.enabled&&(p.repos.includes(root.id)||p.driver==='local'&&p.computerWide)&&['local','ssh'].includes(p.driver)&&p.overrides?.command!=='deny')
     .map(({id,revision,profile:p})=>({id,owner,revision,repo:root.id,name:p.name,driver:p.driver,env:p.environment}));
+   const managed=profiles.some(({profile:p})=>p.driver==='local'&&(p.computerWide||p.repos.includes(root.id)));
    const anchor=$('[data-go="termPlus"]')||$('[data-go="termLive"]');
    if(!anchor||ui.settingsPage||dialog.open)return;
+   if(!choices.length&&!managed)return local(owner);
+   if(choices.length===1&&choices[0].driver==='local')return start(choices[0]);
    const items=choices.map((p,i)=>({go:'termLaunch:'+i,icon:p.driver==='ssh'?'Server':'SquareTerminal',label:p.name,
     description:[remoteUI.machine(),p.driver==='ssh'?'SSH':mac?'zsh':'PowerShell',env(p)].join(' · ')}));
-   if(!choices.some(p=>p.driver==='local'))items.unshift({go:'termLocal',label:'로컬 셸 등록 후 열기',icon:'SquareTerminal'});
+   if(!managed)items.unshift({go:'termLocal',label:'기본 터미널',icon:'SquareTerminal'});
    items.push({go:'hostTools:list:all',icon:'Cable',label:'도구 연결 관리',divider:true});
    skiffMenus.list(anchor,items,{choice:true,name:'터미널 연결 · '+root.name,width:256})
   }catch(e){toast(String(e))}
  }
- async function local(){
+ async function local(knownOwner){
   if(busy||!available())return;
-  const repo=localRoot(cur()).id,id=crypto.randomUUID(),session=cur().uid;
+  const repo=localRoot(cur()).id,session=cur().uid;
   const here=()=>available()&&cur().uid===session&&localRoot(cur()).id===repo;
   busy=true;
   try{
-   const {owner}=await localHost().command('tools',{op:'catalog'});
-   if(!here())return;
-   const profile={name:'로컬 터미널',driver:'local',environment:'development',repos:[repo],enabled:true};
-   const {revision}=await localHost().command('tools',{op:'save',id,owner,revision:0,profile});
-   toolSurface.invalidate();
+   const owner=knownOwner||(await localHost().command('tools',{op:'catalog'})).owner;
    if(!here())return;
    busy=false;
-   return start({repo,id,revision,owner,name:profile.name,driver:'local',env:'development'})
+   return await start({repo,id:'@terminal',revision:0,owner,name:'기본 터미널',driver:'local',env:'development'})
   }catch(e){toast(String(e))}finally{busy=false}
  }
  const env=p=>({production:'운영',development:'개발',staging:'스테이징'})[p.env];

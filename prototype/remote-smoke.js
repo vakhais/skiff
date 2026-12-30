@@ -460,8 +460,8 @@
      check(!editor.value,'SQL draft crossed connections');
      editor.value='SELECT label FROM qa_records WHERE id=11';editor.dispatchEvent(new Event('input'));
      const run=$(sel+'button.primary');run.click();
-     check(run.textContent.includes('이번만')&&$(sel+'[role=status]').textContent.includes(row.name),'remote SQL target');
-     run.click();await until(()=>!run.disabled,'remote query');
+     check(run.disabled&&!run.textContent.includes('이번만'),'one direct SQL request');
+     await until(()=>!run.disabled,'remote query');
      check($(sel+'.peerOutput').textContent.includes('검증 11'),'remote result '+driver)
     }
     check(markers.size===3,'three distinct SQL endpoints');
@@ -498,7 +498,7 @@
      const pick=$(sel+'select');
      if(!pg){pick.selectedIndex=[...pick.options].findIndex(o=>o.textContent.includes('local'));pick.onchange()}
      $(sel+'textarea').value=pg?sql:'echo UI_OK';
-     const run=$(sel+'button.primary');run.click();check(run.textContent.includes('이번만'),'confirmation');run.click();
+     const run=$(sel+'button.primary');run.click();check(run.disabled&&!run.textContent.includes('이번만'),'one direct request');
      await until(()=>!run.disabled,'remote result');
      if(!$(sel+'textarea')){
       await log('remount '+JSON.stringify({tab,active:remoteUI.current()?.tool,offline:remoteUI.current()?.offline}));

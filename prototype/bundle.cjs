@@ -102,6 +102,10 @@ const html = read('index.html')
       }
     }
     if(file==='native-smoke.js'&&process.argv.includes('--smoke')&&process.env.SKIFF_UPDATE_TEST==='1')code=read('update-smoke.js');
+    if(process.argv.includes('--smoke')&&process.env.SKIFF_RESTART_TEST&&process.env.SKIFF_ROUTE_TEST==='1'){
+      if(file==='native-smoke.js')code=read('route-smoke.js');
+      if(file==='browser.js')code=code.replace('return {openDevice,device,','return {probe:step=>native(current(),step),openDevice,device,');
+    }
     if(file==='native-smoke.js')code='workspaceReady.then(()=>{\n'+code+'\n});';
     scripts.push("'sha256-" + createHash('sha256').update(code).digest('base64') + "'");
     return '<script>' + code + '</script>';

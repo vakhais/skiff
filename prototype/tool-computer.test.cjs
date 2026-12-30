@@ -97,8 +97,8 @@ test('the computer of the conversation is the default, other sessions are folded
   assert.match(open,new RegExp('webComputer:device:'+kind+':mac'));
   assert.ok(fold.startsWith('<details><summary>'));
   assert.ok(fold.includes(encodeURIComponent('mac/chat/1')));
-  assert.ok(!open.includes('webComputer:device:'+kind+':"')&&fold.includes('webComputer:device:'+kind+':"'));
-  assert.doesNotMatch(open,/기기 단위|프로젝트 연결|연결 관리/);
+  assert.ok(!html.includes('webComputer:device:'+kind+':"'));
+  assert.doesNotMatch(html,/기기 단위|프로젝트 연결|연결 관리|공용 연결/);
   assert.equal(open.match(/Desk/g).length,1);
   assert.equal(open.match(/aria-current/g).length,1);
   assert.ok(!html.includes('webComputer:keep')&&!html.includes('webComputer:release'))
@@ -113,7 +113,8 @@ test('a paired conversation shows its own host once and preserves independent sc
   const html=t.see(kind),open=html.replace(t.folded(html),'');
   for(const name of ['Desk','Mac','Lab'])assert.equal(open.split(name).length,2);
   assert.match(open,/Mac<span[^>]*>대화 기기/);
-  assert.ok(t.folded(html).includes('webComputer:device:'+kind+':mac'));
+  assert.ok(!html.includes('webComputer:device:'+kind+':mac'));
+  assert.equal(t.folded(html),'');
   t.tool.action('device:'+kind+':mac');
   assert.equal(t.tool.selected(kind).independent,true);
   t.tool.action('default:'+kind);

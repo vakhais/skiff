@@ -25,7 +25,7 @@ function pane(){
  box.querySelectorAll=()=>[cancel,run];
  return {box,select,edit,adder,run,info,out}
 }
-function paired({tool='sql',cites=1,answer,find=()=>null}={}){
+function paired({tool='sql',cites=1,answer,confirm,find=()=>null}={}){
  const asked=[],added=[],notes=[],chosen={now:null},waits=[];
  const source=fs.readFileSync(path.join(__dirname,'remote.js'),'utf8'),end=source.lastIndexOf(' return {keeps,');
  assert.ok(end>0);
@@ -46,7 +46,7 @@ function paired({tool='sql',cites=1,answer,find=()=>null}={}){
   localHost:()=>({command:async(kind,a)=>{
    const q=a.request;asked.push(q);
    if(q?.op!=='projectTool')return {};
-   if(q.action==='list')return {connections:[{id:DB,revision:3,name:'db',driver:'postgres',environment:'dev'},{id:SHELL,revision:2,name:'sh',driver:'local',environment:'dev'}]};
+   if(q.action==='list')return {connections:[{id:DB,revision:3,name:'db',driver:'postgres',environment:'dev',confirm},{id:SHELL,revision:2,name:'sh',driver:'local',environment:'dev',confirm}]};
    if(answer)return answer(q,waits);
    return q.action==='query'?{columns:['id','name'],rows:[['1','a'],['2','b']],result:'r1'}:{stdout:'one\r\ntwo',stderr:'',exitCode:0,durationMs:1,result:'o1'}
   }})},'now queueWait refreshRequests teamPhases');
@@ -54,6 +54,24 @@ function paired({tool='sql',cites=1,answer,find=()=>null}={}){
  room.tool=tool;
  return {remote,room,asked,added,notes,chosen,waits}
 }
+for(const tool of ['sql','shell'])test(tool+' normal paired request runs once and explicit confirmation still waits',async()=>{
+ for(const confirm of [true,false]){
+  const t=paired({tool,confirm}),p=pane();
+  await t.remote.mountDirect(t.room,p.box);
+  p.run.click=()=>p.run.onclick();
+  const enter=repeat=>p.edit.onkeydown({key:'Enter',ctrlKey:true,repeat,preventDefault(){},stopPropagation(){}});
+  p.edit.value=tool==='sql'?'select 1':'echo ok';p.edit.oninput();
+  enter(false);enter(true);
+  if(confirm){
+   assert.deepEqual(t.asked.map(q=>q.action),['list']);
+   assert.match(p.run.textContent,/이번만/);enter(false)
+  }
+  assert.ok(p.run.disabled);enter(false);
+  await settle();enter(true);
+  assert.deepEqual(t.asked.map(q=>q.action),['list',tool==='sql'?'query':'command']);
+  assert.equal(t.asked[1].confirmed,true)
+ }
+});
 for(const tool of ['sql','shell'])test(tool+' Escape disarms without sending or losing a draft',async()=>{
  const t=paired({tool}),p=pane();
  await t.remote.mountDirect(t.room,p.box);

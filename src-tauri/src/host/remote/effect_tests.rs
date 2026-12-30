@@ -24,6 +24,7 @@ struct Pair {
     target: Arc<Host>,
     run: String,
     connection: Value,
+    handle: String,
     net: Arc<Mutex<Net>>,
     /// Every request as it left.
     sent: Arc<Mutex<Vec<Value>>>,
@@ -84,9 +85,8 @@ impl Pair {
         let run = uid();
         source.running.lock().unwrap().insert(run.clone());
         let (binding, key) = Self::bind(&source, &run);
-        let pair = Self { dir, source, target, run, connection, net, sent, _binding: binding, key };
-        pair.list();
-        pair
+        let handle = Self::list(&source, &key);
+        Self { dir, source, target, run, connection, handle, net, sent, _binding: binding, key }
     }
     fn bind(source: &Arc<Host>, run: &str) -> (tools::Binding, Value) {
         let request = ChatRequest {
@@ -97,18 +97,22 @@ impl Pair {
         let key = binding.config()["env"]["SKIFF_LOOKUP_KEY"].clone();
         (binding, key)
     }
-    fn list(&self) {
-        let rows = tools::call(&self.source, &json!({"key":self.key,"name":"list_connections","arguments":{}})).unwrap();
+    fn list(source: &Arc<Host>, key: &Value) -> String {
+        let rows = tools::call(source, &json!({"key":key,"name":"list_connections","arguments":{}})).unwrap();
         let mut remote = rows["connections"].as_array().unwrap().iter().filter(|v| v["remote"] == true);
         let shell = remote.next().expect("target shell");
-        assert_eq!(shell["connection"], "r1");
+        let handle = shell["connection"].as_str().unwrap();
+        assert!(handle.starts_with('r') && handle.len() == 33 && handle[1..].bytes().all(|c| c.is_ascii_hexdigit()));
+        let legacy = json!({"key":key,"name":"connection_status","arguments":{"connection":"r1"}});
+        assert!(tools::call(source, &legacy).is_err());
         assert_eq!(shell["computer"], "Lab computer");
         assert_eq!(shell["name"], "Lab shell");
         assert!(remote.next().is_none());
+        handle.to_owned()
     }
     /// One call of the agent. The user answers what it asks.
     fn command(&self, line: &str, decision: &str) -> R<Value> {
-        let request = json!({"key":self.key,"name":"run_command","arguments":{"connection":"r1","command":line}});
+        let request = json!({"key":self.key,"name":"run_command","arguments":{"connection":self.handle,"command":line}});
         std::thread::scope(|s| {
             let call = s.spawn(|| tools::call(&self.source, &request));
             while !call.is_finished() {
@@ -176,7 +180,7 @@ fn both_computers_record_one_confirmed_command() {
 fn the_state_of_a_computer_wide_connection_needs_no_repository() {
     let p = Pair::new();
     with_test_tool_run(&p.run, || {
-        let status = json!({"key":p.key,"name":"connection_status","arguments":{"connection":"r1"}});
+        let status = json!({"key":p.key,"name":"connection_status","arguments":{"connection":p.handle}});
         let reply = tools::call(&p.source, &status).unwrap();
         assert!(reply.to_string().contains("policy"), "{reply}");
         // The grant still decides, also for a read.
@@ -331,7 +335,7 @@ fn an_older_computer_still_works_without_a_call_id() {
         assert!(serve(&old).unwrap()["approval"].is_string());
         for (field, value) in [
             ("session", json!(format!("@computer:{}", uid()))), ("visit", json!(uid())),
-            ("arguments", json!({"connection":"r1","command":"echo 1 >> ran.txt; echo more"})), ("call", json!(uid())),
+            ("arguments", json!({"connection":p.handle,"command":"echo 1 >> ran.txt; echo more"})), ("call", json!(uid())),
         ] {
             let mut a = yes.clone();
             a[field] = value;
@@ -353,7 +357,7 @@ fn an_older_computer_still_works_without_a_call_id() {
             let mut a = with("method", json!("query_database"));
             a["id"] = json!(id);
             a["revision"] = json!(1);
-            a["arguments"] = json!({"connection":"r1","sql":"select 1"});
+            a["arguments"] = json!({"connection":p.handle,"sql":"select 1"});
             a
         };
         let confirm = |a: &Value| {

@@ -6,7 +6,7 @@ use uuid::Uuid;
 fn host(dir: &Path) -> Arc<Host> {
     Arc::new(
         Host::new(
-            Store::open(&dir.join("host.db")).unwrap(),
+            Store::open(&dir.join(crate::host::STORE_FILE)).unwrap(),
             dir.join("registry.json"),
         )
         .unwrap(),
@@ -99,10 +99,21 @@ fn typed_browser_addresses_remember_old_personal_shortcuts_only() {
     let mut req=json!({"op":"browser","action":"access","owner":h.id,"id":id,
                        "revision":1,"repo":"app","session":"one"});
     assert_eq!(send(&h,&req).unwrap()["personal"],true);
+    let site="https://example.test";
+    let device=json!({"op":"browser","action":"access","owner":h.id,"id":Uuid::new_v4(),
+        "revision":0,"repo":"@computer","previewOrigin":site});
+    assert_eq!(send(&h,&device).unwrap()["personal"],true);
+    assert_eq!(catalog(&h).unwrap()["profiles"][0]["shortcut"],true);
+    assert!(preview_destination(&h.registry,site));
+    assert!(web_destination(&h,"example.test",443));
+    assert!(!builtin::unregistered(&h,site));
     save["revision"]=json!(1);
     send(&h,&save).unwrap();
     req["revision"]=json!(2);
     assert_eq!(send(&h,&req).unwrap()["personal"],false);
+    assert!(send(&h,&device).is_err());
+    assert!(!preview_destination(&h.registry,site));
+    assert!(!web_destination(&h,"example.test",443));
     for extra in [json!({"name":"Docs"}),json!({"main":true}),json!({"peerBrowser":true}),
                   json!({"overrides":{"capture":"deny"}}),json!({"environment":"staging"})] {
         let (_fixture,h)=setup();

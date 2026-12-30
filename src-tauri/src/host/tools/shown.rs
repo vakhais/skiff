@@ -255,7 +255,7 @@ pub(in crate::host) fn held(h: &Host, device: &str, repo: &str, worker: Option<&
 /// Name and place of a connection, while its data may go to this role now.
 /// `shared` when a paired device takes part in the conversation.
 pub(in crate::host) fn quotable(h: &Host, repo: &str, worker: bool, shared: bool, kind: &str, src: &Value) -> Result<(String, String)> {
-    let c = get(h, field(src, "id")?, src["revision"].as_i64().ok_or(STALE)?)?;
+    let c = builtin::for_user(h, repo, field(src, "id")?, src["revision"].as_i64().ok_or(STALE)?)?;
     check_repo(h, repo, 2)?;
     let scope = Scope { repo: repo.into(), actor: if worker { Actor::Worker } else { Actor::Main }, tier: 2, plan: false };
     let ok = |op| c.profile.decision(&scope, op) != Policy::Deny;

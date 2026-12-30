@@ -81,7 +81,7 @@ fn read(ws: &mut Socket) -> Result<Value, String> {
     let frame = ws.read().map_err(|e| e.to_string())?;
     serde_json::from_slice(&frame.into_data()).map_err(|e| e.to_string())
 }
-fn connect(from: Option<i64>, events: bool) -> Result<(Socket, Value), String> {
+pub(super) fn connect(from: Option<i64>, events: bool) -> Result<(Socket, Value), String> {
     let file = ENDPOINT.get().ok_or("missing daemon path")?;
     let data: Value = serde_json::from_slice(&fs::read(file).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;

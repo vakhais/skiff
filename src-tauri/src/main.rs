@@ -155,6 +155,15 @@ fn main() {
     }
     let builder = tauri::Builder::default();
     let builder = builder.setup(|app| {
+            // WebView2 has created the main test window in its disposable
+            // directory. Let child WebViews select their own isolated network
+            // environments. A release never overrides the caller's settings.
+            #[cfg(all(windows, feature = "smoke"))]
+            if std::env::var_os("SKIFF_RESTART_TEST").is_some()
+                && std::env::var("SKIFF_ROUTE_TEST").as_deref()==Ok("1")
+                && app.get_webview_window("main").is_some() {
+                std::env::remove_var("WEBVIEW2_USER_DATA_FOLDER");
+            }
             #[cfg(windows)]
             if let Some(main) = app.get_webview_window("main") {
                 close_target::install(main.hwnd()?.0 as isize);

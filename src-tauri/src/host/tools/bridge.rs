@@ -1087,15 +1087,7 @@ pub(in crate::host) fn call(h: &Arc<Host>, req: &Value) -> Result<Value> {
                 .all(|k| matches!(k.as_str(), "command" | "connection" | "userTerminal")) =>
         {
             let c = lease.connection(h, field(&req["arguments"], "connection")?)?;
-            let cmd = args
-                .get("command")
-                .and_then(Value::as_str)
-                .filter(|s| {
-                    !s.trim().is_empty()
-                        && s.len() <= 4096
-                        && !s.chars().any(|v| v.is_control() && v != '\n' && v != '\t')
-                })
-                .ok_or(INVALID)?;
+            let cmd = terminal::command_text(&req["arguments"]["command"])?;
             let shared = match args.get("userTerminal") {
                 None => false,
                 Some(v) => v.as_bool().ok_or(INVALID)?,
@@ -1254,7 +1246,11 @@ fn response(
             };
             let target = json!({"type":"object","properties":{"connection":{"type":"string","description":"Short handle from list_connections, e.g. c2"}},"required":["connection"],"additionalProperties":false});
             let mut catalog = json!({"tools":[
-                           tool("list_connections","Skip this lookup when opening a full URL on a named remote browser: use browser_action directly. Otherwise choose by computer, name, driver and environment. Never substitute a different computer. List available Skiff terminal, SSH, database and browser connection handles. Use connection_status for policies and check_connection for a requested live check.",
+                           tool("list_connections",if listed.browser {
+                               "For a full URL on a named remote browser, use browser_action directly. Otherwise list available terminal, SSH, database and browser connections by computer, name, driver and environment. Never substitute a different computer. Use connection_status for policies and check_connection for a requested live check."
+                           } else {
+                               "List available terminal, SSH and database connections by computer, name, driver and environment. Never substitute a different computer. Use connection_status for policies and check_connection for a requested live check."
+                           },
                                json!({"type":"object","properties":{"offset":{"type":"integer","minimum":0}},"additionalProperties":false})),
                            tool("connection_status","Read permissions and last connectivity check. Pass the connection value returned by list_connections. Does not execute anything.",
                                target.clone()),

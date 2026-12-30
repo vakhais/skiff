@@ -1,5 +1,5 @@
-//! Tailnet-only, one authenticated request per WebSocket. The local host
-//! socket and its unrestricted token never leave the machine.
+//! Tailnet-only, one authenticated request per WebSocket. A browser route
+//! can keep its socket for the life of a tab. The local token never travels.
 use super::*;
 use crate::project::workspace::{self, Seat};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
@@ -19,6 +19,7 @@ mod routines;
 pub(super) use routines::watch as watch_routines;
 mod composer;
 mod preview;
+pub(super) mod web;
 mod find;
 mod sessions;
 mod lifecycle;
@@ -447,6 +448,12 @@ fn serve(h: Arc<Host>, sock: TcpStream, ip: Ipv4Addr, epoch: u64) -> R<()> {
     {
         return Err(DENY.into());
     }
+    if request["args"]["op"] == web::PROTOCOL {
+        let route = web::authorize(&h, client, &request, ip, epoch);
+        let reply = web::response(&route);
+        write(&mut ws, sign(&key, json!(["skiff-reply-v1", challenge, reply])))?;
+        return web::serve(&h, ws, route?);
+    }
     let result = (|| -> R<Value> {
         let mut r = h.remote.lock().unwrap();
         if r.epoch != epoch || r.ip.is_none() {
@@ -688,6 +695,9 @@ fn exchange(sock: TcpStream, to: (Ipv4Addr, &str, &str), link: &Value, key: Sign
 /// One signed request and its reply on a connected socket. `sent` is set
 /// before the request leaves, and stays unset when it certainly did not.
 fn converse(sock: TcpStream, (ip, id, pk): (Ipv4Addr, &str, &str), link: &Value, key: SigningKey, args: Value, sent: &std::cell::Cell<bool>) -> R<Value> {
+    authenticated(sock, (ip, id, pk), link, key, args, sent).map(|(_, reply)| reply)
+}
+fn authenticated(sock: TcpStream, (ip, id, pk): (Ipv4Addr, &str, &str), link: &Value, key: SigningKey, args: Value, sent: &std::cell::Cell<bool>) -> R<(Ws, Value)> {
     io(&sock).map_err(lost)?;
     let (mut ws, _) =
         tungstenite::client::client_with_config(format!("ws://{ip}:{}/", port()), sock, Some(config()))
@@ -727,7 +737,7 @@ fn converse(sock: TcpStream, (ip, id, pk): (Ipv4Addr, &str, &str), link: &Value,
     if reply[0] != "skiff-reply-v1" || reply[1] != challenge {
         return Err(DENY.into());
     }
-    Ok(reply[2].clone())
+    Ok((ws, reply[2].clone()))
 }
 
 fn agent_tool(request: &Value) -> bool {
@@ -1045,7 +1055,7 @@ fn settle(h: &Arc<Host>, a: Value) -> R<Value> {
             let catalog = request["op"] == "list";
             if catalog { request["clientName"] = json!(r.display_name()); }
             drop(r);
-            if request["op"] == "pair" {
+            if request["op"] == "pair" || request["op"] == web::PROTOCOL {
                 return Err(DENY.into());
             }
             let mut result = call(&peer, key, request)?;
@@ -2904,11 +2914,15 @@ mod tests {
             "environment":"development","repos":[]}});
         let save = |p:&Value| super::tools::command(&h,&uuid::Uuid::new_v4().to_string(),p.clone()).unwrap();
         save(&profile);
-        assert_eq!(list().unwrap()["connections"],json!([]));
+        let before=list().unwrap();
+        assert_eq!(before["connections"].as_array().unwrap().len(),1);
+        assert_eq!(before["connections"][0]["id"],"@terminal");
         profile["revision"] = json!(1);
         profile["profile"]["computerWide"] = json!(true);
         save(&profile);
-        assert_eq!(list().unwrap()["connections"].as_array().unwrap().len(),1);
+        let after=list().unwrap();
+        assert_eq!(after["connections"].as_array().unwrap().len(),1);
+        assert_eq!(after["connections"][0]["id"],profile["id"]);
         h.remote.lock().unwrap().devices.get_mut("peer").unwrap()["directGeneration"] = json!(2);
         assert!(list().is_err());
         h.remote.lock().unwrap().devices.get_mut("peer").unwrap()["directTools"] = json!(false);
@@ -2932,12 +2946,23 @@ mod tests {
         h.remote.lock().unwrap().devices.get_mut("peer").unwrap()["directTools"]=json!(true);
         let grant=lookup().unwrap();
         let direct=|a:&Value|super::tools::direct(&h,a,grant.clone());
+        let initial=direct(&a).unwrap();
+        let first=&initial["connections"][0];
+        assert_eq!(first["id"],"@terminal");
+        assert_eq!(first["confirm"],false);
+        let mut shell=json!({"session":"s","start":42,"action":"command","command":"echo routed",
+            "connection":"@terminal","revision":0});
+        assert!(direct(&shell).is_err());
+        shell["confirmed"]=json!(true);
+        let reply=direct(&shell).unwrap();
+        assert_eq!(reply["stdout"].as_str().unwrap().trim(),"routed");
         let mut profile=json!({"op":"save","owner":h.id,"id":uuid::Uuid::new_v4(),"revision":0,"profile":{
             "name":"Lab CLI","driver":"local","enabled":true,"main":true,"shared":true,
             "environment":"development","repos":["app"]}});
         let save=|p:&Value|super::tools::command(&h,&uuid::Uuid::new_v4().to_string(),p.clone()).unwrap();
         save(&profile);
         assert_eq!(direct(&a).unwrap()["connections"],json!([]));
+        assert!(direct(&shell).is_err());
         profile["revision"]=json!(1);
         profile["profile"]["peerUser"]=json!(true);
         save(&profile);
@@ -3000,7 +3025,8 @@ mod tests {
         }
         assert!(request(&cmd).is_err(),"worker cannot present the main's handle");
         cmd["id"]=workers["items"][1]["id"].clone();
-        assert!(request(&cmd).unwrap()["approval"].is_string());
+        cmd["arguments"]["command"]=json!(format!("echo {}", "sample".repeat(30)));
+        assert!(request(&cmd).unwrap()["approval"].as_str().unwrap().contains(&"sample".repeat(30)));
         cmd["confirmed"]=json!(true);
         cmd["op"]=json!("agentTool");
         assert!(request(&cmd).is_err(),"a main cannot take over a worker approval");

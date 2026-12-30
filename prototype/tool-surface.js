@@ -17,7 +17,8 @@ const toolSurface=(()=>{
  const settings=kind=>ib('hostTools:list:'+kind,'Settings2',title[kind]+' 연결 관리','flatIc end',15);
  const heading=kind=>'<h3 class="toolHeading row"><span class="cut">'+esc([localRoot(cur())?.name,'연결'].filter(Boolean).join(' '))+'</span>'+(repo()?settings(kind):'')+'</h3>';
  function scope(data,id){
-  const items=data.profiles.filter(r=>r.profile.repos.includes(id)).map(({id:profileId,revision,profile:p,hasPassword,tlsRequired})=>({
+  const items=data.profiles.filter(r=>r.profile.repos.includes(id)||r.profile.driver==='local'&&r.profile.computerWide).map(({id:profileId,revision,profile:p,hasPassword,tlsRequired,shortcut})=>({
+   shortcut:!!shortcut,
    ref:{owner:data.owner,repo:id,id:profileId,revision},name:p.name,driver:p.driver,enabled:p.enabled,
    address:p.address,port:p.port,database:p.database,environment:p.environment,
    hasAccount:!!p.login,hasPassword,tls:!!(p.tls||p.caPem||tlsRequired),
@@ -89,7 +90,7 @@ const toolSurface=(()=>{
     [p.driver==='ssh'?'SSH':navigator.platform.includes('Win')?'PowerShell':'zsh',p.environment==='development'?'':p.env].filter(Boolean).join(' · '),{warn:p.prod,tip:p.name+' · '+p.env}));
   return unavailable('terminal')||panel('terminal',
     innerReturns(3)+
-    choices+toolRow('termLive',rows.length?'Plus':'SquareTerminal',rows.length?'다른 셸 열기…':'터미널 열기…')+toolRow('hostTools:create:ssh','Plus','SSH 연결 추가…'))
+    choices+toolRow('termLive',rows.length?'Plus':'SquareTerminal',rows.length?'다른 셸 열기…':'터미널 열기'))
  }
  function draft(label,text,source){
   const s=cur();

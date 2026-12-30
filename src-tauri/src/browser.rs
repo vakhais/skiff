@@ -10,6 +10,7 @@ use wry::{WebView, WebViewBuilder};
 
 mod external;
 mod snapshot;
+mod route;
 
 #[cfg(feature = "smoke")]
 mod lab;
@@ -35,6 +36,7 @@ pub struct Request {
 
 struct Tab {
     view: WebView,
+    route: Option<crate::host::Route>,
     #[cfg(windows)]
     slot: usize,
     source: Value,
@@ -67,13 +69,13 @@ fn allowed(origin: &Url, raw: &str) -> bool {
 
 // Personal address-bar tabs have no IPC, agent attachment or saved
 // credentials. All other connections stay origin-bound.
-fn can_visit(origin: &Url, preview: Option<&std::path::Path>, raw: &str) -> bool {
+fn can_visit(origin: &Url, preview: Option<&std::path::Path>, routed: bool, raw: &str) -> bool {
     if allowed(origin, raw) { return true; }
     let Some(registry) = preview else { return false };
     if raw.len() > 8192 || raw.contains('\\') || raw.chars().any(char::is_control) { return false; }
     let Ok(dest) = Url::parse(raw) else { return false };
     allowed(&dest, raw)
-        && crate::host::tools::preview_destination(registry, &dest.origin().ascii_serialization())
+        && (routed || crate::host::tools::preview_destination(registry, &dest.origin().ascii_serialization()))
 }
 
 fn rect(bounds: Option<[i32; 4]>) -> Result<wry::Rect> {
@@ -87,7 +89,7 @@ fn rect(bounds: Option<[i32; 4]>) -> Result<wry::Rect> {
     })
 }
 
-fn open(window: &WebviewWindow, req: &Request, permit: &Value) -> Result<Rc<Tab>> {
+fn open(window: &WebviewWindow, req: &Request, permit: &Value, route: Option<crate::host::Route>) -> Result<Rc<Tab>> {
     if TABS.with(|tabs| tabs.borrow().len() >= LIMIT) {
         return Err("열린 브라우저 탭을 닫은 뒤 다시 시도하세요.".into());
     }
@@ -113,21 +115,29 @@ fn open(window: &WebviewWindow, req: &Request, permit: &Value) -> Result<Rc<Tab>
     let popup = window.clone();
     let popup_id = label.clone();
     let direct = preview.is_some();
-    let mut context = wry::WebContext::new(Some(registry.with_file_name("preview")));
+    let routed = route.is_some();
+    if routed != (permit["routed"] == true) { return Err(DENIED.into()); }
+    #[cfg(windows)]
+    let slot = TABS
+        .with(|tabs| (0..LIMIT).find(|i| !tabs.borrow().values().any(|t| t.slot == *i)))
+        .ok_or(CLOSED)?;
+    let data = registry.with_file_name("preview");
+    // A WebView2 environment, not its profile name, sets the network route.
+    #[cfg(windows)]
+    let data = if routed { data.join(format!("via-{slot}")) } else { data };
+    let mut context = wry::WebContext::new(Some(data));
     let builder = WebViewBuilder::new_with_web_context(&mut context);
     // InPrivate WebView2 pages with the same profile can see each other's
     // site state. Use bounded profile names rather than a new disk directory
     // per tab. WKWebView creates a non-persistent store for each child.
     #[cfg(windows)]
-    let (slot, builder) = {
+    let builder = {
         use wry::WebViewBuilderExtWindows;
-        let slot = TABS
-            .with(|tabs| (0..LIMIT).find(|i| !tabs.borrow().values().any(|t| t.slot == *i)))
-            .ok_or(CLOSED)?;
-        (
-            slot,
-            builder.with_profile_name(format!("SkiffPreview{slot}")),
-        )
+        builder.with_profile_name(format!("SkiffPreview{slot}"))
+    };
+    let builder = match &route {
+        Some(route) => route::configure(builder, route)?,
+        None => builder,
     };
     #[cfg(all(feature = "smoke", target_os = "macos"))]
     let builder = if crate::unattended_test() {
@@ -135,8 +145,9 @@ fn open(window: &WebviewWindow, req: &Request, permit: &Value) -> Result<Rc<Tab>
     } else {
         builder
     };
+    let address=route::address(url,route.as_ref())?;
     let view = builder
-        .with_url(url)
+        .with_url(&address)
         .with_bounds(rect(req.bounds)?)
         .with_focused(false)
         .with_visible(false)
@@ -153,7 +164,8 @@ fn open(window: &WebviewWindow, req: &Request, permit: &Value) -> Result<Rc<Tab>
                     let _ = window.run_on_main_thread(move || {
                         let Some(tab) = TABS.with(|m| m.borrow().get(&tab_id).cloned()) else { return };
                         if !tab.visible.get() || tab.preview.is_none() { return; }
-                        if !can_visit(&tab.origin, tab.preview.as_deref(), &dest) || tab.view.load_url(&dest).is_err() {
+                        if !can_visit(&tab.origin, tab.preview.as_deref(), tab.route.is_some(), &dest) ||
+                            route::address(&dest,tab.route.as_ref()).map_or(true, |u|tab.view.load_url(&u).is_err()) {
                             let _ = notify.emit("preview-state", json!({"tab":tab_id,"blocked":true}));
                         }
                     });
@@ -163,8 +175,8 @@ fn open(window: &WebviewWindow, req: &Request, permit: &Value) -> Result<Rc<Tab>
         })
         .with_download_started_handler(|_, _| false)
         .with_navigation_handler(move |dest| {
-            let ok = can_visit(&target, check.as_deref(), &dest);
-            if !ok {
+            let ok = can_visit(&target, check.as_deref(), routed, &dest);
+            if !ok && dest != "about:blank" {
                 let _ = on_block.emit("preview-state", json!({"tab":label,"blocked":true}));
             }
             ok
@@ -181,6 +193,7 @@ fn open(window: &WebviewWindow, req: &Request, permit: &Value) -> Result<Rc<Tab>
         .map_err(|e| format!("미리보기를 열지 못했습니다. {e}"))?;
     Ok(Rc::new(Tab {
         view,
+        route,
         #[cfg(windows)]
         slot,
         origin,
@@ -220,6 +233,7 @@ fn control(
     window: &WebviewWindow,
     req: Request,
     permit: Value,
+    route: Option<crate::host::Route>,
     sender: oneshot::Sender<Result<Vec<u8>>>,
     geometry: oneshot::Sender<Value>,
 ) -> Result<Value> {
@@ -238,7 +252,7 @@ fn control(
     let tab = TABS.with(|m| m.borrow().get(id).cloned());
     let tab = match (req.action.as_str(), tab) {
         ("open", None) => {
-            let t = open(window, &req, &permit)?;
+            let t = open(window, &req, &permit, route)?;
             TABS.with(|m| m.borrow_mut().insert(id.clone(), t.clone()));
             t
         }
@@ -246,8 +260,17 @@ fn control(
         (_, Some(t)) if t.source == req.source => t,
         _ => return Err(CLOSED.into()),
     };
+    if tab.route.as_ref().is_some_and(|r| !r.alive()) {
+        close(id);
+        return Err("선택한 컴퓨터와 연결이 끊겼습니다. 다시 연결한 뒤 페이지를 열어 주세요.".into());
+    }
     let v = &tab.view;
     match req.action.as_str() {
+        #[cfg(feature = "smoke")]
+        "routeProbe" | "routeScroll" | "routeLogin" => {
+            lab::route_probe(&tab, &req.action, sender)?;
+            return Ok(Value::Null);
+        }
         #[cfg(feature = "smoke")]
         "labProbe" | "labLogin" | "labBoard" | "labFilter" => {
             lab::probe(&tab, &req.action, sender)?;
@@ -267,15 +290,15 @@ fn control(
         "reload" => v.reload().map_err(|_| CLOSED)?,
         "navigate" => {
             let dest = req.url.as_deref().ok_or(DENIED)?;
-            if !can_visit(&tab.origin, tab.preview.as_deref(), dest) {
+            if !can_visit(&tab.origin, tab.preview.as_deref(), tab.route.is_some(), dest) {
                 return Err(DENIED.into());
             }
-            v.load_url(dest).map_err(|_| CLOSED)?;
+            v.load_url(&route::address(dest,tab.route.as_ref())?).map_err(|_| CLOSED)?;
         }
         "capture" => {
             if !tab.visible.get()
                 || tab.loading.get()
-                || !can_visit(&tab.origin, tab.preview.as_deref(), &v.url().unwrap_or_default())
+                || !can_visit(&tab.origin, tab.preview.as_deref(), tab.route.is_some(), &v.url().unwrap_or_default())
             {
                 return Err("페이지가 열린 뒤 다시 캡처하세요.".into());
             }
@@ -303,7 +326,7 @@ fn control(
     }
     // Status polls only show addresses. Navigation and captures always check
     // policy independently, including history transitions.
-    let url = v.url().ok().filter(|s| allowed(&tab.origin, s)
+    let url = v.url().ok().map(|u|route::display(u,tab.route.as_ref())).filter(|s| allowed(&tab.origin, s)
         || (tab.preview.is_some() && Url::parse(s).is_ok_and(|u| allowed(&u, s))));
     // A page can change its address without a load. Asking to go somewhere
     // counts too, before the page has started to.
@@ -330,7 +353,7 @@ pub async fn browser_view(window: WebviewWindow, request: Request) -> Result<Val
     let probe = cfg!(feature = "smoke")
         && matches!(
             request.action.as_str(),
-            "labProbe" | "labLogin" | "labBoard" | "labFilter"
+            "labProbe" | "labLogin" | "labBoard" | "labFilter" | "routeProbe" | "routeScroll" | "routeLogin"
         );
     let permit = if external
         || matches!(
@@ -385,13 +408,22 @@ pub async fn browser_view(window: WebviewWindow, request: Request) -> Result<Val
             .await
             .map_err(|_| "개발용 브라우저 연결이 종료되었습니다.")?;
     }
+    let route = if request.action == "open" && permit["routed"] == true {
+        #[cfg(target_os="macos")]
+        route::prepare(&window).await?;
+        let (source, tab) = (request.source.clone(), request.tab.clone());
+        Some(tauri::async_runtime::spawn_blocking(move || crate::host::Route::open(&source, &tab))
+            .await.map_err(|_| CLOSED)??)
+    } else {
+        None
+    };
     let (tx, rx) = oneshot::channel();
     let (image, data) = oneshot::channel();
     let (geometry, elements) = oneshot::channel();
     let w = window.clone();
     window
         .run_on_main_thread(move || {
-            let _ = tx.send(control(&w, request, permit, image, geometry));
+            let _ = tx.send(control(&w, request, permit, route, image, geometry));
         })
         .map_err(|_| CLOSED)?;
     let reply = rx.await.map_err(|_| CLOSED)??;
@@ -435,7 +467,7 @@ mod tests {
             "tauri://localhost",
         ] {
             assert!(!allowed(&u, target));
-            assert!(!can_visit(&u, None, target));
+            assert!(!can_visit(&u, None, false, target));
         }
         for site in ["https://tauri.localhost", "http://ipc.localhost.", "http://example.test:0"] {
             assert!(!allowed(&Url::parse(site).unwrap(), site));

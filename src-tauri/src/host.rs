@@ -17,9 +17,13 @@ use std::{
 
 #[cfg_attr(not(test), allow(dead_code))]
 mod ws;
+#[cfg(windows)]
+pub(crate) mod windows_process;
 pub mod daemon;
 pub(crate) mod update_log;
 mod remote;
+#[allow(unused_imports)]
+pub(crate) use remote::web::Route;
 mod transcript;
 mod search;
 mod intent;
@@ -549,19 +553,25 @@ impl Drop for InLine {
 }
 
 static HOST: OnceLock<Arc<Host>> = OnceLock::new();
+const STORE_FILE: &str = if cfg!(feature = "smoke") { "host-test.db" } else { "host.db" };
+
+fn store_path(registry:&std::path::Path) -> Result<PathBuf,String> {
+    #[cfg(feature="smoke")]
+    if std::env::var("SKIFF_ISOLATED_TEST").as_deref()==Ok("1") {
+        let profile=PathBuf::from(std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").ok_or("missing test profile")?);
+        return Ok(profile.join(STORE_FILE))
+    }
+    Ok(registry.with_file_name(STORE_FILE))
+}
 
 /// Opens the store next to the project registry. Runs once, when the app
 /// starts. The WebSocket endpoint opens with remote access (roadmap 2-3).
 pub fn start(app: &tauri::AppHandle) -> Result<(), String> {
     let registry = crate::project::registry_path(app)?;
     if !cfg!(feature="smoke") || std::env::var_os("SKIFF_DAEMON_TEST").is_some(){return daemon::start(registry)}
-    let db = registry.with_file_name(if cfg!(feature = "smoke") { "host-test.db" } else { "host.db" });
+    let db = store_path(&registry)?;
     #[cfg(feature="smoke")]
-    let db = if std::env::var("SKIFF_ISOLATED_TEST").as_deref()==Ok("1") {
-        let profile=PathBuf::from(std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").ok_or("missing test profile")?);
-        std::fs::create_dir_all(&profile).map_err(|e|e.to_string())?;
-        profile.join("host-test.db")
-    } else {db};
+    if let Some(dir)=db.parent() { std::fs::create_dir_all(dir).map_err(|e|e.to_string())?; }
     let host = Arc::new(Host::new(Store::open(&db)?, registry)?);
     host.recover_finales()?;
     host.advance();

@@ -38,8 +38,40 @@ pub(super) fn probe(
         tab.visible.get()
     );
     let reply = std::sync::Mutex::new(Some(sender));
+    evaluate(tab, &js, reply)
+}
+
+// Only isolated fixtures can observe rendering counters. No user content,
+// login values, selectors from the caller, or arbitrary evaluation.
+pub(super) fn route_probe(
+    tab: &Tab, action: &str, sender: oneshot::Sender<Result<Vec<u8>>>,
+) -> Result<()> {
+    if std::env::var_os("SKIFF_RESTART_TEST").is_none()
+        || std::env::var("SKIFF_ROUTE_TEST").as_deref() != Ok("1")
+        || tab.route.is_none()
+    {
+        return Err(DENIED.into());
+    }
+    let site = std::env::var("SKIFF_ROUTE_SITE").unwrap_or_default();
+    let fixture = tab.origin.host_str() == Some("127.0.0.1")
+        && tab.origin.port().is_some_and(|p|p >= 1024);
+    if !fixture && (tab.origin.scheme() != "https" ||
+        !matches!(tab.origin.host_str(),Some("www.naver.com")) && tab.origin.origin().ascii_serialization() != site)
+    {
+        return Err(DENIED.into());
+    }
+    if tab.loading.get() {
+        return Err("아직 로드 중입니다.".into());
+    }
+    let js = include_str!("route-probe.js")
+        .replace("__STEP__", action)
+        .replace("__VISIBLE__", if tab.visible.get() {"true"} else {"false"});
+    evaluate(tab, &js, std::sync::Mutex::new(Some(sender)))
+}
+
+fn evaluate(tab: &Tab, js: &str, reply: std::sync::Mutex<Option<oneshot::Sender<Result<Vec<u8>>>>>) -> Result<()> {
     tab.view
-        .evaluate_script_with_callback(&js, move |text| {
+        .evaluate_script_with_callback(js, move |text| {
             if let Some(tx) = reply.lock().unwrap().take() {
                 let _ = tx.send(Ok(text.into_bytes()));
             }

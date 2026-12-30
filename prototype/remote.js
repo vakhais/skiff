@@ -740,17 +740,17 @@ const remoteUI=(()=>{
    const computer=computerLabel(r.peer,r.host);
    const heading='<div class="row"><b class="cut">'+computer+' · '+esc(r.repo||r.name)+'</b>'+button('reloadTools','새로고침','softBtn end')+'</div>';
    if(!rows.length){
-    box.innerHTML=heading+'<p>사용할 수 있는 연결이 없습니다. '+computer+'의 연결 설정에서 '+(r.independent?'기기 단위 사용':'레포 연결')+(r.peer?'과 원격 직접 실행':'')+'을 확인하세요.</p>';
+    box.innerHTML=heading+'<p>'+computer+'에서 사용할 수 있는 '+(sql?'데이터베이스':'터미널')+'이 없습니다.</p>';
     return
    }
-   const label=c=>c.name+' · '+c.driver+' · '+c.environment;
+   const label=c=>c.id==='@terminal'?c.name:[c.name,c.driver,c.environment==='production'?'운영':c.environment==='staging'?'스테이징':''].filter(Boolean).join(' · ');
    box.className='col '+(sql?'pgQuery':'termLeaf liveLeaf');
    box.innerHTML='<div class="row termTop">'+ic(sql?'Database':'SquareTerminal',13)+
     '<select aria-label="원격 연결">'+rows.map(c=>'<option>'+esc(label(c))+'</option>').join('')+'</select>'+
     ib('peer:reloadTools','RefreshCw','연결 새로고침','flatIc',13)+'</div>'+
     '<section class="pgEditor"><div class="row small cut">'+esc(r.repo||r.name)+' · '+(sql?'읽기 전용':'명령마다 새 셸에서 실행')+'</div>'+
     '<textarea aria-label="'+(sql?'SQL':'명령')+'" rows="6" spellcheck="false" maxlength="'+(sql?16000:4096)+'" placeholder="'+(sql?'SELECT …':'명령 입력')+'"></textarea>'+
-    '<div class="row pgActions"><button type="button" class="softBtn" disabled>취소</button><button type="button" class="primary act end">'+(sql?'조회':'실행')+'</button></div></section>'+
+    '<div class="row pgActions"><button type="button" class="flatBtn" hidden disabled>취소</button><button type="button" class="primary act end">'+(sql?'조회':'실행')+'</button></div></section>'+
     '<div class="pgResult"><div class="row"><div class="small" role="status"></div><button type="button" class="softBtn end" data-add-result title="선택한 부분, 없으면 전체를 대화에 추가" hidden>대화에 추가</button></div><div class="scroll peerOutput"></div></div>';
    const select=box.querySelector('select'),edit=box.querySelector('textarea'),[cancel,run]=box.querySelectorAll('.pgActions button');
    // What the other computer showed here, for the conversation beside it. Only
@@ -775,7 +775,7 @@ const remoteUI=(()=>{
    const draft=r.toolDrafts??=new Map();
    let armed=false;
    const key=()=>rows[select.selectedIndex].id;
-   const reset=()=>{armed=false;cancel.disabled=true;run.textContent=sql?'조회':'실행';info.textContent=''};
+   const reset=()=>{armed=false;cancel.hidden=cancel.disabled=true;run.textContent=sql?'조회':'실행';info.textContent=''};
    select.onchange=()=>{reset();show(null);out.replaceChildren();edit.value=draft.get(key())||''};
    select.onchange();
    edit.oninput=()=>{reset();draft.set(key(),edit.value)};
@@ -792,8 +792,10 @@ const remoteUI=(()=>{
    run.onclick=async()=>{
     if(!box.isConnected||!valid()||run.disabled||!edit.value.trim())return;
     const c=rows[select.selectedIndex];
-    if(!armed){
-     armed=true;cancel.disabled=false;info.innerHTML=computerLabel(r.peer,r.host)+' · '+esc(label(c));run.textContent=sql?'이번만 조회':'이번만 실행';return
+    // The user just requested this specific command/query. Only production,
+    // an explicit ask rule or an older host requires another confirmation.
+    if(!armed&&c.confirm!==false){
+     armed=true;cancel.hidden=cancel.disabled=false;info.innerHTML=computerLabel(r.peer,r.host)+' · '+esc(label(c));run.textContent=sql?'이번만 조회':'이번만 실행';return
     }
     reset();box.querySelector('[data-go]').disabled=run.disabled=edit.disabled=select.disabled=true;
     info.textContent='실행 중…';show(null);out.replaceChildren();
@@ -830,6 +832,8 @@ const remoteUI=(()=>{
   const content={browser:current==='browser'&&browserComputer.selected()?browserComputer.panel():'<div id="peerBrowser" class="col" role="region" aria-label="원격 브라우저"></div>',
    files:'<div id="peerFiles" class="scroll workBody"></div>',git:current==='git'?reviewing(r)?reviewView.side():gitView.slot():''};
   const independent=['browser','shell','sql'].includes(current),pinned=independent&&browserComputer.selected(current);
+  if(current==='browser'&&!pinned&&liveBrowser.device()===r)
+   content.browser=liveBrowser.panel([],'<div id="peerBrowser" data-linked-web class="col" role="region" aria-label="브라우저"></div>');
   if(current==='browser'&&!pinned&&!r.browserAccess||['shell','sql'].includes(current)&&!pinned&&(!r.directTools||r.offline))content[current]='<p class="pad">현재 컴퓨터에서 사용할 수 없습니다. 위에서 실행 컴퓨터를 선택하세요.</p>';
   if(pinned&&current!=='browser')content[current]=browserComputer.panel(current);
   const order=[...new Set([...lay().order,...peerTabs.keys()])];
@@ -841,7 +845,7 @@ const remoteUI=(()=>{
   }).join('');
   return '<div class="toolHead row"><div class="tools row">'+tabs+'</div>'+
    '<span class="toolCaption row">'+ic(toolIcons[peerTabs.indexOf(current)],14)+toolNames[peerTabs.indexOf(current)]+'</span>'+
-   (current==='browser'&&!browserComputer.selected()?'':ib('peer:wide',$('.sharedPair')?.classList.contains('peerWide')?'Minimize2':'Maximize2','도구 전체 화면 전환','flatIc',13))+toolTray.close()+'</div>'+
+   (current==='browser'&&!pinned&&!content.browser.includes('data-device-browser')?'':ib('peer:wide',$('.sharedPair')?.classList.contains('peerWide')?'Minimize2':'Maximize2','도구 전체 화면 전환','flatIc',13))+toolTray.close()+'</div>'+
    (independent?browserComputer.button(r.host,r.offline,current,r.peer,r.synced):toolPlace(r))+
    (content[current]??(current==='tasks'?'':'<div id="peerToolForm" class="scroll pad"></div>'))+
    '<div id="peerTasks" class="scroll workBody pad liveInspector"'+(current!=='tasks'?' hidden':'')+'></div>'
@@ -928,8 +932,9 @@ const remoteUI=(()=>{
    paintScreens(r);
    panel.dataset.key=key;panel.innerHTML=sharedTools(r);toolTray.sync();refreshTasks();
    if(r.tool==='files')paintPeerFiles(r);
-   if(r.tool==='browser'&&r.browserAccess&&!browserComputer.selected()){
+   if(r.tool==='browser'&&r.browserAccess&&!browserComputer.selected()&&$('#peerBrowser:not([data-device-browser])')){
     const start=r.start;
+    r.nativeUrl=liveBrowser.device()===r?url=>liveBrowser.openDevice(r,url):null;
     r.attach=data=>addScreen(r,start,data);
     peerBrowser.mount($('#peerBrowser'),r,args=>rpc(r.peer,{op:'browser',session:r.id,start,browserGeneration:r.browserGeneration,...args}))
    }
@@ -2266,5 +2271,6 @@ const remoteUI=(()=>{
  return {keeps,pickFrom,searches,read,texts,text,restores:takesRestores,restoreCall,applies,asks:takesAsk,asking:key=>!!queue.edit(key)?.ask,free,ask,
   restored:key=>{if(active?.key===key&&active.rows&&$('#peerLog'))paint(active,active.rows)},cites:takesCites,cite:(peer,request)=>rpc(peer,{...request,op:'cite'}),search:searchPeer,repaint:()=>active&&updatePeerDock(active),earlier,mode,resume,notes,reviewable,restoreDirect,forget:uid=>cursors.delete(uid),reloadPeer:peer=>refreshPeer(feeds.get(peer)),
   scheduleStatus:()=>status,localStatus:reloadLocal,
+  redrawBrowser(){const panel=$('#peerTools');if(panel&&active?.tool==='browser'){delete panel.dataset.key;updateTools()}},
   machine,registeredAt,start,sharesLocal,offline,pendingPeer,mountDirect,peers:()=>status?.peers||{},changed,flushPending,hostEvent,isLocalBot,repaintTree,makePrivate,isPrivate,privacyButton,targets,title:titleOf,statusOf,rooms:()=>rooms,current:()=>active?.botThread?null:active,botRoom:()=>active?.botThread?active:null,sendBot,loadBot,keyOf,inline,tree,leave,bookmark,revisit,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
 })();

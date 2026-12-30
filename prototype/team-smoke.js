@@ -35,7 +35,7 @@
   await until(()=>git()&&$('.gitFile')?.textContent.includes('b1.txt'),'the Git view of a waiting worker');
   ensure(!$('.gitFiles').textContent.includes('b3.txt'),'no independent changes');
   click('tool:3');await until(()=>liveTerm.available()&&$('[data-go="termLive"]'),'local terminal');
-  click('termLive');await until(()=>$('[data-go="termLocal"]'),'add shell');click('termLocal');
+  click('termLive');
   await until(()=>$('.termTabs')&&activeLeaf(currentTab())?.live?.epoch,'open shell');
   const first=activeLeaf(currentTab());
   ensure(first?.live?.epoch,'a new worker shell');

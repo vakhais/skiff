@@ -438,9 +438,9 @@ function toolMachine(host='',offline=false,peer=''){
  return '<span class="toolMachine row '+(offline?'gold':'')+'" data-peer="'+esc(peer)+'"'+(offline?' data-offline':'')+' title="'+esc(title)+'" aria-label="'+esc(title)+'">'+ic(offline?'Wifi':(host||!mac?'Monitor':'Laptop'),14)+'<span class="cut">'+esc(name)+'</span></span>'
 }
 // An independently selected computer keeps its own place above the tool.
-function toolPlace({host='',offline=false,peer='',synced='',go=''}){
- const body=toolMachine(host,offline,peer)+(offline?'<small class="end cut">연결 끊김'+(synced?' · 마지막 동기화 '+esc(synced):'')+'</small>':'')+(go?ic('ChevronDown',12,offline?'':'end'):'');
- return go?btn(go,body,'toolPlace browserComputer'+(offline?' gold':''),'실행 컴퓨터 바꾸기'):'<div class="toolPlace row'+(offline?' gold':'')+'">'+body+'</div>'
+function toolPlace({host='',offline=false,peer='',synced='',go='',network=false}){
+ const body=toolMachine(host,offline,peer)+(offline?'<small class="end cut">연결 끊김'+(synced?' · 마지막 동기화 '+esc(synced):'')+'</small>':network?'<small>경유</small>':'')+(go?ic('ChevronDown',12,offline?'':'end'):'');
+ return go?btn(go,body,'toolPlace browserComputer'+(offline?' gold':''),network?'주소 조회와 웹 접속은 선택한 컴퓨터에서 하고 화면은 이 기기에서 표시합니다.':'실행 컴퓨터 바꾸기'):'<div class="toolPlace row'+(offline?' gold':'')+'">'+body+'</div>'
 }
 // One row for everything a tool can start with: connections, shells, databases.
 function toolRow(go,icon,name,note='',{warn=false,off='',tip=''}={}){

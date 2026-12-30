@@ -529,15 +529,7 @@ pub(in crate::host) fn serve(h: &Arc<Host>, a: &Value, device: &str) -> Result<V
             if matches!(c.profile.driver, Driver::Local | Driver::Ssh)
                 && args["userTerminal"] != true =>
         {
-            let cmd = field(args, "command")?;
-            if cmd.trim().is_empty()
-                || cmd.len() > 4096
-                || cmd
-                    .chars()
-                    .any(|x| x.is_control() && !matches!(x, '\n' | '\t'))
-            {
-                return Err(INVALID.into());
-            }
+            let cmd = terminal::command_text(&args["command"])?;
             let needs = consent(c.profile.decision(&scope, Op::Command))?;
             let effect = record("command", true, needs, "")?;
             if needs && !confirmed {

@@ -41,6 +41,19 @@ pub(super) fn shell_available(profiles: &[Connection], scope: &Scope) -> bool {
     })
 }
 
+// The paired user's own shell needs no database row. A managed local
+// shell for this scope (even a disabled one) always wins over the default.
+pub(super) fn for_user(h: &Host, repo: &str, id: &str, revision: i64) -> Result<Connection> {
+    if id != TERMINAL {
+        return get(h, id, revision);
+    }
+    let scope = Scope { actor: Actor::User, repo: repo.into(), tier: 2, plan: false };
+    if revision != 0 || !shell_available(&list(h)?, &scope) {
+        return Err(STALE.into());
+    }
+    connection(&scope, TERMINAL)
+}
+
 pub(super) fn connection(scope: &Scope, id: &str) -> Result<Connection> {
     let web = match id {
         BROWSER => true,

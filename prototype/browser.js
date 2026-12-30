@@ -33,11 +33,14 @@ function markMore(){
 }
 const liveBrowser=(()=>{
  const tabs=new Map(),selectedTab=new Map();
- // A paired conversation may run elsewhere while its browser runs here.
- // Keep these private native tabs scoped to the local device pin.
+ // The viewer owns the WebView. Its network follows the selected computer,
+ // including the conversation's default computer when no pin was chosen.
  const device=()=>{
+  if(!desktop.enabled||desktop.child)return null;
   const pin=browserComputer.selected();
-  return pin?.independent&&!pin.peer&&desktop.enabled&&!desktop.child?pin:null
+  if(pin)return pin;
+  const r=remoteUI.current();
+  return r?.peer&&r.browserAccess?r:null
  };
  const key=()=>device()?.key||(cur()?.uid?cur().uid+'|'+toolSurface.repo():'');
  const current=()=>tabs.size&&(device()||!browserComputer.selected())?tabs.get(selectedTab.get(key())):null;
@@ -76,7 +79,7 @@ const liveBrowser=(()=>{
     control('import:'+p.ref.id,'Camera','Chrome · Edge에서 기존 탭 가져오기',!p.enabled||p.rules.capture==='deny')+'</div>'
   });
   return '<div class="servicePanel"><div class="row pageBar webAddressBar"><input data-new-address class="grow" placeholder="주소 입력" aria-label="웹 주소" autocomplete="off" spellcheck="false"></div>'+
-   toolSurface.heading('browser')+'<div class="webShortcuts">'+choices+toolRow('hostTools:create:browser','Plus','연결 추가…')+'</div></div>'
+   (choices?'<div class="webShortcuts">'+choices+'</div>':'')+'</div>'
  }
  function drawing(m,recipient=cur().name,newTab=false){
   const tools=[['pen','PenLine','펜'],['box','Square','사각형'],['arrow','ArrowUpRight','화살표'],['element','MousePointer2','요소 선택'],['erase','Eraser','마킹 하나 지우기']];
@@ -226,7 +229,8 @@ const liveBrowser=(()=>{
  function redraw(){
   const el=$('[data-service="browser"]');
   const local=device()&&$('[data-device-browser],[data-linked-web]');
-  if(local)local.outerHTML=browserComputer.panel();
+  if(local&&remoteUI.current())remoteUI.redrawBrowser();
+  else if(local){peerBrowser.unmount();local.outerHTML=browserComputer.panel()}
   else if(el&&toolSurface.live())el.outerHTML=webPanel();
   schedule()
  }
@@ -283,10 +287,11 @@ const liveBrowser=(()=>{
   if(!tabs.size){clearInterval(tick);tick=null;clearInterval(beat);beat=null}
  }
  function claimsSite(p,site){
-  return ['http','https'].includes(p.driver)&&new URL(origin(p)).origin===site
+  return !p.shortcut&&['http','https'].includes(p.driver)&&new URL(origin(p)).origin===site
  }
  // An address can become a managed site while its personal tab is open.
  function claimed(t,profiles){
+  if(t.source.via)return false;
   const initial=t.source.previewOrigin;
   if(initial&&profiles.some(p=>claimsSite(p,initial)))return true;
   if(!t.policy.personal||!t.url)return false;
@@ -298,7 +303,7 @@ const liveBrowser=(()=>{
    (claimed(t,profiles)||!t.source.previewOrigin&&!profiles.some(p=>same(p,t.source))))close(t)
  }
  function checkCatalog(catalog){
-  const profiles=catalog.profiles.map(p=>p.profile);
+  const profiles=catalog.profiles.filter(p=>!p.shortcut).map(p=>p.profile);
   for(const t of tabs.values()){
    if(catalog.owner!==t.source.owner||claimed(t,profiles)||!t.source.previewOrigin&&
     !catalog.profiles.some(p=>p.id===t.source.id&&p.revision===t.source.revision&&p.profile.enabled&&p.profile.repos.includes(t.source.repo)))close(t)
@@ -375,7 +380,7 @@ const liveBrowser=(()=>{
    document.addEventListener('visibilitychange',schedule);
    window.__TAURI__.event.listen('preview-state',({payload:p})=>{
     const t=tabs.get(p.tab);if(!t)return;
-    if(p.blocked&&active(t))toast(t.policy.personal?'이 주소는 직접 열 수 없어요. 등록한 사이트라면 연결 목록에서 열어 주세요.':'등록된 웹 연결 안에서만 이동할 수 있어요.');
+    if(p.blocked&&active(t))toast(t.source.via?'이 주소는 선택한 컴퓨터를 통해 열 수 없어요.':t.policy.personal?'이 주소는 직접 열 수 없어요. 등록한 사이트라면 연결 목록에서 열어 주세요.':'등록된 웹 연결 안에서만 이동할 수 있어요.');
     refresh(t,p);
     // Update the address and history on load, including after login redirects.
     // SPA URLs without a load event are still covered by the slow poll.
@@ -399,7 +404,17 @@ const liveBrowser=(()=>{
   const {owner}=await localHost().command('tools',{op:'catalog'});
   if(device()?.key!==pin.key)return;
   const ref={owner,repo:'@computer',id:crypto.randomUUID(),revision:0,previewOrigin:url.origin};
-  return open(ref.id,true,url.pathname+url.search+url.hash,previewSite(ref))
+  if(pin.peer){
+   const peer=remoteUI.peers()[pin.peer];
+   if(!peer?.pairing)throw Error('선택한 컴퓨터와의 연결을 확인하세요.');
+   ref.via=pin.peer;ref.pairing=peer.pairing
+  }
+  try{return await open(ref.id,true,url.pathname+url.search+url.hash,previewSite(ref))}
+  catch(e){
+   // Opening the native child replaces the address picker. Its status area
+   // may no longer exist by the time the other computer replies.
+   if(device()?.key===pin.key)toast(String(e.message||e))
+  }
  }
  async function open(id,nativeOnly=false,path="/",preview=null){
   const p=preview||toolSurface.entries('browser').find(p=>p.ref.id===id&&p.enabled);
@@ -632,7 +647,7 @@ const liveBrowser=(()=>{
   if(named.length===1&&named[0].enabled)return open(named[0].ref.id);
   if(named.length)throw Error('연결 목록에서 사용할 항목을 선택하세요.');
   const {url,path,implicit}=webLocation(text);
-  const matches=rows.filter(p=>{
+  const matches=rows.filter(p=>!p.shortcut).filter(p=>{
    const candidate=implicit?new URL(p.driver+'://'+text):url;
    return new URL(origin(p)).origin===candidate.origin
   });
@@ -769,6 +784,7 @@ const browserComputer=(()=>{
  function button(host,offline,kind='browser',peer='',synced=''){
   const pin=selected(kind);
   return toolPlace({host:pin?(resolve(pin)||pin).host:host,offline:pin?!resolve(pin):offline,peer:pin?pin.peer||'':peer,synced:pin?'':synced,
+   network:kind==='browser'&&!desktop.child&&!!(pin?pin.peer:peer)&&!pin?.follow,
    go:desktop.child?'':'webComputer:choose'+(kind==='browser'?'':':'+kind)})
  }
  function action(op){
@@ -793,16 +809,14 @@ const browserComputer=(()=>{
    const stay=project&&kept.get(project),known=stay&&all.find(([id])=>id===stay.peer);
    const device=([id,host])=>row('device:'+kind+':'+id,id,host,stay?.peer===id?['프로젝트 고정']:[],pin?.peer===id);
    const anchor=$('[data-go="webComputer:choose'+(web?'':':'+kind)+'"]')||$('.work [data-go="toolMore"]')||$('#peerTools .toolMachine')||$('.work .toolMachine');
-   return skiffMenus.devicePicker(anchor,titles[kind]+' 실행 컴퓨터',
-    row('default:'+kind,home,name,pin?.independent&&pin.peer===home?['공용 연결']:home?['대화 기기']:[],!pin||pin.peer===home)+
+   return skiffMenus.devicePicker(anchor,web?'브라우저 네트워크':titles[kind]+' 실행 컴퓨터',
+    row('default:'+kind,home,name,home?['대화 기기']:[],!pin||pin.peer===home)+
     each(other,device)+
-    // One row per computer. Switching connection scope is separate from
-    // switching machines and never silently broadens a project grant.
-    '<details'+(pin&&!pin.independent?' open':'')+'><summary>'+ic('ChevronRight',13,'caret')+'다른 연결</summary>'+
-    (all.some(([id])=>id===home)?btn('webComputer:device:'+kind+':'+home,ic('Cable',13)+'대화 기기의 공용 연결'+
-     (pin?.independent&&pin.peer===home?ic('Check',13,'end'):''),'treeItem'):'')+
+    // Keep access to a particular checkout or already-open agent page.
+    // Personal browsing never requires choosing one of these.
+    (linked.length?'<details'+(pin&&!pin.independent?' open':'')+'><summary>'+ic('ChevronRight',13,'caret')+(web?'다른 대화의 탭':'다른 작업 폴더')+'</summary>'+
     each(linked,r=>row((web?'':'checkout:'+kind+':')+encodeURIComponent(remoteUI.keyOf(r)),r.peer,r.host,web?[r.repo,r.name]:[r.repo||r.name],pin?.key===remoteUI.keyOf(r)))+
-    btn('hostTools:list:all',ic('Settings2',13)+'연결 관리','treeItem')+'</details>'+
+    '</details>':'')+
     (stay?(known?'':'<div class="setting gold">프로젝트 고정 · '+computerLabel(stay.peer,stay.name||'알 수 없는 컴퓨터')+' · 연결 해제됨</div>')+
      btn('webComputer:release:'+kind,ic('Pin',13)+'프로젝트 고정 해제','treeItem'):'')+
     (project&&pin&&pin.peer!==home&&stay?.peer!==pin.peer&&resolve(pin)?
@@ -885,6 +899,7 @@ const browserComputer=(()=>{
   const gone=$('[data-computer-gone]'),back=gone&&selected(gone.dataset.computerGone);
   if((pin&&$('[data-linked-web]')&&!resolve(pin))||(direct&&!resolve(direct))||(back&&resolve(back))){peerBrowser.unmount();render()}
  }
- const hasPin=key=>[...pins.values()].some(pin=>pin?.key===key);
+ const hasPin=key=>[...pins.values()].some(pin=>pin?.key===key)||
+  remoteUI.rooms().some(r=>r.peer&&r.browserAccess&&remoteUI.keyOf(r)===key);
  return {selected,button,action,panel,reconcile,renamed,follow,showLocal,hasPin}
 })();

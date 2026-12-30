@@ -184,6 +184,26 @@ fn list(h: &Host) -> Result<Vec<Connection>> {
     let store = h.store.lock().unwrap();
     list_from(&store.db)
 }
+/// A personal browser is a blank WebView, never a handle to a stored session.
+/// Old address bars auto-created private shortcuts with all sharing bits off.
+/// They are not user blocks. Preserve disabled sites and explicit restrictions.
+pub(super) fn web_destination(h: &Host, name: &str, port: u16) -> bool {
+    list(h).is_ok_and(|rows| rows.iter().all(|c| {
+        let p = &c.profile;
+        if !p.web() || p.port != Some(port)
+            || !p.address.trim_end_matches('.').eq_ignore_ascii_case(name) {
+            return true;
+        }
+        if browser::shortcut(c) {
+            return true;
+        }
+        p.enabled && p.peer_browser && [policy::Op::Inspect, policy::Op::Navigate,
+            policy::Op::Interact, policy::Op::Submit].iter().all(|op| match p.overrides.get(op) {
+                Some(v) => *v == policy::Policy::Auto,
+                None => p.environment != policy::Environment::Production,
+            })
+    }))
+}
 fn list_from(db: &rusqlite::Connection) -> Result<Vec<Connection>> {
     let mut query=db.prepare("SELECT id,revision,profile,credential_ref FROM tool_connections WHERE profile IS NOT NULL ORDER BY rowid")
         .map_err(|_|DB_ERROR)?;
@@ -194,12 +214,12 @@ fn list_from(db: &rusqlite::Connection) -> Result<Vec<Connection>> {
 // POSTs). Read the current local catalog without waiting for IPC on the UI
 // thread or exposing the redirect URL to the daemon. Fail closed on errors.
 pub(crate) fn preview_destination(registry: &std::path::Path, site: &str) -> bool {
-    let path = registry.with_file_name(if cfg!(feature = "smoke") { "host-test.db" } else { "host.db" });
+    let Ok(path) = super::store_path(registry) else { return false };
     let Ok(db) = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else {
         return false;
     };
     db.busy_timeout(std::time::Duration::from_millis(30)).is_ok()
-        && list_from(&db).is_ok_and(|rows| builtin::unclaimed(&rows, site))
+        && list_from(&db).is_ok_and(|rows| browser::personal_destination(&rows, site))
 }
 fn health(h: &Host, c: &Connection) -> Value {
     if !c.profile.enabled {
@@ -216,7 +236,7 @@ fn catalog(h: &Host) -> Result<Value> {
         .iter()
         .map(|c| {
             json!({"id":c.id,"revision":c.revision,
-        "profile":c.profile,"health":health(h,c),"hasPassword":vault::saved(c),
+        "profile":c.profile,"shortcut":browser::shortcut(c),"health":health(h,c),"hasPassword":vault::saved(c),
         "tlsRequired":c.profile.driver.sql() && database::tls_required(&c.profile)})
         })
         .collect::<Vec<_>>();
@@ -499,7 +519,11 @@ pub(super) fn citable(h: &Host, repo: &str, worker: Option<&str>, peer: bool, vi
     // list while it does that.
     let panes = if peer { vec![] } else { h.tools.sessions.open_in(repo, worker) };
     let mut out = vec![];
-    for c in list(h)?.iter().filter(|c| c.profile.visible(&scope) && (!peer || c.profile.peer_user)) {
+    let mut profiles = list(h)?;
+    if panes.iter().any(|p| p.0 == builtin::TERMINAL) && builtin::shell_available(&profiles, &scope) {
+        profiles.push(builtin::connection(&scope, builtin::TERMINAL)?);
+    }
+    for c in profiles.iter().filter(|c| c.profile.visible(&scope) && (!peer || c.profile.peer_user)) {
         let detail = json!([c.profile.driver, c.profile.environment]);
         let detail = detail.as_array().unwrap().iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" · ");
         let kind = match c.profile.driver {

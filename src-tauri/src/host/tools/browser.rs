@@ -28,13 +28,24 @@ pub(super) fn origin(profile: &Profile) -> Result<String> {
 // Older address bars saved a first-revision personal development site.
 // There was no migration flag. Only recognize the original generated name
 // together with the full unedited, single-repository user-only policy.
-fn personal_shortcut(c: &Connection, repo: &str) -> bool {
+pub(super) fn personal_shortcut(c: &Connection, repo: &str) -> bool {
     let p = &c.profile;
     c.revision == 1 && p.web() && p.enabled && p.environment == policy::Environment::Development
         && p.repos.len() == 1 && p.repos[0] == repo && !p.computer_wide
         && !p.main && !p.workers && !p.automation && !p.shared && !p.peer_user && !p.peer_browser
         && p.overrides.is_empty() && c.credential_ref.is_none()
         && p.name == format!("{} {}", p.address.replace(':', "-").chars().take(70).collect::<String>(), p.port.unwrap_or_default())
+}
+
+pub(super) fn shortcut(c: &Connection) -> bool {
+    c.profile.repos.first().is_some_and(|repo| personal_shortcut(c, repo))
+}
+
+// Auto-generated bookmarks are not access rules. Never reuse a profile or
+// its cookies in this case, and never apply this exception to an agent.
+pub(super) fn personal_destination(rows: &[Connection], site: &str) -> bool {
+    !rows.iter().any(|c| c.profile.web() && !shortcut(c)
+        && builtin::origin(c).is_ok_and(|known| known == site))
 }
 
 fn access(h: &Host, a: &Value) -> Result<Value> {
@@ -50,8 +61,19 @@ fn access(h: &Host, a: &Value) -> Result<Value> {
     // Recheck the whole catalog, including disabled and out-of-scope sites.
     if let Some(site) = a.get("previewOrigin") {
         let site = site.as_str().ok_or(INVALID)?;
+        // A routed tab gets no saved credentials, local session, project
+        // grant or attachment handle. The remote host checks the pairing
+        // before creating the network path and enforces site restrictions.
+        if a.get("via").is_some() {
+            if !device || revision!=0 || builtin::parse(site)?.origin().ascii_serialization()!=site
+                || !a["via"].as_str().is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
+                || !a["pairing"].is_string() {
+                return Err(DENIED.into());
+            }
+            return Ok(json!({"origin":site,"ask":false,"capture":"deny","personal":true,"routed":true}));
+        }
         if revision != 0 || builtin::parse(site)?.origin().ascii_serialization() != site
-            || !builtin::unregistered(h, site)
+            || !list(h).is_ok_and(|rows| personal_destination(&rows, site))
         {
             return Err(DENIED.into());
         }

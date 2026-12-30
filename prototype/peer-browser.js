@@ -154,7 +154,7 @@ const peerBrowser=(()=>{
    const rows=el('.peerPages');
    if(!rows)return;
    const html=section('열린 탭',data.pages,0)+section('웹 연결',data.connections,data.pages.length)||
-    (data.acceptsUrl?'':'<p class="small">사용할 수 있는 웹 연결이 없습니다. '+computerLabel(r.peer,r.host)+(r.independent?'에서 기기 단위 웹 연결을 확인하세요.':'에서 이 레포의 웹 연결을 확인하세요.')+'</p>');
+    (data.acceptsUrl||r.nativeUrl?'':'<p class="small">'+computerLabel(r.peer,r.host)+'에서 사용할 수 있는 브라우저가 없습니다.</p>');
    if(rows.rendered!==html){
     const focus=rows.contains(document.activeElement)?document.activeElement.getAttribute('aria-label'):null;
     rows.innerHTML=html;rows.rendered=html;
@@ -767,6 +767,14 @@ const peerBrowser=(()=>{
   async function submitAddress(field){
    const text=field.value.trim(),p=s.page;
    if(!text||field.readOnly)return;
+   // A typed address is a private viewer tab. The open-page list is only
+   // for reconnecting to an actual page on the other end (e.g. an agent).
+   if(!p&&r.nativeUrl&&/[.:/]/.test(text)){
+    if(!valid()||hidden()||!box.contains(field))return;
+    field.readOnly=true;
+    try{return await r.nativeUrl(webLocation(text).url)}
+    finally{field.readOnly=false}
+   }
    if(loading){
     // The new address field is editable while the previous tab closes and
     // the host lists connections. Use the same one-shot intent as a poll.
@@ -786,6 +794,7 @@ const peerBrowser=(()=>{
     if(hits.length===1&&(!/[.:/]/.test(text)||listData[+hits[0].dataset.web.slice(5)]?.name===text))return hits[0].click()
    }
    const {url,path,implicit}=webLocation(text);
+   if(!p&&r.nativeUrl)return r.nativeUrl(url);
    const target=field.value;
    if(p?.connection==='@browser'&&url.origin===p.base)return go(path);
    const resolve=origin=>rpc({action:'resolve',origin});
@@ -796,7 +805,6 @@ const peerBrowser=(()=>{
    if(loading||field.readOnly)throw Error('화면 갱신 후 다시 시도하세요.');
    if(!matches.length&&acceptsUrl){
     if(p)throw Error('다른 사이트는 현재 탭을 닫고 열어 주세요.');
-    if(r.nativeUrl)return r.nativeUrl(url);
     return run('openAddress',url.href)
    }
    if(matches.length!==1)throw Error(matches.length?'같은 주소의 연결이 여러 개예요. 목록에서 선택하세요.':'실행 컴퓨터에서 공유한 웹 연결 주소를 입력하세요.');

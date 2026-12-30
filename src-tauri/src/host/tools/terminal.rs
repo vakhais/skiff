@@ -12,6 +12,24 @@ use std::{
     time::Instant,
 };
 const CAP: usize = 256 * 1024;
+// A command is a payload, not a connection id. Keep the same byte and
+// control-character limits on local, delegated and directly typed commands.
+pub(super) fn command_text(value: &Value) -> Result<&str> {
+    value.as_str().filter(|text| {
+        !text.trim().is_empty() && text.len() <= 4096
+            && !text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    }).ok_or_else(|| INVALID.into())
+}
+
+#[test]
+fn command_length_is_measured_in_bytes() {
+    for text in ["echo test\n".repeat(30), "x".repeat(4096), "가".repeat(1365)] {
+        assert_eq!(command_text(&json!(text)).unwrap(), text)
+    }
+    for text in ["\t ".into(), "x\0".into(), "x".repeat(4097), "가".repeat(1366)] {
+        assert!(command_text(&json!(text)).is_err())
+    }
+}
 const FAILED: &str = "터미널을 시작하지 못했습니다. 셸과 OpenSSH 설치를 확인하세요.";
 const CLOSED: &str = "터미널이 종료되었습니다. 새로 연결하세요.";
 const NO_FOLDER: &str = "작업 폴더가 정리돼 이 대화에서 터미널을 열 수 없습니다.";
@@ -438,7 +456,11 @@ pub(super) fn handoff(
     None
 }
 pub(super) fn dispatch(h: &Arc<Host>, a: &Value) -> Result<Value> {
-    let (id, rev) = owned(h, a)?;
+    let (id, rev) = if a["owner"] == h.id && a["id"] == builtin::TERMINAL && a["revision"] == 0 {
+        (builtin::TERMINAL.to_owned(), 0)
+    } else {
+        owned(h, a)?
+    };
     let repo = field(a, "repo")?;
     let pane = field(a, "pane")?;
     uuid::Uuid::parse_str(pane).map_err(|_| INVALID)?;
@@ -455,13 +477,16 @@ pub(super) fn dispatch(h: &Arc<Host>, a: &Value) -> Result<Value> {
         }
         return Ok(json!({"closed":true}));
     }
-    let c = get(h, &id, rev)?;
+    let c = builtin::for_user(h, repo, &id, rev)?;
     check_repo(h, repo, 2)?;
+    // The paired computer can already expose this local shell globally.
+    // The working directory still has to be the user's authorized checkout.
+    let device_local = c.profile.driver == Driver::Local && c.profile.computer_wide
+        && !c.profile.repos.iter().any(|r| r == repo);
     if !c.profile.enabled
-        || !c.profile.repos.iter().any(|r| r == repo)
         || c.profile.decision(
             &Scope {
-                repo: repo.into(),
+                repo: if device_local { "@computer" } else { repo }.into(),
                 tier: 2,
                 plan: false,
                 actor: Actor::User,

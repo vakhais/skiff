@@ -64,6 +64,7 @@ fn connection(host: Arc<Host>, stream: TcpStream) -> Result<(), String> {
     ws.get_ref().set_read_timeout(Some(Duration::from_millis(25))).map_err(|e| e.to_string())?;
     let (tx, rx) = mpsc::channel::<String>();
     let mut joined = false;
+    let mut request_only = false;
     #[cfg(windows)]
     let mut _desktop = None;
     let started = Instant::now();
@@ -99,8 +100,16 @@ fn connection(host: Arc<Host>, stream: TcpStream) -> Result<(), String> {
                             _desktop=Some(crate::notice::windows_click::listen(pid,tx.clone()));
                         }
                     }
+                    request_only = hello["events"] == false;
                     joined = true;
                     continue;
+                }
+                // A private, authenticated desktop socket is the lifetime of
+                // a routed WebView. No port, credentials or bytes enter IPC.
+                if request_only {
+                    if let Some(args) = message.get("browserNetwork") {
+                        return super::remote::web::desktop(&host, ws, args);
+                    }
                 }
                 let cmd = &message["cmd"];
                 let (Some(id), Some(kind)) = (cmd["id"].as_str(), cmd["kind"].as_str()) else { continue };
