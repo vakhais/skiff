@@ -461,17 +461,18 @@ const remoteUI=(()=>{
  function reloadLocal(){
   return reading=reading.catch(()=>{}).then(readLocal)
  }
- async function refresh(){
+ async function refresh(afterLoad){
   const st=await reloadLocal();
   await Promise.all([...feeds.values()].map(async feed=>{
    await refreshPeer(feed);
+   afterLoad?.(feed);
    if(!feed.timer&&!feed.waiting)followPeer(feed)
   }));
   return st
  }
- async function tick(){
+ async function tick(afterLoad){
   clearTimeout(refreshTimer);
-  try{return await refresh()}catch(e){console.warn('computer refresh',String(e))}
+  try{return await refresh(afterLoad)}catch(e){console.warn('computer refresh',String(e))}
   finally{refreshTimer=setTimeout(tick,document.hidden?60000:15000)}
  }
  document.addEventListener('visibilitychange',()=>{
@@ -1517,7 +1518,7 @@ const remoteUI=(()=>{
   if(dialog.open)closeModal();
   closeSettings();
   leave();active={...item,key:keyOf(item),nextId:0};ui.projectCollapsed=false;
-  const saved=peerTabs[toolTray.peer(active.key)];
+  const saved=peerTabs[toolTray.peer(active.key,mark?.open)];
   active.tool=available(active,saved)?saved:'tasks';
   if(mark&&mark.key===active.key){
    active.tool=available(active,mark.tool)?mark.tool:'tasks';
@@ -2182,8 +2183,18 @@ const remoteUI=(()=>{
   else if(status.sessionSync===2)catchUp().catch(e=>console.warn('session replay',String(e)));
   else incoming(e)
  }
+ function restoreView(feed){
+  // Wait for this computer's fresh catalog, not every other paired host.
+  const mark=toolTray.takePeer(feed.peer);
+  if(!mark||active||dialog.open||ui.settingsPage||ui.botPage||newChat.active()||projectEdit)return;
+  if(!feed.loaded||feeds.get(feed.peer)!==feed||feed.denied||feed.offline||status?.peers[feed.peer]?.pairing!==mark.pairing)return;
+  const item=rooms.find(r=>r.peer===feed.peer&&keyOf(r)===mark.key);
+  if(item?.session&&!item.unmade&&!item.bot&&!isArchived(item))
+   view(item,{key:mark.key,tool:mark.tool,open:mark.open})
+ }
  async function restore(){
-  await tick();
+  await tick(restoreView);
+  toolTray.cancelPeer();
   if(status?.sessionSync===2)await catchUp()
  }
  // It can take a first message now and make the conversation later.

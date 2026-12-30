@@ -1,6 +1,7 @@
-// Two launches of the smoke binary in a fresh WebView profile. No provider calls.
+// Launches share one isolated WebView profile. No provider calls.
 (async()=>{
  if(desktop.child)return;
+ const testView=true;
  const emit=window.__TAURI__.event.emit;
  const check=(v,msg)=>{if(!v)throw Error(msg)};
  const until=async f=>{
@@ -9,6 +10,30 @@
  };
  try{
   await until(()=>desktop.ready&&$('.winButtons'));
+  const close=async()=>{
+   await emit('smoke-progress','closing-main');
+   await window.__TAURI__.window.getCurrentWindow().close()
+  };
+  const v=JSON.parse(localStorage.getItem('exitView')||'null');
+  if(v){
+   const expected=v.hidden?v.first:v.second;
+   check(cur().uid===expected&&!projectHome()&&$('#draft')?.value===(v.hidden?'A':'B'),'wrong conversation after restart');
+   check(state.projectViews[toolProject()]?.session===state.current,'stale project cursor after restart');
+   const tab=v.hidden?4:2;
+   check(lay().tool===tab&&$('.work')?.dataset.active===String(tab),'wrong panel after restart: '+lay().tool);
+   check($('.pair').classList.contains('trayClosed')===!!v.hidden,'tray visibility after restart');
+   check(lay().ratio===(v.hidden ? .52 : .32),'panel ratio after restart');
+   if(v.hidden)tool(4);
+   const width=$('.work').getBoundingClientRect().width;
+   check(width>0&&$('.toolShelf .selected')?.dataset.toolIndex===String(tab),'wrong visible tab');
+   await emit('smoke-progress',{action:'restored',tab,width:Math.round(width),viewport:[innerWidth,innerHeight]});
+   if(v.hidden)return await emit('smoke-result','passed');
+   openSession(state.sessions.findIndex(s=>s.uid===v.first));
+   lay().ratio=.52;sizeLayout();
+   tool(4);toolTray.hide();
+   localStorage.setItem('exitView',JSON.stringify({...v,hidden:true}));
+   return await close()
+  }
   const ids=JSON.parse(localStorage.getItem('exitFixture')||'null');
   if(ids){
    for(const uid of ids){
@@ -30,7 +55,22 @@
    check(!projectHome()&&$('#draft').value==='초안'&&cur().run.providerSessionId===ids[0]&&!liveRuns.size,'reopen after restart');
    $('.sideNav [data-go="new"]').click();
    check(ui.modal==='model'&&state.sessions.length===count,'unlinked conversation from explorer');closeModal();
-   return await emit('smoke-result','passed')
+   if(!testView)return await emit('smoke-result','passed');
+   const add=name=>{
+    const s={...newSession(name,0,null,0,0,'sample'),uid:crypto.randomUUID(),provider:'codex',localId:'exit-project',draft:name};
+    initRun(s);state.sessions.push(s);return s
+   };
+   const first=add('A'),second=add('B');
+   openSession(state.sessions.indexOf(first));
+   tool(0);
+   openSession(state.sessions.indexOf(second));
+   lay().ratio=.32;sizeLayout();
+   // An agent displaying the browser does not change the global tool preference.
+   tool(2,true);
+   check($('.work')?.dataset.active==='2','browser not visible before close');
+   check(state.projectViews[toolProject()]?.session===state.current,'previous conversation still selected in project');
+   localStorage.setItem('exitView',JSON.stringify({first:first.uid,second:second.uid}));
+   return await close()
   }
   const add=(name,parent=null)=>{
    const s={...newSession(name,0,parent,0,0,'test'),uid:crypto.randomUUID(),provider:'codex'};
@@ -57,7 +97,6 @@
   $('[data-go="closeSession"]').click();
   check(projectHome()&&desktop.out,'close session leaves the other window open');
   await save();
-  await emit('smoke-progress','closing-main');
-  await window.__TAURI__.window.getCurrentWindow().close()
+  await close()
  }catch(e){await emit('smoke-result',String(e)+' '+e.stack)}
 })();

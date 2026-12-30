@@ -20,6 +20,39 @@
   const [name,provider,given,localPort,pgPort,pgLogin]=(await sourceApi('local_projects',{action:'restartPhase'})).split('-');
   const mode=given||(provider==='codex'?'room':'project');
   const other=name==='Windows'?'Mac':'Windows';
+  if(mode==='view'){
+   // One isolated project on each machine. The runner pairs their daemons
+   // after seeding, then reopens both windows without sending a prompt.
+   const pass=localPort;
+   await refreshRoots();
+   if(pass==='seed'){
+    const s={...newSession('View '+name,0,null,0,0,'sample'),uid:crypto.randomUUID(),
+     provider,localId:localRoots[0].id,draft:'local '+name};
+    initRun(s);state.sessions.push(s);openSession(state.sessions.length-1);
+    await save();await remoteUI.publish(true)
+   }else{
+    await until(()=>remoteUI.rooms().some(r=>r.session&&r.name==='View '+other),'view catalog');
+    const item=remoteUI.rooms().find(r=>r.session&&r.name==='View '+other);
+    const selected=()=>remoteUI.current()?.key===remoteUI.keyOf(item)&&$('#peerDraft');
+    if(pass==='select'){
+     await remoteUI.view(item);
+     await until(selected,'view chat');
+     await remoteUI.action('tool:browser')
+    }else if(pass==='reopen'){
+     await until(selected,'restored peer chat');
+    }else{
+     check(pass==='local'&&!remoteUI.current()&&cur().name==='View '+name&&$('#draft')?.value==='local '+name,'local chat');
+     check(lay().tool===1&&$('.work')?.dataset.active==='1','local Git');
+     return await emit('smoke-result','passed')
+    }
+    check(remoteUI.current().tool==='browser'&&$('.toolShelf .selected')?.dataset.go==='peer:tool:browser','paired browser');
+    if(pass==='reopen'){
+     openSession(state.sessions.findIndex(s=>s.name==='View '+name));tool(1)
+    }
+   }
+   await log(JSON.stringify({stage:'close-requested',pass}));
+   return await window.__TAURI__.window.getCurrentWindow().close()
+  }
   const autoWorkers=mode==='autoworkers'||mode==='autoback';
   if(mode!=='git')await until(()=>agentProviders.some(p=>p.id===provider&&p.ready),provider+' login');
   await refreshRoots();

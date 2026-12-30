@@ -46,7 +46,8 @@ if ($Test -or $ExitTest) {
         if ($LASTEXITCODE) { throw 'Smoke frontend build failed' }
         cargo build --locked --manifest-path src-tauri/Cargo.toml --features smoke
         if ($LASTEXITCODE) { throw 'Smoke build failed' }
-        foreach ($pass in 1..(1 + [int]$ExitTest.IsPresent)) {
+        $passes = if (!$ExitTest) { 1 } elseif ($env:SKIFF_EXIT_STALL -eq '1') { 2 } else { 4 }
+        foreach ($pass in 1..$passes) {
             $proc = Start-Process -FilePath (Join-Path $target "debug/$exe") -PassThru @hide -RedirectStandardOutput $smokeLog
             $timeout = if ($env:SKIFF_AGENT_TEST -eq '1' -or $env:SKIFF_TEAM_TEST -eq '1' -or $env:SKIFF_TREE_TEST -or $env:SKIFF_RESTART_TEST) { 600000 } else { 60000 }
             if ($MeasureUI) {
@@ -104,7 +105,8 @@ if ($Test -or $ExitTest) {
                 throw "Smoke failed ($($proc.ExitCode)) $details"
             }
             if ($ExitTest) {
-                $marker = if ($pass -eq 1) { '^CHECK "closing-main"$' } else { '^SKIFF "passed"$' }
+                Get-Content -LiteralPath $smokeLog | Where-Object { $_ -match '^CHECK .*"action":"restored"' }
+                $marker = if ($pass -lt $passes) { '^CHECK "closing-main"$' } else { '^SKIFF "passed"$' }
                 if (!(Select-String -LiteralPath $smokeLog -Pattern $marker)) { throw "Exit check pass $pass incomplete" }
                 Write-Output "Exit check pass $pass completed"
             }

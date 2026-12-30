@@ -55,7 +55,7 @@ const appUpdate=(()=>{
     const trace=code=>call(code).catch(()=>{});
     try{
      await trace(phase);
-     rememberProject();await save();if(volatile)throw Error("저장 공간을 확보한 뒤 업데이트하세요.");
+     rememberProject(true);await save();if(volatile)throw Error("저장 공간을 확보한 뒤 업데이트하세요.");
      phase='sync';await trace(phase);
      await Promise.all([hostStore.flush(),remoteUI.flushPending()]);
     }catch(e){await trace(phase+'_failed');throw e}

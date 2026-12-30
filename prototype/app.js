@@ -387,14 +387,19 @@ function focusDraft(){
 }
 const drawings=new Map();
 // Keep the last conversation and repository per project, even across reloads.
-state.projectViews??={};
 const viewKeys=['repo','commit','file','table','server','db'];
-function rememberProject(){
+function rememberProject(closing=false){
+ if(closing&&!desktop.child){
+  toolTray.capture();
+  // The local project underneath a remote chat or a landing page was not selected.
+  if(remoteUI.current()||ui.botPage||projectHome())return
+ }
  const view={session:state.current};
  for(const key of viewKeys)view[key]=ui[key];
  state.projectViews[toolProject()]=view;
 }
 function restoreProject(){
+ state.projectViews??={};
  const p=cur().p;
  const view={repo:0,commit:p?7:0,file:p?6:0,...state.projectViews[toolProject()]};
  const res=resources();
@@ -482,6 +487,9 @@ function openSession(i,travel=false){
   refreshFileTree(cur().localId)
  }
  if(prev!==toolProject())restoreProject();
+ // Store the arrival together with state.current, even when both chats use
+ // the same tools. A later close should not have to repair this cursor.
+ (state.projectViews[toolProject()]??={}).session=i;
  exitReview();
  ui.drawer=false;ui.detail=null;ui.mobileTool=false;update()
 }
@@ -1474,10 +1482,16 @@ document.addEventListener('toggle',({target:el})=>{
   if(focus)inner.querySelector('[data-fold="'+CSS.escape(key)+'"]>summary')?.focus({preventScroll:true})
  }
 },true);
-window.addEventListener('pagehide',()=>{rememberProject();commitState()});
+window.addEventListener('pagehide',()=>{rememberProject(true);commitState()});
 const workspaceReady=(async()=>{
  const main=desktop.enabled&&!desktop.child;
- if(main){await hostStore.start();await chatMemory.start()}
+ if(main){
+  await hostStore.start();
+  // The host can supply a different workspace than the early WebView copy.
+  restoreProject();
+  toolTray.start(!projectHome()&&state.projectViews[toolProject()]?.session===state.current);
+  await chatMemory.start()
+ }
  recoverCodex();loadProviders();
  desktop.start();
  if(main){

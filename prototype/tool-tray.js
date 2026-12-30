@@ -21,7 +21,53 @@ const toolTray=typeof document==='undefined'?null:(()=>{
  let store;
  try{store=localStorage}catch{}
  const choice=toolPreference(store,'skiff.view.tool.'+storageKey,toolNames.length);
- let previous,temporary;
+ // The displayed browser may have been revealed by an agent. Resume that
+ // view once without turning it into the user's preference for every chat.
+ const resumeKey='skiff.view.resume.'+storageKey;
+ let previous,temporary,resume;
+ function capture(){
+  if(!desktop.enabled||desktop.child)return;
+  const r=remoteUI.current();
+  let mark;
+  if(r){
+   const pairing=remoteUI.peers()[r.peer]?.pairing;
+   if(pairing&&r.session&&!r.unmade&&!r.bot&&!isArchived(r))
+    mark={key:r.key,pairing,tool:r.tool}
+  }else if(!projectHome()&&!ui.botPage&&!cur().deleted&&!isArchived(cur())){
+   mark={tool:lay().tool}
+  }
+  try{
+   if(mark)store.setItem(resumeKey,JSON.stringify({...mark,uid:cur().uid,open:visible()}));
+   else store.removeItem(resumeKey)
+  }catch{}
+ }
+ function cancelResume(){resume=undefined}
+ function cancelPeer(){if(resume?.key)cancelResume()}
+ function start(savedLocal=false){
+  if(desktop.child)return;
+  try{
+   const mark=JSON.parse(store.getItem(resumeKey));
+   store.removeItem(resumeKey);
+   // Older builds saved the layout and project cursor but no separate view.
+   if(!mark&&savedLocal){
+    resume={uid:cur().uid,tool:lay().tool};
+    return
+   }
+   if(!mark||mark.uid!==cur().uid||typeof mark.open!=='boolean')return;
+   if(mark.key){
+    if(typeof mark.key!=='string'||typeof mark.pairing!=='string'||!mark.pairing)return;
+    // A slow host must never navigate away from a new interaction.
+    for(const type of ['pointerdown','keydown','input'])document.addEventListener(type,cancelResume,{once:true,capture:true})
+   }
+   resume=mark
+  }catch{}
+ }
+ function takePeer(peer){
+  const mark=resume;
+  if(!mark?.key||!mark.key.startsWith(peer+'/'))return;
+  cancelResume();
+  if(mark.uid===cur().uid)return mark
+ }
  function enter(id){
   if(previous===id)return false;
   previous=id;temporary=undefined;
@@ -30,10 +76,21 @@ const toolTray=typeof document==='undefined'?null:(()=>{
  function local(l){
   if(desktop.child)return;
   const tabs=desktop.enabled?desktop.tabs():l.order;
-  if(enter('local/'+cur().uid)&&l.mode===0&&tabs.includes(choice.current?.tool))l.tool=choice.current.tool
+  if(!enter('local/'+cur().uid))return;
+  if(resume?.key)return;
+  if(resume){
+   const mark=resume;
+   cancelResume();
+   if(mark.uid===cur().uid&&tabs.includes(mark.tool)){
+    l.tool=mark.tool;temporary=mark.open;
+    return
+   }
+  }
+  if(l.mode===0&&tabs.includes(choice.current?.tool))l.tool=choice.current.tool
  }
- function peer(key){
+ function peer(key,open){
   enter('peer/'+key);
+  if(typeof open==='boolean')temporary=open;
   return choice.current?.tool
  }
  function visible(){
@@ -46,6 +103,7 @@ const toolTray=typeof document==='undefined'?null:(()=>{
  }
  function select(i){
   if(desktop.child)return;
+  cancelResume();
   temporary=undefined;
   choice.set(true,i);
   if(lay().mode===5)temporary=true
@@ -96,5 +154,5 @@ const toolTray=typeof document==='undefined'?null:(()=>{
   rememberHistory();syncExpansion();centre.resized();restoreHistory();
   b?.focus({preventScroll:true})
  }
- return {local,peer,select,reveal(){temporary=true},mode,restore,visible,header,close,sync,hide}
+ return {start,capture,cancelPeer,takePeer,local,peer,select,reveal(){temporary=true},mode,restore,visible,header,close,sync,hide}
 })();
