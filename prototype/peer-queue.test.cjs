@@ -57,7 +57,7 @@ function device(h,{disk=new Map(),key='p/a/1',provider='codex',wait,closed=false
   id:()=>'id'+Math.random().toString(36).slice(2)+ ++n,time:()=>time,clock:()=>'10:00',
   cites:()=>h.cites,
   rpc:(room,q)=>h.rpc(room,q),offline:e=>String(e).startsWith('remote_offline:'),editing:()=>editing,
-  notify:e=>notes.push(String(e)),later:f=>later.push(f),soon:f=>shows.push(f),wait,made:(old,room)=>({...base,...room,key:'p/'+room.id+'/1',hosted:true,rows:[]}),switched(old,next){d.moved=[old.key,next.key];d.room=next},current:k=>d.shown&&k===key?d.room:null,sync:async room=>read(room),
+  notify:e=>notes.push(String(e)),later:f=>later.push(f),soon:f=>shows.push(f),wait,made:(old,room)=>({...base,...room,key:'p/'+room.id+'/1',hosted:true,rows:[]}),switched(old,next,accepted){d.accepted=accepted;d.moved=[old.key,next.key];d.room=next},current:k=>d.shown&&k===key?d.room:null,sync:async room=>read(room),
   payload:(room,item)=>({op:'turn',prompt:item.text,composerRevision:room.composer?.rev,...(item.cites?.length?{cites:item.cites}:{})}),
   changed(){},failed(room,e){if(String(e).startsWith('remote_offline:'))room.offline=true},started(room,run){if(run)room.run=run}
  });
@@ -685,6 +685,8 @@ test('a conversation written offline is made once, with its messages in order',a
   if(lose){h.lose=lose;await next.queue.advance(next.room);await settle();h.lose=null;next=later(h,next.disk)}
   await next.queue.advance(next.room);await settle();
   assert.equal(h.made.size,1);assert.deepEqual(next.moved,['p/new/0','p/s0/1']);
+  assert.equal(next.accepted.text,'첫째');
+  assert.ok(next.accepted.id&&!('refs' in next.accepted)&&!('shots' in next.accepted));
   h.finish();h.finish();h.finish();assert.deepEqual(h.ran,['첫째','둘째','셋째'],String(lose));
   assert.equal(next.disk.size,0);assert.deepEqual(next.queue.unmade('p'),[])
  }

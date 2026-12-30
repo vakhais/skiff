@@ -35,7 +35,8 @@ async function main(){
     const button={role:'a',ref:'fresh',label:'업무 보드',box:[270,160,570,360]};
     if(mode==='field')button.editable=true;
     if(mode==='submit')button.submit=button.canSubmit=true;
-    if(mode==='choice')button.canSubmit=true;
+    if(['choice','plain','blocked'].includes(mode))button.canSubmit=true;
+    if(mode==='choice')web.interact='ask';
     if(mode==='ask')web.interact='ask';
     const rpc=async req=>{
      const {action}=req;
@@ -54,12 +55,16 @@ async function main(){
       return {control:'seat',version:++version}
      }
      if(action==='frame'){
+      if(mode==='finished'&&!owner&&req.previous)return {finished:true};
       if(mode==='poll'&&!owner&&req.previous)await new Promise(r=>window.unblock=r);
       const content=owner&&mode==='changed'?'second':'first';
       return {width:840,height:520,content,version,jpeg:req.previous===content?undefined:image,
         controls:owner?(mode==='overlap'?[button,{...button,ref:'other'}]:[button]):undefined}
      }
-     if(action==='input'){version++;return {applied:true}}
+     if(action==='input'){
+      if(mode==='blocked'&&req.input.action==='click')throw Error('제출이 차단됐습니다.');
+      version++;return {applied:true}
+     }
      if(action==='keep')return {version};
      if(action==='release')return {released:true};
      throw Error('Unexpected operation '+action)
@@ -158,6 +163,21 @@ async function main(){
   await open('choice',220);await image.click();await ready();await fits();
   assert.deepEqual(await actions(),[]);
   await tool('cancel').click();assert.deepEqual(await actions(),[]);
+  await open('plain',220);await image.click();await ready();
+  assert.deepEqual(await actions(),[['click','fresh',null]]);
+  await open('blocked');await image.click();await ready();
+  assert.deepEqual(await actions(),[['click','fresh',null]]);
+  await tool('submit').click();await ready();
+  assert.deepEqual(await actions(),[['click','fresh',null],['submit','fresh',null]]);
+  await open('finished');
+  await image.evaluate(node=>{
+   window.firstImage=node;window.firstSize=document.querySelector('[data-frame-size]')
+  });
+  await page.locator('.peerTarget').waitFor();
+  assert.ok(await image.evaluate(node=>node===firstImage&&!node.hidden&&node.naturalWidth===840));
+  assert.ok(await page.evaluate(()=>firstSize.isConnected&&firstSize.textContent==='840 × 520'));
+  assert.equal(await takes(),1);
+  assert.deepEqual(await actions(),[]);
   await open('ask');await image.click();await ready();
   assert.deepEqual(await actions(),[]);
   await tool('input').click();await ready();

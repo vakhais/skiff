@@ -284,7 +284,10 @@ function createPeerQueue(io){
    for(const k of [key,next.key]){faults.delete(k);written(k)}
    all.delete(key);
    if(!empty(rest))all.set(next.key,Object.assign(old,rest));
-   moved.set(key,next);io.switched(room,next);
+    moved.set(key,next);
+    // Presentation only. Do not copy the accepted request into either
+    // durable queue, even while the first history page is in flight.
+    io.switched(room,next,done&&!done.drop?{id:done.id,text:done.text,at:done.sentAt,picked:done.cites?.length}:null);
    return next
   })
  });

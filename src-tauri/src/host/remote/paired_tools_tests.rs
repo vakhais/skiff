@@ -199,6 +199,13 @@ fn a_third_computer_requires_both_grants_and_a_fresh_generation() {
         let handle = net.handle(&b, "Target");
         let status = || net.call(&b, "connection_status", json!({"connection":handle}));
         assert!(status().is_ok());
+        // A resumed provider may reuse its last handle before requesting a
+        // list. Resolve it only against this new grant and visit.
+        let resume = || net.call(&net.bind("Viewer-key", 5, false),
+            "connection_status", json!({"connection":handle}));
+        assert!(resume().is_ok());
+        assert!(net.call(&b,"connection_status", json!({"connection":"r1"})).is_err());
+        assert!(net.call(&b,"connection_status", json!({"connection":"remote-browser:Target"})).is_err());
         let change = |who: &str, field: &str, v: Value| {
             net.target
                 .remote
@@ -210,6 +217,7 @@ fn a_third_computer_requires_both_grants_and_a_fresh_generation() {
         };
         change("Viewer-key", "browserAccess", json!(false));
         assert!(status().is_err());
+        assert!(resume().is_err());
         let rows = net.rows(&net.bind("Viewer-key", 5, false));
         assert!(rows
             .iter()
@@ -217,6 +225,7 @@ fn a_third_computer_requires_both_grants_and_a_fresh_generation() {
         change("Viewer-key", "browserAccess", json!(true));
         change("Viewer-key", "browserGeneration", json!(2));
         assert!(status().is_err());
+        assert!(resume().is_err());
         change("Project-key", "browserAccess", json!(false));
         assert!(net
             .rows(&net.bind("Viewer-key", 5, false))
@@ -244,6 +253,36 @@ fn a_third_computer_requires_both_grants_and_a_fresh_generation() {
             .rows(&net.bind("Viewer-key", 5, false))
             .iter()
             .all(|v| v["browserActions"] == true));
+    });
+}
+
+#[test]
+fn named_browser_consults_only_one_unambiguous_computer() {
+    let net = Network::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let calls = seen.clone();
+    let mut wire = net.project.wire.lock().unwrap();
+    let previous = wire.take().unwrap();
+    *wire = Some(Arc::new(move |peer, args, sent| {
+        calls.lock().unwrap().push(peer["id"].clone());
+        previous(peer, args, sent)
+    }));
+    drop(wire);
+    crate::agent::with_test_tool_run(&net.run, || {
+        let probe = |name: &str| {
+            let b = net.bind("Viewer-key", 5, false);
+            // Never navigate. Inspect before open still exercises selection.
+            let _ = net.call(&b,"browser_action", json!({"action":"inspect","connection":name}));
+        };
+        probe("remote-browser:unpaired");
+        probe("remote-browser:Project");
+        assert!(seen.lock().unwrap().is_empty());
+        probe("remote-browser:target");
+        let calls = std::mem::take(&mut *seen.lock().unwrap());
+        assert!(!calls.is_empty() && calls.iter().all(|id| id == "Target"));
+        net.project.remote.lock().unwrap().peers.get_mut("Viewer").unwrap()["sharedName"] = json!("Target");
+        probe("remote-browser:Target");
+        assert!(seen.lock().unwrap().is_empty());
     });
 }
 
@@ -317,7 +356,9 @@ fn builtin_browser_reads_a_real_page_on_the_selected_computer() {
     crate::agent::with_test_tool_run(&net.run, || {
         for machine in ["Project", "Target", "Viewer"] {
             let b = net.bind("Viewer-key", 5, false);
-            let handle = net.handle(&b, machine);
+            // No list call on the third-computer path.
+            let handle = if machine == "Target" { json!("remote-browser:Target") }
+                         else { net.handle(&b, machine) };
             let call = |mut v: Value| {
                 v["connection"] = handle.clone();
                 net.call(&b, "browser_action", v)

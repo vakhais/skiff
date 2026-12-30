@@ -173,10 +173,14 @@ const peerBrowser=(()=>{
     head.querySelector('[data-page-close]')?.remove();
     head.insertAdjacentHTML('beforeend',icon(action,'X',!own?'화면 닫기':'페이지 닫기'));
     head.lastElementChild.dataset.pageClose='';
-    foot.innerHTML='<small data-page-mode aria-live="polite"></small>'+
-     '<small class="grow" data-frame-size></small>'+
-     (own&&allowed?icon('up','ArrowUp','페이지 위로')+icon('down','ArrowDown','페이지 아래로'):'')+
-     button('zoom',zoom?'맞춤':'100%','flatBtn');
+    if(!foot.querySelector('[data-page-mode]')){
+     foot.innerHTML='<small data-page-mode aria-live="polite"></small>'+
+      '<small class="grow" data-frame-size></small>'+button('zoom',zoom?'맞춤':'100%','flatBtn')
+    }
+    const arrows=foot.querySelectorAll('[data-web=up],[data-web=down]');
+    if(!own||!allowed)arrows.forEach(b=>b.remove());
+    else if(!arrows.length)foot.querySelector('[data-web=zoom]').insertAdjacentHTML('beforebegin',
+     icon('up','ArrowUp','페이지 위로')+icon('down','ArrowDown','페이지 아래로'))
    }
    const mode=el('[data-page-mode]');
    const text=!allowed?'보기 전용':own?(agent?'입력 중':'탭 열림'):p.offered?'입력 대기':'에이전트 작업 중';
@@ -198,6 +202,30 @@ const peerBrowser=(()=>{
    pageChrome();
    message('화면을 확인하는 중…')
   }
+  // Same document, new controller. Retain the decoded pixels and viewport,
+  // but no input, hit targets or navigation from the previous controller.
+  function handoff(){
+   const p=s.page,img=el('.peerImage img'),surface=el('.peerSurface');
+   pending=null;
+   if(!content||!img)return show();
+   controls=[];dismiss();
+   const targets=el('.peerTargets');
+   targets.replaceChildren();targets.rendered='';
+   if(surface)surface.replaceWith(img);
+   if(!p.control&&p.interact!=='deny'){
+    img.insertAdjacentHTML('beforebegin',button('surface','','peerSurface','aria-label="'+esc(screenTitle(r.host,p)+controlHint)+'" disabled'));
+    el('.peerSurface').append(img)
+   }
+   el('[data-web-address]').readOnly=true;
+   for(const op of ['back','forward','refreshPage','mark']){
+    const key=el('[data-web='+op+']');if(key)key.disabled=true
+   }
+   const actor=el('[data-page-actor]');
+   if(p.actor==='user')actor?.remove();
+   else if(actor)actor.textContent=who[p.actor];
+   else el('.peerPageHead .grow').insertAdjacentHTML('afterend','<small data-page-actor>'+esc(who[p.actor])+'</small>');
+   pageChrome()
+  }
   async function frame(){
    const p=s.page;
    let v;
@@ -214,7 +242,7 @@ const peerBrowser=(()=>{
    if(v.following||v.returned){
     if(v.following){p.receipt=p.control;delete p.control;p.actor=v.actor}
     else {p.control=p.receipt;delete p.receipt;p.actor='user'}
-    pending=null;show();return frame()
+    handoff();return frame()
    }
    if(v.busy){message('작업 중 · 다음 화면을 기다리고 있어요.');return}
    if(v.finished&&p.interact!=='deny'&&!p.control){
@@ -224,7 +252,7 @@ const peerBrowser=(()=>{
     if(seat.busy||!seat.control||s.page!==p)return;
     Object.assign(p,seat,{actor:'user',lastInput:Date.now()});
     if(!valid()||hidden())return;
-    show();return frame()
+    handoff();return frame()
    }
    if(v.finished&&p.actor!=='user'){
     p.actor='user';el('[data-page-actor]')?.remove();pageChrome()
@@ -279,7 +307,7 @@ const peerBrowser=(()=>{
    el('.peerPageStatus').before(editor);
    el('.peerInput').hidden=true;el('.peerInput').replaceChildren()
   }
-  function edit(index,delta){
+  function edit(index,delta,choose=false){
    const c=controls[index],p=s.page;
    if(!p.control||(!c&&!delta)||p.interact==='deny')return;
    if(c?.submit&&p.submit==='deny')return message('이 연결은 제출을 허용하지 않아요.',true);
@@ -289,7 +317,9 @@ const peerBrowser=(()=>{
    const ask=p.interact!=='auto'||action==='click'&&p.navigate!=='auto';
    const submit=c?.canSubmit&&p.submit!=='deny';
    p.lastInput=Date.now();selected={action,ref:c?.ref,delta};
-   if(!ask&&!c?.canSubmit&&['scroll','click'].includes(action))return true;
+   // canSubmit also covers ordinary JS buttons. A click never grants a
+   // network submission. Native submit controls always require a choice.
+   if(!ask&&!choose&&['scroll','click'].includes(action))return true;
    const input=el('.peerInput');
    if(input.classList.contains('inlineField')){
     input.classList.remove('inlineField');input.removeAttribute('style');
@@ -506,13 +536,7 @@ const peerBrowser=(()=>{
     if(v.busy){message('진행 중인 동작을 기다려 주세요.');return}
     if(v.released){
      delete p.control;delete p.initial;delete p.applied;delete p.blocked;
-     p.offered=false;controls=[];selected=null;
-     const targets=el('.peerTargets');
-     targets.replaceChildren();targets.rendered='';
-     const img=el('.peerImage img');
-     img.insertAdjacentHTML('beforebegin',button('surface','','peerSurface','aria-label="화면 직접 조작" disabled'));
-     el('.peerSurface').append(img);
-     pageChrome();await frame();return
+     p.offered=false;handoff();await frame();return
     }
     if(r.local){r.closed();return}
     big(false);picker();
@@ -533,6 +557,7 @@ const peerBrowser=(()=>{
     const field=el('.peerInput input, .peerInput select');
     if(field)input.value=field.value;
     dismiss();
+    const clicked=controls.find(c=>c.ref===input.ref),before=content;
     let warning;
     try{
      const v=await call('input',{input,version:p.version,confirmed:true});
@@ -545,6 +570,13 @@ const peerBrowser=(()=>{
     }
     if(!valid()||hidden())return;
     await frame();
+    if(!valid()||hidden()||s.page!==p)return;
+    // A script tried to submit. Offer a separate explicit action only
+    // on the same, freshly verified target. Never replay a failed click.
+    if(warning?.includes('제출이 차단')&&input.action==='click'&&before===content&&clicked?.canSubmit&&p.submit!=='deny'){
+     const i=controls.findIndex(c=>c.ref===input.ref&&c.canSubmit&&c.label===clicked.label);
+     if(i>=0){edit(i,0,true);return}
+    }
     if(warning)message(warning.includes('inspect')?'화면이 바뀌었습니다. 새 화면에서 다시 선택하세요.':warning,true);
     return
    }

@@ -142,6 +142,7 @@ async function main(){
   assert.ok(room&&room.session&&room.browserAccess&&room.composer?.rev&&room.composer.mode===5);
   console.log(here,'paired, remote room ready',room.provider);
   const turn=async prompt=>{
+   const started=performance.now();
    const command={op:'queue',action:'submit',start:room.start,session:room.id,id:uid(),prompt,
     composerRevision:room.composer.rev,chat:room.chatRevision,age:0};
    const sent=await rpc(command);
@@ -152,11 +153,11 @@ async function main(){
     from=sync.next??from;
     if(sync.browserPanel)hint=sync.browserPanel;
     for(const e of sync.events){
-     if(e.body?.toolLookup)console.log(here,'tool',e.body.toolLookup.name);
+     if(e.body?.toolLookup)console.log(here,'tool',e.body.toolLookup.name,Math.round(performance.now()-started),'ms');
      if(e.body?.approval&&!e.body.approval.status)throw Error('unexpected approval');
      if(e.body?.done){
       replies++;result=e.body.done;
-      console.log(here,'completed',room.provider,'hint',!!hint,'answer',!!result.result?.text,'error',!!result.error);
+      console.log(here,'completed',room.provider,Math.round(performance.now()-started),'ms','hint',!!hint,'answer',!!result.result?.text,'error',!!result.error);
       if(result.error)console.error(here,'failure category',
        /auth|login|로그인/i.test(result.error)?'sign-in':/limit|quota|한도/i.test(result.error)?'quota':'other')
      }
@@ -281,8 +282,8 @@ async function main(){
   }
   stage='click';
   await choice.click();
-  // Use the ordinary click, never grant a form submission to the test page.
-  await page.locator('.peerInput [data-web=input]').click();
+  // Ordinary buttons must work without selecting a second action.
+  assert.equal(await page.locator('.peerInput [data-web=input]').isVisible(),false);
   await page.locator('.peerTarget[aria-label="Confirmed"]').waitFor();
   await page.locator('[data-linked-web] [data-web=close]').click();
   await page.locator('.peerImage').waitFor({state:'detached'});

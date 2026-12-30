@@ -94,6 +94,8 @@ test('a paired project offers its owner’s main preference only until a model i
 
 test('models and explicit strengths return only on their own computer and repository',async()=>{
  const x=withField(screen()),{p}=x;
+ const reads=[];
+ p.remoteUI.rpc=async(peer,q)=>{reads.push([peer,plain(q)]);return {}};
  const pick=async(model,level)=>{
   p.document.querySelector=()=>({});
   p.openModels=(_,m)=>m.select(model,level,'codex');
@@ -113,6 +115,8 @@ test('models and explicit strengths return only on their own computer and reposi
  assert.equal(first().model,'m1');assert.equal(first().effort,undefined);
  p.newChat.choose('startRepo','t1');
  assert.equal(first().model,'peer-b');assert.equal(first().effort,'high');
+ p.newChat.refresh();
+ assert.deepEqual(reads,[['mac',{op:'models',target:'t1',provider:'codex'}]]);
  p.newChat.choose('startComputer','local/g');
  assert.equal(first().model,'local-a');assert.equal(first().effort,'xhigh');
  assert.equal(x.sent.length+x.started.length,0)

@@ -39,11 +39,11 @@ function computer(){
 // One start of the app on what the last one left on its disk.
 async function app(h,disk,{away=false,hosted=true}={}){
  h.hosted=hosted;
- const timers=[],notes=[];let dead=false;
+ const timers=[],expiry=[],notes=[];let dead=false;
  const line={away,lose:false};
  const given={ui:{},dialog:{},mac:false,lay:()=>({mode:0}),centre:{active:()=>false},$:()=>undefined,$$:()=>[],esc:String,ic:()=>'',btn:()=>'',
   window:{setInterval(){},addEventListener(){}},document:{querySelector:()=>null,addEventListener(){}},
-  setTimeout:f=>{timers.push(f);return 0},clearTimeout(){},firstRequestId,promptTitle:t=>t,now:()=>'10:00',toast:t=>notes.push(t),state:{sessions:[]},cur:()=>null,desktop:{enabled:true},
+  setTimeout:(f,ms)=>{(ms===90000?expiry:timers).push(f);return 0},clearTimeout(){},firstRequestId,promptTitle:t=>t,now:()=>'10:00',toast:t=>notes.push(t),state:{sessions:[]},cur:()=>null,desktop:{enabled:true},
   pairedTurnPayload:(r,text)=>({op:'turn',prompt:text,composerRevision:r.composer?.rev}),
   createPeerQueue:io=>createPeerQueue({...io,store:{load:async()=>[...disk.queue].map(([k,v])=>[k,structuredClone(v)]),
    put:async rows=>{if(dead)return null;for(const [k,v] of rows)v?disk.queue.set(k,structuredClone(v)):disk.queue.delete(k);return true}}}),
@@ -56,11 +56,12 @@ async function app(h,disk,{away=false,hosted=true}={}){
    return structuredClone(reply)
   }})};
  for(const k of ['chatMarks','newChat','notices','gitView','chatMemory','hostQueue','liveBrowser','needLinks','applyDialog','peerBrowser','reviewView','browserComputer','conversations','browserDrafts','chatFind','peerSearch','pickedRefs','skiffMenus','teamPhases'])given[k]=quiet({});
- const source=read('remote').replace(' function view(item,mark){',' function view(item){active={...item,key:keyOf(item),rows:[]};return}\n function pageView(item){'),end=source.lastIndexOf(' return {keeps,');
+ const source=read('remote').replace(/ function view\(item,[^)]*\)\{/,' function view(item,mark,firstEcho){active={...item,key:keyOf(item),rows:[],firstEcho};return}\n function pageView(item,mark,firstEcho){'),end=source.lastIndexOf(' return {keeps,');
  const boot=` const boot=async()=>{status={peers:{mac:{pairing:'one'}}};
   const feed={peer:'mac',host:'Mac',order:0,targets:[{id:'t',peer:'mac',name:'repo',scope:'p:x',choices:['codex']}],live:1,hosted:1,cites:1,loaded:true};
   feeds.set('mac',feed);await queue.ready;await refreshPeer(feed)};
- return {boot,shown:()=>active,waiting:()=>queue.unmade('mac').flatMap(r=>queue.items(keyOf(r))),keeps,`;
+ return {boot,shown:()=>active,waiting:()=>queue.unmade('mac').flatMap(r=>queue.items(keyOf(r))),
+  rememberRoom,recentRooms,pendingPrompt,keeps,`;
  const remote=page(source.slice(0,end)+boot+source.slice(end+' return {keeps,'.length)+'\nreturn remoteUI',given,'isArchived queueWait refreshRequests syncProjectOwners');
  await remote.boot();
  const ids=createStartIds(disk.local,'ids',()=>crypto.randomUUID());
@@ -70,10 +71,35 @@ async function app(h,disk,{away=false,hosted=true}={}){
   return remote.start('mac','t','codex',{id:ids.of('mac/t','codex'),text:draft.text,cites:draft.cites,here:()=>true,
    opened:()=>{if(!keep&&!dead){disk.local.setItem('draft','null');ids.drop('mac/t')}}})
  };
- return {remote,line,notes,send,write:(text,cites=[])=>{ids.of('mac/t','codex');disk.local.setItem('draft',JSON.stringify({text,cites}))},
+ return {remote,line,notes,send,expiry,write:(text,cites=[])=>{ids.of('mac/t','codex');disk.local.setItem('draft',JSON.stringify({text,cites}))},
   end:()=>{dead=true},reconnect:async()=>{line.away=false;await remote.refresh?.().catch(()=>{});await remote.boot();await settle()}}
 }
 const disk=()=>{const data={};return {queue:new Map(),local:{getItem:k=>data[k]??null,setItem(k,v){data[k]=v}}}};
+
+test('first prompt stays until history arrives and recent history cannot outlive its scope',async()=>{
+ const h=computer(),one=await app(h,disk()),{remote}=one;
+ one.write('질문');await one.send();await settle();
+ const room=remote.shown();
+ assert.equal(remote.pendingPrompt(room,[]).text,'질문');
+ const row={run:'r',prompt:'질문',text:'답',open:new Set(),streaming:true};
+ assert.equal(remote.pendingPrompt(room,[row]),undefined);
+ assert.equal(room.firstEcho,undefined);
+ Object.assign(room,{synced:'10:00',rows:[row],turns:new Map([['r',row]]),inputs:[{}],browserPanel:{}});
+ remote.rememberRoom(room);
+ assert.equal(remote.recentRooms.size,0);
+ row.streaming=false;
+ remote.rememberRoom(room);
+ const cached=remote.recentRooms.get(room.key);
+ assert.ok(cached?.matches(room));
+ assert.equal(cached.matches({...room,chatRevision:999}),false);
+ assert.equal(cached.matches({...room,gitRead:!room.gitRead}),false);
+ assert.equal(cached.matches({...room,offline:true}),false);
+ assert.equal(cached.data.inputs,undefined);
+ assert.equal(cached.data.browserPanel,undefined);
+ one.expiry.pop()();
+ assert.equal(remote.recentRooms.size,0);
+ assert.equal(h.ran.length,1)
+});
 
 test('the app can end at any point of a first send: it runs once, with its references',async()=>{
  for(const point of ['stored, not asked','answer lost','answered, draft still there']){

@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 struct Target {
+    handles: OnceLock<Vec<Handle>>,
     peer: Value,
     request: Value,
     repo: Value,
@@ -19,10 +20,19 @@ struct Handle {
     row: Value,
     request: Value,
 }
+// Positions in the list change when a computer goes offline. Expose an
+// opaque identity, never a position or a credential. Authorization and the
+// visit/session always come from the new turn's live list.
+fn route_id(t: &Target, item: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let scope = json!([t.peer["id"], t.peer["pk"], t.peer["pairing"], t.request["op"],
+        t.request["viewer"], t.request["viewerHere"], t.repo, item["id"], item["revision"], item["generation"]]);
+    let digest = format!("{:x}", Sha256::digest(scope.to_string().as_bytes()));
+    format!("r{}", &digest[..32])
+}
 #[derive(Default)]
 pub(super) struct Routes {
     targets: Vec<Target>,
-    handles: OnceLock<Vec<Handle>>,
     opened: Mutex<Vec<usize>>,
     captures: Mutex<u8>,
 }
@@ -51,7 +61,7 @@ impl Routes {
                     request["viewerHere"] = json!(true);
                 }
                 if project.is_some() { request["projectMode"] = w["tier"].clone(); }
-                routes.targets.push(Target{peer,request,repo:Value::Null,web,direct});
+                routes.targets.push(Target{peer,request,repo:Value::Null,web,direct,handles:OnceLock::new()});
             }
             if requester.is_some() || worker {return routes}
             for v in w["peerTools"].as_array().into_iter().flatten().take(12) {
@@ -60,6 +70,7 @@ impl Routes {
                 };
                 let request = json!({"op":"agentTool","session":v["session"],"start":v["start"],"browserGeneration":v["browserGeneration"],"visit":uuid::Uuid::new_v4().to_string(),"method":"list"});
                 routes.targets.push(Target {
+                    handles: OnceLock::new(),
                     peer,
                     request,
                     repo: v["repo"].clone(),
@@ -73,49 +84,66 @@ impl Routes {
     pub(super) fn enabled(&self) -> bool {
         !self.targets.is_empty()
     }
-    pub(super) fn list(&self, h: &Host) -> Vec<Value> {
-        let handles = self.handles.get_or_init(|| {
-            std::thread::scope(|pool| {
-                let jobs: Vec<_> = self
-                    .targets
-                    .iter()
-                    .map(|t| pool.spawn(move || agent_request(h, &t.peer, t.request.clone())))
-                    .collect();
-                let mut out = Vec::new();
-                let mut seen=std::collections::HashSet::new();
-                for (target, job) in jobs.into_iter().enumerate() {
-                    let t = &self.targets[target];
-                    let Ok(Ok(reply)) = job.join() else { continue };
-                    for v in reply["items"].as_array().into_iter().flatten() {
-                        if !(if v["browserActions"] == true { t.web } else { t.direct }) { continue; }
-                        if out.len() >= LIMIT {
-                            break;
-                        }
-                        if !seen.insert((t.peer["id"].clone(),v["id"].clone())){continue}
-                        let mut request = t.request.clone();
-                        for field in ["id", "revision", "generation"] {
-                            request[field] = v[field].clone()
-                        }
-                        let mut row = json!({
-                            "connection":format!("r{}",out.len()+1),"computer":t.peer["name"],
-                            "repository":t.repo,"remote":true,"name":v["name"],"driver":v["driver"],
-                            "environment":v["environment"],"browserActions":v["browserActions"]
-                        });
-                        if v["id"] == builtin::BROWSER { row["acceptsUrl"] = json!(true); }
-                        if t.peer["sharedName"].is_string() && t.peer["sharedName"] != t.peer["name"] {
-                            row["sharedName"] = t.peer["sharedName"].clone();
-                        }
-                        out.push(Handle {
-                            target,
-                            row,
-                            request,
-                        });
-                    }
+    fn on_computer(&self, h: &Host, target: usize) -> &[Handle] {
+        let t = &self.targets[target];
+        t.handles.get_or_init(|| {
+            let Ok(reply) = agent_request(h, &t.peer, t.request.clone()) else { return vec![] };
+            let mut out = Vec::new();
+            for v in reply["items"].as_array().into_iter().flatten() {
+                if !(if v["browserActions"] == true { t.web } else { t.direct }) { continue; }
+                if out.len() >= LIMIT { break; }
+                let mut request = t.request.clone();
+                for field in ["id", "revision", "generation"] {
+                    request[field] = v[field].clone()
                 }
-                out
-            })
+                let mut row = json!({
+                    "connection":route_id(t,v),"computer":t.peer["name"],
+                    "repository":t.repo,"remote":true,"name":v["name"],"driver":v["driver"],
+                    "environment":v["environment"],"browserActions":v["browserActions"]
+                });
+                if v["id"] == builtin::BROWSER { row["acceptsUrl"] = json!(true); }
+                if t.peer["sharedName"].is_string() && t.peer["sharedName"] != t.peer["name"] {
+                    row["sharedName"] = t.peer["sharedName"].clone();
+                }
+                out.push(Handle {target, row, request});
+            }
+            out
+        })
+    }
+    fn current(&self, h: &Host) -> Vec<&Handle> {
+        // Only enumeration needs to wait for every paired computer. A named
+        // browser uses the same lookup and grant on its own computer alone.
+        std::thread::scope(|pool| {
+            let jobs: Vec<_> = self.targets.iter().enumerate()
+                .filter(|(_,t)| t.handles.get().is_none())
+                .map(|(i,_)| pool.spawn(move || self.on_computer(h,i))).collect();
+            for job in jobs { let _ = job.join(); }
         });
-        handles.iter().map(|x| x.row.clone()).collect()
+        let mut seen = std::collections::HashSet::new();
+        self.targets.iter().flat_map(|t| t.handles.get().into_iter().flatten())
+            .filter(|x| seen.insert((&self.targets[x.target].peer["id"], &x.request["id"])))
+            .take(LIMIT).collect()
+    }
+    pub(super) fn list(&self, h: &Host) -> Vec<Value> {
+        self.current(h).into_iter().map(|x| x.row.clone()).collect()
+    }
+    fn resolve(&self, h: &Host, id: &str, method: &str) -> Option<&Handle> {
+        if let Some(alias) = id.strip_prefix("remote-browser:") {
+            // Check even offline peers for ambiguity. Never redirect an
+            // explicit browser request to another machine or a saved site.
+            let name = alias.trim();
+            if method != "browser_action" || name.is_empty() ||
+                h.remote.lock().unwrap().display_name().eq_ignore_ascii_case(name) { return None; }
+            let mut matches = self.targets.iter().enumerate().filter(|(_, t)| {
+                ["name","sharedName"].iter().any(|k| t.peer[*k].as_str().is_some_and(|s| s.eq_ignore_ascii_case(name)))
+            });
+            let (target, _) = matches.next()?;
+            if matches.next().is_some() { return None; }
+            return self.on_computer(h,target).iter().find(|x| x.row["acceptsUrl"] == true);
+        }
+        // Old positional r1/r2 handles are ambiguous even after a fresh list.
+        if id.len() != 33 || !id.starts_with('r') { return None; }
+        self.current(h).into_iter().find(|x| x.row["connection"] == id)
     }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn invoke<'a>(
@@ -128,11 +156,8 @@ impl Routes {
         valid: impl Fn() -> bool,
         confirm: impl FnOnce(Effect<'a>, Value) -> Result<Effect<'a>>,
     ) -> Result<(Value, Value, Option<Value>)> {
-        let handle = self
-            .handles
-            .get()
-            .and_then(|v| v.iter().find(|x| x.row["connection"] == id))
-            .ok_or(STALE)?;
+        if !valid() { return Err(STALE.into()); }
+        let handle = self.resolve(h,id,method).ok_or(STALE)?;
         let t = &self.targets[handle.target];
         let mut a = handle.request.clone();
         a["method"] = json!(method);

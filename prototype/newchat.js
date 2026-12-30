@@ -227,7 +227,20 @@ const newChat=(()=>{
  function focus(){
   const el=$('#newChatText');
   if(!el)return;
+  prepareModel(view());
   el.focus({preventScroll:true});el.setSelectionRange(el.value.length,el.value.length)
+ }
+ // A restored non-default model or effort needs a provider catalog before
+ // queueFirst can accept it. Overlap that read with composing, never start
+ // a turn, transmit draft text or block Send on a speculative request.
+ function prepareModel(v){
+  const peer=v.member?.peer,model=v.first?.model,provider=v.provider;
+  if(!peer||!model||v.block||v.note||sending||v.root.offline||
+    (!v.first.effort&&v.root.first?.models?.[provider]===model))return;
+  const key=JSON.stringify([peer,v.root.id,provider]);
+  if(st.prepared===key)return;
+  st.prepared=key;
+  remoteUI.rpc(peer,{op:'models',target:v.root.id,provider}).catch(()=>{})
  }
  function view(){
   const every=explorerModel().groups,group=every.find(g=>g.id===st.project)||every.find(g=>g.key===st.key)||null;
@@ -392,6 +405,7 @@ const newChat=(()=>{
  function refresh(){
   if(!st||!$('#newChatText'))return;
   const v=view();
+  prepareModel(v);
   for(const [id,html] of [['newChatFoot',foot(v)],['newChatNote',esc(v.group?v.note||v.block:'프로젝트를 다시 선택하세요.')],['newChatRefs',pickedRefs.startChips()]]){
    const el=$('#'+id),kept=document.createElement('div');kept.innerHTML=html;
    if(!el||el.innerHTML===kept.innerHTML)continue;

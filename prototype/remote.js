@@ -38,7 +38,7 @@ const remoteUI=(()=>{
   cites:r=>feeds.get(r.peer)?.loaded?takesCites(r.peer):undefined,
   later:run=>setTimeout(run,5000),soon:run=>setTimeout(run,700),wait:queueWait,
   made:(r,room)=>{const item=roomOf(feeds.get(r.peer),room);return {...item,key:keyOf(item),rows:[]}},
-  switched(old,next){
+  switched(old,next,accepted){
    const {key,rows,...item}=next,text=drafts.get(old.key),shown=active?.key===old.key;
    rooms=rooms.filter(r=>keyOf(r)!==old.key&&keyOf(r)!==key).concat(item);
    // A list that is already on its way does not know this conversation.
@@ -46,7 +46,7 @@ const remoteUI=(()=>{
    if(text){drafts.set(key,text);drafts.delete(old.key)}
    pickedRefs.move(old.key,key);
    repaintTree();refreshPeer(feed);
-   if(shown&&!ui.botPage)view(item)
+   if(shown&&!ui.botPage)view(item,null,accepted)
   },current:key=>active?.key===key?active:null,sync:r=>sync(r),
   payload(r,item){
    const request=pairedTurnPayload({...r,run:null,loadingImages:null,imageScope:browserDrafts.remote(r),...(r.hosted?{blocked:false}:{})},item.text,
@@ -244,6 +244,10 @@ const remoteUI=(()=>{
  // What is in the files, their names alone, or neither.
  const sees=r=>r.gitRead?2:r.fileRead?1:0;
  function reconcile(){
+  for(const [key,entry] of recentRooms){
+   const r=rooms.find(x=>keyOf(x)===key);
+   if(!r||!entry.matches(r))recentRooms.delete(key)
+  }
   paintComputers();
   syncProjectOwners();
   browserComputer.reconcile();
@@ -354,6 +358,7 @@ const remoteUI=(()=>{
    if(order!==feed.order||feeds.get(feed.peer)!==feed)return;
    if(isOffline(e)){
     if(!feed.offline){
+     forgetPeerHistory(feed.peer);
      feed.offline=true;paintComputers();
      await queue.ready;
      const known=new Set(rooms.map(keyOf)),more=unmadeOf(feed).filter(r=>!known.has(keyOf(r)));
@@ -517,7 +522,7 @@ const remoteUI=(()=>{
    if(!shown){toast(away?'연결되면 새 대화를 시작해요.':'새 대화를 시작했어요. 프로젝트 목록에서 열 수 있어요.');return null}
    // It can have become the real one already.
    if(!rooms.includes(item))return null;
-   await view(item);$('#peerDraft')?.focus();
+   await view(item,null,{id:request,text,picked:cites.length});$('#peerDraft')?.focus();
    return item
   }
   // A computer from before the queue: it makes the conversation, then gets the
@@ -690,7 +695,34 @@ const remoteUI=(()=>{
    if(page.querySelector('#peerRooms'))detail('','<p class="red" role="alert">'+esc(String(e))+'</p>'+button('home','다시 시도'))
   }
  }
+ // Keep only completed history in memory. Never restore live approvals,
+ // tool/browser state, form inputs or a cursor from another grant.
+ const recentRooms=new Map();
+ function forgetPeerHistory(peer){
+  for(const key of recentRooms.keys())if(key.startsWith(peer+'/'))recentRooms.delete(key)
+ }
+ const historyScope=r=>JSON.stringify([status?.peers[r.peer]?.pairing,r.scope,r.chatRevision,
+  r.gitRead,r.fileRead,r.browserGeneration,r.directGeneration,r.browserAccess,r.directTools,r.provider]);
+ function rememberRoom(r){
+  if(!paired(r)||r.offline||r.unmade||r.bot||r.reread||r.run||!r.synced||!r.turns||!r.rows?.length||
+    r.rows.length>50||r.rows.some(t=>t.streaming||t.open.size||t.unsure?.size)||!status?.peers[r.peer]?.pairing)return;
+  const feed=feeds.get(r.peer),scope=historyScope(r);
+  if(!feed||feed.offline||feed.denied||!rooms.some(item=>keyOf(item)===r.key&&historyScope(item)===scope))return;
+  const {rows,turns,seq,historyAfter,historyBefore}=r;
+  if(rows.reduce((n,t)=>n+(t.prompt?.length||0)+(t.text?.length||0),0)>250000)return;
+  // Invalidate any previous long poll before moving its projection.
+  r.version=(r.version||0)+1;
+  const stamp=Symbol(),entry={stamp,data:{rows,turns,seq,historyAfter,historyBefore},
+   matches:item=>feeds.get(item.peer)===feed&&!feed.offline&&!feed.denied&&!item.offline&&scope===historyScope(item)};
+  recentRooms.set(r.key,entry);
+  if(recentRooms.size>3)recentRooms.delete(recentRooms.keys().next().value);
+  expireRoom(r.key,stamp)
+ }
+ function expireRoom(key,stamp){
+  setTimeout(()=>{if(recentRooms.get(key)?.stamp===stamp)recentRooms.delete(key)},90000)
+ }
  function leave(){
+  if(active)rememberRoom(active);
   peerBrowser.leave(active);clearTimeout(timer);active=null
  }
  // Keep peer input and results out of local terminal tabs and conversation snapshots.
@@ -1023,7 +1055,10 @@ const remoteUI=(()=>{
   if(dock.head!==head){
    patchLiveContent(dock.querySelector('.dockContext'),head);dock.head=head
   }
-  for(const [id,html] of [['peerTeam',peerTeam.bar(r,$('#peerLog [data-live-team]')?.dataset.liveTeam)],['pendingQueue',queues(r)?pendingQueue(queue.items(r.key),queueView(r)):''],
+  const waiting=queues(r)?queue.items(r.key):[];
+  const echoOnly=waiting.length===1&&r.firstEcho&&waiting[0].id===r.firstEcho.id&&waiting[0].sending&&
+   !r.offline&&!waiting[0].drop&&!waiting[0].failed&&!waiting[0].unsure;
+  for(const [id,html] of [['peerTeam',peerTeam.bar(r,$('#peerLog [data-live-team]')?.dataset.liveTeam)],['pendingQueue',waiting.length&&!echoOnly?pendingQueue(waiting,queueView(r)):''],
    ['peerEdit',queue.edit(r.key)?.ask?askBar(queue.edit(r.key).name,'peer:recover:leave:0'):queue.edit(r.key)?recoverEditBar(queue.edit(r.key).text,'peer:recover:leave:0',r.offline||r.loadingImages?0:recoverMissing(queue.edit(r.key),shots(r)),'peer:recover:without:0'):''],
    ['peerNotes',!readOnlyRoom(r)&&reviewable(r)?reviewView.chips():''],['peerCites',pickedRefs.chips(r.key,x=>x.type==='file'&&r.gitRead===false?'Git 조회 권한이 꺼졌어요. 켠 뒤 파일을 다시 선택하세요.':'')]]){
    const el=$('#'+id,dock);
@@ -1240,6 +1275,11 @@ const remoteUI=(()=>{
   ...new Map((room.rows||[]).filter(t=>runs.includes(t.worker?.parent)).map(t=>[t.worker.session,{tag:t.worker.label,name:t.prompt.slice(0,200),state:turnLabel(t)}])).values()];
  function pendingPrompt(room,rows){
   if(!queues(room)||room.offline)return;
+  if(room.firstEcho){
+   const first=room.firstEcho;
+   if(!rows.length&&!queue.items(room.key).some(x=>x.id===first.id&&(!x.sending||x.drop||x.failed||x.unsure)))return first;
+   delete room.firstEcho
+  }
   const item=queue.claimed?.(room.key);
   if(item&&!rows.some(t=>t.run===item.id||t.requestId===item.id||(room.blocked&&room.crewId&&t.crewId===room.crewId)))return item
  }
@@ -1428,6 +1468,8 @@ const remoteUI=(()=>{
  const isOffline=e=>String(e?.message??e).startsWith('remote_offline:');
  function connectionFailure(room,error){
   if(room!==active||!$('#peerNetwork'))return;
+  delete room.firstEcho;
+  forgetPeerHistory(room.peer);
   room.offline=true;updateTools();
   updatePeerDock(room);
   if(isOffline(error)){
@@ -1510,7 +1552,7 @@ const remoteUI=(()=>{
   $('#peerDraft')?.focus({preventScroll:true});
   return true
  }
- function view(item,mark){
+ function view(item,mark,firstEcho){
   if(!item)return;
   if(item.scope?.startsWith('b:')&&!ui.botPage)rememberBotOrigin();
   closeProjectPage(false);
@@ -1518,6 +1560,10 @@ const remoteUI=(()=>{
   if(dialog.open)closeModal();
   closeSettings();
   leave();active={...item,key:keyOf(item),nextId:0};ui.projectCollapsed=false;
+  const recent=recentRooms.get(active.key);
+  recentRooms.delete(active.key);
+  if(recent?.matches(item))Object.assign(active,recent.data);
+  if(firstEcho&&!active.offline){active.firstEcho=firstEcho;active.rows??=[]}
   const saved=peerTabs[toolTray.peer(active.key,mark?.open)];
   active.tool=available(active,saved)?saved:'tasks';
   if(mark&&mark.key===active.key){
@@ -1588,6 +1634,7 @@ const remoteUI=(()=>{
   $('#history').dataset.sid=r.key;updateTools();
   clearTimeout(timer);
   if(r.rows)paint(r,r.rows);
+  else if(!r.unmade&&!r.offline&&$('#peerLog'))$('#peerLog').innerHTML='<p class="small" role="status">대화 불러오는 중…</p>';
   if(r.offline){network('연결 중단 · 재연결 중');$('#peerDraft').readOnly=!r.hosted}
   paintScreens(r);
   const box=$('#peerDraft');

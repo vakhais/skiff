@@ -41,7 +41,7 @@ pub(super) fn available(c: &Connection, scope: &Scope) -> bool {
 
 pub(super) fn schema() -> Value {
     json!({"type":"object","properties":{
-        "connection":{"type":"string","description":"Browser handle for the exact computer from list_connections."},
+        "connection":{"type":"string","description":"Browser handle from list_connections, or remote-browser:<exact Skiff alias> for the built-in browser of an explicitly named remote computer."},
         "action":{"type":"string","enum":["open","attach","inspect","click","fill","select","scroll","wait","submit","capture","handoff","close"]},
         "url":{"type":"string","description":"For acceptsUrl=true, open the requested full HTTP(S) URL. Omit on subsequent actions."},
         "path":{"type":"string","description":"open only. Relative to a registered site, starts with /."},
