@@ -2110,10 +2110,11 @@ Skiff 안에서 실연결된 공급자는 Codex(App Server), Claude Code(공식 
 <a id="next"></a>
 ### 다음 작업
 
-현재 공개 버전은 [v0.4.4](https://github.com/vakhais/skiff/releases/tag/v0.4.4)다. [F1~F10 통합 지시서](44-implementation-plan.md)는 7단계까지 구현했다. 최신 작업의 확인 범위는 이 문서 맨 위와 [Lab 기록](49-lab-comments.md#cleanup-044)을 따른다.
+현재 공개 버전과 세 기기에서 확인한 범위는 [현재 상태](#현재-상태)를 따른다. [v0.6.11](https://github.com/vakhais/skiff/releases/tag/v0.6.11)에서는 세 기기의 업데이트와 데이터 보존, Windows에서 다른 Windows 기기를 경유한 첫 스크롤을 확인했다.
 
-1. **v0.5.0 실사용 후보 검증** · [프로젝트별 도구·역할](12-mcp-skills.md#project-roles)과 [개발 환경](36-project-environments.md#project-setup)을 묶어 macOS와 실제 기기 페어링에서 확인한다. 실행 컴퓨터의 승인 범위, 재개·공유 해제, 기존 프로젝트 설정 호환성을 중심으로 확인하고 배포는 별도 요청 시 진행한다.
-2. **v0.6.0 실제 자동화** · [봇과 루틴](06-bot-routine.md)을 위 프로필과 지정 호스트의 데몬에 연결한다. 수동 실행과 결과 기록부터 시작해 예약, 창 종료 중 실행, 승인·중단, 재시작 후 누락 회차 복구와 중복 방지를 확인한다. [두 버전 모두 실사용 필수 조건](10-roadmap.md#실사용-전-필요한-버전)이다.
+[F1~F10 통합 지시서](44-implementation-plan.md)는 7단계까지 구현했다. [실사용 전 필요한 버전](10-roadmap.md#실사용-전-필요한-버전)은 모두 배포했다. 버전별 검증 범위는 [v0.4.4 팀 작업과 정리](49-lab-comments.md#cleanup-044), [v0.5.0 프로젝트별 도구·역할·개발 환경](48-update-validation.md#release-050), [v0.6.0 봇과 루틴](48-update-validation.md#release-060)에 기록했다.
+
+남은 검증에서는 [직접 연 경유 탭과 에이전트가 연 탭](29-phase6-remote.md#paired-browsing)을 구분한다. [예약 실행](06-bot-routine.md)은 장기 반복, 절전·연결 단절 후 복귀와 실제 OS 알림 클릭을 확인한다. 데몬 강제 종료 후 봇 워커에 다시 연결하는 기능과 대기 작업을 기존 워커에게 재배정하는 기능은 추가 구현이 필요하다.
 
 기기 간 문맥 재개, 장시간 부하와 일반 회귀는 [변경 범위](20-lab-validation.md#test-scope)에 맞춰 추가한다. 워크트리 정리만 다시 점검할 때는 아래 전체 명령 대신 [집중 검사](49-lab-comments.md#cleanup-044)를 사용한다.
 
