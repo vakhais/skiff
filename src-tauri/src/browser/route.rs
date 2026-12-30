@@ -70,10 +70,41 @@ pub(super) fn configure<'a>(
     {
         return Err("다른 WebView2 설정이 적용되어 이 컴퓨터를 통해 열 수 없습니다.".into());
     }
+    Ok(builder.with_additional_browser_args(webview_args(route.port)))
+}
+
+#[cfg(windows)]
+fn webview_args(port: u16) -> String {
+    // Keep all settings in one call. Wry replaces the previous argument string.
     // Chromium implicitly bypasses the proxy for localhost unless explicitly
     // told otherwise. Never resolve remote names with the viewer's resolver.
-    Ok(builder.with_additional_browser_args(format!(
-        r#"--proxy-server=socks5://127.0.0.1:{} --proxy-bypass-list=<-loopback> --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp"#,route.port)))
+    format!(
+        concat!(
+            "--proxy-server=socks5://127.0.0.1:{} --proxy-bypass-list=<-loopback> ",
+            r#"--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" "#,
+            "--disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp ",
+            // Cold GPU tile rasterization can stall the first several frames.
+            // Keep GPU compositing and scope CPU raster to the routed child.
+            "--disable-gpu-rasterization"
+        ),
+        port
+    )
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn routed_tiles_use_cpu_without_disabling_gpu_or_losing_proxy_settings() {
+    let args = webview_args(45821);
+    let has = |flag: &str| args.split_ascii_whitespace().any(|arg| arg == flag);
+    assert!(has("--disable-gpu-rasterization"));
+    assert!(!has("--disable-gpu") && !has("--disable-gpu-compositing"));
+    assert!(has("--proxy-server=socks5://127.0.0.1:45821"));
+    assert!(has("--proxy-bypass-list=<-loopback>"));
+    assert!(args.contains(r#" --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" "#));
+    assert!(has("--disable-quic"));
+    assert!(has(
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+    ));
 }
 
 #[cfg(target_os = "macos")]
