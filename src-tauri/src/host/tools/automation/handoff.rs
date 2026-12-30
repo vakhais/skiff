@@ -15,6 +15,9 @@ const EXPIRED: &str = "입력 시간이 만료됐습니다. 화면을 다시 확
 const IDLE: Duration = Duration::from_secs(30);
 const WAIT: Duration = Duration::from_secs(45);
 
+#[cfg(test)]
+mod update_tests;
+
 #[derive(Clone)]
 pub(in crate::host::tools) struct Seat {
     owner: ToolRoom,
@@ -78,6 +81,8 @@ pub(super) struct Access {
     resume_label: Option<String>,
     seat: Option<Seat>,
     display: Option<panel::Display>,
+    // View-only frames don't require a seat. A catalog poll is not a view.
+    last_frame: Option<Instant>,
 }
 impl Access {
     pub(super) fn new(permit: &Permit) -> Self {
@@ -98,6 +103,7 @@ impl Access {
             resume_label: None,
             seat,
             display: None,
+            last_frame: None,
         }
     }
     fn stamp(&self) -> Stamp {
@@ -106,6 +112,25 @@ impl Access {
 }
 
 impl Pool {
+    // Called under the daemon's exclusive update barrier, after the other
+    // blockers have cleared. A retained page is not in itself a live owner.
+    pub(in crate::host::tools) fn prepare_update(&self, owned: impl Fn(&str) -> bool) -> bool {
+        let mut pages = self.pages.lock().unwrap();
+        if pages.iter().any(|(key, slot)| {
+            let a = &slot.access;
+            a.busy || owned(key)
+                || a.seat.iter().chain(&a.loan).any(|s| s.touched.elapsed() < IDLE)
+                || a.last_frame.is_some_and(|at| at.elapsed() < IDLE)
+        }) {
+            return false;
+        }
+        // Joining Chrome workers while holding the page lock could prevent
+        // a concurrent watchdog from retiring its own seat.
+        let unused = std::mem::take(&mut *pages);
+        drop(pages);
+        drop(unused);
+        true
+    }
     // An agent can explicitly wait for a user, or the user can take over
     // between two ordinary actions. Never execute an old intent on return.
     pub(in crate::host::tools) fn agent_permit(
@@ -659,6 +684,9 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
         let state = &mut slot.access;
         if p.stamp != state.stamp() {
             return Err(CHANGED.into());
+        }
+        if action == "frame" && confirmed {
+            state.last_frame = Some(Instant::now());
         }
         if state.loan.as_ref().is_some_and(|s| s.token == a["control"]) && state.seat.is_none() {
             return Ok(json!({"following":true,"actor":actor}));

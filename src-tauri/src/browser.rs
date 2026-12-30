@@ -283,6 +283,9 @@ pub async fn browser_view(window: WebviewWindow, request: Request) -> Result<Val
     }
     let capture = request.action == "capture";
     let external = matches!(request.action.as_str(), "tabList" | "tabCapture");
+    if external && request.source.get("previewOrigin").is_some() {
+        return Err(DENIED.into());
+    }
     let probe = cfg!(feature = "smoke")
         && matches!(
             request.action.as_str(),

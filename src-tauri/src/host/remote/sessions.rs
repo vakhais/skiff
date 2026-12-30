@@ -349,6 +349,11 @@ pub(super) fn summary(r: &Remote, id: &str, v: &Value, device: &str) -> Value {
         item["start"] = json!(access(r, v, device));
         let main = v["parent"].as_str().unwrap_or(id);
         item["chatRevision"] = json!(r.lifecycle.get(main).copied().unwrap_or_default());
+        // Only the originating device can correlate an early catalog entry
+        // with its own pending first send. Never disclose another device's ID.
+        if v["createdBy"] == device && v["parent"].is_null() && v["createKey"].is_string() {
+            item["createKey"] = v["createKey"].clone();
+        }
         item["fileRead"] = json!(file_allowed(r, v, device));
         if item["directTools"] == true {
             // A panel shows nothing it got under an earlier grant.

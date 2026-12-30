@@ -102,7 +102,7 @@ const liveBrowser=(()=>{
  }
  // Live pages use the same tab strip as WebViews. Keep receipts window-local.
  function remember(t){
-  browserDrafts.track('local/'+t.key,t.id,t.mark,{connection:t.source.id,revision:t.source.revision,owner:t.source.owner})
+  browserDrafts.track('local/'+t.key,t.id,t.mark,{connection:t.source.id,revision:t.source.revision,owner:t.source.owner,previewOrigin:t.source.previewOrigin})
  }
  function forget(t){
   browserDrafts.remove('local/'+t.key,t.id);t.mark=null
@@ -122,14 +122,16 @@ const liveBrowser=(()=>{
    if(tabs.has(id)||id===selectedTab.get(k))continue;
    const row=await browserDrafts.get(scope,id);
    if(!row||!valid())continue;
-   const p=rows.find(p=>p.enabled&&p.ref.id===row.connection&&p.ref.revision===row.revision);
+   const p=row.previewOrigin?previewSite({owner:row.owner,id:row.connection,revision:row.revision,repo,previewOrigin:row.previewOrigin}):
+    rows.find(p=>p.enabled&&p.ref.id===row.connection&&p.ref.revision===row.revision);
    if(!p||p.rules.capture==='deny'||row.owner&&row.owner!==p.ref.owner){
     browserDrafts.remove(scope,id);continue
    }
    const live=id.startsWith('live-');
    if(live&&!browserDrafts.allows(catalog.connections,row)){browserDrafts.remove(scope,id);continue}
    if(!live||!catalog.pages.some(page=>page.page===row.page)){
-    const policy=live?{capture:'auto'}:await tools({...p.ref,action:'access'});
+    const policy=live?{capture:'auto'}:await tools({...p.ref,action:'access'}).catch(()=>null);
+    if(!policy||!valid())continue;
     if(policy.capture==='deny'){browserDrafts.remove(scope,id);continue}
     const mark=await browserDrafts.decode(scope,id,row);
     if(!valid())return;
@@ -242,7 +244,7 @@ const liveBrowser=(()=>{
  // document (a count), so that a reference to one does not outlast it.
  let telling=Promise.resolve();
  const report=()=>telling=telling.then(()=>localHost().command('tools',{op:'browser',action:'tabs',tabs:[...tabs.values()]
-  .filter(t=>t.ready&&!t.external&&t.source&&Number.isInteger(t.document))
+  .filter(t=>t.ready&&!t.external&&t.source&&!t.source.previewOrigin&&Number.isInteger(t.document))
   .map(t=>({tab:t.id,id:t.source.id,revision:t.source.revision,project:t.source.repo,document:t.document}))})).catch(()=>{});
  // Asks every tab first: one that is not on the screen may have moved too.
  async function settle(){
@@ -261,13 +263,18 @@ const liveBrowser=(()=>{
   if(t.ready)native(t,'close').catch(()=>{});
   if(!tabs.size){clearInterval(tick);tick=null;clearInterval(beat);beat=null}
  }
+ function claimsSite(p,site){
+  return ['http','https'].includes(p.driver)&&new URL(origin(p)).origin===site
+ }
  function checkSources(repo,profiles){
-  for(const t of tabs.values())if(t.source.repo===repo&&!profiles.some(p=>same(p,t.source)))close(t)
+  for(const t of tabs.values())if(t.source.repo===repo&&(t.source.previewOrigin?
+   profiles.some(p=>claimsSite(p,t.source.previewOrigin)):!profiles.some(p=>same(p,t.source))))close(t)
  }
  function checkCatalog(catalog){
   for(const t of tabs.values()){
-   if(catalog.owner!==t.source.owner||!catalog.profiles.some(p=>p.id===t.source.id&&
-    p.revision===t.source.revision&&p.profile.enabled&&p.profile.repos.includes(t.source.repo)))close(t)
+   if(catalog.owner!==t.source.owner||(t.source.previewOrigin?
+    catalog.profiles.some(p=>claimsSite(p.profile,t.source.previewOrigin)):
+    !catalog.profiles.some(p=>p.id===t.source.id&&p.revision===t.source.revision&&p.profile.enabled&&p.profile.repos.includes(t.source.repo))))close(t)
   }
  }
  function checkRoots(roots){
@@ -350,13 +357,17 @@ const liveBrowser=(()=>{
  function ask(title,desc,button,apply){
   confirmChoice(title,desc,button,()=>{closeModal();apply().catch(e=>toast(String(e)))})
  }
- async function open(id,nativeOnly=false,path="/",approvedRevision=null){
-  const p=toolSurface.entries('browser').find(p=>p.ref.id===id&&p.enabled);
+ function previewSite(ref){
+  return {ref,name:new URL(ref.previewOrigin).host,env:'개발',rules:{}}
+ }
+ async function open(id,nativeOnly=false,path="/",preview=null){
+  const p=preview||toolSurface.entries('browser').find(p=>p.ref.id===id&&p.enabled);
   if(!p||!cur().uid)return;
   const session=cur().uid,owner=key();
   const sharedView=!nativeOnly&&p.actors&&p.rules.capture!=='deny'&&p.rules.inspect!=='deny';
   const grant=sharedView?{origin:origin(p),ask:false}:await tools({...p.ref,action:'access'});
-  const fresh=()=>owner===key()&&toolSurface.entries('browser').some(a=>same(a,p.ref))&&!!$('[data-service="browser"]');
+  const fresh=()=>owner===key()&&toolSurface.live()&&!browserComputer.selected()&&
+   (preview||toolSurface.entries('browser').some(a=>same(a,p.ref)))&&!!$('[data-service="browser"]');
   if(!fresh()||dialog.open)return;
   const launch=async()=>{
    if(!fresh())return;
@@ -393,8 +404,8 @@ const liveBrowser=(()=>{
     t.ready=true;refresh(t,info);report();schedule()
    }catch(e){close(t);redraw();throw e}
   };
-  if(grant.ask&&approvedRevision!==p.ref.revision)return ask('웹 연결 열기',p.name+' · '+remoteUI.machine()+' · '+p.env+' · '+grant.origin+
-   ' 에서 이 탭을 닫을 때까지 직접 이동, 클릭, 입력, 양식 제출을 허용합니다.','이 탭에서 허용',launch);
+  if(grant.ask&&grant.prompt!==false)return ask('브라우저 열기',remoteUI.machine()+' · '+p.env+' · '+new URL(grant.origin).host+
+   '에서 이 탭을 닫을 때까지 입력과 제출을 허용할까요?','허용하고 열기',launch);
   return launch()
  }
  // User-selected, one-shot import. It never creates a native preview or
@@ -588,25 +599,10 @@ const liveBrowser=(()=>{
    return open(active[0].ref.id,false,path)
   }
   if(!repo||!owner||!toolSurface.live())return;
-  const driver=url.protocol.slice(0,-1),address=url.hostname.replace(/^\[|\]$/g,''),port=Number(url.port)||(driver==='http'?80:443);
-  const name=(address.replaceAll(':','-').slice(0,70)+' '+port).trim();
-  const valid=()=>key()===owner&&toolSurface.repo()===repo&&!!$('[data-service="browser"]')&&!browserComputer.selected();
-  ask('새 웹 연결 열기',url.origin+' · '+remoteUI.machine()+' / '+localRoot(cur()).name+'에 개발 환경(사용자 전용)으로 저장하고 이 탭의 이동·입력·제출을 허용합니다.','등록하고 열기',async()=>{
-   if(!valid())return;
-   const data=await localHost().command('tools',{op:'catalog'});
-   if(!valid())return;
-   if(data.profiles.some(({profile:p})=>p.repos.includes(repo)&&['http','https'].includes(p.driver)&&new URL(origin(p)).origin===url.origin)){
-    toolSurface.invalidate();throw Error('연결 목록이 바뀌었습니다. 다시 선택하세요.')
-   }
-   const id=crypto.randomUUID();
-   const receipt=await localHost().command('tools',{op:'save',owner:data.owner,id,revision:0,
-    profile:{name,driver,address,port,environment:'development',enabled:true,repos:[repo],peerBrowser:false}});
-   if(!valid())return;
-   await toolSurface.reload(repo);
-   if(valid()&&toolSurface.entries('browser').some(p=>p.ref.id===id&&p.ref.revision===receipt.revision&&new URL(origin(p)).origin===url.origin)){
-    return open(id,false,path,receipt.revision)
-   }
-  })
+  const data=await localHost().command('tools',{op:'catalog'});
+  if(key()!==owner||toolSurface.repo()!==repo||browserComputer.selected()||dialog.open)return;
+  const ref={owner:data.owner,repo,id:crypto.randomUUID(),revision:0,previewOrigin:url.origin};
+  return open(ref.id,true,path,previewSite(ref))
  }
  const action=(...args)=>command(...args).catch(e=>toast(String(e)));
  dialog.addEventListener('close',()=>{
@@ -641,7 +637,7 @@ const liveBrowser=(()=>{
  // selected, loaded or captured by that.
  function openTabs(){
   const at=key();
-  return at?[...tabs.values()].filter(t=>t.key===at&&!t.closed&&!t.mark&&!t.loading&&!t.external&&t.source).map(t=>({id:t.id,name:t.name,env:t.env,source:t.source,document:t.document})):[]
+  return at?[...tabs.values()].filter(t=>t.key===at&&!t.closed&&!t.mark&&!t.loading&&!t.external&&t.source&&!t.source.previewOrigin).map(t=>({id:t.id,name:t.name,env:t.env,source:t.source,document:t.document})):[]
  }
  return {openTabs,settle,rememberAddress,syncView:schedule,panel,drawing,action,preview,discard,checkSources,checkCatalog,checkRoots}
 })();
@@ -748,23 +744,26 @@ const browserComputer=(()=>{
    }
    const linked=web?rows:[...byTarget.values()];
    const row=(go,id,host,notes,on)=>btn('webComputer:'+go,ic(id?'Server':'Monitor')+computerLabel(id,host)+
-    '<span class="cut small">'+esc([id?'':'현재 기기',...notes,remoteUI.offline(id)?'연결 끊김':''].filter(Boolean).join(' · '))+'</span>'+
+    '<span class="cut small">'+esc([...(id?[]:['이 기기']),...notes,remoteUI.offline(id)?'연결 끊김':''].filter(Boolean).join(' · '))+'</span>'+
     (on?ic('Check',13,'end'):''),'treeItem','',on?'aria-current="true"':'');
-   const device=([id,host])=>row('device:'+kind+':'+id,id,host,['기기 단위 연결'],!!pin?.independent&&pin.peer===id);
-   const all=devices(),more=linked.length;
+   const all=devices(),other=all.filter(([id])=>id!==home);
    const stay=project&&kept.get(project),known=stay&&all.find(([id])=>id===stay.peer);
+   const device=([id,host])=>row('device:'+kind+':'+id,id,host,stay?.peer===id?['프로젝트 고정']:[],pin?.peer===id);
    const anchor=$('[data-go="webComputer:choose'+(web?'':':'+kind)+'"]')||$('.work [data-go="toolMore"]')||$('#peerTools .toolMachine')||$('.work .toolMachine');
    return skiffMenus.devicePicker(anchor,titles[kind]+' 실행 컴퓨터',
-    row('default:'+kind,home,name,['대화 기본','프로젝트 연결'],!pin)+
-    each(all,device)+
-    // Device connections are peers of the project default, even on the same machine.
-    (more?'<details'+(pin&&!pin.independent?' open':'')+'><summary>'+ic('ChevronRight',13,'caret')+(web?'다른 대화':'다른 체크아웃')+' · '+more+'</summary>'+
-     each(linked,r=>row((web?'':'checkout:'+kind+':')+encodeURIComponent(remoteUI.keyOf(r)),r.peer,r.host,web?['대화',r.repo,r.name]:['체크아웃',r.repo||r.name],pin?.key===remoteUI.keyOf(r)))+'</details>':'')+
-    (stay?'<div class="row setting"><span class="grow'+(known?'':' gold')+'">프로젝트 고정 · '+computerLabel(stay.peer,known?known[1]:stay.name||'알 수 없는 컴퓨터')+(known?'':' · 연결 해제됨')+'</span>'+
-     btn('webComputer:release:'+kind,'고정 해제','softBtn')+'</div>':'')+
-    (project&&pin&&pin.peer!==home&&stay?.peer!==pin.peer&&resolve(pin)?'<div class="row setting"><span class="grow">'+computerLabel(pin.peer,pin.host)+'</span>'+
-     btn('webComputer:keep:'+kind,'이 프로젝트에서 계속 사용','softBtn')+'</div>':'')+
-    btn('hostTools:list:all',ic('Cable',13)+esc(remoteUI.machine())+' 연결 관리','flatBtn'))
+    row('default:'+kind,home,name,pin?.independent&&pin.peer===home?['공용 연결']:home?['대화 기기']:[],!pin||pin.peer===home)+
+    each(other,device)+
+    // One row per computer. Switching connection scope is separate from
+    // switching machines and never silently broadens a project grant.
+    '<details'+(pin&&!pin.independent?' open':'')+'><summary>'+ic('ChevronRight',13,'caret')+'다른 연결</summary>'+
+    (all.some(([id])=>id===home)?btn('webComputer:device:'+kind+':'+home,ic('Cable',13)+'대화 기기의 공용 연결'+
+     (pin?.independent&&pin.peer===home?ic('Check',13,'end'):''),'treeItem'):'')+
+    each(linked,r=>row((web?'':'checkout:'+kind+':')+encodeURIComponent(remoteUI.keyOf(r)),r.peer,r.host,web?[r.repo,r.name]:[r.repo||r.name],pin?.key===remoteUI.keyOf(r)))+
+    btn('hostTools:list:all',ic('Settings2',13)+'연결 관리','treeItem')+'</details>'+
+    (stay?(known?'':'<div class="setting gold">프로젝트 고정 · '+computerLabel(stay.peer,stay.name||'알 수 없는 컴퓨터')+' · 연결 해제됨</div>')+
+     btn('webComputer:release:'+kind,ic('Pin',13)+'프로젝트 고정 해제','treeItem'):'')+
+    (project&&pin&&pin.peer!==home&&stay?.peer!==pin.peer&&resolve(pin)?
+     btn('webComputer:keep:'+kind,ic('Pin',13)+'이 프로젝트에서 계속 사용','treeItem'):''))
   }
   if(cmd==='keep'||cmd==='release'){
    if(!project)return;

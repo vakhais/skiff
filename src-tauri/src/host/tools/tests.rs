@@ -44,6 +44,42 @@ pub(super) fn answer(h: &Host, run: &str, id: &str, decision: &str) -> Result<()
     }
 }
 #[test]
+fn typed_browser_addresses_do_not_register_or_override_sites() {
+    let (_dir,h)=setup();
+    let mut tab=json!({"op":"browser","action":"access","owner":h.id,"repo":"app","session":"one",
+        "id":Uuid::new_v4().to_string(),"revision":0,"previewOrigin":"https://example.test"});
+    let before=list(&h).unwrap().len();
+    let grant=send(&h,&tab).unwrap();
+    assert_eq!(grant["origin"],tab["previewOrigin"]);
+    assert_eq!(grant["prompt"],false);
+    assert_eq!(list(&h).unwrap().len(),before);
+    for site in ["https://user:pw@example.test","file:///tmp","javascript:1","https://example.test/path","https://example.test?key=x"] {
+        tab["previewOrigin"]=json!(site);
+        assert!(send(&h,&tab).is_err());
+    }
+    tab["previewOrigin"]=json!("https://example.test");
+    let mut save=json!({"op":"save","owner":h.id,"id":Uuid::new_v4().to_string(),"revision":0,
+        "profile":{"name":"Sample","driver":"https","address":"example.test","port":443,
+            "environment":"development","enabled":false,"repos":["app"]}});
+    send(&h,&save).unwrap();
+    assert!(send(&h,&tab).is_err());
+    let mut site=tab.clone();
+    site.as_object_mut().unwrap().remove("previewOrigin");
+    site["id"]=save["id"].clone();
+    for (index,(env,rule)) in [("development",json!({})),("development",json!({"submit":"ask"})),
+                               ("staging",json!({})),("development",json!({"interact":"deny"}))].into_iter().enumerate(){
+        save["profile"]["enabled"]=json!(true);
+        save["profile"]["environment"]=json!(env);
+        save["profile"]["overrides"]=rule;
+        save["revision"]=json!(index+1);
+        send(&h,&save).unwrap();
+        site["revision"]=json!(index+2);
+        let result=send(&h,&site);
+        if index==3 {assert!(result.is_err())} else {assert_eq!(result.unwrap()["prompt"],index!=0)}
+        assert!(send(&h,&tab).is_err());
+    }
+}
+#[test]
 fn preview_stills_are_local_and_bound_to_the_recipient() {
     let (dir, h) = setup();
     let profile = json!({"name":"Lab Web","driver":"http","address":"127.0.0.1","port":5179,
@@ -56,6 +92,7 @@ fn preview_stills_are_local_and_bound_to_the_recipient() {
     let access = send(&h, &a).unwrap();
     assert_eq!(access["origin"], "http://127.0.0.1:5179");
     assert_eq!(access["ask"], true);
+    assert_eq!(access["prompt"], false);
     assert_eq!(access["capture"], "ask");
     assert!(h.command(&Uuid::new_v4().to_string(), "tools", a.clone(), "other").get("error").is_some());
     a["action"] = json!("attach");

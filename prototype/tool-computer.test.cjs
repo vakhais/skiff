@@ -93,17 +93,32 @@ test('the computer of the conversation is the default, other sessions are folded
  for(const kind of ['browser','shell','sql']){
   assert.equal(t.tool.selected(kind),undefined);
   const html=t.see(kind),fold=t.folded(html),open=html.replace(fold,'');
-  assert.match(open,/data-go="webComputer:default:\w+" aria-current="true">\[Monitor\]Desk<span[^>]*>현재 기기 · 대화 기본 · 프로젝트 연결/);
+  assert.match(open,/data-go="webComputer:default:\w+" aria-current="true">\[Monitor\]Desk<span[^>]*>이 기기/);
   assert.match(open,new RegExp('webComputer:device:'+kind+':mac'));
   assert.ok(fold.startsWith('<details><summary>'));
   assert.ok(fold.includes(encodeURIComponent('mac/chat/1')));
-  // Project default and device-wide connections are distinct, even here.
-  assert.ok(open.includes('webComputer:device:'+kind+':"')&&!fold.includes('webComputer:device:'+kind+':"'));
-  assert.match(open,/현재 기기 · 기기 단위 연결/);
+  assert.ok(!open.includes('webComputer:device:'+kind+':"')&&fold.includes('webComputer:device:'+kind+':"'));
+  assert.doesNotMatch(open,/기기 단위|프로젝트 연결|연결 관리/);
+  assert.equal(open.match(/Desk/g).length,1);
+  assert.equal(open.match(/aria-current/g).length,1);
   assert.ok(!html.includes('webComputer:keep')&&!html.includes('webComputer:release'))
  }
  t.at.offline.add('mac');
- assert.match(t.see('shell'),/Mac<span[^>]*>기기 단위 연결 · 연결 끊김/)
+ assert.match(t.see('shell'),/Mac<span[^>]*>연결 끊김/)
+});
+test('a paired conversation shows its own host once and preserves independent scopes',()=>{
+ const t=setup();
+ t.at.room=mac('source',{key:'mac/source/1'});
+ for(const kind of ['browser','sql','shell']){
+  const html=t.see(kind),open=html.replace(t.folded(html),'');
+  for(const name of ['Desk','Mac','Lab'])assert.equal(open.split(name).length,2);
+  assert.match(open,/Mac<span[^>]*>대화 기기/);
+  assert.ok(t.folded(html).includes('webComputer:device:'+kind+':mac'));
+  t.tool.action('device:'+kind+':mac');
+  assert.equal(t.tool.selected(kind).independent,true);
+  t.tool.action('default:'+kind);
+  assert.equal(t.tool.selected(kind),undefined)
+ }
 });
 test('a choice is of one conversation until the project is told to keep it',()=>{
  const t=setup();
@@ -113,9 +128,10 @@ test('a choice is of one conversation until the project is told to keep it',()=>
  assert.equal(t.tool.selected('shell'),undefined);
  assert.equal(t.store.size,0);
  t.at.session={uid:'a',project:'one'};
- assert.match(t.see('shell'),/webComputer:keep:shell[^>]*>이 프로젝트에서 계속 사용/);
+ assert.match(t.see('shell'),/webComputer:keep:shell[^>]*>\[Pin\]이 프로젝트에서 계속 사용/);
  t.tool.action('keep:shell');
- assert.match(t.at.shown,/프로젝트 고정 · Mac/);
+ assert.match(t.at.shown,/Mac<span[^>]*>프로젝트 고정/);
+ assert.equal(t.at.shown.split('Mac').length,2);
  t.at.session={uid:'b',project:'one'};
  assert.equal(t.peer('shell'),'mac');
  assert.equal(t.tool.selected('sql'),undefined);

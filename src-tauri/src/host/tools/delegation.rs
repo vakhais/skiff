@@ -305,6 +305,12 @@ pub(in crate::host) fn reconcile(h: &Host, id: &str) -> Result<bool> {
 // it when the source disappears without sending its normal end-of-turn RPC.
 #[derive(Default)]
 pub(super) struct Visits(Mutex<HashMap<String, Instant>>);
+const VISIT_TTL: Duration = Duration::from_secs(120);
+impl Visits {
+    pub(super) fn active(&self, key: &str) -> bool {
+        self.0.lock().unwrap().get(key).is_some_and(|at| at.elapsed() <= VISIT_TTL)
+    }
+}
 fn touch(h: &Arc<Host>, key: &str) -> Result<()> {
     let mut visits = h.tools.visits.0.lock().unwrap();
     if !visits.contains_key(key) && visits.len() >= 12 {
@@ -318,7 +324,7 @@ fn touch(h: &Arc<Host>, key: &str) -> Result<()> {
             let Some(h) = weak.upgrade() else { break };
             let mut visits = h.tools.visits.0.lock().unwrap();
             let Some(at) = visits.get(&key) else { break };
-            if at.elapsed() > Duration::from_secs(120) {
+            if at.elapsed() > VISIT_TTL {
                 visits.remove(&key);
                 drop(visits);
                 h.tools.browsers.close(&key);

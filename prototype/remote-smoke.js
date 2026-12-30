@@ -33,6 +33,87 @@
    }else{
     await until(()=>remoteUI.rooms().some(r=>r.session&&r.name==='View '+other),'view catalog');
     const item=remoteUI.rooms().find(r=>r.session&&r.name==='View '+other);
+    if(pass==='nav'){
+     const wait=ms=>new Promise(done=>setTimeout(done,ms));
+     const host=localHost(),cmd=host.command;
+     const send=data=>cmd('tools',data);
+     const session=state.sessions.findIndex(s=>s.name==='View '+name);
+     openSession(session);tool(2);
+     await until(()=>$('[data-new-address]'),'new tab');
+     const repo=cur().localId,port=Number(pgPort),before=await send({op:'catalog'});
+     const inspectPicker=(kind,remote)=>{
+      browserComputer.action('choose:'+kind);
+      const box=$('.devicePicker');
+      const ids=$$('button[data-go^="webComputer:"]',box).filter(b=>!b.closest('details'));
+      check(ids.length===2&&ids.filter(b=>b.hasAttribute('aria-current')).length===1,'machines '+kind+' '+ids.length);
+      check(ids[1].dataset.go==='webComputer:device:'+kind+':'+(remote?'':item.peer),'opposite computer');
+      check(!ids.some(b=>/기기 단위|프로젝트 연결/.test(b.textContent)),'scope labels');
+      for(const width of [260,320,420]){
+       box.style.width=width+'px';
+       check(box.scrollWidth<=box.clientWidth+1,'picker overflow '+width)
+      }
+      skiffMenus.close()
+     };
+     for(const kind of ['browser','shell','sql'])inspectPicker(kind,false);
+     const enter=async(prompt=false)=>{
+      const bar=$('[data-new-address]');
+      bar.value='127.0.0.1:'+port+'/example?read=1#section';
+      bar.dispatchEvent(new Event('input',{bubbles:true}));
+      bar.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+      await until(()=>dialog.open||$('[data-page-url]')?.value.endsWith('/example?read=1#section')&&!$('[data-go="page:capture"]')?.disabled,'open typed URL');
+      if(prompt){
+       check(dialog.open&&$('#choiceCancel'),'explicit site rule');
+       $('#choiceCancel').click();
+       return
+      }
+      check(!dialog.open,'unexpected address prompt');
+      $('[data-go="page:close:'+$('.pageView').dataset.pageId+'"]').click();
+      await until(()=>$('[data-new-address]'),'new tab after closing')
+     };
+     await enter();
+     check((await send({op:'catalog'})).profiles.length===before.profiles.length,'no registration');
+     const ref={op:'save',owner:before.owner,id:crypto.randomUUID(),revision:0};
+     const profile={name:'Example',driver:'http',address:'127.0.0.1',port,environment:'development',enabled:true,repos:[repo]};
+     const saved=await send({...ref,profile});await toolSurface.reload(repo);await enter();
+     await send({...ref,revision:saved.revision,profile:{...profile,overrides:{submit:'ask'}}});
+     await toolSurface.reload(repo);await enter(true);
+     await log(JSON.stringify({stage:'address-and-picker'}));
+     await remoteUI.view(item);
+     await remoteUI.action('tool:browser');
+     for(const kind of ['browser','shell','sql'])inspectPicker(kind,true);
+     const count=()=>$$('.tree [data-go^="peer:room:"]').length;
+     const original=count(),events=[original];
+     const spy=new MutationObserver(()=>{if(events.at(-1)!==count())events.push(count())});
+     spy.observe(document.body,{childList:true,subtree:true});
+     // Delay only the second receipt. Both sessions have the same title.
+     let receipts=0,overlap=false;
+     host.command=async(kind,a,...rest)=>{
+      const result=await cmd(kind,a,...rest);
+      if(kind==='remote'&&a?.request?.create&&++receipts===2){
+       for(let i=0;i<50&&!overlap;i++){
+        await wait(40);
+        const all=remoteUI.rooms();
+        overlap=all.some(r=>r.createKey&&all.some(d=>d.unmade&&d.peer===r.peer&&d.id===r.createKey))
+       }
+      }
+      return result
+     };
+     try{
+      for(const n of [1,2]){
+       newChat.open(explorerModel().forRoom(item),item.peer);
+       newChat.choose('agent',provider);
+       const field=$('#newChatText');
+       field.value='Say OK without making changes';
+       field.dispatchEvent(new Event('input',{bubbles:true}));
+       check(await newChat.create(true),'first send');
+       await until(()=>remoteUI.current()?.peer===item.peer&&!remoteUI.current().unmade&&count()===original+n,'new row');
+       await wait(250)
+      }
+     }finally{spy.disconnect();host.command=cmd}
+     await log(JSON.stringify({events,receipts,overlap}));
+     check(overlap&&receipts===2&&events.join() === [original,original+1,original+2].join(),'transient duplicate');
+     return await emit('smoke-result','passed')
+    }
     const selected=()=>remoteUI.current()?.key===remoteUI.keyOf(item)&&$('#peerDraft');
     if(pass==='select'){
      await remoteUI.view(item);
@@ -636,7 +717,8 @@
      await remoteUI.action('tool:'+kind);
      browserComputer.action('choose:'+kind);
      const device=$('.devicePicker [data-go="webComputer:device:'+kind+':'+peer+'"]');
-     check(device&&!device.closest('details'),'device visible '+kind);
+     check(device&&device.closest('details')&&!device.closest('details').open&&
+      $('.devicePicker [data-go="webComputer:default:'+kind+'"]'),'one visible host '+kind);
      skiffMenus.close()
     }
     await remoteUI.action('tool:tasks');

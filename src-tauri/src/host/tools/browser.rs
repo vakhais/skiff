@@ -27,9 +27,20 @@ pub(super) fn origin(profile: &Profile) -> Result<String> {
 
 fn access(h: &Host, a: &Value) -> Result<Value> {
     let (id, revision) = owned(h, a)?;
-    let c = get(h, &id, revision)?;
     let repo = field(a, "repo")?;
     check_repo(h, repo, 2)?;
+    // An address typed into the local WebView is not a project registration.
+    // Recheck the whole catalog, including disabled and out-of-scope sites.
+    if let Some(site) = a.get("previewOrigin") {
+        let site = site.as_str().ok_or(INVALID)?;
+        if revision != 0 || builtin::parse(site)?.origin().ascii_serialization() != site
+            || !builtin::unregistered(h, site)
+        {
+            return Err(DENIED.into());
+        }
+        return Ok(json!({"origin":site,"ask":false,"prompt":false,"capture":"auto"}));
+    }
+    let c = get(h, &id, revision)?;
     let scope = Scope {
         repo: repo.into(),
         actor: Actor::User,
@@ -40,14 +51,21 @@ fn access(h: &Host, a: &Value) -> Result<Value> {
     // A live, interactive user surface can submit forms. We cannot reliably
     // separate JS-driven submits from clicks inside arbitrary applications.
     let mut ask = false;
+    let mut prompt = false;
     for op in [Op::Inspect, Op::Navigate, Op::Interact, Op::Submit] {
         match profile.decision(&scope, op) {
             Policy::Deny => return Err(DENIED.into()),
-            Policy::Ask => ask = true,
+            Policy::Ask => {
+                ask = true;
+                // Directly opening a development preview is already a user
+                // gesture. Never infer consent for a custom rule or other tier.
+                prompt |= profile.environment != policy::Environment::Development
+                    || profile.overrides.contains_key(&op);
+            }
             Policy::Auto => (),
         }
     }
-    Ok(json!({"origin":origin(profile)?,"ask":ask,
+    Ok(json!({"origin":origin(profile)?,"ask":ask,"prompt":prompt,
         "capture":profile.decision(&scope, Op::Capture)}))
 }
 

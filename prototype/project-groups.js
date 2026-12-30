@@ -13,10 +13,15 @@ function compareRegistration(a,b){
 }
 function projectGroups(locals, rooms, overrides={}, targets=[]){
  const all=new Map(),groups=[],auto=new Map();
+ // The catalog can beat the first-send receipt. Keep the selected draft's
+ // key until the queue has durably moved its messages to the new session.
+ const request=(r,id)=>JSON.stringify([r.peer,r.target,id]);
+ const pending=new Set(rooms.filter(r=>r.unmade&&r.peer&&r.id).map(r=>request(r,r.id)));
  for(const g of locals)all.set('local/'+g.id,{key:'local/'+g.id,scope:'p:'+g.id,registeredAt:g.registeredAt,name:g.name,local:g,roots:g.roots,count:g.ids?.length??g.roots.length,rooms:[]});
  // Count checkout identities once even with many sessions or none.
  for(const r of [...targets,...rooms]){
   if(r.scope?.startsWith('b:'))continue;
+  if(r.session&&!r.parent&&!r.unmade&&r.createKey&&pending.has(request(r,r.createKey)))continue;
   const scoped=r.scope?.startsWith('p:');
   if(!r.peer){
    const local=scoped&&all.get('local/'+r.scope.slice(2));

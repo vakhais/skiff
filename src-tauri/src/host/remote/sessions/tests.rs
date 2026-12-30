@@ -513,6 +513,11 @@ fn create_has_one_identity_and_is_adopted_even_with_an_older_window_snapshot() {
     assert!(create(&h, &mut r, &a, "other").is_err());
     let created = create(&h, &mut r, &a, "peer").unwrap();
     let sid = text(&created, "id").unwrap();
+    assert_eq!(created["createKey"], a["id"]);
+    assert_ne!(created["id"], a["id"]);
+    for viewer in ["other", "local"] {
+        assert!(summary(&r, sid, &r.rooms[sid], viewer).get("createKey").is_none());
+    }
     assert_eq!(r.rooms[sid]["model"], "host model");
     assert_eq!(r.rooms[sid]["workspace"]["tier"], 2);
     assert!(r.rooms[sid]["prior"].is_null());

@@ -148,7 +148,7 @@ fn blocked_message(reply:&Value)->&'static str{
         Some("blocked_run")=>"실행 중인 대화가 있습니다. 끝날 때까지 기다리거나 중단하세요.",
         Some("blocked_worker")=>"실행 중인 워커가 있습니다. 끝날 때까지 기다리거나 중단하세요.",
         Some("blocked_checkout")=>"에이전트가 프로젝트 폴더를 사용하고 있습니다. 작업이 끝날 때까지 기다리거나 중단하세요.",
-        Some("blocked_browser")=>"에이전트나 연결한 컴퓨터가 브라우저를 사용하고 있습니다. 작업을 마치거나 화면을 닫으세요.",
+        Some("blocked_browser")=>"Skiff 브라우저 작업을 마치거나 사용 중인 탭을 닫아 주세요. 연결이 끊긴 탭은 잠시 후 자동으로 정리됩니다.",
         Some("blocked_terminal")=>"실행 중인 터미널이 있습니다. 터미널을 종료하세요.",
         Some("blocked_query")=>"실행 중인 DB 조회가 있습니다. 끝날 때까지 기다리거나 취소하세요.",
         Some("blocked_turn")=>"마무리되지 않은 실행이 있습니다. 해당 대화가 끝났는지 확인하세요.",
@@ -207,7 +207,8 @@ fn update_state(h:&Host,args:&Value)->&'static str{
     if !h.running.lock().unwrap().is_empty(){return "blocked_run"}
     if !h.delegated_active.lock().unwrap().is_empty(){return "blocked_worker"}
     if !h.checkout_locks.lock().unwrap().is_empty(){return "blocked_checkout"}
-    h.tools.update_blocker().unwrap_or(stored)
+    if stored!="idle"{return stored}
+    h.tools.update_blocker().unwrap_or("idle")
 }
 pub(super) fn stored_state(h:&Host)->&'static str{
     let n=h.store.lock().unwrap().db.query_row("SELECT CASE

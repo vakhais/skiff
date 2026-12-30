@@ -88,12 +88,14 @@ impl Runtime {
     pub(super) fn update_blocker(&self) -> Option<&'static str> {
         if self.running_bot_workers() > 0 {
             Some("blocked_run")
-        } else if self.browsers.active() {
-            Some("blocked_browser")
         } else if self.sessions.active() {
             Some("blocked_terminal")
         } else if !self.queries.lock().unwrap().is_empty() {
             Some("blocked_query")
+        } else if !self.browsers.prepare_update(|key| {
+            self.leases.lock().unwrap().contains_key(key) || self.visits.active(key)
+        }) {
+            Some("blocked_browser")
         } else {
             None
         }

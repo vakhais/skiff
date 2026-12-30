@@ -3,6 +3,20 @@ const assert=require('node:assert/strict'),group=require('./project-groups.js');
 const a='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64);
 const local=(...keys)=>[{id:'main',name:'Example',roots:keys.map(repoKey=>({repoKey}))}];
 const remote=(...keys)=>keys.map((repoKey,i)=>({id:String(i),name:'Repo',group:'Example',peer:'mac',scope:'p:x',repoKey,repoCount:keys.length}));
+{
+ const draft={...remote(a)[0],id:'request',start:0,target:'repo',session:true,unmade:true};
+ const real={...draft,id:'session',start:1,unmade:false,createKey:draft.id};
+ const rows=list=>group([],list).groups.flatMap(g=>g.rooms);
+ assert.deepEqual(rows([real,draft]),[draft]);
+ assert.deepEqual(rows([draft,real]),[draft]);
+ assert.deepEqual(rows([real]),[real]);
+ const second={...draft,id:'request-2'},next={...real,id:'session-2',createKey:second.id};
+ assert.deepEqual(rows([next,draft,real,second]),[draft,second]);
+ assert.deepEqual(rows([real,next,second]),[real,second]);
+ for(const patch of [{peer:'other'},{target:'different'},{createKey:null},{createKey:'other'},{parent:'main'}]){
+  assert.equal(rows([draft,{...real,...patch}]).length,2)
+ }
+}
 assert.equal(group(local(a),remote(a)).groups.length,1);
 assert.equal(group(local(a,b),remote(b,a)).groups.length,1);
 assert.equal(group(local(a),remote(b)).groups.length,2);

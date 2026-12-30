@@ -262,6 +262,7 @@ impl Pool {
     pub(super) fn origin(&self, key: &str, id: &str) -> Option<Url> {
         self.pages.lock().unwrap().get(key).filter(|p| p.id == id).map(|p| p.origin.clone())
     }
+    #[cfg(test)]
     pub(super) fn active(&self) -> bool {
         !self.pages.lock().unwrap().is_empty()
     }

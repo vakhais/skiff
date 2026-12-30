@@ -229,7 +229,7 @@ async function catalogSmoke({s,root,provider,name,other,log,check,until}){
  else{
   const label='Desk '+other;
   await found(()=>$('#peerTools .browserComputer .toolMachine .cut')?.textContent===label&&
-   $('[data-go="webComputer:device:browser:'+peer+'"] [data-peer-name]')?.textContent===label,'browser name and open picker');
+   $('[data-go="webComputer:default:browser"] [data-peer-name]')?.textContent===label,'browser name and open picker');
   if(!document.hidden)await found(()=>$('.peerPageHead .cut')?.title.startsWith(label),'updated page title');
   await log('execution picker and '+(document.hidden?'hidden':'visible')+' web view');
   closeModal();

@@ -99,7 +99,7 @@ pub(super) fn origin(c: &Connection) -> Result<String> {
         .ascii_serialization())
 }
 
-fn parse(value: &str) -> Result<Url> {
+pub(super) fn parse(value: &str) -> Result<Url> {
     if value.len() > 4096
         || value.trim() != value
         || value.contains('\\')
@@ -181,15 +181,16 @@ pub(super) fn browser_args(h: &Host, key: &str, c: &mut Connection, args: &Value
     Ok(a)
 }
 
+pub(super) fn unregistered(h: &Host, site: &str) -> bool {
+    list(h).is_ok_and(|rows| !rows.iter().any(|v|
+        v.profile.web() && origin(v).is_ok_and(|known| known == site)))
+}
+
 pub(super) fn current(h: &Host, c: &Connection) -> bool {
     match c.id.as_str() {
         BROWSER => {
             let Ok(site) = origin(c) else { return false };
-            list(h).is_ok_and(|rows| {
-                !rows
-                    .iter()
-                    .any(|v| v.profile.web() && origin(v).is_ok_and(|known| known == site))
-            })
+            unregistered(h, &site)
         }
         TERMINAL => list(h).is_ok_and(|rows| {
             !rows.iter().any(|v| {
