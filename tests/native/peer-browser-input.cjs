@@ -54,7 +54,20 @@ async function main(){
       if(mode==='version')version+=2;
       return {control:'seat',version:++version}
      }
+     if(action==='watch'){
+      if(req.after!==5)throw Error('unexpected paint sequence');
+      if(!window.startPaint)return new Promise(()=>{});
+      window.startPaint=false;
+      return {changed:true}
+     }
      if(action==='frame'){
+      if(owner&&mode.startsWith('stream')){
+       const changed=req.latest;
+       if(changed)await new Promise(r=>window.finishPaint=r);
+       const continuity=changed&&mode==='stream-replaced'?'different':'same';
+       return {width:840,height:520,content:changed?'changed':'first',version,jpeg:image,
+        stream:5,controls:[{...button,ref:changed?'updated':'first',continuity}]}
+      }
       if(mode==='finished'&&!owner&&req.previous)return {finished:true};
       if(mode==='poll'&&!owner&&req.previous)await new Promise(r=>window.unblock=r);
       const content=owner&&mode==='changed'?'second':'first';
@@ -62,6 +75,7 @@ async function main(){
         controls:owner?(mode==='overlap'?[button,{...button,ref:'other'}]:[button]):undefined}
      }
      if(action==='input'){
+      if(mode==='wheel'&&req.input.delta===160)await new Promise(r=>window.releaseWheel=r);
       if(mode==='blocked'&&req.input.action==='click')throw Error('제출이 차단됐습니다.');
       version++;return {applied:true}
      }
@@ -147,6 +161,12 @@ async function main(){
   }),[false,true,false,true,false,false,false]);
   await open('wheel');await image.hover();await page.mouse.wheel(0,160);
   await page.waitForFunction(()=>requests.some(r=>r.input?.action==='scroll'&&r.input.delta===160));
+  await image.evaluate(img=>{
+   for(const deltaY of [1,2,3,8])img.dispatchEvent(new WheelEvent('wheel',{deltaY,bubbles:true,cancelable:true}));
+   releaseWheel()
+  });
+  await page.waitForFunction(()=>requests.some(r=>r.input?.delta===14));await ready();
+  assert.deepEqual(await page.evaluate(()=>requests.filter(r=>r.action==='input').map(r=>r.input.delta)),[160,14]);
   await open('field',240);
   await tool('zoom').click();
   await page.locator('.peerScreen').evaluate(n=>{n.scrollLeft=(n.scrollWidth-n.clientWidth)/2});
@@ -197,6 +217,17 @@ async function main(){
   await open('poll');await page.waitForFunction(()=>!!window.unblock);
   await image.dblclick();await page.evaluate(()=>{unblock();delete window.unblock});await ready();
   assert.equal(await takes(),1);assert.deepEqual(await actions(),[['click','fresh',null]]);
+  for(const mode of ['stream','stream-replaced']){
+   await open(mode);
+   await page.evaluate(()=>{window.startPaint=true});
+   await image.click({position:{x:6,y:8}});
+   await page.waitForFunction(()=>!!window.finishPaint);
+   await tool('target-0').click();
+   await page.evaluate(()=>{finishPaint();delete window.finishPaint});
+   await ready();
+   assert.deepEqual(await actions(),mode==='stream'?[['click','updated',null]]:[],mode);
+   assert.equal(await page.evaluate(()=>requests.filter(r=>r.action==='watch').length),2)
+  }
   await open('hold');await image.click();await page.waitForFunction(()=>!!window.unblock);
   await page.evaluate(()=>{peerBrowser.unmount();unblock()});await ready();
   assert.deepEqual(await actions(),[]);

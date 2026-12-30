@@ -182,10 +182,24 @@ fn get(h: &Host, id: &str, revision: i64) -> Result<Connection> {
 }
 fn list(h: &Host) -> Result<Vec<Connection>> {
     let store = h.store.lock().unwrap();
-    let mut query=store.db.prepare("SELECT id,revision,profile,credential_ref FROM tool_connections WHERE profile IS NOT NULL ORDER BY rowid")
+    list_from(&store.db)
+}
+fn list_from(db: &rusqlite::Connection) -> Result<Vec<Connection>> {
+    let mut query=db.prepare("SELECT id,revision,profile,credential_ref FROM tool_connections WHERE profile IS NOT NULL ORDER BY rowid")
         .map_err(|_|DB_ERROR)?;
     let rows = query.query_map([], row).map_err(|_| DB_ERROR)?;
     rows.map(|v| decode(v.map_err(|_| DB_ERROR)?)).collect()
+}
+// WebView navigation decisions must be synchronous (including redirects and
+// POSTs). Read the current local catalog without waiting for IPC on the UI
+// thread or exposing the redirect URL to the daemon. Fail closed on errors.
+pub(crate) fn preview_destination(registry: &std::path::Path, site: &str) -> bool {
+    let path = registry.with_file_name(if cfg!(feature = "smoke") { "host-test.db" } else { "host.db" });
+    let Ok(db) = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return false;
+    };
+    db.busy_timeout(std::time::Duration::from_millis(30)).is_ok()
+        && list_from(&db).is_ok_and(|rows| builtin::unclaimed(&rows, site))
 }
 fn health(h: &Host, c: &Connection) -> Value {
     if !c.profile.enabled {

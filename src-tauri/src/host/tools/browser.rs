@@ -25,10 +25,27 @@ pub(super) fn origin(profile: &Profile) -> Result<String> {
     ))
 }
 
+// Older address bars saved a first-revision personal development site.
+// There was no migration flag. Only recognize the original generated name
+// together with the full unedited, single-repository user-only policy.
+fn personal_shortcut(c: &Connection, repo: &str) -> bool {
+    let p = &c.profile;
+    c.revision == 1 && p.web() && p.enabled && p.environment == policy::Environment::Development
+        && p.repos.len() == 1 && p.repos[0] == repo && !p.computer_wide
+        && !p.main && !p.workers && !p.automation && !p.shared && !p.peer_user && !p.peer_browser
+        && p.overrides.is_empty() && c.credential_ref.is_none()
+        && p.name == format!("{} {}", p.address.replace(':', "-").chars().take(70).collect::<String>(), p.port.unwrap_or_default())
+}
+
 fn access(h: &Host, a: &Value) -> Result<Value> {
     let (id, revision) = owned(h, a)?;
     let repo = field(a, "repo")?;
-    check_repo(h, repo, 2)?;
+    // A local-only WebView in a paired conversation has no checkout on
+    // this machine. It can neither reference a profile nor export pixels.
+    let device = repo == "@computer" && a.get("previewOrigin").is_some();
+    if !device {
+        check_repo(h, repo, 2)?;
+    }
     // An address typed into the local WebView is not a project registration.
     // Recheck the whole catalog, including disabled and out-of-scope sites.
     if let Some(site) = a.get("previewOrigin") {
@@ -38,7 +55,7 @@ fn access(h: &Host, a: &Value) -> Result<Value> {
         {
             return Err(DENIED.into());
         }
-        return Ok(json!({"origin":site,"ask":false,"prompt":false,"capture":"auto"}));
+        return Ok(json!({"origin":site,"ask":false,"prompt":false,"capture":if device {"deny"} else {"auto"},"personal":true}));
     }
     let c = get(h, &id, revision)?;
     let scope = Scope {
@@ -65,7 +82,7 @@ fn access(h: &Host, a: &Value) -> Result<Value> {
             Policy::Auto => (),
         }
     }
-    Ok(json!({"origin":origin(profile)?,"ask":ask,"prompt":prompt,
+    Ok(json!({"origin":origin(profile)?,"ask":ask,"prompt":prompt,"personal":personal_shortcut(&c,repo),
         "capture":profile.decision(&scope, Op::Capture)}))
 }
 

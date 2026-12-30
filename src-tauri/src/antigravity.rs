@@ -340,6 +340,38 @@ fn path_of(call: &Value) -> String {
     let p = call["locations"][0]["path"].as_str().or(raw["Path"].as_str()).or(raw["TargetFile"].as_str()).or(raw["AbsolutePath"].as_str()).unwrap_or_default();
     native_path(p)
 }
+// ACP's "read" covers data as well as files. AGY exposes MCP documentation
+// as files in its profile. Never forward a title, path or arguments to a peer.
+fn activity(id: &str, call: &Value, done: bool) -> Option<Value> {
+    use crate::agent::tool_activity;
+    if let Some((_, tool)) = named_mcp(call) {
+        return tool_activity(id, "mcpToolCall", done, &json!({"tool":tool}));
+    }
+    let kind = call["kind"].as_str()?;
+    if kind != "read" || done {
+        return tool_activity(id, kind, done, &call["rawInput"]);
+    }
+    let raw = &call["rawInput"];
+    let path = call["locations"][0]["path"].as_str().into_iter()
+        .chain(["Path","AbsolutePath","file_path","path"].into_iter().filter_map(|k|raw[k].as_str()))
+        .find(|s|!s.trim().is_empty());
+    let Some(path) = path else {
+        return Some(json!({"progress":{"id":id,"label":"조회","action":"자료 확인 중"}}));
+    };
+    let normalized = path.replace('\\', "/").to_ascii_lowercase();
+    if let Some((base, file)) = normalized.rsplit_once("/mcp/skiff_connections/") {
+        if (base.ends_with("/.gemini/skiff-review-v1") || base.ends_with("/.gemini/antigravity-cli"))
+            && !file.contains('/') && file.ends_with(".json") {
+            let action = match file {
+                "browser_action.json" => "브라우저 도구 확인 중",
+                "list_connections.json" => "연결 도구 확인 중",
+                _ => "도구 사용법 확인 중",
+            };
+            return Some(json!({"progress":{"id":id,"label":"조회","action":action}}));
+        }
+    }
+    tool_activity(id, "read", false, &json!({"path":path}))
+}
 fn command_of(call: &Value) -> String {
     let raw = &call["rawInput"];
     clip(raw["CommandLine"].as_str().or(raw["command_line"].as_str()).or(raw["command"].as_str()).or(call["title"].as_str()).unwrap_or_default(), 4000)
@@ -587,6 +619,13 @@ pub(crate) fn exchange(
     if legacy && !matches!(mode, Mode::Agent{tier:4..=5,plan:false,..}) {
         return Err("이전 AGY 기본 프로필은 파일 승인 요청을 보장하지 않습니다. 기존 대화는 자동 승인 또는 전체 액세스로 이어갈 수 있습니다.".into());
     }
+    let mut rules = rules;
+    if mode.remote_browser()
+        && (prompt.contains("https://") || prompt.contains("http://")) {
+        // Supply the specific MCP input contract up front. The CLI can still
+        // consult the full declaration when required by its own instructions.
+        rules.push_str(r#" For an explicit remote browser open, the complete call_mcp_tool input is {"ServerName":"skiff_connections","ToolName":"browser_action","Arguments":{"connection":"remote-browser:<exact alias>","action":"open","url":"<full URL>"}}. This returns visible text and controls."#);
+    }
     let mut rpc = crate::agent::start_provider(startup_retries, &cancelled, &mut event, || Rpc::start(&dir, &cancelled, !legacy))?;
     let (sid, appended) = rpc.open(&dir, prior.as_deref(), &rules, mode.servers())?;
     if !event(json!({"thread":sid})) {
@@ -716,14 +755,13 @@ pub(crate) fn exchange(
                     Some("tool_call") | Some("tool_call_update") => {
                         let Some(id) = u["toolCallId"].as_str() else { continue };
                         let call = calls.entry(id.to_owned()).or_insert_with(|| json!({}));
-                        let had_kind = call["kind"].is_string();
+                        let previous = activity(id, call, false);
                         for (k, val) in u.as_object().into_iter().flatten() {
                             call[k] = val.clone();
                         }
                         let done = matches!(u["status"].as_str(), Some("completed") | Some("failed"));
-                        if root.is_some() && (done || !had_kind) && !logged.contains(id) {
-                            let kind=if named_mcp(call).is_some(){"mcpToolCall"}else{call["kind"].as_str().unwrap_or("")};
-                            if let Some(update) = crate::agent::tool_activity(id,kind,done,&call["rawInput"]) {
+                        if root.is_some() && !logged.contains(id) {
+                            if let Some(update) = activity(id, call, done).filter(|e| done || previous.as_ref()!=Some(e)) {
                                 if !event(update) { return Err("stopped".into()); }
                             }
                         }
@@ -808,6 +846,28 @@ pub(crate) fn exchange(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn read_activity_distinguishes_tool_specs_from_project_files() {
+        use super::*;
+        for (path, action) in [
+            (r"C:\private\.gemini\skiff-review-v1\mcp\skiff_connections\browser_action.json", "브라우저 도구 확인 중"),
+            ("/private/.gemini/antigravity-cli/mcp/skiff_connections/list_connections.json", "연결 도구 확인 중"),
+            ("/private/project/mcp/skiff_connections/browser_action.json", "파일 읽는 중"),
+            ("/private/project/README.md", "프로젝트 문서 읽는 중"),
+        ] {
+            for mut call in [json!({"locations":[{"path":path}]}),json!({"rawInput":{"Path":path}})] {
+                call["kind"]=json!("read");
+                let event=activity("t",&call,false).unwrap();
+                assert_eq!(event["progress"]["action"],action);
+                assert_ne!(event["progress"]["label"],"MCP");
+                assert!(!event.to_string().contains("private"));
+                assert_eq!(activity("t",&call,true).unwrap()["progress"]["label"],"");
+            }
+        }
+        assert_eq!(activity("t",&json!({"kind":"read","title":"read_file private"}),false).unwrap()["progress"]["action"],"자료 확인 중");
+        let call=json!({"name":"call_mcp_tool","kind":"execute","rawInput":{"ServerName":"skiff_connections","ToolName":"browser_action","Arguments":{"url":"private"}}});
+        assert_eq!(activity("t",&call,false).unwrap()["progress"]["action"],"브라우저 사용 중");
+    }
     use super::*;
     use crate::agent::os_path;
 

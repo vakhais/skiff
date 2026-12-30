@@ -46,6 +46,7 @@ const peerBrowser=(()=>{
   const s=sessions.get(key)||{key,room:r.key,start};
   sessions.set(key,s);clearTimeout(s.expiry);
   let stopped=false,timer=0,loading=null,pending=null,selected=null,content='',controls=[],listData=[],zoom=false,mark=null;
+  let scrolling=null,travel=0,quick=0;
   const valid=()=>!stopped&&box.isConnected&&r.start===start&&r.browserAccess&&!r.offline&&(r.local||scope===browserDrafts.remote(r));
   const panel=box.closest('.sharedPair')||box.parentElement;
   const tray=box.closest('.pair');
@@ -78,7 +79,11 @@ const peerBrowser=(()=>{
   const address=p=>'<div class="row pageBar webAddressBar">'+(p?icon('back','ArrowLeft','뒤로')+icon('forward','ArrowRight','앞으로')+icon('refreshPage','RefreshCw','새로고침'):'')+
    '<input class="grow" data-web-address aria-label="웹 연결 주소" autocomplete="off" spellcheck="false" placeholder="'+(p?'경로 입력':'URL 또는 연결 이름')+'">'+
    (p&&r.attach&&p.connection!=='@browser'&&p.capture!=='deny'?icon('mark','SquareMousePointer','화면 선택 및 마킹'):'')+'</div>';
+  function resetMotion(){
+   scrolling=null;travel=0;quick=0
+  }
   function picker(note=''){
+   resetMotion();
    s.page=null;controls=[];selected=null;content='';listData=[];
    box.innerHTML=bar()+address(null)+'<div class="scroll peerPages pad"></div><div class="small peerWebNote" role="status"></div>';
    message(note,!!note)
@@ -88,7 +93,7 @@ const peerBrowser=(()=>{
    if(valid()&&!hidden())timer=setTimeout(()=>run('poll'),delay)
   }
   function pause(){
-   clearTimeout(timer);
+   resetMotion();clearTimeout(timer);
    if(s.page?.control)s.page.lastInput=Date.now();
    controls=[];content='';selected=null;pending=null;
    mark=null;box.replaceChildren()
@@ -99,7 +104,7 @@ const peerBrowser=(()=>{
    if(!box.isConnected){if(mounted?.room===r)unmount();return}
    if(!tray||closed===tray.classList.contains('trayClosed'))return;
    closed=!closed;
-   if(closed){clearTimeout(timer);pending=null}
+   if(closed){clearTimeout(timer);pending=null;resetMotion()}
    else if(!hidden()&&valid()&&!loading){
     // Retain the address draft or drawing, but never replay a click after reopening.
     if(!el(mark?'.peerMark':s.page?'.peerScreen':'.peerPages'))resume();
@@ -130,8 +135,8 @@ const peerBrowser=(()=>{
    return rpc({action,...(p?{page:p.page,connection:p.connection,revision:p.revision,
     ...(p.control?{control:p.control}:{}),...(p.receipt?{receipt:p.receipt}:{})}:{}),...fields})
   };
-  async function list(){
-   const data=await call('list');
+  async function list(catalog){
+   const data=catalog??await call('list');
    if(!valid()||hidden()||s.page)return;
    const entries=[...data.pages,...data.connections];
    const section=(title,items,offset)=>{
@@ -226,10 +231,44 @@ const peerBrowser=(()=>{
    else el('.peerPageHead .grow').insertAdjacentHTML('afterend','<small data-page-actor>'+esc(who[p.actor])+'</small>');
    pageChrome()
   }
-  async function frame(){
+  // Wait outside the input lane. Each visible page has at most one
+  // pending notification and one frame decoding, even for video.
+  let watching=false;
+  function arm(){
+   if(!valid()||hidden()||loading)return;
+   const p=s.page,after=p?.stream;
+   if(mark||selected||!content||!Number.isSafeInteger(after)){
+    schedule(mark?5000:selected?4000:p&&content?(quick?[700,410,160][--quick]:1800):1400);return
+   }
+   if(watching)return;
+   if(p.burst){
+    p.burst=false;
+    // Yield to a pending input before asking for another moving frame.
+    clearTimeout(timer);timer=setTimeout(()=>run('poll','burst'),0);return
+   }
+   watching=true;
+   call('watch',{confirmed:true,after}).then(v=>{
+    watching=false;
+    if(!valid()||hidden()||loading)return;
+    if(mark||selected||s.page!==p||after!==p.stream)return arm();
+    // A heartbeat still refreshes the seat, handoff and controls on
+    // a static page. Only a paint can consume a screencast image.
+    if(v.busy)return schedule(160);
+    if(v.changed===false&&p.actor==='user'&&Date.now()-p.frameAt<2700)return arm();
+    run('poll',v.changed===true)
+   }).catch(()=>{
+    watching=false;
+    if(valid()&&!hidden()&&!loading)schedule(350)
+   })
+  }
+  async function frame(prefetched,latest=false){
    const p=s.page;
    let v;
-   try{v=await call('frame',{previous:content,confirmed:true});p.retryFrame=false}
+   try{
+    v=prefetched??await call('frame',{previous:content,confirmed:true,stream:true,latest:!!latest,
+     ...(latest==='burst'?{after:p.stream}:{})});
+    p.retryFrame=false
+   }
    catch(e){
     // The same page can be re-keyed while the final frame is in flight.
     // Retry only a read, never carry an input across the turn boundary.
@@ -239,12 +278,13 @@ const peerBrowser=(()=>{
     throw e
    }
    if(!valid()||hidden()||p!==s.page)return;
+   if(v.changed===false)return;
    if(v.following||v.returned){
     if(v.following){p.receipt=p.control;delete p.control;p.actor=v.actor}
     else {p.control=p.receipt;delete p.receipt;p.actor='user'}
     handoff();return frame()
    }
-   if(v.busy){message('작업 중 · 다음 화면을 기다리고 있어요.');return}
+   if(v.busy){delete p.stream;message('작업 중 · 다음 화면을 기다리고 있어요.');return}
    if(v.finished&&p.interact!=='deny'&&!p.control){
     // The main turn ended. Keep its exact document and start the normal
     // user-tab heartbeat instead of navigating a second time.
@@ -259,8 +299,8 @@ const peerBrowser=(()=>{
    }
    if(!v.width||!v.height||(!content&&!v.jpeg))throw Error('실행 컴퓨터에서 화면을 받지 못했어요.');
    const img=el('.peerImage img');
+   const previousVersion=p.version;
    if(v.jpeg){
-    if(content&&pending?.button.classList.contains('peerTarget'))pending=null;
     img.src='data:image/jpeg;base64,'+v.jpeg;
     img.hidden=false;
     await img.decode();
@@ -275,6 +315,13 @@ const peerBrowser=(()=>{
    for(const op of ['back','forward','refreshPage'])el('[data-web='+op+']').disabled=!writable||(op!=='refreshPage'&&!v[op]);
    const pen=el('[data-web=mark]');
    if(pen)pen.disabled=!!v.protectedInput;
+   if(pending?.button.classList.contains('peerTarget')){
+    const i=+pending.button.dataset.web.slice(7);
+    const previous=controls[i],next=v.controls?.[i];
+    if(previousVersion!==v.version||!next||
+      (previous?.continuity?previous.continuity!==next.continuity:!!v.jpeg))pending=null
+   }
+   p.stream=v.stream;p.frameAt=Date.now();
    content=v.content;p.version=v.version;p.offered=v.offered;
    const surface=el('.peerSurface');
    if(surface)surface.disabled=false;
@@ -294,6 +341,9 @@ const peerBrowser=(()=>{
     const pos='left:'+100*x/v.width+'%;top:'+100*y/v.height+'%;width:'+100*(right-x)/v.width+'%;height:'+100*(bottom-y)/v.height+'%';
     return button('target-'+i,'','peerTarget','style="'+pos+'" aria-label="'+label+'" title="'+label+'"')
    }).join('');
+   // Follow continuous paint, but yield to the user when new controls
+   // appear (a login form, a changed button) or an input just finished.
+   p.burst=!!(v.fromCast&&v.jpeg&&targets.rendered===markup&&Date.now()-(p.lastInput||0)>300);
    // Keep keyboard focus and pointer hits when only the host's refs changed.
    if(targets.rendered!==markup){targets.innerHTML=markup;targets.rendered=markup}
    message('');
@@ -521,13 +571,14 @@ const peerBrowser=(()=>{
     if(!p.control||p.version==null)return;
     dismiss();p.lastInput=Date.now();
     const input=key==='navigate'?{action:key,path:intent}:{action:key==='refreshPage'?'reload':key};
-    let issue;
+    let issue,reply;
     try{
-     const result=await call('input',{input,version:p.version,confirmed:true});
+     const result=await call('input',{input,version:p.version,confirmed:true,stream:true,previous:content});
+     reply=result.frame;
      if(!result.applied)issue='화면이 바뀌었습니다. 다시 시도하세요.';
     }catch(err){if(offline(err))throw err;issue=String(err)}
     if(!valid()||hidden()||s.page!==p)return;
-    await frame();if(issue)message(issue,true);return
+    await frame(reply);if(issue)message(issue,true);return
    }
    if(key==='surface')return interact(intent);
    if((key==='release'||key==='close')&&p.control){
@@ -558,9 +609,10 @@ const peerBrowser=(()=>{
     if(field)input.value=field.value;
     dismiss();
     const clicked=controls.find(c=>c.ref===input.ref),before=content;
-    let warning;
+    let warning,reply;
     try{
-     const v=await call('input',{input,version:p.version,confirmed:true});
+     const v=await call('input',{input,version:p.version,confirmed:true,stream:true,previous:content});
+     reply=v.frame;
      if(!v.busy&&v.applied){p.applied=true;p.blocked=false;p.lastInput=Date.now()}
      if(v.following||v.returned)warning='탭 상태가 바뀌어 입력을 보내지 않았습니다.';
      if(v.busy)warning='화면이 바뀌고 있어요. 다시 확인해 주세요.'
@@ -569,8 +621,9 @@ const peerBrowser=(()=>{
      warning=String(e)
     }
     if(!valid()||hidden())return;
-    await frame();
+    const fresh=await frame(reply);
     if(!valid()||hidden()||s.page!==p)return;
+    if(!fresh||warning||!p.control)travel=0;
     // A script tried to submit. Offer a separate explicit action only
     // on the same, freshly verified target. Never replay a failed click.
     if(warning?.includes('제출이 차단')&&input.action==='click'&&before===content&&clicked?.canSubmit&&p.submit!=='deny'){
@@ -581,16 +634,21 @@ const peerBrowser=(()=>{
     return
    }
    if(key==='reload')dismiss();
-   return frame()
+   return frame(null,key==='poll'&&intent)
   }
   async function run(key,intent){
    if(loading||!valid()||hidden())return;
    loading=key;clearTimeout(timer);
+   const page=s.page;
+   if((key==='input'&&selected?.action==='scroll')||intent?.scroll)scrolling=page;
+   // A few quick observations catch work completed after the first paint.
+   // Idle tabs, hidden panels and editors keep their low-frequency behavior.
+   if(['openAddress','navigate','refreshPage','input','surface','submit','back','forward'].includes(key)||key.startsWith('show-'))quick=3;
    box.setAttribute('aria-busy','true');
    try{await perform(key,intent)}
    catch(e){
     if(!valid()||hidden())return;
-    pending=null;mark=null;
+    pending=null;mark=null;resetMotion();
     if(offline(e)){
      if(s.page?.control){s.page.lastInput=Date.now();s.page.blocked=true}
      // Keep only the in-memory receipt. No input, click or old screen
@@ -599,16 +657,30 @@ const peerBrowser=(()=>{
      pending={recover:true};
      message('연결 중단 · 화면을 다시 확인하고 있어요. 이전 입력은 다시 보내지 않습니다.',true)
     }else{
-     picker(String(e));
-     await list().catch(()=>{})
+     // A hidden tab can expire while heartbeats are paused. Only a
+     // successful list for this room can distinguish that from a broken
+     // browser. Never repeat navigation, login or a queued interaction.
+     const old=s.page;
+     const catalog=old&&(key==='resume'||key==='poll')?
+      await rpc({action:'list'}).catch(()=>null):null;
+     if(!valid()||hidden()||old!==s.page)return;
+     const gone=catalog&&!catalog.pages.some(p=>p.page===old.page);
+     if(gone&&r.local){r.closed();return}
+     if(gone)big(false);
+     picker(gone?'':String(e));
+     await list(catalog).catch(()=>{})
     }
    }finally{
     loading=null;box.removeAttribute('aria-busy');
-    const next=pending;pending=null;
+    const next=pending,delta=Math.round(travel);
+    pending=null;travel=0;scrolling=null;
     if(valid()&&!hidden()&&!box.childElementCount)resume();
     else{
      if(next?.recover){if(valid()&&!hidden())timer=setTimeout(resume,2000);return}
-     schedule(mark?5000:selected?4000:s.page&&content?1800:1400);
+     if(delta&&!next&&page===s.page&&page?.control&&valid()&&!hidden()&&!mark&&!selected&&page.interact==='auto'){
+      if(edit(-1,delta))return run('input')
+     }
+     arm();
      // An input during a background poll is a single local intent. Discard
      // it on error, a replaced target, tab change, or lost connection.
      if(next&&valid()&&!hidden()&&box.contains(next.button)){
@@ -623,8 +695,15 @@ const peerBrowser=(()=>{
   box.onwheel=e=>{
    if(!valid()||!e.target.closest('.peerImage')||zoom||selected||!e.deltaY||e.ctrlKey||s.page?.interact==='deny')return;
    e.preventDefault();
-   if(loading)return;
-   const scroll=Math.sign(e.deltaY)*Math.min(800,Math.max(90,Math.round(Math.abs(e.deltaY))));
+   // Preserve a trackpad gesture during a frame or scroll round trip.
+   // Queue only a bounded distance, never an element action or a submission.
+   const pixels=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?600:1);
+   if(loading){
+    if((scrolling===s.page||loading==='poll'&&s.page?.control)&&!pending&&s.page?.interact==='auto')
+     travel=Math.max(-800,Math.min(800,travel+pixels));
+    return
+   }
+   const scroll=Math.sign(pixels)*Math.min(800,Math.max(1,Math.round(Math.abs(pixels))));
    if(!s.page.control)run('surface',{scroll});
    else if(edit(-1,scroll))run('input')
   };
@@ -705,6 +784,7 @@ const peerBrowser=(()=>{
    if(loading||field.readOnly)throw Error('화면 갱신 후 다시 시도하세요.');
    if(!matches.length&&acceptsUrl){
     if(p)throw Error('다른 사이트는 현재 탭을 닫고 열어 주세요.');
+    if(r.nativeUrl)return r.nativeUrl(url);
     return run('openAddress',url.href)
    }
    if(matches.length!==1)throw Error(matches.length?'같은 주소의 연결이 여러 개예요. 목록에서 선택하세요.':'실행 컴퓨터에서 공유한 웹 연결 주소를 입력하세요.');

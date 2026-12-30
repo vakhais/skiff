@@ -39,6 +39,7 @@ struct Tab {
     slot: usize,
     source: Value,
     origin: Url,
+    preview: Option<std::path::PathBuf>,
     loading: Rc<std::cell::Cell<bool>>,
     visible: std::cell::Cell<bool>,
     /// Counts documents and addresses, for references to this tab.
@@ -57,9 +58,22 @@ fn allowed(origin: &Url, raw: &str) -> bool {
         && Url::parse(raw).is_ok_and(|url| {
             matches!(url.scheme(), "http" | "https")
                 && url.username().is_empty()
+                && url.port() != Some(0)
+                && url.host_str().is_some_and(|h| !matches!(h.trim_end_matches('.'), "tauri.localhost" | "ipc.localhost"))
                 && url.password().is_none()
                 && url.origin() == origin.origin()
         })
+}
+
+// Personal address-bar tabs have no IPC, agent attachment or saved
+// credentials. All other connections stay origin-bound.
+fn can_visit(origin: &Url, preview: Option<&std::path::Path>, raw: &str) -> bool {
+    if allowed(origin, raw) { return true; }
+    let Some(registry) = preview else { return false };
+    if raw.len() > 8192 || raw.contains('\\') || raw.chars().any(char::is_control) { return false; }
+    let Ok(dest) = Url::parse(raw) else { return false };
+    allowed(&dest, raw)
+        && crate::host::tools::preview_destination(registry, &dest.origin().ascii_serialization())
 }
 
 fn rect(bounds: Option<[i32; 4]>) -> Result<wry::Rect> {
@@ -93,6 +107,12 @@ fn open(window: &WebviewWindow, req: &Request, permit: &Value) -> Result<Rc<Tab>
     let id = label.clone();
     // Beside the registry: a test build stays out of the installed app's data.
     let registry = crate::project::registry_path(window.app_handle()).map_err(|_| "브라우저 저장소를 열 수 없습니다.")?;
+    // Only a host grant, never a field supplied by the panel, can allow links.
+    let preview = (permit["personal"] == true).then(|| registry.clone());
+    let check = preview.clone();
+    let popup = window.clone();
+    let popup_id = label.clone();
+    let direct = preview.is_some();
     let mut context = wry::WebContext::new(Some(registry.with_file_name("preview")));
     let builder = WebViewBuilder::new_with_web_context(&mut context);
     // InPrivate WebView2 pages with the same profile can see each other's
@@ -123,10 +143,27 @@ fn open(window: &WebviewWindow, req: &Request, permit: &Value) -> Result<Rc<Tab>
         .with_incognito(true)
         .with_devtools(false)
         .with_permission_handler(|_| wry::PermissionResponse::Deny)
-        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        .with_new_window_req_handler(move |dest, _| {
+            // Keep target=_blank links inside the same private tab and cookie
+            // store. Never grant a site a native or external popup window.
+            if direct && !dest.is_empty() && dest != "about:blank" {
+                let (window, tab_id) = (popup.clone(), popup_id.clone());
+                tauri::async_runtime::spawn(async move {
+                    let notify = window.clone();
+                    let _ = window.run_on_main_thread(move || {
+                        let Some(tab) = TABS.with(|m| m.borrow().get(&tab_id).cloned()) else { return };
+                        if !tab.visible.get() || tab.preview.is_none() { return; }
+                        if !can_visit(&tab.origin, tab.preview.as_deref(), &dest) || tab.view.load_url(&dest).is_err() {
+                            let _ = notify.emit("preview-state", json!({"tab":tab_id,"blocked":true}));
+                        }
+                    });
+                });
+            }
+            wry::NewWindowResponse::Deny
+        })
         .with_download_started_handler(|_, _| false)
         .with_navigation_handler(move |dest| {
-            let ok = allowed(&target, &dest);
+            let ok = can_visit(&target, check.as_deref(), &dest);
             if !ok {
                 let _ = on_block.emit("preview-state", json!({"tab":label,"blocked":true}));
             }
@@ -147,6 +184,7 @@ fn open(window: &WebviewWindow, req: &Request, permit: &Value) -> Result<Rc<Tab>
         #[cfg(windows)]
         slot,
         origin,
+        preview,
         loading,
         source: req.source.clone(),
         visible: false.into(),
@@ -229,7 +267,7 @@ fn control(
         "reload" => v.reload().map_err(|_| CLOSED)?,
         "navigate" => {
             let dest = req.url.as_deref().ok_or(DENIED)?;
-            if !allowed(&tab.origin, dest) {
+            if !can_visit(&tab.origin, tab.preview.as_deref(), dest) {
                 return Err(DENIED.into());
             }
             v.load_url(dest).map_err(|_| CLOSED)?;
@@ -237,7 +275,7 @@ fn control(
         "capture" => {
             if !tab.visible.get()
                 || tab.loading.get()
-                || !allowed(&tab.origin, &v.url().unwrap_or_default())
+                || !can_visit(&tab.origin, tab.preview.as_deref(), &v.url().unwrap_or_default())
             {
                 return Err("페이지가 열린 뒤 다시 캡처하세요.".into());
             }
@@ -263,7 +301,10 @@ fn control(
         }
         _ => return Err(CLOSED.into()),
     }
-    let url = v.url().ok().filter(|s| allowed(&tab.origin, s));
+    // Status polls only show addresses. Navigation and captures always check
+    // policy independently, including history transitions.
+    let url = v.url().ok().filter(|s| allowed(&tab.origin, s)
+        || (tab.preview.is_some() && Url::parse(s).is_ok_and(|u| allowed(&u, s))));
     // A page can change its address without a load. Asking to go somewhere
     // counts too, before the page has started to.
     let moves = matches!(req.action.as_str(), "back" | "forward" | "reload" | "navigate");
@@ -316,6 +357,9 @@ pub async fn browser_view(window: WebviewWindow, request: Request) -> Result<Val
             || (request.action == "open" && grant["ask"] == true && !request.confirmed)
         {
             return Err("웹 연결의 직접 조작 범위를 확인하세요.".into());
+        }
+        if external && grant["personal"] == true {
+            return Err(DENIED.into());
         }
         if (capture || external)
             && !(grant["capture"] == "auto" || (grant["capture"] == "ask" && request.confirmed))
@@ -391,6 +435,10 @@ mod tests {
             "tauri://localhost",
         ] {
             assert!(!allowed(&u, target));
+            assert!(!can_visit(&u, None, target));
+        }
+        for site in ["https://tauri.localhost", "http://ipc.localhost.", "http://example.test:0"] {
+            assert!(!allowed(&Url::parse(site).unwrap(), site));
         }
     }
 }

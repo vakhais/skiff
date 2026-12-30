@@ -86,6 +86,15 @@
    await note('local mark restored');await save();await hostStore.flush();
    return emit('smoke-result','passed')
   }
+  if(phase==='links-restart'){
+   const prior=state.sessions.find(s=>s.provider&&s.localId===front.id);
+   check(prior,'same private test profile');
+   openSession(state.sessions.indexOf(prior));click('tool:2');
+   await wait(()=>$('[data-new-address]'),'new address on restart');
+   check(!$('.pageView')&&!$('[data-new-address]').value&&!dialog.open,'no replay after restart');
+   await note('browser ready after restart');
+   return emit('smoke-result','passed')
+  }
   if(phase==='restored'){
    check(old&&old.refs.length===1&&old.draft===draft,'preview draft restore');
    openSession(state.sessions.indexOf(old));
@@ -118,6 +127,75 @@
    bar.setSelectionRange(3,7);render();
    const restored=$('[data-new-address]');
    check(restored.value===address&&document.activeElement===restored&&restored.selectionStart===3,'address edit after render');
+   if(devPort==='device-time'){
+    browserComputer.action('device:browser:');
+    const target=name=>$('[data-linked-web] .peerTarget[aria-label="'+name+'"]');
+    const ready=name=>target(name)&&!$('[data-linked-web]').hasAttribute('aria-busy');
+    const until=async name=>{
+     const start=Date.now();
+     while(!ready(name)){
+      if(Date.now()-start>12000)throw Error('local step '+name+' '+($('.peerWebNote')?.textContent||''));
+      await new Promise(r=>requestAnimationFrame(r))
+     }
+    };
+    await wait(()=>$('[data-linked-web] [data-web-address]'),'local picker');
+    enter($('[data-linked-web] [data-web-address]'),address+'/entry');
+    await wait(()=>ready('Next')||$('.pageView'),'device route');
+    if($('.pageView')){
+     await wait(()=>$('[data-page-url]')?.value===address+'/finished','local native steps',28);
+     await note('native, device timing complete')
+    }else{
+     // Also runnable on the previous build, with exactly the same fixture.
+     const sample=async(action,name)=>{
+      const t=Date.now();action();await until(name);return Date.now()-t
+     };
+     for(let i=0;i<3;i++){
+      const navigate=await sample(()=>target('Next').click(),'Login');
+      target('Login').click();await wait(()=>$('[data-web=submit]'),'local confirmation');
+      const login=await sample(()=>$('[data-web=submit]').click(),'Tap');
+      const click=await sample(()=>target('Tap').click(),'Done');
+      const scroll=await sample(()=>$('.peerImage img').dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:180})),'Y180');
+      await note('local screen timing ms',{navigate,login,click,scroll})
+     }
+    }
+    return emit('smoke-result','passed')
+   }
+   if(['links','legacy','device'].includes(devPort)){
+    if(devPort==='device'){
+     browserComputer.action('device:browser:');
+     await wait(()=>!!$('[data-linked-web] [data-web-address]'),'this device address bar')
+    }
+    if(devPort==='legacy'){
+     // Reproduce the user-only connection made by the old address bar.
+     const {owner}=await catalog();
+     await localHost().command('tools',{op:'save',owner,id:crypto.randomUUID(),revision:0,
+      profile:{name:'127.0.0.1 '+phase,driver:'http',address:'127.0.0.1',port:Number(phase),
+       environment:'development',enabled:true,repos:[front.id],peerBrowser:false}});
+     await toolSurface.reload(front.id);
+     await wait(()=>toolSurface.entries('browser').some(p=>p.port===Number(phase)),'saved shortcut')
+    }
+    enter($(devPort==='device'?'[data-linked-web] [data-web-address]':'[data-new-address]'),address+'/start');
+    await wait(()=>$('[data-page-url]')?.value===address+'/signed-in'&&!button('page:back').disabled,'link, login and redirect',22);
+    const first=$('.pageView').dataset.pageId;
+    click('page:back');
+    // WebView2 can skip intermediate redirect entries without a user gesture.
+    await wait(()=>/\/(login|start)$/.test($('[data-page-url]')?.value)&&!button('page:forward').disabled,'login history');
+    click('page:forward');
+    await wait(()=>$('[data-page-url]')?.value===address+'/signed-in','login history forward');
+    check(first===$('.pageView').dataset.pageId&&!dialog.open,'same tab without prompt');
+    click('hideTools');await delay(250);click('tool:2');
+    await wait(()=>$('[data-page-url]')?.value===address+'/signed-in'&&$('.pageView')?.dataset.pageId===first,'same page after reopening');
+    if(devPort==='device'){
+     check(!button('page:capture')&&!$('.peerImage'),'private local WebView on device');
+     click('page:list');await wait(()=>$('[data-linked-web] [data-web-address]'),'active tab picker');
+     click('page:select:'+first);await wait(()=>$('.pageView')?.dataset.pageId===first,'restore local pin');
+     click('page:close:'+first);await wait(()=>$('[data-linked-web] [data-web-address]'),'close local pin');
+     browserComputer.action('default:browser')
+    }
+    await save();await hostStore.flush();
+    await note('same private tab, new-window link, cross-origin login and history');
+    return emit('smoke-result','passed')
+   }
    enter(restored,address+'/tasks?test=1#sample');
    await wait(()=>$('.pageView')&&!button('page:capture').disabled,'open from new address');
    await wait(()=>$('[data-page-url]').value.endsWith('/tasks?test=1#sample'),'initial path, query and hash');

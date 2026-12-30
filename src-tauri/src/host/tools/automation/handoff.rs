@@ -765,6 +765,23 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
         }
         (state.stamp(), mine)
     };
+    // Paint notification only. A new frame goes through the normal
+    // authorization, version and control checks after every wakeup.
+    let burst = action == "frame" && a["latest"] == true && a["after"].is_u64();
+    if (action == "watch" || burst) && confirmed {
+        let after = a["after"].as_u64().ok_or(BAD)?;
+        let paint = pool.pages.lock().unwrap().get(key).ok_or(GONE)?.paint.clone();
+        // During continuous motion allow one short wait inside the read.
+        // No extra announcement round-trip, no input queued at the host.
+        let timeout = Duration::from_millis(if burst { 45 } else { 1750 });
+        let changed = paint.wait(after, timeout);
+        if !allowed() || pool.info(key).is_none_or(|s| s.stamp != stamp) {
+            return Ok(json!({"busy":true}));
+        }
+        if !burst || !changed {
+            return Ok(json!({"changed":changed}));
+        }
+    }
     if action == "frame" && confirmed {
         // Frames never pass through the event log or MCP. No control labels
         // are returned to a viewer who hasn't taken the seat.
@@ -772,6 +789,8 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
             key,
             &c,
             Action::Frame {
+                stream: a["stream"] == true,
+                latest: a["latest"] == true,
                 interactive: mine && c.profile.decision(&scope, Op::Interact) != Policy::Deny,
             },
             Permit::Peer(stamp.clone()),
@@ -854,6 +873,16 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
     pool.dispatch(key, &c, op, Permit::Peer(stamp), allowed)?;
     if !allowed() {
         return Err(STALE.into());
+    }
+    if confirmed && a["stream"] == true {
+        // One wire round trip. Never retry a write if its read-back fails.
+        let mut next = a.clone();
+        next.as_object_mut().unwrap().remove("input");
+        next["action"] = json!("frame");
+        next["latest"] = json!(false);
+        if let Ok(frame) = browser_peer(h, &next, grant.clone()) {
+            return Ok(json!({"applied":true,"frame":frame}));
+        }
     }
     Ok(json!({"applied":true}))
 }

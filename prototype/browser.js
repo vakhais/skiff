@@ -33,9 +33,15 @@ function markMore(){
 }
 const liveBrowser=(()=>{
  const tabs=new Map(),selectedTab=new Map();
- const key=()=>cur()?.uid?cur().uid+'|'+toolSurface.repo():'';
- const current=()=>tabs.size&&!browserComputer.selected()?tabs.get(selectedTab.get(key())):null;
- const valid=t=>!!t&&tabs.get(t.id)===t&&t.key===key()&&toolSurface.live();
+ // A paired conversation may run elsewhere while its browser runs here.
+ // Keep these private native tabs scoped to the local device pin.
+ const device=()=>{
+  const pin=browserComputer.selected();
+  return pin?.independent&&!pin.peer&&desktop.enabled&&!desktop.child?pin:null
+ };
+ const key=()=>device()?.key||(cur()?.uid?cur().uid+'|'+toolSurface.repo():'');
+ const current=()=>tabs.size&&(device()||!browserComputer.selected())?tabs.get(selectedTab.get(key())):null;
+ const valid=t=>!!t&&tabs.get(t.id)===t&&t.key===key()&&(t.device?!!device():toolSurface.live());
  const active=t=>valid(t)&&current()===t&&!!viewport(t);
  const viewport=t=>t&&document.querySelector('[data-page-id="'+t.id+'"]');
  const origin=p=>p.driver+'://'+(p.address.includes(':')?'['+p.address+']':p.address)+':'+p.port;
@@ -48,11 +54,11 @@ const liveBrowser=(()=>{
  const same=(p,ref)=>p.enabled&&p.ref.id===ref.id&&p.ref.revision===ref.revision&&p.ref.owner===ref.owner;
  function rememberAddress(){
   const input=$('[data-new-address],[data-page-url]');
-  if(!input||!toolSurface.live())return;
+  if(!input||!(device()||toolSurface.live()))return;
   const owner=key(),tab=selectedTab.get(owner),text=input.value,focused=document.activeElement===input;
   const start=input.selectionStart,end=input.selectionEnd;
   return ()=>{
-   if(input.isConnected||owner!==key()||tab!==selectedTab.get(owner)||!toolSurface.live())return;
+   if(input.isConnected||owner!==key()||tab!==selectedTab.get(owner)||!(device()||toolSurface.live()))return;
    const next=$(input.hasAttribute('data-new-address')?'[data-new-address]':'[data-page-url]');
    if(!next)return;
    if(focused||input.hasAttribute('data-new-address'))next.value=text;
@@ -181,30 +187,31 @@ const liveBrowser=(()=>{
    refreshTabs()
   })
  }
- function panel(rows){
+ function panel(rows,localPicker){
   const pages=[...tabs.values()].filter(t=>t.key===key()&&!t.closed);
   const t=current(),id=t?.id;
   const activeId=selectedTab.get(key()),tab=!t&&activeId?.startsWith('live-')?activeId.slice(5):null;
   const ticket=++monitor;
-  if(toolSurface.repo()&&toolSurface.catalogState?.(toolSurface.repo())==='ready')
+  if(!localPicker&&toolSurface.repo()&&toolSurface.catalogState?.(toolSurface.repo())==='ready')
    recover(key(),rows,ticket).catch(e=>{if(ticket===monitor)toast(String(e))});
 
-  if(toolSurface.repo())watchTabs(key(),cur().uid,toolSurface.repo(),tab,ticket);
+  if(!localPicker&&toolSurface.repo())watchTabs(key(),cur().uid,toolSurface.repo(),tab,ticket);
   const strip=`<div class="row pageTabStrip"><div class="row pageTabs grow"><div style="display:contents" data-live-tabs></div>${!t&&!tab?'<span class="row pageTab selected">'+ic('Globe',13)+' 새 탭</span>':''}${each(pages,p=>`<div class="row pageTab${selected(p===t)}">
     ${btn('page:select:'+p.id,ic(p.mark?'PenLine':'Globe',13)+'<span class="cut">'+esc(p.name)+'</span>','grow',p.name,'aria-pressed="'+(p===t)+'"')}
     ${control('close:'+p.id,'X',p.name+' 탭 닫기')}</div>`)}</div>${tab?control('list','Plus','새 탭'):''}
     </div>`;
+  if(localPicker&&!t)return pages.length?'<div class="pagePanel col" data-device-browser>'+strip+localPicker+'</div>':localPicker;
   if(tab)return '<div class="pagePanel col" data-service="browser">'+strip+'<div id="peerBrowser" class="col" role="region" aria-label="브라우저"></div></div>';
   if(!t)return '<div class="pagePanel col" data-service="browser">'+strip+'<div class="scroll">'+picker(rows)+'</div></div>';
   const buttons=control('back','ChevronLeft','뒤로',!t.back)+control('forward','ChevronRight','앞으로',!t.forward)+control('reload','RefreshCw','새로고침');
-  return `<div class="pagePanel col" data-service="browser">
+  return `<div class="pagePanel col" ${t.device?'id="peerBrowser" data-device-browser':'data-service="browser"'}>
     ${strip}
     ${t.mark?drawing(t.mark,cur().name,true):`<div class="row pageBar">
      ${buttons}
      <input type="text" class="grow" data-page-url placeholder="경로 입력" spellcheck="false" autocomplete="off" aria-label="웹 주소 또는 경로" value="${esc(t.edit??t.url)}">
      <span data-page-status class="cut" role="status">${esc(status(t))}</span>
      ${t.prod||t.env!=='개발'?'<small class="pageEnv'+(t.prod?' gold':'')+'">'+esc(t.env)+'</small>':''}
-     ${control('capture','SquareMousePointer','화면에 표시해서 첨부',!t.ready||t.loading||t.busy||t.policy.capture==='deny')+control('list','Plus','새 탭')+
+     ${(t.device?'':control('capture','SquareMousePointer','화면에 표시해서 첨부',!t.ready||t.loading||t.busy||t.policy.capture==='deny'))+control('list','Plus','새 탭')+
       '<span class="loneClose">'+control('close:'+t.id,'X','탭 닫기')+'</span>'}
     </div>`}
     <div class="pageView" data-page-id="${id}">${t.mark?'<div class="markFrame'+(t.mark.zoom?' zoomed':'')+'"><canvas tabindex="0" aria-label="마킹할 화면"'+(t.mark.zoom?' style="width:'+t.mark.viewport[0]*t.mark.zoom+'px"':'')+'></canvas></div>':'<span class="small">페이지 여는 중…</span>'}</div>
@@ -214,16 +221,28 @@ const liveBrowser=(()=>{
    </div>`
  }
  function status(t){
-  return t.mark?(t.mark.strokes.length?'마킹 '+t.mark.strokes.length+'개':'화면에 드래그해 표시하세요'):t.busy?'캡처 중…':t.loading?'로드 중…':t.policy.capture==='deny'?'캡처 제한':''
+  return t.mark?(t.mark.strokes.length?'마킹 '+t.mark.strokes.length+'개':'화면에 드래그해 표시하세요'):t.busy?'캡처 중…':t.loading?'로드 중…':!t.device&&t.policy.capture==='deny'?'캡처 제한':''
  }
  function redraw(){
   const el=$('[data-service="browser"]');
-  if(el&&toolSurface.live())el.outerHTML=webPanel();
+  const local=device()&&$('[data-device-browser],[data-linked-web]');
+  if(local)local.outerHTML=browserComputer.panel();
+  else if(el&&toolSurface.live())el.outerHTML=webPanel();
   schedule()
  }
  function refresh(t,info){
   if(info){
-   if(info.url)t.url=info.url;
+   if(info.url){
+    t.url=info.url;
+    if(t.policy.personal){
+     const host=new URL(info.url).host;
+     if(host!==t.name){
+      t.name=host;
+      const head=document.querySelector('[data-go="page:select:'+t.id+'"]');
+      if(head){head.title=host;head.querySelector('.cut').textContent=host}
+     }
+    }
+   }
    if(info.document>(t.document??-1)){t.document=info.document;report()}
    for(const k of ['back','forward','loading'])if(typeof info[k]==='boolean')t[k]=info[k]
   }
@@ -244,7 +263,7 @@ const liveBrowser=(()=>{
  // document (a count), so that a reference to one does not outlast it.
  let telling=Promise.resolve();
  const report=()=>telling=telling.then(()=>localHost().command('tools',{op:'browser',action:'tabs',tabs:[...tabs.values()]
-  .filter(t=>t.ready&&!t.external&&t.source&&!t.source.previewOrigin&&Number.isInteger(t.document))
+  .filter(t=>t.ready&&!t.external&&t.source&&!t.policy.personal&&!t.source.previewOrigin&&Number.isInteger(t.document))
   .map(t=>({tab:t.id,id:t.source.id,revision:t.source.revision,project:t.source.repo,document:t.document}))})).catch(()=>{});
  // Asks every tab first: one that is not on the screen may have moved too.
  async function settle(){
@@ -266,19 +285,27 @@ const liveBrowser=(()=>{
  function claimsSite(p,site){
   return ['http','https'].includes(p.driver)&&new URL(origin(p)).origin===site
  }
+ // An address can become a managed site while its personal tab is open.
+ function claimed(t,profiles){
+  const initial=t.source.previewOrigin;
+  if(initial&&profiles.some(p=>claimsSite(p,initial)))return true;
+  if(!t.policy.personal||!t.url)return false;
+  const current=new URL(t.url).origin;
+  return current!==new URL(t.policy.origin).origin&&profiles.some(p=>claimsSite(p,current))
+ }
  function checkSources(repo,profiles){
-  for(const t of tabs.values())if(t.source.repo===repo&&(t.source.previewOrigin?
-   profiles.some(p=>claimsSite(p,t.source.previewOrigin)):!profiles.some(p=>same(p,t.source))))close(t)
+  for(const t of tabs.values())if(t.source.repo===repo&&
+   (claimed(t,profiles)||!t.source.previewOrigin&&!profiles.some(p=>same(p,t.source))))close(t)
  }
  function checkCatalog(catalog){
+  const profiles=catalog.profiles.map(p=>p.profile);
   for(const t of tabs.values()){
-   if(catalog.owner!==t.source.owner||(t.source.previewOrigin?
-    catalog.profiles.some(p=>claimsSite(p.profile,t.source.previewOrigin)):
-    !catalog.profiles.some(p=>p.id===t.source.id&&p.revision===t.source.revision&&p.profile.enabled&&p.profile.repos.includes(t.source.repo))))close(t)
+   if(catalog.owner!==t.source.owner||claimed(t,profiles)||!t.source.previewOrigin&&
+    !catalog.profiles.some(p=>p.id===t.source.id&&p.revision===t.source.revision&&p.profile.enabled&&p.profile.repos.includes(t.source.repo)))close(t)
   }
  }
  function checkRoots(roots){
-  for(const t of tabs.values())if(!roots.some(r=>r.id===t.source.repo&&r.level>=2))close(t)
+  for(const t of tabs.values())if(!t.device&&!roots.some(r=>r.id===t.source.repo&&r.level>=2))close(t)
  }
  function bounds(el){
   const r=el.getBoundingClientRect(),d=window.devicePixelRatio||1;
@@ -297,7 +324,7 @@ const liveBrowser=(()=>{
   try{
    while(dirty){
     dirty=false;
-    for(const t of tabs.values())if(!state.sessions.some(s=>s.uid===t.session&&s.localId===t.source.repo))close(t);
+    for(const t of tabs.values())if(t.device?!browserComputer.hasPin(t.key):!state.sessions.some(s=>s.uid===t.session&&s.localId===t.source.repo))close(t);
     const t=current(),el=active(t)?viewport(t):null;
     if(observed!==el){
      resize.disconnect();observed=el;
@@ -307,7 +334,7 @@ const liveBrowser=(()=>{
       if(t.mark)browserCanvas.mount(el.querySelector('canvas'),t.mark,()=>refresh(t))
      }
     }
-    const obscured=dialog.open||ui.settingsPage||ui.popup||$('.skiffMenu')||document.body.classList.contains('dragTab')||document.hidden;
+    const obscured=el?.closest('.trayClosed')||dialog.open||ui.settingsPage||ui.popup||$('.skiffMenu')||document.body.classList.contains('dragTab')||document.hidden;
     const rect=el&&t.ready&&!t.mark&&!obscured&&bounds(el);
     if(shown&&(!rect||shown!==t)){
      const prev=shown;shown=null;stamp=null;
@@ -328,6 +355,16 @@ const liveBrowser=(()=>{
  function schedule(){
   if(!dirty){dirty=true;queueMicrotask(sync)}
  }
+ async function pollVisible(){
+  const t=shown;
+  if(!active(t)||t.mark||polling)return;
+  polling=true;
+  try{
+   const info=await native(t,'status');
+   if(valid(t)&&info.document>=(t.document??-1))refresh(t,info)
+  }catch(e){if(valid(t)){close(t);redraw();toast(String(e))}}
+  finally{polling=false}
+ }
  function watch(){
   if(!started){
    started=true;
@@ -338,21 +375,18 @@ const liveBrowser=(()=>{
    document.addEventListener('visibilitychange',schedule);
    window.__TAURI__.event.listen('preview-state',({payload:p})=>{
     const t=tabs.get(p.tab);if(!t)return;
-    if(p.blocked&&active(t))toast('등록된 웹 연결 안에서만 이동할 수 있어요.');
-    refresh(t,p)
+    if(p.blocked&&active(t))toast(t.policy.personal?'이 주소는 직접 열 수 없어요. 등록한 사이트라면 연결 목록에서 열어 주세요.':'등록된 웹 연결 안에서만 이동할 수 있어요.');
+    refresh(t,p);
+    // Update the address and history on load, including after login redirects.
+    // SPA URLs without a load event are still covered by the slow poll.
+    if(p.loading===false&&t===shown)pollVisible()
    }).catch(()=>{})
   }
   // SPA pushState and native back/forward may change the address without a
   // load event. Poll only one visible view, without rerendering the toolbar.
   // The host forgets tabs of a window that is silent for 90 seconds.
   beat??=setInterval(settle,15000);
-  tick??=setInterval(async()=>{
-   const t=shown;
-   if(!active(t)||t.mark||polling)return;
-   polling=true;
-   try{refresh(t,await native(t,'status'))}catch(e){close(t);redraw();toast(String(e))}
-   finally{polling=false}
-  },1250)
+  tick??=setInterval(pollVisible,1250)
  }
  function ask(title,desc,button,apply){
   confirmChoice(title,desc,button,()=>{closeModal();apply().catch(e=>toast(String(e)))})
@@ -360,14 +394,23 @@ const liveBrowser=(()=>{
  function previewSite(ref){
   return {ref,name:new URL(ref.previewOrigin).host,env:'개발',rules:{}}
  }
+ async function openDevice(pin,url){
+  if(!device()||device().key!==pin.key)return;
+  const {owner}=await localHost().command('tools',{op:'catalog'});
+  if(device()?.key!==pin.key)return;
+  const ref={owner,repo:'@computer',id:crypto.randomUUID(),revision:0,previewOrigin:url.origin};
+  return open(ref.id,true,url.pathname+url.search+url.hash,previewSite(ref))
+ }
  async function open(id,nativeOnly=false,path="/",preview=null){
   const p=preview||toolSurface.entries('browser').find(p=>p.ref.id===id&&p.enabled);
-  if(!p||!cur().uid)return;
-  const session=cur().uid,owner=key();
+  const local=preview?.ref.repo==='@computer';
+  if(!p||(local?!device():!cur()?.uid))return;
+  const session=local?device().id:cur().uid,owner=key();
   const sharedView=!nativeOnly&&p.actors&&p.rules.capture!=='deny'&&p.rules.inspect!=='deny';
   const grant=sharedView?{origin:origin(p),ask:false}:await tools({...p.ref,action:'access'});
-  const fresh=()=>owner===key()&&toolSurface.live()&&!browserComputer.selected()&&
-   (preview||toolSurface.entries('browser').some(a=>same(a,p.ref)))&&!!$('[data-service="browser"]');
+  const fresh=()=>owner===key()&&(local?!!$('[data-linked-web] [data-web-address]'):
+   toolSurface.live()&&!browserComputer.selected()&&
+   (preview||toolSurface.entries('browser').some(a=>same(a,p.ref)))&&!!$('[data-service="browser"]'));
   if(!fresh()||dialog.open)return;
   const launch=async()=>{
    if(!fresh())return;
@@ -393,7 +436,7 @@ const liveBrowser=(()=>{
     }
     throw Error('웹 연결의 조회 및 캡처 권한을 확인하세요.')
    }
-   const t={id:crypto.randomUUID(),key:owner,session,name:p.name,env:p.env,prod:p.prod,source:p.ref,
+   const t={id:crypto.randomUUID(),key:owner,session,device:local,name:p.name,env:p.env,prod:p.prod,source:p.ref,
     url:grant.origin,policy:grant,ready:false,loading:true};
    tabs.set(t.id,t);selectedTab.set(owner,t.id);watch();redraw();
    try{
@@ -572,7 +615,7 @@ const liveBrowser=(()=>{
    const text=arg.trim();
    const relative=/^[^.:/?#]+(?:[/?#]|$)/.test(text)&&!/^localhost(?:[/?#]|$)/i.test(text);
    const u=relative?new URL(text,t.url):webLocation(text,t.url).url;
-   if(u.origin!==new URL(t.policy.origin).origin){
+   if(!t.device&&u.origin!==new URL(t.policy.origin).origin&&(!t.policy.personal||toolSurface.entries('browser').some(p=>claimsSite(p,u.origin)))){
     delete t.edit;
     const field=viewport(t).parentElement.querySelector('[data-page-url]');
     if(field)field.value=t.url;
@@ -637,9 +680,9 @@ const liveBrowser=(()=>{
  // selected, loaded or captured by that.
  function openTabs(){
   const at=key();
-  return at?[...tabs.values()].filter(t=>t.key===at&&!t.closed&&!t.mark&&!t.loading&&!t.external&&t.source&&!t.source.previewOrigin).map(t=>({id:t.id,name:t.name,env:t.env,source:t.source,document:t.document})):[]
+  return at?[...tabs.values()].filter(t=>t.key===at&&!t.closed&&!t.mark&&!t.loading&&!t.external&&t.source&&!t.policy.personal&&!t.source.previewOrigin).map(t=>({id:t.id,name:t.name,env:t.env,source:t.source,document:t.document})):[]
  }
- return {openTabs,settle,rememberAddress,syncView:schedule,panel,drawing,action,preview,discard,checkSources,checkCatalog,checkRoots}
+ return {openDevice,device,openTabs,settle,rememberAddress,syncView:schedule,panel,drawing,action,preview,discard,checkSources,checkCatalog,checkRoots}
 })();
 
 // Session-local pin. Never copy the viewer's grant or the host's cookies to another session.
@@ -811,6 +854,7 @@ const browserComputer=(()=>{
    return '<div class="scroll pad" data-computer-tool="'+kind+'"></div>'
   }
   const room={...r,key:pin.key,borrowed:true,attach:null};
+  if(liveBrowser.device()===pin)room.nativeUrl=url=>liveBrowser.openDevice(pin,url);
   queueMicrotask(()=>{
    const box=$('[data-linked-web]');
    if(!box||source()!==from||pin!==selected()||!resolve(pin))return;
@@ -819,7 +863,8 @@ const browserComputer=(()=>{
     return remoteUI.rpc(room.peer,{op:'browser',session:room.id,start:room.start,browserGeneration:room.browserGeneration,...args})
    })
   });
-  return (r.independent?'':'<div class="row pageBar"><span class="grow cut">'+esc(r.repo||r.name)+'</span>'+btn('webComputer:chat',computerLabel(r.peer,r.host)+' 대화 열기 '+ic('ArrowUpRight',12),'flatBtn')+'</div>')+'<div id="peerBrowser" data-linked-web class="col" role="region" aria-label="다른 컴퓨터의 브라우저"></div>'
+  const picker=(r.independent?'':'<div class="row pageBar"><span class="grow cut">'+esc(r.repo||r.name)+'</span>'+btn('webComputer:chat',computerLabel(r.peer,r.host)+' 대화 열기 '+ic('ArrowUpRight',12),'flatBtn')+'</div>')+'<div id="peerBrowser" data-linked-web class="col" role="region" aria-label="다른 컴퓨터의 브라우저"></div>';
+  return room.nativeUrl?liveBrowser.panel([],picker):picker
  }
  function renamed(peer,name){
   for(const item of pins.values())if(item?.peer===peer)item.host=name;
@@ -840,5 +885,6 @@ const browserComputer=(()=>{
   const gone=$('[data-computer-gone]'),back=gone&&selected(gone.dataset.computerGone);
   if((pin&&$('[data-linked-web]')&&!resolve(pin))||(direct&&!resolve(direct))||(back&&resolve(back))){peerBrowser.unmount();render()}
  }
- return {selected,button,action,panel,reconcile,renamed,follow,showLocal}
+ const hasPin=key=>[...pins.values()].some(pin=>pin?.key===key);
+ return {selected,button,action,panel,reconcile,renamed,follow,showLocal,hasPin}
 })();

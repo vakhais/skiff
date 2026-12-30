@@ -17,11 +17,15 @@ const {chromium}=require('playwright-core');
 const win=process.platform==='win32';
 const [exchange,port,flag,which]=process.argv.slice(2),live=flag==='--live';
 const panel=flag==='--panel';
+// SKIFF_BROWSER_REOPEN=1 checks a short hide and an expired tab on both hosts.
+// SKIFF_BROWSER_TIMING=1 times navigation, login, input and a delayed repaint.
+const timing=process.env.SKIFF_BROWSER_TIMING==='1';
+const reopen=process.env.SKIFF_BROWSER_REOPEN==='1';
 const idle=process.env.SKIFF_BROWSER_IDLE==='1';
 const three=process.env.SKIFF_BROWSER_THREE==='1';
 const upgrade=process.env.SKIFF_BROWSER_UPGRADE==='1';
 assert.ok(!three||!panel);
-assert.ok(!idle||panel);
+assert.ok(!(idle||reopen||timing)||panel);
 assert.ok(!upgrade||!panel&&!three);
 const {here,other,barrier,publish}=require('./peer-exchange.cjs').exchangeAt(exchange);
 assert.ok(/^45\d{3}$/.test(port)&&(!flag||panel||live&&process.env.SKIFF_BROWSER_LIVE==='1'));
@@ -37,6 +41,7 @@ async function main(){
  const at=(...paths)=>path.join(x.base,...paths),registry=at('registry.json'),repo=at('fixture');
  const env={...process.env,SKIFF_DAEMON_TEST:'1',SKIFF_TEST_PEER_PORT:port,SKIFF_RESTART_TEST:x.id,SKIFF_REAL_PROVIDERS:live?'1':'0'};
  let server,host,browser,page,viewer,client,clicked=0,loads=0;
+ const sample=timing?require('./browser-timing.cjs').timingSite():null;
  const code={one:randomBytes(8).toString('hex'),two:randomBytes(8).toString('hex')};
  try{
   stage='fixture';
@@ -77,12 +82,16 @@ async function main(){
   // marker, the origin of the other sample, or a browser handle in a prompt.
   if(!win||panel){
    server=http.createServer((req,res)=>{
+    if(sample?.handle(req,res))return;
     if(req.url==='/clicked'){clicked++;return res.writeHead(204).end()}
     if(!/^\/(one|two)(-manual)?$/.test(req.url))return res.writeHead(404).end();
     loads++;
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
     res.end('<title>Sample</title><main>Check code '+code[req.url.slice(1).split('-')[0]]+'</main>'+
-     '<button type="button" onclick="this.textContent=&quot;Confirmed&quot;;fetch(&quot;/clicked&quot;)">Confirm</button>')
+     '<button type="button" onclick="this.textContent=&quot;Confirmed&quot;;fetch(&quot;/clicked&quot;)">Confirm</button>'+
+     (reopen&&req.url.endsWith('-manual')?
+      '<div style="height:1800px"></div><button style="position:fixed;top:0;right:0" id="pos">Y0</button>'+
+      '<script>addEventListener("scroll",()=>document.querySelector("#pos").textContent="Y"+Math.round(scrollY))</script>':''))
    });
    server.listen(0,'127.0.0.1');await once(server,'listening')
   }
@@ -93,8 +102,10 @@ async function main(){
    items:toolOnly?[]:[{id:sid,scope,target,name:'Example',mode:5,provider,model,parent:null,prior:null}]});
   stage='pair';
   const {token}=await remote({op:'invite'});
-  const peer=await barrier('invite',{token,live,panel,three,upgrade,idle,session:sid,port:server?.address().port});
+  const peer=await barrier('invite',{token,live,panel,three,upgrade,idle,reopen,timing,session:sid,port:server?.address().port});
   assert.equal(peer.idle,idle);
+  assert.equal(peer.reopen,reopen);
+  assert.equal(peer.timing,timing);
   assert.equal(peer.upgrade,upgrade);
   assert.equal(peer.three,three);
   assert.equal(peer.live,live);
@@ -196,7 +207,7 @@ async function main(){
   page=await browser.newPage({viewport:{width:1390,height:800}});
   const errors=[];
   page.on('pageerror',e=>errors.push(e.name));
-  let staged;
+  let staged,paints=0,streamed=0;
   page.setDefaultTimeout(13000);
   await page.route(/^https?:/,route=>route.abort());
   await page.goto(pathToFileURL(path.resolve(__dirname,'../../prototype/index.html')).href);
@@ -217,6 +228,8 @@ async function main(){
    let v;
    try{v=await channel.cmd('remote',args)}
    finally{channel.socket.close()}
+   if(req.action==='watch'&&v.changed)paints++;
+   if(req.action==='frame'&&v.fromCast)streamed++;
    if(staged&&req.op==='sync')v.browserPanel=staged;
    return v
   });
@@ -293,6 +306,39 @@ async function main(){
    await field.press('Enter');
    await choice.waitFor();
    assert.equal(await field.inputValue(),url+'-manual');
+   if(reopen){
+    stage='reopen';
+    const wheel=async(sign)=>{
+     await page.locator('[data-linked-web] .peerImage img').evaluate((img,sign)=>{
+      for(const step of [12,18,24,30])img.dispatchEvent(new WheelEvent('wheel',{deltaY:sign*step,bubbles:true,cancelable:true}))
+     },sign);
+     await page.locator('.peerTarget[aria-label="'+(sign===1?'Y84':'Y0')+'"]').waitFor()
+    };
+    await wheel(1);await wheel(-1);
+    const tray=hidden=>page.locator('[data-linked-web]').evaluate((box,hidden)=>box.closest('.pair').classList.toggle('trayClosed',hidden),hidden);
+    await tray(true);
+    await sleep(1000);
+    await tray(false);
+    await sleep(2100);
+    await choice.waitFor();
+    assert.equal(await field.inputValue(),url+'-manual');
+    await tray(true);
+    await sleep(33500);
+    await tray(false);
+    await page.locator('[data-linked-web] .peerPages').waitFor();
+    const message=await page.locator('[data-linked-web] .peerWebNote').textContent();
+    assert.doesNotMatch(message,/open|브라우저 작업이 끝났/);
+    await field.fill(url+'-manual');
+    await field.press('Enter');
+    await choice.waitFor();
+    console.log(here,'trackpad distance, short hide, expired tab and fresh navigation passed')
+   }
+   if(timing){
+    stage='timing';await require('./browser-timing.cjs').measure(page,field,here);
+    if(process.env.SKIFF_BROWSER_STREAM==='1'){
+     stage='animation';await require('./browser-timing.cjs').animation(page,field,here)
+    }
+   }
    await page.locator('[data-linked-web] [data-web=close]').click();
    await page.locator('.peerImage').waitFor({state:'detached'})
   }
@@ -306,7 +352,12 @@ async function main(){
   if(!win||panel){
    const expected=panel?1:2;
    for(let n=0;n<20&&clicked<expected;n++)await sleep(100);
-   assert.equal(clicked,expected);assert.equal(loads,expected+Number(panel)+Number(idle))
+   sample?.check();
+   assert.equal(clicked,expected);assert.equal(loads,expected+Number(panel)+Number(idle)+Number(reopen))
+  }
+  if(timing){
+   console.log(here,{paints,streamed});
+   if(process.env.SKIFF_BROWSER_STREAM==='1')assert.ok(paints>0&&streamed>0)
   }
   assert.deepEqual(errors,[]);
   await barrier('finished',true);

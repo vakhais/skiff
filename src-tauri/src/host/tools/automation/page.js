@@ -26,6 +26,7 @@
  if(request.action==='read'){
   if(!document.body)return {error:'changed'};
   const controls=[],refs=new Map();
+  const prior=request.peer?globalThis.skiffRefs:null;
   const nodes=document.querySelectorAll('button,a[href],input,textarea,select,summary,[role=button],[role=tab],[role=link]');
   for(let i=0;i<nodes.length&&i<1500&&controls.length<40;i++){
    const n=nodes[i];
@@ -42,12 +43,26 @@
    }
    if(n.matches('button[type=submit],input[type=submit]')||n.form&&n.type==='submit')item.submit=true;
    if(n.matches('select'))item.options=Array.from(n.options).slice(0,12).map(o=>trim(o.text,40));
+   // An opaque continuity id is not an input ref. The viewer may finish a
+   // pointer gesture across a repaint only on this exact, unchanged node.
+   const previous=prior&&globalThis.skiffPeerNodes?.get(n);
+   const signature=request.peer?JSON.stringify({...item,ref:null}):null;
+   if(request.peer){
+    item.continuity=previous&&prior.has(previous.ref)&&previous.signature===signature&&
+     previous.href===n.href&&previous.form===n.form&&previous.type===n.type&&previous.action===n.form?.action?
+      previous.continuity:ref;
+    (globalThis.skiffPeerNodes??=new WeakMap()).set(n,{ref,signature,href:n.href,form:n.form,
+      action:n.form?.action,type:n.type,continuity:item.continuity})
+   }
    refs.set(ref,{node:n,role:item.role,label:item.label,href:n.href,form:n.form,type:n.type,box:item.box,password});
    controls.push(item)
   }
   globalThis.skiffRefs=refs;
-  // Only the human view gets a password-presence bit. Never return values,
-  // storage, request headers, link destinations or hidden frame documents.
+  // Live viewers need only targets, never the page's text or input values.
+  if(request.peer)return {controls,protectedInput:
+    [...document.querySelectorAll('input[type=password]')].some(n=>n.value.length>0)};
+  // Never return values, storage, request headers, link destinations or
+  // hidden frame documents.
   const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
   const parts=[];
   let used=0;
@@ -60,7 +75,7 @@
     parts.push(t);used+=t.length
    }
   }
-  return {...(request.peer?{protectedInput:[...document.querySelectorAll('input[type=password]')].some(n=>n.value.length>0)}:{}),title:trim(document.title),text:parts.join(' ').slice(0,1200),controls,
+  return {title:trim(document.title),text:parts.join(' ').slice(0,1200),controls,
    width:innerWidth,height:innerHeight,scrollY:Math.round(scrollY)}
  }
  if(request.action==='scroll'){

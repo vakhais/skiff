@@ -45,11 +45,15 @@ pub(super) fn answer(h: &Host, run: &str, id: &str, decision: &str) -> Result<()
 }
 #[test]
 fn typed_browser_addresses_do_not_register_or_override_sites() {
-    let (_dir,h)=setup();
+    let (dir,h)=setup();
+    let registry=dir.path().join("registry.json");
     let mut tab=json!({"op":"browser","action":"access","owner":h.id,"repo":"app","session":"one",
         "id":Uuid::new_v4().to_string(),"revision":0,"previewOrigin":"https://example.test"});
     let before=list(&h).unwrap().len();
     let grant=send(&h,&tab).unwrap();
+    let mut device = tab.clone();
+    device["repo"] = json!("@computer");
+    assert_eq!(send(&h,&device).unwrap()["capture"],"deny");
     assert_eq!(grant["origin"],tab["previewOrigin"]);
     assert_eq!(grant["prompt"],false);
     assert_eq!(list(&h).unwrap().len(),before);
@@ -63,6 +67,11 @@ fn typed_browser_addresses_do_not_register_or_override_sites() {
             "environment":"development","enabled":false,"repos":["app"]}});
     send(&h,&save).unwrap();
     assert!(send(&h,&tab).is_err());
+    assert!(send(&h,&device).is_err());
+    // Even a disabled connection prevents a redirect into that origin.
+    assert!(!preview_destination(&registry,"https://example.test"));
+    assert!(preview_destination(&registry,"https://accounts.example.test"));
+    assert!(!preview_destination(&dir.path().join("missing/registry.json"),"https://accounts.example.test"));
     let mut site=tab.clone();
     site.as_object_mut().unwrap().remove("previewOrigin");
     site["id"]=save["id"].clone();
@@ -77,6 +86,36 @@ fn typed_browser_addresses_do_not_register_or_override_sites() {
         let result=send(&h,&site);
         if index==3 {assert!(result.is_err())} else {assert_eq!(result.unwrap()["prompt"],index!=0)}
         assert!(send(&h,&tab).is_err());
+    }
+}
+#[test]
+fn typed_browser_addresses_remember_old_personal_shortcuts_only() {
+    let (_dir,h)=setup();
+    let id=Uuid::new_v4().to_string();
+    let mut save=json!({"op":"save","owner":h.id,"id":id,"revision":0,
+        "profile":{"name":"example.test 443","driver":"https","address":"example.test","port":443,
+            "environment":"development","enabled":true,"repos":["app"],"peerBrowser":false}});
+    send(&h,&save).unwrap();
+    let mut req=json!({"op":"browser","action":"access","owner":h.id,"id":id,
+                       "revision":1,"repo":"app","session":"one"});
+    assert_eq!(send(&h,&req).unwrap()["personal"],true);
+    save["revision"]=json!(1);
+    send(&h,&save).unwrap();
+    req["revision"]=json!(2);
+    assert_eq!(send(&h,&req).unwrap()["personal"],false);
+    for extra in [json!({"name":"Docs"}),json!({"main":true}),json!({"peerBrowser":true}),
+                  json!({"overrides":{"capture":"deny"}}),json!({"environment":"staging"})] {
+        let (_fixture,h)=setup();
+        let mut row=save.clone();
+        row["owner"]=json!(h.id);
+        req["owner"]=json!(h.id);
+        row["id"]=json!(Uuid::new_v4().to_string());
+        row["revision"]=json!(0);
+        row["profile"].as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        send(&h,&row).unwrap();
+        req["id"]=row["id"].clone();
+        req["revision"]=json!(1);
+        assert_eq!(send(&h,&req).unwrap()["personal"],false);
     }
 }
 #[test]

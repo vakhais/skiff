@@ -14,7 +14,41 @@ enum Navigation {
     Interaction,
 }
 
+// The viewer waits on a paint number, never on the page thread or pool lock.
+// Only the page thread owns pixels. One frame replaces the previous one.
+#[derive(Default)]
+pub(super) struct Paint {
+    serial: Mutex<u64>,
+    changed: std::sync::Condvar,
+}
+impl Paint {
+    fn advance(&self) {
+        *self.serial.lock().unwrap() += 1;
+        self.changed.notify_all();
+    }
+    fn current(&self) -> u64 {
+        *self.serial.lock().unwrap()
+    }
+    pub(super) fn wait(&self, after: u64, timeout: Duration) -> bool {
+        let (n, _) = self.changed.wait_timeout_while(
+            self.serial.lock().unwrap(), timeout, |n| *n == after
+        ).unwrap();
+        *n != after
+    }
+}
+
+#[derive(Default)]
+struct Cast {
+    paint: Arc<Paint>,
+    active: Option<Instant>,
+    unsupported: bool,
+    latest: Option<Value>,
+    acks: std::collections::VecDeque<u64>,
+    acknowledged: Option<Instant>,
+}
+
 struct Page {
+    cast: Cast,
     _engine: Arc<engine::Browser>,
     socket: engine::Socket,
     stop: Arc<AtomicBool>,
@@ -75,6 +109,7 @@ pub(super) fn serve(
     stop: Arc<AtomicBool>,
     rx: mpsc::Receiver<Job>,
     document: Arc<AtomicU64>,
+    paint: Arc<Paint>,
 ) {
     let Ok(first) = rx.recv() else { return };
     let mut page = match Page::start(&engine, origin, stop, document) {
@@ -84,11 +119,13 @@ pub(super) fn serve(
             return;
         }
     };
+    page.cast.paint = paint;
     let mut next = Some(first);
     while !page.stop.load(Ordering::Acquire) {
+        page.idle_cast();
         if let Some(job) = next.take() {
             page.sent = false;
-            let result = page.perform(&job.action).map_err(|err| {
+            let result = page.perform(&job.action, job.manual).map_err(|err| {
                 // Do not suggest another submission after forwarding the first
                 // write even if the site requested a second or didn't settle.
                 if page.sent {
@@ -132,6 +169,7 @@ impl Page {
         let socket = engine.connect()?;
         let mut p = Self {
             _engine: engine,
+            cast: Cast::default(),
             socket,
             stop,
             origin,
@@ -216,6 +254,12 @@ impl Page {
         if self.stop.load(Ordering::Acquire) {
             return Err(GONE.into());
         }
+        if self.cast.acknowledged.is_none_or(|t| t.elapsed() >= Duration::from_millis(35)) {
+            if let Some(session) = self.cast.acks.pop_front() {
+                self.send("Page.screencastFrameAck", json!({"sessionId":session}))?;
+                self.cast.acknowledged = Some(Instant::now());
+            }
+        }
         let data = match self.socket.read() {
             Ok(Message::Text(s)) => s,
             Ok(Message::Close(_)) => return Err(GONE.into()),
@@ -238,8 +282,28 @@ impl Page {
         if msg["sessionId"] != self.session {
             return Ok(None);
         }
+        if msg["method"] == "Page.screencastFrame" {
+            let p = msg["params"].take();
+            // Pace animated sites at the source. Chromium limits in-flight
+            // frames while ACKs are outstanding. Never queue image data.
+            let session = p["sessionId"].as_u64().ok_or(GONE)?;
+            self.cast.acks.push_back(session);
+            if self.cast.acks.len() > 3 {
+                let ack = self.cast.acks.pop_front().unwrap();
+                self.send("Page.screencastFrameAck", json!({"sessionId":ack}))?;
+            }
+            if self.cast.active.is_some() {
+                self.cast.latest = Some(p);
+                self.cast.paint.advance();
+            }
+            return Ok(None);
+        }
         let p = &msg["params"];
+        let previous = self.shown.count.load(Ordering::Acquire);
         self.shown.event(msg["method"].as_str().unwrap_or(""), p);
+        if self.shown.count.load(Ordering::Acquire) != previous || msg["method"] == "Runtime.executionContextsCleared" {
+            self.cast.latest = None;
+        }
         match msg["method"].as_str().unwrap_or("") {
             "Fetch.requestPaused" => self.request(p)?,
             "Fetch.authRequired" => {
@@ -361,8 +425,13 @@ impl Page {
         }
     }
 
-    fn settle(&mut self) -> Result<()> {
+    fn settle(&mut self, interactive: bool) -> Result<()> {
         let start = Instant::now();
+        // A human preview gets another frame promptly. Agents and form
+        // submissions need a settled observation before they can proceed.
+        let (minimum, quiet) = if interactive && self.cast.active.is_some() {
+            (45, 35)
+        } else if interactive { (100, 75) } else { (350, 180) };
         // Include debounced filters. Continuous analytics/HMR traffic must
         // not keep a ready UI from producing a bounded observation.
         loop {
@@ -372,8 +441,8 @@ impl Page {
             if start.elapsed() > READY {
                 return Err(TIMEOUT.into());
             }
-            if start.elapsed() >= Duration::from_millis(350)
-                && (self.activity.elapsed() > Duration::from_millis(180)
+            if start.elapsed() >= Duration::from_millis(minimum)
+                && (self.activity.elapsed() > Duration::from_millis(quiet)
                     || start.elapsed() > Duration::from_secs(2))
                 && self.evaluate(json!({"action":"ready"}))?["ready"] == true
             {
@@ -387,6 +456,55 @@ impl Page {
         let mut v = self.evaluate(json!({"action":"read"}))?;
         v["consoleErrors"] = json!(self.errors);
         Ok(v)
+    }
+
+    fn renew_cast(&mut self) -> Option<u64> {
+        if self.cast.unsupported {
+            return None;
+        }
+        if self.cast.active.is_none() {
+            // Older engines can still serve normal frame requests.
+            if self.rpc("Page.startScreencast", json!({
+                "format":"jpeg","quality":82,"everyNthFrame":1
+            })).is_err() {
+                self.cast.unsupported = true;
+                return None;
+            }
+            let _ = self.socket.get_ref().set_read_timeout(Some(Duration::from_millis(9)));
+        }
+        self.cast.active = Some(Instant::now());
+        Some(self.cast.paint.current())
+    }
+
+    fn idle_cast(&mut self) {
+        if self.cast.active.is_some_and(|t| t.elapsed() > Duration::from_secs(5)) {
+            self.cast.active = None;
+            self.cast.latest = None;
+            self.cast.acks.clear();
+            let _ = self.send("Page.stopScreencast", json!({}));
+            let _ = self.socket.get_ref().set_read_timeout(Some(Duration::from_millis(45)));
+            self.cast.paint.advance();
+        }
+    }
+
+    fn streamed(&mut self, use_latest: bool) -> Result<Value> {
+        let next = self.cast.latest.take();
+        if let Some(mut p) = next.filter(|_| use_latest) {
+            let before = self.top()?;
+            let view = self.evaluate(json!({"action":"viewport"}))?;
+            if self.top()? != before {
+                return Err(CHANGED.into());
+            }
+            let meta = &p["metadata"];
+            if meta["deviceWidth"].as_f64() == view["width"].as_f64()
+                && meta["deviceHeight"].as_f64() == view["height"].as_f64()
+                && p["data"].as_str().is_some_and(|s| s.len() <= 1398100 && s.starts_with("/9j/"))
+            {
+                return Ok(json!({"jpeg":p["data"].take(),"width":view["width"],
+                    "height":view["height"],"fromCast":true}));
+            }
+        }
+        self.capture()
     }
 
     fn capture(&mut self) -> Result<Value> {
@@ -413,7 +531,7 @@ impl Page {
         Err("캡처 크기를 줄인 뒤 다시 요청하세요.".into())
     }
 
-    fn perform(&mut self, action: &Action) -> Result<Value> {
+    fn perform(&mut self, action: &Action, manual: bool) -> Result<Value> {
         self.blocked = None;
         match action {
             Action::Open {
@@ -434,7 +552,7 @@ impl Page {
                 if result["errorText"].is_string() {
                     return Err("페이지에 연결할 수 없습니다.".into());
                 }
-                self.settle()?;
+                self.settle(manual)?;
             }
             Action::History { offset } => {
                 self.top()?;
@@ -450,17 +568,23 @@ impl Page {
                 } else {
                     self.rpc("Page.navigateToHistoryEntry", json!({"entryId":entry["id"]}))?;
                 }
-                self.settle()?;
+                self.settle(manual)?;
             }
             Action::Inspect {} => (),
             Action::Capture {} => return self.capture(),
-            Action::Frame { interactive } => {
+            Action::Frame { interactive, stream, latest } => {
                 let document = if *interactive {
                     Some(self.top()?)
                 } else {
                     None
                 };
-                let mut result = self.capture()?;
+                let serial = if *stream { self.renew_cast() } else { None };
+                // Always resample after input or reattach. An older queued
+                // frame must never overwrite an acknowledged interaction.
+                let mut result = self.streamed(*latest && serial.is_some())?;
+                if let Some(n) = serial {
+                    result["stream"] = json!(n);
+                }
                 // The viewer gets only an origin-relative path, never the host, query or fragment.
                 let history = self.rpc("Page.getNavigationHistory", json!({}))?;
                 let index = history["currentIndex"].as_i64().ok_or(BAD)?;
@@ -512,8 +636,19 @@ impl Page {
                     self.submit = Some(Instant::now() + Duration::from_secs(2))
                 }
                 self.evaluate(serde_json::to_value(action).map_err(|_| BAD)?)?;
-                self.settle()?;
+                // scrollBy is instant. The next frame samples the new
+                // position and reissues control refs, including private fields.
+                if manual && (matches!(action, Action::Scroll { .. })
+                    || self.cast.active.is_some() && matches!(action, Action::Fill { .. })) {
+                    return Ok(json!({}));
+                }
+                self.settle(manual && !matches!(action, Action::Submit { .. }))?;
             }
+        }
+        if manual && self.cast.active.is_some() {
+            // A separate peer read will assign fresh control refs. Don't
+            // scan the entire page for a model response that is discarded.
+            return Ok(json!({}));
         }
         self.read()
     }

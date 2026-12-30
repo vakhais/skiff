@@ -182,8 +182,11 @@ pub(super) fn browser_args(h: &Host, key: &str, c: &mut Connection, args: &Value
 }
 
 pub(super) fn unregistered(h: &Host, site: &str) -> bool {
-    list(h).is_ok_and(|rows| !rows.iter().any(|v|
-        v.profile.web() && origin(v).is_ok_and(|known| known == site)))
+    list(h).is_ok_and(|rows| unclaimed(&rows, site))
+}
+
+pub(super) fn unclaimed(rows: &[Connection], site: &str) -> bool {
+    !rows.iter().any(|v| v.profile.web() && origin(v).is_ok_and(|known| known == site))
 }
 
 pub(super) fn current(h: &Host, c: &Connection) -> bool {

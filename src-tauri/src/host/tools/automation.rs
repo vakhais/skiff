@@ -95,6 +95,8 @@ pub(super) enum Action {
     #[serde(skip)]
     Frame {
         interactive: bool,
+        stream: bool,
+        latest: bool,
     },
 }
 fn root() -> String {
@@ -239,6 +241,7 @@ struct Slot {
     access: Access,
     /// Counts the documents and addresses this page has shown.
     document: Arc<AtomicU64>,
+    paint: Arc<cdp::Paint>,
 }
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -250,6 +253,7 @@ impl Drop for Slot {
 }
 struct Job {
     action: Action,
+    manual: bool,
     reply: mpsc::Sender<Result<Value>>,
 }
 
@@ -391,9 +395,11 @@ impl Pool {
                 let engine = self.engine.clone();
                 let document = Arc::new(AtomicU64::new(0));
                 let shown = document.clone();
+                let paint = Arc::new(cdp::Paint::default());
+                let signal = paint.clone();
                 let worker = std::thread::Builder::new()
                     .name("skiff-web".into())
-                    .spawn(move || cdp::serve(engine, url, cancel, receive, shown))
+                    .spawn(move || cdp::serve(engine, url, cancel, receive, shown, signal))
                     .map_err(|_| GONE)?;
                 pages.insert(
                     key.into(),
@@ -407,6 +413,7 @@ impl Pool {
                         controls: Value::Null,
                         access: Access::new(&permit),
                         document,
+                        paint,
                     },
                 );
             }
@@ -450,7 +457,7 @@ impl Pool {
             if matches!(a, Action::Submit { .. }) {
                 slot.controls = Value::Null;
             }
-            if slot.send.try_send(Job { action: a, reply }).is_err() {
+            if slot.send.try_send(Job { action: a, manual: !permit.is_agent(), reply }).is_err() {
                 drop(pages);
                 self.close(key);
                 return Err(GONE.into());
