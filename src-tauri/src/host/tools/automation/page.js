@@ -21,7 +21,7 @@
   const y=(Math.max(r.top,0)+Math.min(r.bottom,innerHeight))/2;
   return n.contains(document.elementFromPoint(x,y))
  };
- if(request.action==='viewport')return {width:innerWidth,height:innerHeight};
+ if(request.action==='viewport')return {width:innerWidth,height:innerHeight,scrollY:window.scrollY};
  if(request.action==='ready')return {ready:document.readyState!=='loading'&&!!document.body};
  if(request.action==='read'){
   if(!document.body)return {error:'changed'};

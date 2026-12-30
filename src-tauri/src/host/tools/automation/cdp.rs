@@ -20,8 +20,12 @@ enum Navigation {
 pub(super) struct Paint {
     serial: Mutex<u64>,
     changed: std::sync::Condvar,
+    last_watch: Mutex<Option<Instant>>,
 }
 impl Paint {
+    pub(super) fn observe(&self) {
+        *self.last_watch.lock().unwrap() = Some(Instant::now());
+    }
     fn advance(&self) {
         *self.serial.lock().unwrap() += 1;
         self.changed.notify_all();
@@ -45,6 +49,28 @@ struct Cast {
     latest: Option<Value>,
     acks: std::collections::VecDeque<u64>,
     acknowledged: Option<Instant>,
+}
+
+impl Cast {
+    fn idle(&self) -> bool {
+        let limit = Duration::from_secs(5);
+        self.active.is_some_and(|at| at.elapsed() > limit)
+            && self.paint.last_watch.lock().unwrap().is_none_or(|at| at.elapsed() > limit)
+    }
+}
+
+#[test]
+fn watch_only_keeps_a_visible_stream_alive() {
+    let old = Instant::now() - Duration::from_secs(6);
+    let mut cast = Cast { active: Some(old), ..Cast::default() };
+    assert!(cast.idle());
+    cast.paint.observe();
+    assert!(!cast.idle());
+    assert_eq!(cast.paint.current(), 0);
+    *cast.paint.last_watch.lock().unwrap() = Some(old);
+    assert!(cast.idle());
+    cast.active = Some(Instant::now());
+    assert!(!cast.idle());
 }
 
 struct Page {
@@ -477,7 +503,7 @@ impl Page {
     }
 
     fn idle_cast(&mut self) {
-        if self.cast.active.is_some_and(|t| t.elapsed() > Duration::from_secs(5)) {
+        if self.cast.idle() {
             self.cast.active = None;
             self.cast.latest = None;
             self.cast.acks.clear();
@@ -498,6 +524,10 @@ impl Page {
             let meta = &p["metadata"];
             if meta["deviceWidth"].as_f64() == view["width"].as_f64()
                 && meta["deviceHeight"].as_f64() == view["height"].as_f64()
+                // An animation paint can already be queued before a wheel.
+                // Don't pair those pixels with controls at the new offset.
+                && meta["scrollOffsetY"].as_f64().zip(view["scrollY"].as_f64())
+                    .is_some_and(|(frame, page)| (frame - page).abs() < 1.0)
                 && p["data"].as_str().is_some_and(|s| s.len() <= 1398100 && s.starts_with("/9j/"))
             {
                 return Ok(json!({"jpeg":p["data"].take(),"width":view["width"],
@@ -579,8 +609,8 @@ impl Page {
                     None
                 };
                 let serial = if *stream { self.renew_cast() } else { None };
-                // Always resample after input or reattach. An older queued
-                // frame must never overwrite an acknowledged interaction.
+                // Reattach and combined input replies always resample.
+                // An explicit post-wheel read can consume a matching paint.
                 let mut result = self.streamed(*latest && serial.is_some())?;
                 if let Some(n) = serial {
                     result["stream"] = json!(n);

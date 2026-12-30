@@ -207,7 +207,7 @@ async function main(){
   page=await browser.newPage({viewport:{width:1390,height:800}});
   const errors=[];
   page.on('pageerror',e=>errors.push(e.name));
-  let staged,paints=0,streamed=0;
+  let staged,paints=0,streamed=0,still=0,captures=0;
   page.setDefaultTimeout(13000);
   await page.route(/^https?:/,route=>route.abort());
   await page.goto(pathToFileURL(path.resolve(__dirname,'../../prototype/index.html')).href);
@@ -229,6 +229,8 @@ async function main(){
    try{v=await channel.cmd('remote',args)}
    finally{channel.socket.close()}
    if(req.action==='watch'&&v.changed)paints++;
+   if(req.action==='watch'&&!v.changed&&Number.isSafeInteger(v.watchedVersion))still++;
+   if(req.action==='frame'&&!req.latest)captures++;
    if(req.action==='frame'&&v.fromCast)streamed++;
    if(staged&&req.op==='sync')v.browserPanel=staged;
    return v
@@ -314,7 +316,19 @@ async function main(){
      },sign);
      await page.locator('.peerTarget[aria-label="'+(sign===1?'Y84':'Y0')+'"]').waitFor()
     };
+    const streaming=process.env.SKIFF_BROWSER_STREAM==='1';
+    if(streaming){
+     // Wait longer than the idle-cast timeout. An observed, still tab
+     // should neither stop streaming nor request periodic full captures.
+     await sleep(900);
+     const seen=still,before=captures;
+     await sleep(6100);
+     assert.ok(still-seen>=2,'missing static watch acknowledgements');
+     assert.equal(captures,before,'unexpected static screenshot')
+    }
+    const start=streamed;
     await wheel(1);await wheel(-1);
+    if(streaming)assert.ok(streamed>start,'wheel did not consume a paint');
     const tray=hidden=>page.locator('[data-linked-web]').evaluate((box,hidden)=>box.closest('.pair').classList.toggle('trayClosed',hidden),hidden);
     await tray(true);
     await sleep(1000);

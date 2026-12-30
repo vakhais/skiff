@@ -771,12 +771,21 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
     if (action == "watch" || burst) && confirmed {
         let after = a["after"].as_u64().ok_or(BAD)?;
         let paint = pool.pages.lock().unwrap().get(key).ok_or(GONE)?.paint.clone();
+        // A visible personal tab can keep its stream alive without asking
+        // Chromium for an unchanged screenshot. Loans still need handoff checks.
+        let watching = !burst && mine && p.personal;
+        if watching {
+            paint.observe();
+        }
         // During continuous motion allow one short wait inside the read.
         // No extra announcement round-trip, no input queued at the host.
         let timeout = Duration::from_millis(if burst { 45 } else { 1750 });
         let changed = paint.wait(after, timeout);
         if !allowed() || pool.info(key).is_none_or(|s| s.stamp != stamp) {
             return Ok(json!({"busy":true}));
+        }
+        if watching && !changed {
+            return Ok(json!({"changed":false,"watchedVersion":stamp.1}));
         }
         if !burst || !changed {
             return Ok(json!({"changed":changed}));

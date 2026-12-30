@@ -254,7 +254,8 @@ const peerBrowser=(()=>{
     // A heartbeat still refreshes the seat, handoff and controls on
     // a static page. Only a paint can consume a screencast image.
     if(v.busy)return schedule(160);
-    if(v.changed===false&&p.actor==='user'&&Date.now()-p.frameAt<2700)return arm();
+    if(v.changed===false&&p.actor==='user'&&
+      ((p.control&&v.watchedVersion===p.version)||Date.now()-p.frameAt<2700))return arm();
     run('poll',v.changed===true)
    }).catch(()=>{
     watching=false;
@@ -263,10 +264,11 @@ const peerBrowser=(()=>{
   }
   async function frame(prefetched,latest=false){
    const p=s.page;
+   const scroll=latest==='scroll';
    let v;
    try{
     v=prefetched??await call('frame',{previous:content,confirmed:true,stream:true,latest:!!latest,
-     ...(latest==='burst'?{after:p.stream}:{})});
+     ...(scroll||latest==='burst'?{after:p.stream}:{})});
     p.retryFrame=false
    }
    catch(e){
@@ -278,12 +280,16 @@ const peerBrowser=(()=>{
     throw e
    }
    if(!valid()||hidden()||p!==s.page)return;
-   if(v.changed===false)return;
    if(v.following||v.returned){
     if(v.following){p.receipt=p.control;delete p.control;p.actor=v.actor}
     else {p.control=p.receipt;delete p.receipt;p.actor='user'}
     handoff();return frame()
    }
+   // A timed-out paint (including a wheel at the page edge) still needs
+   // current control refs and a version. Retry only the read, never the wheel.
+   if(scroll&&!v.finished&&!v.busy&&(v.changed===false||!Number.isSafeInteger(v.stream)||
+      v.stream<=p.stream||v.version!==p.version+1))return frame();
+   if(v.changed===false)return;
    if(v.busy){delete p.stream;message('작업 중 · 다음 화면을 기다리고 있어요.');return}
    if(v.finished&&p.interact!=='deny'&&!p.control){
     // The main turn ended. Keep its exact document and start the normal
@@ -609,19 +615,25 @@ const peerBrowser=(()=>{
     if(field)input.value=field.value;
     dismiss();
     const clicked=controls.find(c=>c.ref===input.ref),before=content;
-    let warning,reply;
+    // A streamed wheel can use the next paint. The combined input reply
+    // forces a fresh full screenshot, even with a screencast running.
+    const streamWheel=input.action==='scroll'&&Number.isSafeInteger(p.stream);
+    let warning,reply,readPaint=false;
     try{
-     const v=await call('input',{input,version:p.version,confirmed:true,stream:true,previous:content});
+     const v=await call('input',{input,version:p.version,confirmed:true,stream:!streamWheel,previous:content});
      reply=v.frame;
-     if(!v.busy&&v.applied){p.applied=true;p.blocked=false;p.lastInput=Date.now()}
+     if(!v.busy&&v.applied){
+      p.applied=true;p.blocked=false;p.lastInput=Date.now();
+      readPaint=streamWheel&&!reply&&!v.following&&!v.returned
+     }
      if(v.following||v.returned)warning='탭 상태가 바뀌어 입력을 보내지 않았습니다.';
      if(v.busy)warning='화면이 바뀌고 있어요. 다시 확인해 주세요.'
     }catch(e){
      if(offline(e))throw e;
      warning=String(e)
     }
-    if(!valid()||hidden())return;
-    const fresh=await frame(reply);
+    if(!valid()||hidden()||s.page!==p)return;
+    const fresh=await frame(reply,readPaint?'scroll':false);
     if(!valid()||hidden()||s.page!==p)return;
     if(!fresh||warning||!p.control)travel=0;
     // A script tried to submit. Offer a separate explicit action only

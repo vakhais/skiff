@@ -55,12 +55,20 @@ async function main(){
       return {control:'seat',version:++version}
      }
      if(action==='watch'){
+      if(mode.startsWith('wheel-'))return new Promise(()=>{});
       if(req.after!==5)throw Error('unexpected paint sequence');
       if(!window.startPaint)return new Promise(()=>{});
       window.startPaint=false;
       return {changed:true}
      }
      if(action==='frame'){
+      if(owner&&mode.startsWith('wheel-')){
+       if(req.latest&&mode==='wheel-edge')return {changed:false};
+       const stale=req.latest&&mode==='wheel-stale';
+       const stream=stale?0:version-5;
+       return {width:840,height:520,content:'paint'+stream,version,jpeg:image,stream,
+        controls:[{...button,ref:stale?'stale':'ref'+version}]}
+      }
       if(owner&&mode.startsWith('stream')){
        const changed=req.latest;
        if(changed)await new Promise(r=>window.finishPaint=r);
@@ -76,6 +84,7 @@ async function main(){
      }
      if(action==='input'){
       if(mode==='wheel'&&req.input.delta===160)await new Promise(r=>window.releaseWheel=r);
+      if(mode==='wheel-busy'&&req.input.action==='scroll')return {busy:true};
       if(mode==='blocked'&&req.input.action==='click')throw Error('제출이 차단됐습니다.');
       version++;return {applied:true}
      }
@@ -167,6 +176,18 @@ async function main(){
   });
   await page.waitForFunction(()=>requests.some(r=>r.input?.delta===14));await ready();
   assert.deepEqual(await page.evaluate(()=>requests.filter(r=>r.action==='input').map(r=>r.input.delta)),[160,14]);
+  assert.equal(await page.evaluate(()=>requests.filter(r=>r.action==='input').every(r=>r.stream)),true);
+  for(const mode of ['wheel-paint','wheel-edge','wheel-stale','wheel-busy']){
+   await open(mode);await image.hover();await page.mouse.wheel(0,180);
+   await page.waitForFunction(()=>requests.some(r=>r.action==='input'));await ready();
+   const ops=await page.evaluate(()=>requests.slice(requests.findIndex(r=>r.action==='input'))
+    .filter(r=>r.action!=='watch').map(r=>[r.action,r.stream,r.latest??null,r.after??null]));
+   const input=['input',false,null,null],paint=['frame',true,true,0],capture=['frame',true,false,null];
+   assert.deepEqual(ops,mode==='wheel-paint'?[input,paint]:mode==='wheel-busy'?[input,capture]:[input,paint,capture],mode);
+   await tool('target-0').click();await ready();
+   assert.deepEqual(await page.evaluate(()=>requests.filter(r=>r.action==='input').map(r=>[r.input.action,r.input.ref??null,r.stream])),
+    [['scroll',null,false],['click',mode==='wheel-busy'?'ref5':'ref6',true]],mode)
+  }
   await open('field',240);
   await tool('zoom').click();
   await page.locator('.peerScreen').evaluate(n=>{n.scrollLeft=(n.scrollWidth-n.clientWidth)/2});
