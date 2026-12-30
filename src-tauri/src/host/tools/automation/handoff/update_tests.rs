@@ -26,8 +26,11 @@ fn update_reclaims_only_unattended_pages() {
                 if let Ok((mut stream, _)) = socket.accept() {
                     let mut request = [0; 2048];
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
-                    let _ = std::io::Read::read(&mut stream, &mut request);
-                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>Sample</title>");
+                    if std::io::Read::read(&mut stream, &mut request).unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let body = "<title>Sample</title><body>Ready</body>";
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 } else {
                     std::thread::sleep(Duration::from_millis(10));
                 }
