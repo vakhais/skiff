@@ -67,7 +67,7 @@ fn access(h: &Host, a: &Value) -> Result<Value> {
         if a.get("via").is_some() {
             if !device || revision!=0 || builtin::parse(site)?.origin().ascii_serialization()!=site
                 || !a["via"].as_str().is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
-                || !a["pairing"].is_string() {
+                || !crate::host::remote::web::valid_reference(a) {
                 return Err(DENIED.into());
             }
             return Ok(json!({"origin":site,"ask":false,"capture":"deny","personal":true,"routed":true}));

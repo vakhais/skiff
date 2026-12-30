@@ -4,13 +4,39 @@
 // without credentials. No tests use production workspaces or saved pairings.
 const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process'),http=require('node:http');
 const {once}=require('node:events'),assert=require('node:assert/strict'),{randomUUID:uid}=require('node:crypto');
-const {fixture}=require('./fixture.cjs'),{connect}=require('./host-client.cjs');
+const {fixture,sleep}=require('./fixture.cjs'),{connect}=require('./host-client.cjs');
 const [exchange,port,option]=process.argv.slice(2);
 const {here,other,barrier,publish}=require('./peer-exchange.cjs').exchangeAt(exchange);
 const win=process.platform==='win32';
 assert.match(port,/^45\d{3}$/);
-assert.ok(!option||['--public','--default'].includes(option));
+assert.ok(!option||['--public','--default','--legacy'].includes(option));
 const env={SKIFF_DAEMON_TEST:'1',SKIFF_TEST_PEER_PORT:port,SKIFF_ROUTE_TEST:'1',SKIFF_TEST_BACKGROUND:'0'};
+// Only the isolated pair we just made. Older installations stored the
+// same pinned peers and devices, before per-link generations existed.
+async function preLinkFixture(base){
+ // Windows can still be releasing the test daemon's WAL handles. Only
+ // retry the atomic fixture edit, never a browser request or command.
+ for(let n=0;;n++){
+  try{return writePreLink(base)}
+  catch(e){
+   if(!win||n===4||![5,6,10].includes(e.errcode&255))throw e;
+   await sleep(60*(n+1))
+  }
+ }
+}
+function writePreLink(base){
+ const db=new (require('node:sqlite').DatabaseSync)(path.join(base,'host-test.db'),{timeout:2500});
+ try{
+  db.exec('BEGIN IMMEDIATE');
+  const state=JSON.parse(db.prepare("SELECT value FROM meta WHERE key='remote-v1'").get().value);
+  const peers=Object.values(state.peers),devices=Object.values(state.devices);
+  assert.equal(peers.length,1);assert.equal(devices.length,1);
+  assert.ok(peers[0].pk&&peers[0].pairing&&peers[0].link&&devices[0].link);
+  delete peers[0].pairing;delete peers[0].link;delete devices[0].link;
+  assert.equal(db.prepare("UPDATE meta SET value=? WHERE key='remote-v1'").run(JSON.stringify(state)).changes,1);
+  db.exec('COMMIT')
+ }finally{db.close()}
+}
 async function main(){
  let pages=0,clicks=0,styles=0,pixels=0,bypassed=0,client;
  const trap=http.createServer((req,res)=>{
@@ -39,9 +65,12 @@ async function main(){
   const registry=path.join(f.base,'registry.json');
   srv.listen(Number(port)+(win?1:2),'127.0.0.1');await once(srv,'listening');
   trap.listen(Number(port)+(win?2:1),'127.0.0.1');await once(trap,'listening');
-  daemon=cp.spawn(path.join(f.base,'bin',win?'skiffd.exe':'skiffd'),[registry],
-   {cwd:f.base,env:{...process.env,...env,SKIFF_RESTART_TEST:f.id},windowsHide:true,stdio:'ignore'});
-  await once(daemon,'spawn');client=await connect(f.base,daemon.pid,{daemon,reasons:true});
+  const start=async()=>{
+   daemon=cp.spawn(path.join(f.base,'bin',win?'skiffd.exe':'skiffd'),[registry],
+    {cwd:f.base,env:{...process.env,...env,SKIFF_RESTART_TEST:f.id},windowsHide:true,stdio:'ignore'});
+   await once(daemon,'spawn');client=await connect(f.base,daemon.pid,{daemon,reasons:true})
+  };
+  await start();
   const remote=args=>client.cmd('remote',args);
   await remote({op:'alias',name:here});
   await remote({op:'catalog',version:2,enable:true,history:[],targets:[],items:[]});
@@ -51,6 +80,17 @@ async function main(){
   await remote({op:'join',token:peer.token,name:other,device:here});
   await barrier('joined',true);
   if(!win)for(const who of [here,other])fs.unlinkSync(exchange+'/'+who+'-invite');
+  if(option==='--legacy'){
+   client.socket.close();
+   await f.stopDaemon(daemon.pid);
+   daemon=null;
+   await preLinkFixture(f.base);
+   await start();
+   const peers=Object.values((await remote({op:'status'})).peers);
+   assert.equal(peers.length,1);
+   assert.ok(peers[0].pk&&peers[0].pairing==null&&peers[0].link==null);
+   await barrier('legacy',true)
+  }
   console.log(here,'test profiles paired');
   // A viewer publishes its own catalog. Run the default-room case in
   // sequence to keep the other machine's isolated conversation available.
@@ -67,7 +107,7 @@ async function main(){
    await barrier('first',true);
    if(!win)await barrier('second',true)
   }
-  const checks=await f.phase(JSON.stringify([room?'default':option?'public':'pinned',peer.port]),{extra:env,timeout:135000});
+  const checks=await f.phase(JSON.stringify([room?'default':option==='--public'?'public':'pinned',peer.port]),{extra:env,timeout:135000});
   assert.ok(checks.some(c=>c.stage==='sample-login'));
   if(option==='--public')assert.ok(checks.some(c=>c.stage==='public-login'&&c.styled));
   assert.ok(checks.some(c=>c.stage==='paired-command'));

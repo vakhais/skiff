@@ -133,6 +133,23 @@ fn connected(socket: &TcpStream) -> bool {
     // No further application frames are expected on the local control socket.
     matches!(socket.peek(&mut [0]),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock)
 }
+// Before per-link generations, a saved peer had a host ID and a pinned
+// public key. Keep that identity on the local request without changing
+// queues, keys, or grants. Modern links must always match their generation.
+pub(in crate::host) fn valid_reference(source: &Value) -> bool {
+    match source["pairing"].as_str() {
+        Some(id) => !id.is_empty() && source["peerKey"].is_null(),
+        None => source["pairing"].is_null()
+            && source["peerKey"].as_str().is_some_and(|key| bytes(key).is_ok()),
+    }
+}
+
+fn matches_peer(peer: &Value, request: &Value) -> bool {
+    valid_reference(request) && peer["pairing"] == request["pairing"]
+        && (peer["pairing"].is_string()
+            || (peer["link"].is_null() && peer["pk"] == request["peerKey"]))
+}
+
 impl Route {
     #[cfg(target_os = "macos")]
     pub(crate) fn loopback(tab: &str, name: &str) -> Option<String> {
@@ -155,7 +172,8 @@ impl Route {
         }
     }
     pub(crate) fn open(source: &Value, tab: &str) -> R<Self> {
-        let request = json!({"peer":source["via"],"pairing":source["pairing"],"tab":tab,"desktop":std::process::id()});
+        let request = json!({"peer":source["via"],"pairing":source["pairing"],"peerKey":source["peerKey"],
+            "tab":tab,"desktop":std::process::id()});
         if let Some(h) = HOST.get() {
             return start(h, &request);
         }
@@ -214,7 +232,7 @@ fn start(h: &Arc<Host>, args: &Value) -> R<Route> {
         let p = r
             .peers
             .get(&peer_id)
-            .filter(|p| p["pairing"] == args["pairing"])
+            .filter(|p| matches_peer(p, args))
             .ok_or(ENDED)?
             .clone();
         (p, r.identity(h)?)
@@ -296,6 +314,23 @@ fn start(h: &Arc<Host>, args: &Value) -> R<Route> {
 mod tests {
     use super::*;
     #[test]
+    fn a_pre_link_browser_requires_the_same_pinned_peer_and_never_matches_a_new_pair() {
+        let pk = B64.encode([1_u8; 32]);
+        let old = json!({"pk":pk});
+        let current = json!({"pk":pk,"link":"current","pairing":"paired"});
+        let key = json!({"peerKey":pk,"pairing":null});
+        assert!(matches_peer(&old, &key));
+        assert!(matches_peer(&json!({"pk":pk,"link":null,"pairing":null}), &key));
+        assert!(!matches_peer(&json!({"pk":B64.encode([2_u8;32])}), &key));
+        assert!(!matches_peer(&json!({"pk":pk,"link":"new"}), &key));
+        assert!(!matches_peer(&current, &key));
+        assert!(!matches_peer(&old, &json!({})));
+        assert!(!matches_peer(&old, &json!({"peerKey":"bad"})));
+        assert!(!matches_peer(&current, &json!({"pairing":"stale"})));
+        assert!(!matches_peer(&current, &json!({"pairing":"paired","peerKey":pk})));
+        assert!(matches_peer(&current, &json!({"pairing":"paired"})));
+    }
+    #[test]
     fn unsupported_host_and_explicit_opt_out_are_different() {
         assert_eq!(ready(&json!({"error":DENY})).unwrap_err(), UPGRADE);
         assert_eq!(ready(&response(&Err(DENY.into()))).unwrap_err(), NO_ACCESS);
@@ -338,5 +373,16 @@ mod tests {
             r.devices.get_mut("test").unwrap()["browserAccess"] = json!(false);
         }
         assert!(authorize_tab(&args).is_err());
+        {
+            let mut r = host.remote.lock().unwrap();
+            let device = r.devices.get_mut("test").unwrap();
+            device["browserAccess"] = json!(true);
+            device.as_object_mut().unwrap().remove("link");
+        }
+        let old = json!({"args":args["args"],"link":null});
+        assert!(authorize_tab(&old).is_ok());
+        assert!(authorize_tab(&args).is_err());
+        host.remote.lock().unwrap().devices.get_mut("test").unwrap()["link"] = json!("again");
+        assert!(authorize_tab(&old).is_err());
     }
 }

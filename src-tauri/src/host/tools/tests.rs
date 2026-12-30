@@ -54,6 +54,17 @@ fn typed_browser_addresses_do_not_register_or_override_sites() {
     let mut device = tab.clone();
     device["repo"] = json!("@computer");
     assert_eq!(send(&h,&device).unwrap()["capture"],"deny");
+    let mut routed=device.clone();
+    routed["via"]=json!(Uuid::new_v4());
+    assert!(send(&h,&routed).is_err());
+    routed["peerKey"]=json!("not-a-key");
+    assert!(send(&h,&routed).is_err());
+    routed["peerKey"]=json!("A".repeat(43));
+    let access=send(&h,&routed).unwrap();
+    assert_eq!(access["capture"],"deny");
+    assert_eq!(access["routed"],true);
+    routed["pairing"]=json!(Uuid::new_v4());
+    assert!(send(&h,&routed).is_err());
     assert_eq!(grant["origin"],tab["previewOrigin"]);
     assert_eq!(grant["prompt"],false);
     assert_eq!(list(&h).unwrap().len(),before);

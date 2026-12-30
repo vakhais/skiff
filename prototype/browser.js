@@ -18,6 +18,14 @@ function webLocation(raw,base){
  const path=url.pathname+url.search+url.hash;
  return {url,path,implicit:!absolute&&!relative}
 }
+// A pairing made before per-link IDs is still pinned by its public key.
+// Never substitute that key for a missing ID on a newer link.
+function browserPeerRef(via,peer){
+ if(typeof peer?.pairing==='string'&&peer.pairing)return {via,pairing:peer.pairing};
+ if(peer?.pairing==null&&peer?.link==null&&typeof peer?.pk==='string'&&/^[A-Za-z0-9_-]{43}$/.test(peer.pk))
+  return {via,peerKey:peer.pk};
+ throw Error('선택한 컴퓨터와의 연결을 확인하세요.')
+}
 function focusWebAddress(e){
  if(dialog.open||e.isComposing||e.keyCode===229||e.altKey||e.shiftKey||!(e.ctrlKey||e.metaKey)||e.key.toLowerCase()!=='l')return;
  const field=$$('[data-new-address],[data-page-url],[data-web-address]').find(x=>x.offsetWidth);
@@ -404,11 +412,7 @@ const liveBrowser=(()=>{
   const {owner}=await localHost().command('tools',{op:'catalog'});
   if(device()?.key!==pin.key)return;
   const ref={owner,repo:'@computer',id:crypto.randomUUID(),revision:0,previewOrigin:url.origin};
-  if(pin.peer){
-   const peer=remoteUI.peers()[pin.peer];
-   if(!peer?.pairing)throw Error('선택한 컴퓨터와의 연결을 확인하세요.');
-   ref.via=pin.peer;ref.pairing=peer.pairing
-  }
+  if(pin.peer)Object.assign(ref,browserPeerRef(pin.peer,remoteUI.peers()[pin.peer]));
   try{return await open(ref.id,true,url.pathname+url.search+url.hash,previewSite(ref))}
   catch(e){
    // Opening the native child replaces the address picker. Its status area

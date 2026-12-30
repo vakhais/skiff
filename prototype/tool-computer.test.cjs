@@ -6,6 +6,14 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path');
 const {quiet,page}=require('./test-scope.cjs');
 const text=fs.readFileSync(path.join(__dirname,'browser.js'),'utf8');
+test('a personal browser tab uses the existing identity of a pre-link pairing',()=>{
+ const binding=Function(text.slice(text.indexOf('function browserPeerRef('),text.indexOf('function focusWebAddress('))+';return browserPeerRef')();
+ const pk=Buffer.alloc(32,1).toString('base64url');
+ assert.deepEqual(binding('mac',{pk}),{via:'mac',peerKey:pk});
+ assert.deepEqual(binding('mac',{pk,pairing:null,link:null}),{via:'mac',peerKey:pk});
+ assert.deepEqual(binding('mac',{pk,pairing:'current',link:'active'}),{via:'mac',pairing:'current'});
+ for(const peer of [null,{}, {pk:'broken'},{pk,link:'new'},{pk,pairing:''}])assert.throws(()=>binding('mac',peer))
+});
 const source=text.slice(text.indexOf('const browserComputer=(()=>{'));
 const esc=v=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
 
