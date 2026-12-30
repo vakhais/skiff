@@ -497,6 +497,9 @@ impl Pool {
                     }
                 }
             }
+            // A failed personal open has no returned control token or expiry
+            // watcher. Only existing tabs can recover from interaction errors.
+            Err(_) if matches!(permit, Permit::Personal(_)) => discard = pages.remove(key),
             Err(e) if matches!(e.as_str(), CHANGED | BAD | SUBMIT | SENT) => (),
             Err(_) => discard = pages.remove(key),
         }

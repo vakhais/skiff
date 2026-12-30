@@ -81,6 +81,43 @@
      await remoteUI.view(item);
      await remoteUI.action('tool:browser');
      for(const kind of ['browser','shell','sql'])inspectPicker(kind,true);
+     if(pgLogin){
+      // The conversation runs on the peer. Type an unregistered address on
+      // this computer and retry in the very same panel, without a new seat.
+      browserComputer.action('device:browser:');
+      const pin=browserComputer.selected('browser');
+      const web=sel=>$('#peerBrowser '+sel);
+      const idle=()=>!$('#peerBrowser')?.hasAttribute('aria-busy');
+      const address=async path=>{
+       await until(()=>idle()&&web('[data-web-address]')&&!web('.peerImage'),'viewer address');
+       const field=web('[data-web-address]');
+       field.value='http://127.0.0.1:'+pgLogin+path;
+       field.dispatchEvent(new Event('input',{bubbles:true}));
+       field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))
+      };
+      const empty=async()=>{
+       const {pages}=await rpc('',{op:'browser',session:pin.id,start:0,action:'list'});
+       check(!pages.length&&!web('[data-open="view"]'),'no abandoned viewer page')
+      };
+      await address('/form');
+      await until(()=>idle()&&web('.peerWebNote.gold')?.textContent.includes('제출이 차단'),'blocked document');
+      await empty();
+      for(let n=0;n<2;n++){
+       await address('/load');
+       const ready=()=>idle()&&web('.peerImage img')?.naturalWidth&&web('.peerTarget[aria-label="Ready"]');
+       await until(ready,'viewer background request blocked');
+       ready().click();
+       await until(()=>idle()&&(web('[data-web=input]')||web('.peerTarget[aria-label=Done]')),'viewer choice');
+       web('[data-web=input]')?.click();
+       await until(()=>idle()&&web('.peerTarget[aria-label="Done"]'),'viewer click');
+       web('[data-web="close"]').click();
+       await until(()=>idle()&&web('.peerPages'),'viewer close');
+       await empty()
+      }
+      check(browserComputer.selected('browser')===pin&&remoteUI.current()?.peer===item.peer,'same viewer and conversation');
+      browserComputer.action('default:browser');
+      await log(JSON.stringify({stage:'viewer-retry-click-reopen'}));
+     }
      const count=()=>$$('.tree [data-go^="peer:room:"]').length;
      const original=count(),events=[original];
      const spy=new MutationObserver(()=>{if(events.at(-1)!==count())events.push(count())});

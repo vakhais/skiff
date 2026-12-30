@@ -6,6 +6,14 @@ use tungstenite::Message;
 
 const SCRIPT: &str = include_str!("page.js");
 const READY: Duration = Duration::from_secs(9);
+
+#[derive(PartialEq)]
+enum Navigation {
+    Idle,
+    Load,
+    Interaction,
+}
+
 struct Page {
     _engine: Arc<engine::Browser>,
     socket: engine::Socket,
@@ -18,7 +26,7 @@ struct Page {
     activity: Instant,
     submit: Option<Instant>,
     sent: bool,
-    navigate: bool,
+    navigation: Navigation,
     blocked: Option<&'static str>,
     errors: u32,
     shown: Shown,
@@ -90,7 +98,7 @@ pub(super) fn serve(
                 }
             });
             page.submit = None;
-            page.navigate = false;
+            page.navigation = Navigation::Idle;
             if job.reply.send(result).is_err() {
                 break;
             }
@@ -134,7 +142,7 @@ impl Page {
             activity: Instant::now(),
             submit: None,
             sent: false,
-            navigate: false,
+            navigation: Navigation::Idle,
             blocked: None,
             errors: 0,
             shown: Shown::new(document),
@@ -270,7 +278,7 @@ impl Page {
         let destination = within(&self.origin, url);
         let mutation = matches!(method, "POST" | "PUT" | "PATCH" | "DELETE");
         let allow = destination
-            && (!doc || self.navigate)
+            && (!doc || self.navigation != Navigation::Idle)
             && (read
                 || mutation
                     && self
@@ -282,7 +290,10 @@ impl Page {
             self.sent |= mutation;
             self.send("Fetch.continueRequest", json!({"requestId":p["requestId"]}))?;
         } else {
-            if doc || !read {
+            // Fail the request below, but a page-load beacon or background
+            // fetch is not a failed navigation. Keep document failures and
+            // errors from explicit interactions visible to the caller.
+            if doc || (!read && self.navigation != Navigation::Load) {
                 self.blocked = Some(if !destination {
                     OUTSIDE
                 } else if !read {
@@ -414,7 +425,7 @@ impl Page {
                 if !within(&self.origin, url.as_str()) {
                     return Err(OUTSIDE.into());
                 }
-                self.navigate = true;
+                self.navigation = Navigation::Load;
                 self.rpc("Emulation.setDeviceMetricsOverride",json!({"width":width.unwrap_or(1280),"height":height.unwrap_or(800),"deviceScaleFactor":1,"mobile":false}))?;
                 let result = self.rpc("Page.navigate", json!({"url":url.as_str()}))?;
                 if let Some(e) = self.blocked.take() {
@@ -433,7 +444,7 @@ impl Page {
                 if !entry["url"].as_str().is_some_and(|u| within(&self.origin, u)) {
                     return Err(OUTSIDE.into());
                 }
-                self.navigate = true;
+                self.navigation = Navigation::Load;
                 if *offset == 0 {
                     self.rpc("Page.reload", json!({}))?;
                 } else {
@@ -494,7 +505,9 @@ impl Page {
             }
             Action::Close {} => return Err(GONE.into()),
             _ => {
-                self.navigate = matches!(action, Action::Click { .. } | Action::Submit { .. });
+                if matches!(action, Action::Click { .. } | Action::Submit { .. }) {
+                    self.navigation = Navigation::Interaction;
+                }
                 if matches!(action, Action::Submit { .. }) {
                     self.submit = Some(Instant::now() + Duration::from_secs(2))
                 }

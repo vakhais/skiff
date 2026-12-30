@@ -143,7 +143,15 @@ fn live_browser_contexts() {
         json!({"action":"click","ref":button(&dash,"업무 보드")}),
     )
     .unwrap();
-    let second = execute("worker", json!({"action":"open","width":390})).unwrap();
+    // The update check reclaims unowned pages. Give the active worker the
+    // same live lease it has during a real turn, rather than a synthetic key.
+    h.tools.port.store(1234, Ordering::Release);
+    let request = turn("worker");
+    h.running.lock().unwrap().insert(request.run.clone());
+    let binding = bind(&h, &request).unwrap();
+    let config = binding.config();
+    let worker = config["env"]["SKIFF_LOOKUP_KEY"].as_str().unwrap();
+    let second = execute(worker, json!({"action":"open","width":390})).unwrap();
     assert_eq!(second["width"], 390);
     assert_eq!(board["width"], 1260);
     assert!(pool.engine.lock().unwrap().strong_count() >= 2);
@@ -154,9 +162,9 @@ fn live_browser_contexts() {
     )
     .unwrap();
     assert!(filtered["text"].as_str().unwrap().contains("릴리스"));
-    let other = execute("worker", json!({"action":"inspect"})).unwrap();
+    let other = execute(worker, json!({"action":"inspect"})).unwrap();
     button(&other, login);
-    let image = execute("worker", json!({"action":"capture"})).unwrap();
+    let image = execute(worker, json!({"action":"capture"})).unwrap();
     assert_eq!(image["width"], 390);
     assert_eq!(image["height"], 800);
     let desktop = execute("main", json!({"action":"inspect"})).unwrap();
@@ -167,7 +175,7 @@ fn live_browser_contexts() {
     assert!(image["jpeg"].as_str().unwrap().len() > 3000);
     let more = execute("main", json!({"action":"wait","value":"릴리스"})).unwrap();
     assert_eq!(more["matched"], true);
-    assert!(execute("worker", json!({"action":"fill","ref":search,"value":"a"})).is_err());
+    assert!(execute(worker, json!({"action":"fill","ref":search,"value":"a"})).is_err());
     // A third page waits without interfering with the first two. Cancelling
     // the queued open or an active wait must not stop a sibling's page.
     assert_eq!(h.tools.update_blocker(), Some("blocked_browser"));
@@ -201,7 +209,7 @@ fn live_browser_contexts() {
     execute("main", json!({"action":"close"})).unwrap();
     assert!(pool.active());
     button(
-        &execute("worker", json!({"action":"inspect"})).unwrap(),
+        &execute(worker, json!({"action":"inspect"})).unwrap(),
         login,
     );
     let mut profile = c.profile.clone();
@@ -213,6 +221,8 @@ fn live_browser_contexts() {
     .unwrap();
     assert!(!pool.active());
     assert!(pool.engine.lock().unwrap().upgrade().is_none());
+    drop(binding);
+    h.running.lock().unwrap().remove(&request.run);
     assert_eq!(h.tools.update_blocker(), None);
 }
 
@@ -498,6 +508,9 @@ fn live_controls_redirect_and_single_submission() {
                     std::thread::sleep(Duration::from_millis(10));
                     continue
                 };
+                // Accepted sockets can inherit the listener's nonblocking
+                // mode on Windows, before Chrome has sent its request.
+                stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(Duration::from_millis(600))).unwrap();
                 let mut line=String::new();
                 let mut reader=BufReader::new(&stream);
@@ -509,6 +522,13 @@ fn live_controls_redirect_and_single_submission() {
                     let _=stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
                 }else if line.starts_with("GET /other "){
                     let _=write!(stream,"HTTP/1.1 302 Found\r\nLocation: http://{outside}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }else if line.starts_with("GET /form ") || line.starts_with("GET /background "){
+                    let body = if line.starts_with("GET /form ") {
+                        r#"<body><form action="/save" method="post"></form><script>document.forms[0].submit()</script>"#
+                    } else {
+                        r#"<body><button>Loading</button><script>fetch('/save',{method:'POST'}).catch(()=>document.querySelector('button').textContent='Ready')</script>"#
+                    };
+                    let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
                 }else{
                     let body=r#"<!doctype html><title>Controls</title>
                       <select aria-label="Filter" onchange="document.querySelector('output').textContent=this.value">
@@ -538,6 +558,29 @@ fn live_controls_redirect_and_single_submission() {
         let mut input =
             json!({"action":"open","connection":c.id,"revision":c.revision,"confirmed":true});
         let view = |request: &Value| handoff::browser_peer(&h, request, owner.clone());
+        // A blocked document must free the slot immediately, while a blocked
+        // automatic fetch must leave the initial document usable.
+        input["path"] = json!("/form");
+        assert_eq!(view(&input).unwrap_err(), SUBMIT);
+        assert!(!pool.active());
+        input["path"] = json!("/background");
+        let retry = view(&input).unwrap();
+        let mut tab = json!({"action":"frame","confirmed":true,"connection":c.id,
+            "revision":c.revision,"page":retry["page"],"control":retry["control"]});
+        let loaded = view(&tab).unwrap();
+        assert_eq!(loaded["controls"][0]["label"], "Ready");
+        let mut reload = tab.clone();
+        reload["action"] = json!("input");
+        reload["version"] = loaded["version"].clone();
+        reload["input"] = json!({"action":"reload"});
+        assert_eq!(view(&reload).unwrap()["applied"], true);
+        assert_eq!(view(&tab).unwrap()["controls"][0]["label"], "Ready");
+        assert!(view(&input).is_err());
+        tab["action"] = json!("close");
+        view(&tab).unwrap();
+        assert!(!pool.active());
+        assert_eq!(writes.load(Ordering::SeqCst), 0);
+        input["path"] = json!("/");
         let p = view(&input).unwrap();
         input["page"] = p["page"].clone();
         input["control"] = p["control"].clone();
