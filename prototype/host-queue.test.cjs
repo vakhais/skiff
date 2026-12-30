@@ -130,7 +130,7 @@ function setup({host=fakeHost(),map=new Map(),files=null,main=false}={}){
   setTimeout,clearTimeout,document:{addEventListener:noop}});
  const data=read('data'),from=data.indexOf('const queuePrefix='),to=data.indexOf('function sharedSnapshot');
  vm.runInContext(data.slice(from,to)+'\nfunction exclusive(action){return action()}',env);
- for(const f of ['runs','codex','places','links','scheduler','team','live-queue','steer','host-queue','recovery'])vm.runInContext(read(f),env);
+ for(const f of ['runs','session-sync','codex','places','links','scheduler','team','live-queue','steer','host-queue','recovery'])vm.runInContext(read(f),env);
  vm.runInContext('requestUsage=()=>{};teamPaint=()=>{};globalThis.hq=hostQueue;globalThis.fix=recovery',env);
  if(main)env.routingRoots=()=>[{id:'front',level:4},{id:'back',level:4}];
  s.queue=plain(env.pendingItems(s));
@@ -689,9 +689,9 @@ test('a file choice that expired is not sent without the file',async()=>{
 
 test('a multi-repo greeting, overview or explicit solo request never needs a planner',async()=>{
  const t=setup({main:true});await t.start();
- const direct=['고마워!','이 프로젝트는 어떤거야?', '워커 없이 메인만 답해줘','메인 세션만 @back 확인해줘','Do not delegate. Review both APIs'];
+ const direct=['고마워!','이 프로젝트는 어떤거야?', '워커 없이 메인만 답해줘','메인 세션만 @back 확인해줘','Do not delegate. Review both APIs','프로젝트 파악해봐','응','진행해','다시','고마워, 이제 API도 수정해줘'];
  for(const line of direct)assert.equal(t.env.needsPlanner(t.s,line),false,line);
- for(const line of ['응','진행해','다시','워커를 나눠서 @front @back 수정','고마워, 이제 API도 수정해줘','도메인만 워커에게 맡겨'])assert.equal(t.env.needsPlanner(t.s,line),true,line);
+ for(const line of ['워커를 나눠서 @front @back 수정','도메인만 워커에게 맡겨'])assert.equal(t.env.needsPlanner(t.s,line),true,line);
  await t.say(direct[2]);await wait(20);
  assert.deepEqual(t.host.texts(),[direct[2]]);
  assert.equal(submits(t.host)[0].window,undefined)
@@ -710,7 +710,7 @@ test('a request to split is claimed once and its turn stays with the window',asy
  await t.say('나눠서 처리');await wait(20);
  assert.equal(taken.length,1);assert.equal(t.host.rows.get(taken[0]).state,'done');
  assert.equal(t.host.started.length,0);
- await t.say('다음');await wait(20);
+ await t.say('다음도 나눠서 처리');await wait(20);
  assert.equal(taken.length,2);assert.equal(t.host.queue('s1').pause,null)
 });
 
@@ -743,9 +743,9 @@ test('nothing to split goes back to the host, once',async()=>{
 
 test('a window that vanished while splitting leaves the decision to the user',async()=>{
  const t=setup({main:true});await t.start();t.env.sendCodex=()=>new Promise(()=>{});
- await t.say('나누는 중 종료');await wait(20);
+ await t.say('워커로 나누는 중 종료');await wait(20);
  const later=setup({host:t.host,map:t.map,main:true});await later.start();await wait();
- assert.equal(later.rows()[0].text,'나누는 중 종료');assert.equal(later.status().go,true);
+ assert.equal(later.rows()[0].text,'워커로 나누는 중 종료');assert.equal(later.status().go,true);
  assert.equal(t.host.started.length,0)
 });
 
@@ -766,7 +766,7 @@ function overtaken(t,text='수정 후'){
 test('splitting takes the version that is current, with all that belongs to it',async()=>{
  const t=setup({main:true});await t.start();const edited=overtaken(t),got=[];
  t.env.sendCodex=async(s,a,b,work)=>{got.push(plain(work));t.env.claimQueued(s,work);s.messages.push({me:true,runId:work.id});s.run={id:work.id,phase:'completed'}};
- await t.say('수정 전');await wait(60);
+ await t.say('워커로 나눠서 처리 (수정 전)');await wait(60);
  assert.equal(edited(),true);assert.deepEqual(got.map(w=>[w.text,w.refs[0].browserImage,w.live.mode]),[['수정 후','new',4]]);
  const claims=t.host.calls.filter(([,a])=>a.action==='claim').map(([,a])=>a.version);
  assert.equal(new Set(claims).size,2,'the refused version is not asked for again '+claims);

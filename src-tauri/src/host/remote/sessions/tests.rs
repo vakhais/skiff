@@ -189,9 +189,14 @@ fn the_window_can_leave_after_announcing_a_crew() {
     assert_eq!(get(&live,&child)["status"],"실행 중");
     h.publish(&child,&next,json!({"text":"a delta"}));
     assert_eq!(list(&h,&r,&json!({"since":live["revision"]}),"peer").unwrap()["unchanged"],true);
+    h.publish(&child,&next,json!({"progress":{"id":"tool","label":"명령","action":"폴더 구조 확인 중","arguments":"private payload"}}));
+    let working=list(&h,&r,&json!({"since":live["revision"]}),"peer").unwrap();
+    assert_eq!(get(&working,&child)["activityHint"],"폴더 구조 확인 중");
+    assert!(!working.to_string().contains("private payload"));
     h.publish(&child,&next,json!({"done":{"result":{"text":"private payload"}}}));
     let v=list(&h,&r,&json!({"since":live["revision"]}),"peer").unwrap();
     assert_eq!(get(&v,&child)["status"],"완료");
+    assert!(get(&v,&child)["activityHint"].is_null());
     assert!(!v.to_string().contains(&task) && !v.to_string().contains("private payload"));
     h.store.lock().unwrap().db.execute("UPDATE finales SET result=json_set(result,'$.phase','repairing')",[]).unwrap();
     h.team_changed();

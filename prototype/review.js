@@ -308,7 +308,7 @@ const reviewView=(()=>{
  }
  function countHtml(){
   const s=subject(),t=totals.get(totalId(s));
-  return t?.files?'<span class="row reviewCount" title="커밋 전 변경 파일 '+t.files+'개"><span class="good">+'+t.added+'</span><span class="red">−'+t.removed+'</span></span>':''
+  return t?.files?'<span class="row reviewCount" title="저장소 전체의 커밋 전 변경 · 추가 '+t.added+'줄 · 삭제 '+t.removed+'줄">'+t.files+'개 파일</span>':''
  }
  const changed=()=>!!totals.get(totalId(subject()))?.files;
  function paintCount(){

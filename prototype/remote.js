@@ -1204,8 +1204,8 @@ const remoteUI=(()=>{
     const limited=current&&room.crewComplete!==true;
     const requested=current&&room.crewComplete?requestedCrew(t.prompt||preceding):0;
     if(crew.length)lines.set(t,workerLine(t.crewId,crew.map(r=>({
-     id:r.id,go:'peer:room:'+keyOf(r),name:titleOf(r),status:statusOf(r),mark:providerMark(r.provider),provider:providerNames[r.provider],detail:r.repo
-    })),label,'',{requested,limited,active,offline:room.offline}))
+     id:r.id,go:'peer:room:'+keyOf(r),name:titleOf(r),status:statusOf(r),mark:providerMark(r.provider),provider:providerNames[r.provider],detail:r.repo,repo:r.repo,hint:r.activityHint
+    })),label,'',{requested,limited,active,startedAt:t.startedAt,offline:room.offline}))
     else if(active)lines.set(t,'<span role="status">'+esc(room.offline?'연결 중단':label||'진행 상황 확인 중')+'</span>')
     if(active&&room.hosted&&!room.offline&&room.crewPhase==='review'){
      lines.set(t,'<div class="row wrap">'+lines.get(t)+button('teamReview','순서 선택','flatBtn end')+'</div>')
@@ -1227,8 +1227,8 @@ const remoteUI=(()=>{
    const p=progress?.run&&progress.run===key?progress:null;
    const line=workerLine(room.id+'-'+key,tasks.map(t=>({
     id:t.worker.session||t.run,name:t.worker.label||'워커',status:turnLabel(t),mark:providerMark(t.provider||room.provider),
-    provider:providerNames[t.provider||room.provider],detail:teamReason(t.error||t.text||'').slice(0,240)
-   })),p?.label||'','',{active:!!p,requested:requestedCrew(prompts.get(key)),limited:!total||tasks.length!==total,offline:room.offline});
+    provider:providerNames[t.provider||room.provider],hint:t.activityHint,detail:teamReason(t.error||t.text||'').slice(0,240)
+   })),p?.label||'','',{active:!!p||tasks.some(t=>t.streaming),startedAt:tasks[0].startedAt,requested:requestedCrew(prompts.get(key)),limited:!total||tasks.length!==total,offline:room.offline});
    lines.set(tasks[0],p?'<div class="row wrap" data-live-team="'+esc(p.id)+'">'+line+p.action+'</div>':line)
   }
   return lines
@@ -1279,6 +1279,10 @@ const remoteUI=(()=>{
    if(watch){request.wait=true;watch=false}
    if(!room.hosted)return rpc(room.peer,request);
    return rpc(room.peer,{...request,queue:queue.version(room.key)}).then(data=>{queue.take(room.key,data.queue);return data})
+  },turn=>{
+   if(!turn.streaming||room.turns?.get(turn.run)!==turn)return;
+   turn.revision++;
+   if(room===active&&!room.offline&&!turn.open.size&&$('#peerLog'))paint(room,room.rows)
   })
  }
  // Full layout rebuilds may replace the entire workspace. Keep unsent values
@@ -1334,7 +1338,7 @@ const remoteUI=(()=>{
    const again=failed?recoverRow(failed,{go:'peer:recover:',host:room.host}):'';
    const head=!t.streaming&&changeTotal(t)?restores.head({peer:room},t.run,t.workspaceChanges.record):'';
    const progress=crews.get(t)||'';
-   const extra=recoverCount(trail.count(t))+again+head+progress,folded=!t.streaming&&trail.folded.has(t.run);
+   const extra=recoverCount(trail.count(t))+again+head+progress+(room.offline?'offline':''),folded=!t.streaming&&trail.folded.has(t.run);
    // Keep open forms in the request lookup even on an unrelated event.
    if(existing&&existing.revision===t.revision&&existing.extra===extra&&existing.folded===folded&&!t.open.size)continue;
    if(t.userOnly||folded){
@@ -1344,13 +1348,13 @@ const remoteUI=(()=>{
    const provider=t.provider||room.provider;
    const label=turnLabel(t);
    const speaker=room.bot?room.botName||room.name:providerNames[provider]||provider||'에이전트';
-   const sender=turnStatus(esc(speaker),t,t.streaming,label==='완료'?'작업 완료':label);
+   const sender=turnStatus(esc(speaker),t,t.streaming&&!room.offline,room.offline&&t.streaming?'연결 중단':label==='완료'?'작업 완료':label);
    const compact=!!(t.worker&&crews.has(t)||t.crewId&&!t.text&&!t.error&&!t.open.size&&!t.unsure?.size)&&!again;
    const html=compact?'<div class="teamStrip" '+(progress?'':'hidden')+'>'+progress+'</div>':
    '<article data-key="reply-'+esc(t.run)+'" class="reply'+(t.error?' isWarn':t.streaming?' live':'')+'"><i class="turnNode"></i><div class="col">'+
    replySender(room.scope?.startsWith('b:')?liveBots.icon(room,16):providerMark(provider),sender+recoverCount(trail.count(t)),t.worker?.label||room.worker,t.replyTime,t.text?'peer:copyReply:'+encodeURIComponent(t.run):'')+
    (t.worker?'<p class="small">'+esc(t.prompt.slice(0,240))+'</p>':'')+
-   renderReply(t)+(t.crewId?progress:'')+(room.gitRead&&!t.streaming?changeSummary({runId:t.run,workspaceChanges:t.workspaceChanges},'peer',head,true):'')+(t.error&&t.error!==t.text&&!(room.bot&&t.error==='stopped')?'<p class="gold">'+esc(t.error)+'</p>':'')+
+   renderReply(t,room.offline?null:undefined)+(t.crewId?progress:'')+(room.gitRead&&!t.streaming?changeSummary({runId:t.run,workspaceChanges:t.workspaceChanges},'peer',head,true):'')+(t.error&&t.error!==t.text&&!(room.bot&&t.error==='stopped')?'<p class="gold">'+esc(t.error)+'</p>':'')+
    (t.found&&!t.streaming?'<div class="steps">'+foundSources.html(room.peer??null,room.id,room.start,t.run)+'</div>':'')+
    (again||(t.unsure?.size?'<p class="gold">실행 결과 확인 필요 · '+esc(room.host)+'에서 확인</p>':''))+asks.stack('peer-'+t.run,[...t.open.values()].map(a=>{
     const key=JSON.stringify([t.run,a.id,a.questions?.map(q=>[q.id,q.isSecret])]);
@@ -2132,7 +2136,7 @@ const remoteUI=(()=>{
    const pending={text:'',startedAt:e.at?e.at*1000:Date.now(),time:when,runId:e.run,model:providerIndex(to),streaming:true,...(attempt?{attempt}:{})};
    if(!e.body.report)s.messages.push({me:true,runId:e.run,time:when,text:e.body.prompt,...part,...(own?{refs:own.refs||[],sources:own.sources}:{sources:'원격 지시'})});
    s.messages.push(pending);
-   liveRuns.set(s.uid,{id:e.run,root:places.folder(s)});save();
+   liveRuns.set(s.uid,{id:e.run,root:places.folder(s),...turnActivityStart(e.body.prompt)});save();
    if(cur()===s&&!active){if(dialog.open)asks.missed();else render()}
    await trackHostTurn(s,pending,null,e.body.prompt,own?.context?s.workerInbox:null,!!s.localId)
   });

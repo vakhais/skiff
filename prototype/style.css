@@ -641,7 +641,12 @@ body[data-purpose="5"] .chat .historyInner:has(.inlineFlow){--turn-gap:calc(8px 
 .reply p{color:var(--fg)}
 .sender{min-height:24px;margin-bottom:10px;gap:7px}
 .sender .providerMark{width:16px;height:16px;border-radius:0}
-.turnState{font-size:12px;color:var(--fg3)}
+.turnState{font-size:12px;color:var(--fg3);font-variant-numeric:tabular-nums}
+.turnActivity{min-width:0;gap:7px;min-height:24px;font-size:13px;color:var(--fg2)}
+.turnActivity svg{flex:none;color:var(--fg3)}
+.markdown+.turnActivity{margin-top:6px}
+.crewLine .crewElapsed{font-variant-numeric:tabular-nums;color:var(--fg3);white-space:nowrap}
+.crewLine .crewAction{min-width:0;color:var(--fg2)}
 .sender>:is(b,time,.mono,.turnState){line-height:22px}
 .sender .mono{font-size:12px}
 .sender b{font-size:13px;font-weight:500;color:var(--fg)}

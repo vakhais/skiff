@@ -78,12 +78,39 @@ async function start(s){
  if(s.resume)extra.resume=s.resume;
  const q=query({prompt:promptStream(s.prompt,done),options:options(s,extra)});
  current=q;
- let last;
+ // Claude can finish a turn while its background agents still have reports
+ // to deliver. Keep the input open for those reports and the next result.
+ // Never wait for a dev server, monitor, or background shell.
+ const agents=new Map();
+ let last,deadline,provisional=false;
+ const unfinished='Claude 하위 작업의 최종 답변을 받지 못했어요. 이 대화에서 이어서 확인해 주세요.';
  try{
   for await(const m of q){
    clearTimeout(last);
+   if(m.type==='system'){
+    if(m.subtype==='background_tasks_changed'&&Array.isArray(m.tasks)){
+     agents.clear();
+     for(const t of m.tasks)if(t.task_type==='local_agent'&&!t.ambient)agents.set(t.task_id,t.run_id)
+    }
+    if(m.subtype==='task_started'&&m.task_type==='local_agent'&&m.is_backgrounded===true)
+     agents.set(m.task_id,m.run_id);
+    if(m.subtype==='task_notification'&&(!m.run_id||!agents.get(m.task_id)||agents.get(m.task_id)===m.run_id))
+     agents.delete(m.task_id)
+   }
    if(m.type==='user'&&m.isReplay){settle(m.uuid,'delivered');continue}
    if(m.type==='result'){
+    if(!m.is_error&&m.subtype==='success'&&agents.size){
+     if(!provisional){
+      provisional=true;
+      out({msg:{type:'agent_wait',active:true}});
+      deadline=setTimeout(()=>{out({error:unfinished});finish();q.close?.()},10*60*1000)
+     }
+     continue
+    }
+    if(provisional){
+     clearTimeout(deadline);provisional=false;
+     out({msg:{type:'agent_wait',active:false}})
+    }
     if(steering.size&&await takeBack(q)){
      out({msg:m});last=setTimeout(finish,8000);continue
     }
@@ -99,11 +126,12 @@ async function start(s){
    if(m.type==='system'&&m.subtype!=='init')continue;
    out({msg:m});
   }
+  if(provisional&&!stopped)throw new Error(unfinished);
   // Sending these again would repeat them.
   for(const id of [...steering])if(pickedUp.has(id))settle(id,'delivered');
   out({done:true});
  }catch(e){out(stopped?{done:true}:{error:String(e?.message||e).slice(0,2000)})}
- finally{finish();process.exit(0)}
+ finally{clearTimeout(deadline);clearTimeout(last);finish();process.exit(0)}
 }
 // Asks the CLI without a model turn: its model list, or its plan usage
 // (the SDK marks the usage call experimental, so a missing method is an error).

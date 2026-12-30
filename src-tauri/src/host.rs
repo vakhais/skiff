@@ -710,10 +710,11 @@ impl Host {
         }
         let Ok(seq) = store.record(session, run, &body) else { return false };
         // A dependent worker can finish before the preceding worker we
-        // are awaiting. Wake list readers at boundaries, never per token.
+        // are awaiting. Paired parents do not subscribe to every child.
+        // Wake list readers at turn and tool boundaries, never per token.
         if body.get("prompt").is_some() || body.get("done").is_some()
             || body.get("approval").is_some() || body.get("question").is_some()
-            || body.get("resolved").is_some() {
+            || body.get("resolved").is_some() || body.get("progress").is_some() {
             self.team_changed();
         }
         let queued = body["steer"].is_object() && queue::steered(&store.db, session, &body["steer"]).unwrap_or(false);

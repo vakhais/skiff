@@ -47,10 +47,10 @@
  }
  try{
   const phase=await sourceApi('local_projects',{action:'restartPhase'});
-  const match=/^effort-(codex|claude|antigravity)-(chat|team|full|alternate|owner|viewer)(?:-(team|steer|choice|multi|group))?$/.exec(phase);
+  const match=/^effort-(codex|claude|antigravity)-(chat|team|full|alternate|owner|viewer)(?:-(team|steer|choice|multi|group|overview(?:-sonnet)?))?$/.exec(phase);
   ensure(match,'unexpected phase');
   const [,provider,kind,during]=match;
-  const grouped=during==='group',multi=during==='multi'||grouped;
+  const overview=during?.startsWith('overview'),grouped=during==='group',multi=during==='multi'||grouped;
   viewer=kind==='viewer';
   const paired=viewer||kind==='owner',room=()=>remoteUI.current();
   const barrier=name=>until(async()=>{await pause(250);return (await remoteUI.api('status')).machine===name},name,80000);
@@ -68,8 +68,12 @@
    const catalog=await remoteUI.api('rpc',{id:peer,request:{op:'models',session,start,composerRevision:c.rev}});
    rows=modelOptions(catalog,provider,c.model,c.efforts||{},c.effort,c.effortSupport);
   }else{
-   const root=localRoots.find(r=>r.name==='board');
-   ensure(root&&localRoots.length===(multi?2:1),'only the temporary sample');
+   const root=localRoots.find(r=>r.name===(overview?'lab.front':'board'));
+   ensure(root&&localRoots.length===(overview?4:multi?2:1),'only the temporary sample');
+   if(overview){
+    const ids=['infra','db','api','front'].map(n=>localRoots.find(r=>r.name==='lab.'+n).id);
+    state.repoGroups=[{id:crypto.randomUUID(),ids,name:'Skiff Lab',remoteTeam:true,testCommand:'node verify.mjs'}]
+   }
    if(multi){
     const rules=localRoots.find(r=>r.name==='rules');
     ensure(rules,'second sample repository');
@@ -86,7 +90,8 @@
   await mark({stage:'catalog',provider,models:eligible.map(r=>r.id)});
   const preferred=(paired&&!during)||kind==='alternate'?{codex:/^gpt-6\.2-sol$/,claude:/^sonnet$/i,antigravity:/^gemini-4-carbon-/}:
    {codex:/^gpt-6\.3-astra$/,claude:/opus-5-6|^opus$/i,antigravity:/^gemini-4-neon-/};
-  const row=eligible.find(m=>preferred[provider].test(m.id));
+  const row=during==='overview-sonnet'?eligible.find(m=>/^sonnet$/i.test(m.id)):
+   (overview&&provider==='claude'&&eligible.find(m=>/fable-5-2|^fable$/i.test(m.id)))||eligible.find(m=>preferred[provider].test(m.id));
   ensure(row,'expected adjustable model unavailable');
   const choiceFor=level=>({model:row.variants?.get(level)||row.id,effort:row.variants?null:level});
   const matches=({model,effort})=>viewer?room().composer.model===model&&(room().composer.effort??null)===effort&&!room().setting:
@@ -135,7 +140,56 @@
     await mark({diag:true,ready:main.uid});await barrier('Ready')
    }
   }
-  if(during==='steer'){
+  if(overview){
+   const goal='프로젝트 파악해봐';
+   const metrics={actions:[],stream:false,worker:false,clock:false,firstText:null,done:null};
+   let sent,shown;
+   const sample=()=>{
+    const timeline=$(log);
+    if(!timeline||!messages('article.mine .utter').includes(goal))return;
+    const now=Date.now();
+    shown??=now;
+    const elapsed=now-shown;
+    const activity=timeline.querySelector('article.reply .turnActivity');
+    const action=activity?.getBoundingClientRect().height?activity.innerText.trim():'';
+    if(action!==(metrics.actions.at(-1)?.[1]||''))metrics.actions.push([elapsed,action]);
+    metrics.worker||=!!timeline.querySelector('.crewLine')||(!viewer&&!!main.team?.members?.length);
+    metrics.clock||=!!timeline.querySelector('[data-turn-start]');
+    const answer=timeline.querySelector('article.reply .markdown');
+    if(answer?.getBoundingClientRect().height&&answer.innerText.trim()){
+     metrics.firstText??=elapsed;
+     if(answer.closest('.live'))metrics.stream=true;
+     else metrics.done??=elapsed
+    }
+   };
+   const observer=new MutationObserver(sample);
+   observer.observe(document.body,{childList:true,subtree:true,characterData:true});
+   try{
+    if(!viewer){
+     ensure(projectFor(main).roots.length===4&&!needsPlanner(main,goal),'main route across four repositories');
+     sent=Date.now();await say(goal)
+    }
+    await until(()=>{
+     sample();
+     const end=viewer?room()?.rows?.find(t=>t.prompt===goal&&!t.streaming):reply(goal);
+     if(end&&!end.streaming&&(end.error||end.outcome==='failed'||end.outcome==='stopped'))throw Error('overview turn did not complete');
+     return metrics.done!=null&&end&&!end.streaming
+    },'rendered main reply',240000);
+    await pause(650);sample();
+    metrics.clickToPrompt=sent==null?null:shown-sent;
+    metrics.chars=answers().join('').length;
+    metrics.clear=!$(log+' .turnActivity');
+    metrics.mark=!!$(log+' article.reply .sender .providerMark');
+    await mark({diag:true,metrics});
+    ensure(!metrics.worker&&metrics.clear&&metrics.chars>0,'main only, activity settled');
+    if(!viewer){
+     const m=reply(goal);
+     ensure((m.outcome||main.run?.phase)==='completed'&&!crew().length,'completed directly');
+     await mark({diag:true,stage:'overview',run:m.runId,...choiceFor(level)})
+    }
+    await compare([goal])
+   }finally{observer.disconnect()}
+  }else if(during==='steer'){
    const goal='먼저 node check.cjs를 포그라운드로 한 번만 실행하고 끝날 때까지 기다려 줘. 그 뒤 route.txt에 Cedar 한 줄만 저장해 줘. 커밋하지 말고 마지막에 저장한 값만 한국어로 짧게 알려 줘.';
    const edit='정정할게. route.txt에는 Cedar 대신 Bay 한 줄만 저장하고 최종 값도 Bay라고 알려 줘.';
    const live=provider!=='antigravity';

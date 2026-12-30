@@ -75,10 +75,21 @@ pub(super) fn plan(h: &Host, r: &Remote, room: &Value, sid: &str, device: &str, 
     let mut team = scope(h, r, room, sid, device)?;
     let repos = team["repos"].as_array()?.clone();
     let picked = named(prompt, &repos);
-    // The conversation works on its own repository itself. Another one it
-    // cannot reach.
+    // Reading another member is possible through read_context. Only ask
+    // for a team on a real hand-off or edits needing another checkout.
+    use std::sync::LazyLock;
+    use regex::Regex;
+    static EDIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)맞춰|맞추|수정|구현|개선|추가|변경|삭제|고쳐|고치|만들|적용|바꿔|리팩터|리팩토|병합해|개발해|연동해|배포해|\b(?:edit|implement|fix|add|modify|create|update|change|refactor|merge|delete|build)\b").unwrap());
+    static READ: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)하지\s*마|하지\s*말|없이|읽기\s*전용|설명해|알려줘|방법|가능해|어떻게|여부|설명만|계획만|검토만|분석만|변경\s*(?:내역|사항|이력).{0,28}(?:파악|분석|정리|검토|요약|확인)|read.only|without (?:editing|changing)|\b(?:explain|how to|why)\b").unwrap());
+    static CROSS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:프론트|백엔드|서버|UI|API|DB|frontend|backend|레포|저장소).{0,55}(?:백엔드|프론트|서버|UI|API|DB|frontend|backend|레포|저장소)|(?:여러|모든|전체|두|세|각|멀티)\s*(?:레포|저장소)|(?:기능|기반).{0,12}전체|(?:across|both|all|multiple|multi)[ -](?:repos?|repositories)").unwrap());
     let own = |i: usize| repos[i]["project"] == room["workspace"]["project"];
-    if picked.len() == 1 && own(picked[0]) || picked.is_empty() && !wants_delegation(prompt) {
+    let lower = prompt.to_lowercase();
+    let edit = EDIT.is_match(prompt) && !READ.is_match(prompt);
+    let other = if picked.is_empty() {
+        CROSS.is_match(prompt) || repos.iter().enumerate().any(|(i, r)| !own(i)
+            && r["name"].as_str().is_some_and(|n| n.chars().count()>1 && lower.contains(&n.to_lowercase())))
+    } else { picked.iter().any(|i| !own(*i)) };
+    if !wants_delegation(prompt) && !(edit && other) {
         return None;
     }
     if !picked.is_empty() {

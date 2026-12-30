@@ -24,7 +24,7 @@ function setup({provider='codex',refuse=false}={}){
   btn:(go,label,cls,tip,attr)=>'<'+go+'|'+label+'|'+cls+'|'+attr+'>',setTimeout,clearTimeout,document:{addEventListener:noop}});
  const data=read('data'),from=data.indexOf('const queuePrefix='),to=data.indexOf('function sharedSnapshot');
  vm.runInContext(data.slice(from,to)+'\nfunction exclusive(action){return action()}',env);
- for(const f of ['runs','codex','places','links','scheduler','team','live-queue','steer','host-queue'])vm.runInContext(read(f),env);
+ for(const f of ['runs','session-sync','codex','places','links','scheduler','team','live-queue','steer','host-queue'])vm.runInContext(read(f),env);
  vm.runInContext('requestUsage=()=>{};teamPaint=()=>{}',env);
  const say=text=>{s.draft=text;return env.submitLive(s)};
  const queue=()=>[...vm.runInContext('pendingItems(state.sessions[0])',env)].map(q=>q.text);

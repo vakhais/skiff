@@ -150,17 +150,45 @@ function verifySteer(x,board,dir,provider,initial){
  }finally{db.close()}
 }
 
+function overviewSample(x){
+ const lab=require('../../lab/create.cjs').create(path.join(x.base,'sample'));
+ const folders=['infra','db','api','front'].map(n=>path.join(lab,'lab.'+n));
+ x.register(folders,4);
+ const log=path.join(x.base,'registry.effort');
+ fs.writeFileSync(log,'',{flag:'wx',mode:0o600});
+ return {folders,read:()=>fs.readFileSync(log,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line))}
+}
+function verifyOverview(x,board,run){
+ const db=new (require('node:sqlite').DatabaseSync)(path.join(x.base,'host-test.db'),{readOnly:true,timeout:4000});
+ try{
+  const evidence=db.prepare(`SELECT (SELECT count(*) FROM requests) requests,
+   (SELECT count(*) FROM finales) teams,
+   count(*) FILTER(WHERE json_type(body,'$.prompt')='text') prompts,
+   count(*) FILTER(WHERE json_type(body,'$.worker')='object') workers,
+   count(*) FILTER(WHERE json_type(body,'$.done')='object') done FROM events`).get();
+  const actions=db.prepare("SELECT json_extract(body,'$.progress.action') action FROM events WHERE run=? AND json_type(body,'$.progress.action')='text' ORDER BY seq").all(run);
+  console.log('RESULT evidence',JSON.stringify({...evidence,actions:actions.map(a=>a.action)}));
+  assert.equal(evidence.requests,1);
+  assert.equal(evidence.teams,0);
+  assert.equal(evidence.workers,0);
+  assert.equal(evidence.prompts,1);
+  assert.equal(evidence.done,1);
+  for(const folder of board.folders)assert.equal(require('node:child_process').execFileSync('git',['-C',folder,'status','--porcelain'],{windowsHide:true,encoding:'utf8'}),'')
+ }finally{db.close()}
+}
 module.exports=async function paired(role,send,poll,provider){
  assert.ok(process.env.SKIFF_REAL_PROVIDERS==='1'&&process.env.SKIFF_EFFORT_LIVE==='1'&&process.argv.includes('--live'));
  assert.ok(['codex','claude','antigravity'].includes(provider));
  const during=process.argv.includes('--during')?process.argv[process.argv.indexOf('--during')+1]:'';
- assert.ok(['','team','choice','steer','multi','group'].includes(during));
+ assert.ok(['','team','choice','steer','multi','group','overview'].includes(during)||(during==='overview-sonnet'&&provider==='claude'));
+ const overview=during.startsWith('overview');
  const multi=['multi','group'].includes(during);
  const isTeam=['team','choice'].includes(during)||multi;
  const owner=role==='host',x=fixture(),extra={SKIFF_TEST_BACKGROUND:'1',SKIFF_INVENTORY_LIVE:'1',SKIFF_REAL_PROVIDERS:owner?'1':'0'};
  let app,client,run,dir,board;
  try{
-  board=owner?sample(x,during==='steer'?command:multi?suite(x,during==='group'):{},multi):x.register([]);
+  if(!owner)x.register([]);
+  else board=overview?overviewSample(x):sample(x,during==='steer'?command:multi?suite(x,during==='group'):{},multi);
   ({client}=await boot(x,extra));
   const remote=args=>client.cmd('remote',args);
   const start=async name=>remote({op:'alias',name});
@@ -173,6 +201,8 @@ module.exports=async function paired(role,send,poll,provider){
   run=x.phase('effort-'+provider+(owner?'-owner':'-viewer')+(during?'-'+during:''),{
    extra,timeout:590000,onApp:p=>app=p,progress:e=>{
     if(e.ready)ready.resolve(e.ready);
+    if(overview&&e.stage==='picker')console.log('RESULT selection',JSON.stringify(e));
+    if(overview&&e.metrics)console.log('RESULT metrics',JSON.stringify(e.metrics));
     if(e.synced){
      if(owner&&e.stage==='first')first.resolve();
      if(!owner&&e.stage==='resume')send({follow:true})
@@ -201,7 +231,8 @@ module.exports=async function paired(role,send,poll,provider){
    assert.equal(local.session,id);
    assert.deepEqual(local,peer.final,'same session, questions and rendered replies');
    const calls=board.read();
-   const stages=isTeam?['question','correction']:during==='steer'?
+   if(overview)verifyOverview(x,board,checks[0].run);
+   const stages=overview?['overview']:isTeam?['question','correction']:during==='steer'?
     provider==='antigravity'?['initial','queued']:['initial']:['first','resume','reset'];
    assert.deepEqual(checks.map(e=>e.stage),stages);
    if(!isTeam)assert.equal(calls.length,stages.length,'one provider request per prompt, none for a steer');
@@ -229,6 +260,14 @@ module.exports=async function paired(role,send,poll,provider){
   }
   await run;
  }catch(e){
+  if(owner&&overview&&board)try{
+   const db=new (require('node:sqlite').DatabaseSync)(path.join(x.base,'host-test.db'),{readOnly:true,timeout:4000});
+   try{
+    const done=db.prepare("SELECT json_extract(body,'$.done') done FROM events WHERE json_type(body,'$.done')='object'").all();
+    const reasons=done.map(row=>JSON.parse(row.done).error).map(error=>/사용 한도/.test(error)?'limit':error?'error':'done');
+    console.log('RESULT overview failure',board.read().length,JSON.stringify(reasons))
+   }finally{db.close()}
+  }catch{}
   // Capture a category, never the lines in a patch, before the disposable
   // worktrees are removed. The ordinary whitespace check stays enabled.
   if(owner&&isTeam&&board)try{

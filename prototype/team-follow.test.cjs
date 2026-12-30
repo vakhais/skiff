@@ -76,7 +76,7 @@ function lab(edges,isolated=false,more={}){
   // Sooner than on the page, but for how long one answer may take. A test may
   // hold the second try of a registration.
   setInterval:f=>setInterval(f,4).unref(),clearInterval,setTimeout:(f,ms)=>ms===15000?setTimeout(f,ms).unref():ms===200&&h.hold?h.again=f:ms===750?0:setTimeout(f,Math.min(ms,8))};
- const page=scope.page(['client.js','scheduler.js','runs.js','places.js','codex.js','team.js'].map(read).join('\n')+sender+
+ const page=scope.page(['client.js','scheduler.js','runs.js','places.js','session-sync.js','codex.js','team.js'].map(read).join('\n')+sender+
   '\nconst ask=coordinator;agentProviders=[{id:"codex",name:"Codex",ready:true}];let said='+JSON.stringify(more.plan?JSON.stringify(more.plan):null)+';coordinator=async(s,prompt,on,run)=>{const v=said||"요약";said=null;await summed(prompt,run);return v};return {canResumeTeam,teamBusy,teamBar,dispatchMain,connect:t=>localHostConnection=hostConnection(t),places,runTeam,teamScope,teamAction,recoverCodex,turnWorkspace,liveRuns,workerState,ask,turnSender}',given,silent);
  page.connect(transport);
  const n=edges.length;

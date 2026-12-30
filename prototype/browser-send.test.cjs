@@ -35,7 +35,7 @@ function setup(provider,main,multi=false){
   pendingItems:t=>t.queue,changeQueue:(t,op)=>{assert.equal(op,'next');t.queue.shift();return true},
   setTimeout,clearTimeout,document:{addEventListener:noop}
  });
- for(const file of ['codex','places','links','scheduler','team','live-queue','steer','host-queue']){
+ for(const file of ['session-sync','codex','places','links','scheduler','team','live-queue','steer','host-queue']){
   vm.runInContext(fs.readFileSync(path.join(__dirname,file+'.js'),'utf8'),env)
  }
  env.teamPaint=noop;
@@ -47,7 +47,7 @@ function setup(provider,main,multi=false){
   for(const main of [false,true]){
    const {env,s,first,sent}=setup(provider,main,main);
    await env.submitLive(s);
-   assert.equal(sent.length,main?2:1,s.team?.error);
+   assert.equal(sent.length,1,s.team?.error);
    for(const request of sent){
     assert.equal(request.session,s.uid);
     assert.equal(request.provider,provider);
@@ -72,11 +72,12 @@ function setup(provider,main,multi=false){
   const second=image();s.refs=[second];s.queue.push(item);
   await env.sendCodex(s,null,false,item);
   assert.equal(s.refs[0],second);assert.equal(s.draft,'표시한 화면을 확인해 줘.');
-  assert.equal(s.queue.length,0);assert.equal(sent.length,2);
+  assert.equal(s.queue.length,0);assert.equal(sent.length,1); // Main, no duplicate planner upload.
   for(const request of sent)assert.deepEqual([...request.browserImages],[first.browserImage])
  }
  {
   const {env,s,host,sent,image,first}=setup('codex',true,true);
+  s.draft='워커 두 명에게 화면 검토를 맡겨줘';
   host.turn=async args=>{sent.push(args);s.refs=[image()];return {text:'[]'}};
   await env.sendCodex(s);
   assert.equal(sent.length,1);assert.equal(s.team.phase,'failed');

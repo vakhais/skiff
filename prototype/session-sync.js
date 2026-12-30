@@ -77,7 +77,97 @@ function sessionCursor(messages,from=0){
  return index
 }
 
-function projectSessionRows(room,history,events){
+// A turn has a purpose before a tool starts. Classify only the displayed
+// question. Do not echo the prompt, provider titles, paths or command arguments.
+function turnActivityStart(prompt){
+ const activityHint=initialTurnHint(prompt);
+ return {activityHint,exploring:activityHint==='프로젝트 구조와 주요 기능 파악 중'}
+}
+function initialTurnHint(prompt){
+ const goal=String(prompt||'').slice(0,500);
+ if(/(?:프로젝트|저장소|레포|코드베이스|코드 베이스).{0,30}(?:파악|구조|분석|어떤|설명|살펴|요약|뭐|이해)|(?:파악|설명|어떤|무슨|분석).{0,15}(?:프로젝트|레포|저장소)|\b(?:understand|explain|explore|summarize)\b.{0,30}\b(?:project|repo|codebase)\b/i.test(goal))return '프로젝트 구조와 주요 기능 파악 중';
+ if(/(?:오류|에러|버그|실패).{0,24}(?:원인|조사|분석|확인|왜)/.test(goal))return '오류 원인 파악 중';
+ if(/(?:변경|수정)\s*(?:사항|내용|내역|분).{0,15}(?:검토|확인|리뷰|요약)/.test(goal))return '변경 내용 검토 중';
+ return '요청 확인 중'
+}
+// Present the purpose of a group of reads. Repeated calls and their end
+// events do not toggle a running/waiting label or a concurrency counter.
+const readPurposes=new Map([
+ ['변경 사항 확인 중','작업 트리의 변경 사항 확인'],
+ ['커밋 기록 확인 중','최근 변경 이력 확인'],
+ ['폴더 구조 확인 중','폴더와 주요 파일 구성 확인'],
+ ['프로젝트 설정 확인 중','설정 파일에서 기술 스택 확인'],
+ ['프로젝트 문서 읽는 중','문서에서 프로젝트 사용법 확인'],
+ ['화면 코드 확인 중','화면 구성과 동작 확인'],
+ ['테스트 코드 확인 중','테스트가 검증하는 동작 확인'],
+ ['진입점 확인 중','앱이 시작되는 흐름 확인'],
+ ['SQL 확인 중','SQL에서 데이터 구조 확인'],
+ ['파일 읽는 중','파일 내용 확인'],
+ ['코드 검색 중','관련 코드 위치 찾기'],
+ ['파일 검색 중','관련 파일 찾기'],
+ ['연결된 저장소 확인 중','연결된 저장소의 역할 확인'],
+ ['이전 대화 확인 중','이전 대화에서 관련 내용 찾기'],
+ ['웹 검색 중','웹에서 관련 자료 찾기']
+]);
+const readingSteps=new WeakMap();
+function clearReadingSteps(live){
+ const steps=readingSteps.get(live);
+ if(steps?.timer)clearTimeout(steps.timer);
+ readingSteps.delete(live)
+}
+// Both views receive the same ordered events but a sync page can contain
+// several starts and finishes. Let a short read remain legible. Never queue
+// writes, approvals, answers or completed turns behind these labels.
+function showReadingStep(live,text,repaint){
+ if(!repaint||live.worker)return setTurnHint(live,text);
+ let steps=readingSteps.get(live);
+ if(!steps){
+  steps={since:Date.now(),next:[]};
+  readingSteps.set(live,steps);
+  return setTurnHint(live,text)
+ }
+ if((steps.next.at(-1)||live.activityHint)===text)return false;
+ const advance=()=>{
+  steps.timer=null;steps.since=Date.now();
+  if(setTurnHint(live,steps.next.shift()))repaint(live);
+  if(steps.next.length&&readingSteps.get(live)===steps)steps.timer=setTimeout(advance,700)
+ };
+ const remaining=700-(Date.now()-steps.since);
+ if(!steps.timer&&remaining<=0){
+  steps.since=Date.now();
+  return setTurnHint(live,text)
+ }
+ if(steps.next.length===2)steps.next.pop();
+ steps.next.push(text);
+ steps.timer??=setTimeout(advance,remaining);
+ return false
+}
+function setTurnHint(live,text){
+ if(live.activityHint===text)return false;
+ live.activityHint=text;
+ return true
+}
+function observeTool(live,{id,label,action},repaint){
+ const entries=live.activeTools??=new Map();
+ if(label){
+  const raw=action||({명령:'명령 실행 중',검색:'파일 검색 중','파일 읽기':'파일 읽는 중','파일 변경':'파일 변경 중',MCP:'도구 사용 중','하위 작업':'하위 작업 진행 중'}[label]||'도구 사용 중');
+  entries.set(id,raw)
+ }else if(!entries.delete(id))return false;
+ const latest=[...entries.values()].at(-1);
+ if(!latest){
+  if(!readingSteps.has(live)&&live.activityHint?.endsWith(' 중'))return setTurnHint(live,live.activityHint.slice(0,-2));
+  return false
+ }
+ const purpose=readPurposes.get(latest);
+ if(purpose)return showReadingStep(live,live.exploring&&latest==='파일 읽는 중'?'주요 파일에서 기능과 구조 파악':purpose,repaint);
+ clearReadingSteps(live);
+ return setTurnHint(live,latest)
+}
+function answerStarted(live){
+ clearReadingSteps(live);
+ return !live.activeTools?.size&&setTurnHint(live,'')
+}
+function projectSessionRows(room,history,events,repaint){
  const list=room.rows??=[],turns=room.turns??=new Map();
  function newRow(run,prompt,provider,worker){
   const t={run,prompt,provider,worker,text:'',open:new Map(),streaming:true};
@@ -86,7 +176,8 @@ function projectSessionRows(room,history,events){
  for(const item of history){
   const t=turns.get(item.run)||newRow(item.run,item.prompt,item.provider||room.provider,null);
   if(item.provider)t.provider=item.provider;
-  t.archived=true;t.streaming=false;t.open.clear();
+  clearReadingSteps(t);
+  delete t.activityHint;delete t.activeTools;t.archived=true;t.streaming=false;t.open.clear();
   if(item.prompt!==undefined)t.prompt=item.prompt;
   t.time=item.time;t.replyTime=item.replyTime;
   if(Number.isSafeInteger(item.at)&&item.at>0)t.startedAt=item.at;
@@ -106,12 +197,15 @@ function projectSessionRows(room,history,events){
  for(const {body:b,run,at} of events){
   if(typeof b.prompt==='string'&&!turns.has(run)){
    const t=newRow(run,b.prompt,b.provider||null,b.worker||null);
+   Object.assign(t,turnActivityStart(b.prompt));
    for(const k of ['attempt','revises','shots','selection','side'])if(b[k])t[k]=b[k];
    if(at){t.startedAt=at*1000;t.time=new Date(t.startedAt).toTimeString().slice(0,5)}
   }
   const t=turns.get(run);if(!t||t.archived)continue;
   t.revision=(t.revision||0)+1;
-  if(b.delta){t.text+=b.delta;t.streamed=true}
+  if(b.progress)observeTool(t,b.progress,repaint);
+  if(b.delta){t.text+=b.delta;t.streamed=true;answerStarted(t)}
+  if(b.startupRetry)t.startupRetry=b.startupRetry;
   if(b.files)t.workspaceChanges=b.files;
   if(b.found)t.found=true;
   if(b.steer){
@@ -120,7 +214,7 @@ function projectSessionRows(room,history,events){
    else if(x.status==='sent')x.status=b.steer.status
   }
   const q=b.approval||b.question;
-  if(q&&!q.status)t.open.set(q.id,q);
+  if(q&&!q.status){clearReadingSteps(t);t.open.set(q.id,q)}
   if(b.resolved)t.open.delete(b.resolved.id);
   if(b.effect){
    // Whether it ran is settled on the computer that started it.
@@ -129,7 +223,8 @@ function projectSessionRows(room,history,events){
    else left.delete(b.effect.id)
   }
   if(b.done){
-   t.streaming=false;t.open.clear();
+   clearReadingSteps(t);
+   delete t.activityHint;delete t.activeTools;t.streaming=false;t.open.clear();
    t.text=b.done.result?.text||t.text;
    if(b.done.result?.teamPlan===true)t.crewId=run;
    t.error=b.done.error==='host_interrupted'?'데몬 종료로 중단':b.done.error;
@@ -142,7 +237,7 @@ function projectSessionRows(room,history,events){
 
 // The completed-turn and live event cursors advance together. A failed page
 // cannot consume part of a turn twice. A short page can also be byte-limited.
-async function syncSession(room,read){
+async function syncSession(room,read,repaint){
  const events=[],history=[],version=room.version;
  let seq=room.seq||0,rev=room.historyAfter||0,before=room.historyBefore||0,browserWaiting=false,browserPanel,changes;
  for(let page=0;page<40;page++){
@@ -159,7 +254,7 @@ async function syncSession(room,read){
   seq=Math.max(seq,data.next||0);
   if(!(data.more??(data.events.length===256))||prev===seq&&old===rev)break
  }
- const rows=projectSessionRows(room,history,events);
+ const rows=projectSessionRows(room,history,events,repaint);
  room.seq=seq;room.historyAfter=rev;
  if(room.historyBefore==null)room.historyBefore=before;
  if(room.browserAccess)room.browserWaiting=browserWaiting;
@@ -181,4 +276,4 @@ async function olderSession(room,read){
  room.rows.unshift(...prior);room.historyBefore=data.historyBefore;
  return true
 }
-if(typeof module!=='undefined'&&module.exports)module.exports={sharedFiles,sessionHistory,sessionCursor,projectSessionRows,syncSession,olderSession};
+if(typeof module!=='undefined'&&module.exports)module.exports={turnActivityStart,answerStarted,observeTool,sharedFiles,sessionHistory,sessionCursor,projectSessionRows,syncSession,olderSession};

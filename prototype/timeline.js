@@ -193,7 +193,7 @@ function updateStream(s,m,progress){
  if(!line)return;
  rememberHistory();
  const body=renderReply(m,progress);
- if(line.classList.contains('markdown')&&m.streamed)patchLiveContent(line,body);
+ if(line.classList.contains('markdown')&&m.streamed&&!progress)patchLiveContent(line,body);
  else line.outerHTML=body;
  refreshTail(el,!!m.streamed)
 }
@@ -292,6 +292,8 @@ function updateHistory(s,inner){
  }
  below(Infinity);
  if(claimed)add('claimed-'+claimed.id,claimedBubble(claimed));
+ const summary=s.team&&liveSummaries.get(s.team);
+ if(summary)add('summary-'+s.team.crewId,'<article class="reply live"><i class="turnNode"></i><div class="col">'+replySender(agentMark(s),esc(agentLabel(s)),'','','')+renderReply({streaming:true,streamed:true,text:summary})+'</div></article>');
  if(s.team?.crewId&&!crews.has(s.team.crewId)&&!testDecisions.has(s.team))add('crew-'+s.team.crewId,teamBar(s));
  add('workers',inlineWorkers());
  // Row renderers emit one root element each. Parse a whole new page once,

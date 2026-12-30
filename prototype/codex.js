@@ -2,16 +2,6 @@
 // Only explicit, new conversations use the local subscription. Never forward
 // project history, unrelated attachments, or demo queue entries to a provider.
 const liveRuns=new Map();
-// Only the active run owns this transient status. Never replace saved reply text.
-function updateProgress(live,update){
- const {id,label}=update;
- const tools=live.tools??=new Map();
- if(label)tools.set(id,label);else tools.delete(id);
- const next=[...new Set(tools.values())].join(' · ');
- if(next===live.progress)return false;
- live.progress=next;
- return true
-}
 const running=s=>liveRuns.has(s.uid);
 // What waits in the host for its folder or a slot has none yet.
 const usedSlots=()=>[...liveRuns.values()].filter(r=>!r.waits).length;
@@ -436,7 +426,7 @@ async function sendCodex(s,assignment=null,planned=false,queued=null){
  if(queued&&!claimQueued(s,queued))return;
  initRun(s);const before=s.run;
  const run=beginRun(s,s.provider,prior,!!prior,queued?.requestId||(follow&&s.followRun));
- liveRuns.set(s.uid,{id:run,root:agent?places.folder(s):null});
+ liveRuns.set(s.uid,{id:run,root:agent?places.folder(s):null,...turnActivityStart(prompt)});
  nameOnFirstSend(s,prompt,[]);
  s.messages.push({text:prompt,refs,sources:turnSources(s),me:true,runId:run,time:now()});
  // The file selection and the mode stay for the next message.
@@ -463,6 +453,11 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
    if(here)asks.missed();
    if(besideCurrent(s)){refreshWorkerStrip();refreshInspector()}
   };
+  const paintActivity=live=>{
+   if(liveRuns.get(s.uid)!==live||!pending.streaming||ui.botPage||remoteUI.current())return;
+   if(cur()===s)updateStream(s,pending,live.activityHint);
+   else if(besideCurrent(s)&&!dialog.open)refreshWorkerStrip()
+  };
   const onEvent=(e,replay)=>{
    if(liveRuns.get(s.uid)?.id!==run||s.run.id!==run)return;
    if(!args&&Number.isSafeInteger(e.elapsedMs)){pending.elapsedMs=e.elapsedMs;return}
@@ -480,9 +475,7 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
    if(e.found){pending.found=true;return save()}
    if(e.progress){
     const live=liveRuns.get(s.uid);
-    if(!pending.streamed&&updateProgress(live,e.progress)&&cur()===s&&!ui.botPage){
-     updateStream(s,pending,live.progress)
-    }
+    if(observeTool(live,e.progress,paintActivity))paintActivity(live);
     return
    }
    if(e.workspaceChanges){pending.workspaceChanges=e.workspaceChanges;return}
@@ -505,16 +498,21 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
     if(e.browserStep)(pending.activity??=[]).push({browserStep:e.browserStep});
     return showActivity(s,pending)
    }
+   if(e.approval||e.question)clearReadingSteps(liveRuns.get(s.uid));
    if(e.approval||e.question||e.resolved||e.command||e.fileChange||e.mcp||e.note||e.review)return agentEvent(s,pending,e,replay);
    if(!e.delta)return;
    pending.text=partial+=e.delta;pending.streamed=true;
+   const live=liveRuns.get(s.uid);
+   if(answerStarted(live)){
+    if(cur()!==s&&!ui.botPage&&!remoteUI.current()&&!dialog.open&&besideCurrent(s))refreshWorkerStrip()
+   }
    // Keep the partial answer about once a second so a quit mid-turn still has it.
    keepTimer??=setTimeout(()=>{keepTimer=null;if(pending.streaming)save()},1000);
    if(paintTimer)return;
    paintTimer=setTimeout(()=>{
     paintTimer=null;
     if(cur()!==s||liveRuns.get(s.uid)?.id!==run)return;
-    updateStream(s,pending)
+    updateStream(s,pending,live.activityHint)
    },80)
   };
   const {follow,...turn}=args||{};
@@ -539,6 +537,7 @@ async function trackHostTurn(s,pending,args,prompt,delivered,agent,before){
   applyRunEvent(s,{sessionId:s.uid,runId:run,seq:1,phase:stopped?'stopped':'failed',text:stopped?undefined:String(err)})
  }finally{
   clearTimeout(paintTimer);clearTimeout(keepTimer);
+  clearReadingSteps(liveRuns.get(s.uid));
   if(queuedAgain)return retryReadyQueues();
   if(agent){refreshFileTree(s.localId);gitView.refresh(s.localId)}
   if(s.run.startupRetry)pending.startupRetry=s.run.startupRetry={...s.run.startupRetry,waiting:false};
@@ -579,7 +578,7 @@ async function attachRun(t,run,prompt,still=()=>run){
  t.messages.push({text:prompt,sources:t.branch,me:true,runId:run,time:now()});
  const pending={text:'',startedAt:Date.now(),model:providerIndex(t.provider),time:now(),runId:run,streaming:true};
  t.run.hostTurn=true;t.run.requestModel=modelOf(t);t.run.requestEffort=t.effort;t.messages.push(pending);
- liveRuns.set(t.uid,{id:run,root:places.folder(t)});
+ liveRuns.set(t.uid,{id:run,root:places.folder(t),...turnActivityStart(prompt)});
  t.batchRunning=true;save();render();
  try{await trackHostTurn(t,pending,null,prompt,null,true)}finally{delete t.batchRunning;save();teamPaint()}
  return true
@@ -604,7 +603,7 @@ function recoverCodex(){
   const m=s.messages.findLast(m=>m.streaming&&m.runId===s.run?.id);
   if(m&&s.run.hostTurn){
    const prompt=s.messages.findLast(x=>x.me&&x.runId===s.run.id)?.text||'';
-   liveRuns.set(s.uid,{id:s.run.id,root:places.folder(s)});
+   liveRuns.set(s.uid,{id:s.run.id,root:places.folder(s),...turnActivityStart(prompt)});
    m.activity=[];m.text='';delete m.streamed;
    if(batch)s.batchRunning=true;
    trackHostTurn(s,m,null,prompt,null,!!s.localId).finally(()=>{if(batch){delete s.batchRunning;save()}});

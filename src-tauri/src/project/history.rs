@@ -140,6 +140,24 @@ pub(crate) fn readable(path: &str) -> bool {
             .split('/')
             .all(|p| !p.is_empty() && p != "." && p != ".." && !protected(p))
 }
+/// One page of ordinary tracked files in a registered sibling repository.
+/// Use Git's index rather than traversing untracked files or directory links.
+pub(crate) fn member_files(dir: &Path, prefix: &str, skip: usize) -> Result<Value> {
+    if !dir.join(".git").exists() || !prefix.is_empty() && !readable(prefix) {
+        return Err(GONE.into());
+    }
+    let mut args = vec!["ls-files", "--stage", "-z", "--"];
+    if !prefix.is_empty() { args.push(prefix); }
+    let page = git(dir, &args, 8 * 1024 * 1024)?;
+    let mut files: Vec<_> = page.data.split_inclusive(|b| *b == 0).filter_map(|row| {
+        let (meta, name) = std::str::from_utf8(row.strip_suffix(&[0])?).ok()?.split_once('\t')?;
+        (matches!(meta.split_whitespace().next(), Some("100644" | "100755"))
+            && meta.ends_with(" 0") && readable(name) && name.len() <= 512).then_some(name)
+    }).skip(skip).take(81).collect();
+    let next = (files.len() > 80).then(|| skip + 80);
+    files.truncate(80);
+    Ok(json!({"files":files,"next":next,"truncated":page.clipped}))
+}
 /// What a commit has at one path.
 #[derive(PartialEq)]
 pub(super) struct Leaf {

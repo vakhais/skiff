@@ -104,6 +104,48 @@ impl Lab {
 }
 
 #[test]
+fn main_reads_only_shared_tracked_project_members_without_dispatch() {
+    let lab = Lab::new();
+    let h = &lab.h;
+    h.store.lock().unwrap().db.execute(
+        "INSERT OR REPLACE INTO docs(key,value,rev,at,device) VALUES(?1,?2,1,1,'local')",
+        params![crate::host::transcript::DOCUMENT, json!({"repoGroups":[{"ids":&lab.repos[..3]}]}).to_string()]
+    ).unwrap();
+    let mut who = material::Asker {
+        session:lab.sid.clone(), room:lab.sid.clone(), parent:None, run:id(), request:id(),
+        device:PEER.into(), worker:false, cites:vec![], by:"main".into(),
+        workspace:json!({"session":lab.sid,"project":lab.repos[0],"agent":true,"tier":4}),
+    };
+    let read = |who: &material::Asker, args: Value| material::call(h, who, material::READ, &args);
+    let list = json!({"ref":"repositories"});
+    assert!(read(&who, list.clone()).is_err());
+    {
+        let mut r = h.remote.lock().unwrap();
+        let d = r.devices.get_mut(PEER).unwrap();
+        d["fileRead"] = json!(true);
+        d["gitRead"] = json!(true);
+    }
+    let result = read(&who,list.clone()).unwrap();
+    assert_eq!(result["repositories"].as_array().unwrap().len(),2);
+    let repo = format!("repo:{}",lab.repos[1]);
+    let api = lab.dir.path().join("api");
+    std::fs::write(api.join("private.txt"),"local").unwrap();
+    std::fs::write(api.join(".env"),"hidden").unwrap();
+    git(&api,&["add","-f",".env"]);
+    assert_eq!(read(&who,json!({"ref":repo})).unwrap()["files"],json!(["a.txt"]));
+    assert_eq!(read(&who,json!({"ref":repo,"path":"a.txt","file":true})).unwrap()["text"],"one\n");
+    for path in ["private.txt",".env","../web/a.txt",".git/config"] {
+        assert!(read(&who,json!({"ref":repo,"path":path,"file":true})).is_err());
+    }
+    assert!(read(&who,json!({"ref":format!("repo:{}",lab.repos[3])})).is_err());
+    who.worker=true;
+    assert!(read(&who,list.clone()).is_err());
+    who.worker=false;
+    h.remote.lock().unwrap().devices.get_mut(PEER).unwrap()["gitRead"]=json!(false);
+    assert!(read(&who,json!({"ref":repo,"path":"a.txt","file":true})).is_err());
+}
+
+#[test]
 fn current_team_instructions_match_the_window_and_application_gate() {
     assert!(crate::host::intent::routing_preamble("다섯으로 나눕니다."));
     assert!(!crate::host::intent::routing_preamble("금액을 둘로 나눠 표시해요."));

@@ -199,7 +199,7 @@ function peerHistory(i){
    const line=m.me?
    '<article data-row="'+(remaining+k)+'" class="mine row"><div class="userBlock"><div class="utter">'+esc(m.text||'첨부 자료')+'</div><div class="stamp row">'+recovery.stamp(t,m)+esc(m.time||'')+'</div></div></article>':
    '<article data-row="'+(remaining+k)+'" class="reply'+(m.error?' isWarn':m.streaming?' live':'')+'"><i class="turnNode"></i><div class="col"><div class="row sender">'+agentMark(t,m)+'<b>'+esc(agentLabel(t,m))+'</b>'+recovery.count(m)+'<time>'+esc(m.time||'')+'</time></div>'+
-    renderReply(m,liveRuns.get(t.uid)?.progress)+(t.provider?agentActivity(seen(m))+changeSummary(m,'peer',restores.head(t,m.runId,m.workspaceChanges?.record)):'')+
+    renderReply(m,liveRuns.get(t.uid)?.activityHint)+(t.provider?agentActivity(seen(m))+changeSummary(m,'peer',restores.head(t,m.runId,m.workspaceChanges?.record)):'')+
     (m.error?(diagnosticText(m)?'<div class="peerError mono">'+esc(diagnosticText(m))+'</div>':'')+btn('jump:'+i+':'+t.messages.indexOf(m),'오류 원문','flatBtn'):'')+recovery.row(t,m,start+k)+'</div></article>';
    return m.streaming?line+linked:linked+line
   }).join('')+

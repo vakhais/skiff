@@ -66,9 +66,9 @@ const renderReply=(()=>{
  };
  return (m,progress)=>{
   // Keep a replaceable stream target without inventing an assistant message.
-  if(m.streaming&&!m.streamed)return progress
-   ? '<small data-stream role="status" class="muted">'+esc(progress)+'</small>'
-   : '<span hidden data-stream></span>';
+  const hint=progress!==null&&m.streaming&&!m.startupRetry?.waiting&&!m.open?.size&&!m.activity?.some(a=>a.kind&&!a.status)?progress||m.activityHint:'';
+  const line=hint?'<div class="row turnActivity" role="status">'+ic('Activity',13)+'<span class="cut">'+esc(hint)+'</span></div>':'';
+  if(m.streaming&&!m.streamed)return line?'<div data-stream>'+line+'</div>':'<span hidden data-stream></span>';
   const raw=String(m.text||'');
   if(m.error)return '<p>'+esc(raw)+'</p>';
   const old=cache.get(m);
@@ -76,6 +76,7 @@ const renderReply=(()=>{
   let content;
   try{if(raw.length<=(m.streaming?32000:256000))content=md.render(raw,{streaming:m.streaming})}catch{}
   const html='<div class="markdown"'+(m.streaming?' data-stream':'')+'>'+(content??'<p class="plainReply">'+esc(raw)+'</p>')+'</div>';
+  if(line)return '<div data-stream>'+html.replace(' data-stream','')+line+'</div>';
   if(!m.streaming)cache.set(m,{raw,html});
   return html
  }

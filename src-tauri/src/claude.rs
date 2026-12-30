@@ -397,6 +397,10 @@ fn progress_kind(name: &str) -> Option<&'static str> {
     match name {
         "Bash" | "PowerShell" => Some("execute"),
         "Task" | "Agent" => Some("agent"),
+        "Read" => Some("read"),
+        "Glob" | "Grep" => Some("search"),
+        "WebSearch" | "WebFetch" => Some("webSearch"),
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => Some("edit"),
         _ if name.starts_with("mcp__") => Some("mcpToolCall"),
         _ => None,
     }
@@ -585,6 +589,7 @@ pub(crate) fn exchange(
                 limited = true;
                 event(json!({"limit":{"resetsAt":m["rate_limit_info"]["resetsAt"]}}))
             }
+            Some("agent_wait") => event(crate::agent::tool_activity("claude-background","agent",m["active"]!=true,&Value::Null).unwrap()),
             Some("delta") if m["text"].is_string() => {
                 text.push_str(m["text"].as_str().unwrap());
                 event(json!({"delta":m["text"]}))
@@ -597,7 +602,10 @@ pub(crate) fn exchange(
                             tools.insert(id.to_owned(), (name.to_owned(), b["input"].clone()));
                             // Known before its result: a run that is cut off
                             // here may have done it.
-                            if let Some(e) = progress_kind(name).and_then(|kind| crate::agent::tool_progress(id, kind, false)) {
+                            let input = if name.starts_with("mcp__") {
+                                json!({"tool":name,"ref":b["input"]["ref"]})
+                            } else { Value::Null };
+                            if let Some(e) = progress_kind(name).and_then(|kind| crate::agent::tool_activity(id, kind, false, if input.is_null() { &b["input"] } else { &input })) {
                                 ok &= event(e);
                             }
                         }

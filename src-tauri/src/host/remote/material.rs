@@ -1,6 +1,7 @@
 //! What an agent looks up by itself while it works on a request (F4): earlier
-//! turns and the project note. Code is read with the provider's own tools in
-//! the folder of the run, so it is not repeated here.
+//! turns and the project note. The main can use the same allowance to read
+//! tracked files of another permitted project member. The current checkout
+//! stays with the provider's own tools.
 //!
 //! The host decides the scope anew for every call. A search of the user, its
 //! results and its grants never come here. All runs of one request share one
@@ -10,6 +11,7 @@ use std::collections::BTreeSet;
 
 #[cfg(test)]
 mod tests;
+mod members;
 
 pub(in crate::host) const SEARCH: &str = "search_context";
 pub(in crate::host) const READ: &str = "read_context";
@@ -574,6 +576,21 @@ fn spent() -> Value {
 /// a grant that ends is seen before the text leaves. The caller checks its
 /// lease once more after this.
 pub(in crate::host) fn call(h: &Host, who: &Asker, op: &str, a: &Value) -> R<Value> {
+    if op == READ && a["ref"].as_str().is_some_and(|s| s == "repositories" || s.starts_with("repo:")) {
+        if !a.as_object().is_some_and(|obj| obj.keys().all(|k| matches!(k.as_str(), "ref" | "from" | "path" | "file"))) {
+            return Err(WRONG.into());
+        }
+        // Don't hold the store lock during filesystem I/O. Account for
+        // concurrent lookups under the same request before returning data.
+        let reply = members::read(h, who, a)?;
+        let store = h.store.lock().unwrap();
+        let size = reply.to_string().len();
+        if size > left(&store.db, &who.request)?.bytes {
+            return Ok(spent());
+        }
+        spend(&store.db, &who.request, 0, size)?;
+        return Ok(reply);
+    }
     let r = h.remote.lock().unwrap();
     let store = h.store.lock().unwrap();
     let db = store.db.unchecked_transaction().map_err(err)?;

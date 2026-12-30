@@ -6,6 +6,39 @@ pub(super) mod limit;
 mod manual;
 mod retry;
 type R<T> = Result<T, String>;
+
+// Size the actual JSON (including escaping). Keep conclusions when the final
+// answer really doesn't fit, and leave room for the summary instructions.
+pub(super) fn fit_reports(reports: &mut [Value], budget: usize) {
+    while serde_json::to_vec(&reports).unwrap_or_default().len() > budget {
+        let mut texts = Vec::new();
+        for report in reports.iter_mut() {
+            if report["results"].is_array() {
+                texts.extend(report["results"].as_array_mut().unwrap().iter_mut());
+            } else if report["reply"].is_string() {
+                texts.push(&mut report["reply"]);
+            }
+        }
+        let Some(Value::String(s)) = texts.into_iter().max_by_key(|v| v.as_str().map_or(0, str::len)) else {break};
+        if s.len() <= 128 {break}
+        let head = s.floor_char_boundary(s.len()*2/5);
+        let tail = s.ceil_char_boundary(s.len()*3/5);
+        s.replace_range(head..tail,"\n[… 중간 생략 …]\n");
+    }
+}
+
+#[test]
+fn summary_preserves_reports_and_bounds_oversize_unicode() {
+    let mut reports = [json!({"reply":"가".repeat(8533)}),json!({"results":["나".repeat(6793)]})];
+    let original = reports.clone();
+    fit_reports(&mut reports,60000);
+    assert_eq!(reports,original);
+    reports[1]["results"][0] = json!(format!("시작{}끝", "🧪\n".repeat(25000)));
+    fit_reports(&mut reports,16000);
+    let clipped = reports[1]["results"][0].as_str().unwrap();
+    assert!(clipped.starts_with("시작") && clipped.ends_with("끝") && clipped.contains("생략"));
+    assert!(serde_json::to_vec(&reports).unwrap().len()<=16000);
+}
 fn key(v: &Value) -> R<&str> {
     v.as_str()
         .filter(|s| uuid::Uuid::parse_str(s).is_ok())
@@ -378,6 +411,7 @@ impl Host {
         let workers = p["workers"].as_array().unwrap();
         let lanes = p["lanes"].as_array().unwrap();
         let mut replies = json!({});
+        let mut originals = json!({});
         let mut waiting = Vec::new();
         // Turned down because their plan is used up.
         let mut limited = Vec::new();
@@ -393,6 +427,7 @@ impl Host {
                 };
                 if let Some(reply) = found {
                     replies[run] = json!(reply.chars().take(1800).collect::<String>());
+                    originals[run] = Value::String(reply);
                     if !out["started"].as_array().unwrap().contains(&json!(run)) {
                         out["started"].as_array_mut().unwrap().push(json!(run));
                     }
@@ -479,7 +514,8 @@ impl Host {
             for run in started {
                 match self.multi_wait(id, out["attempts"][&run].as_str().unwrap_or(&run)) {
                     Ok(reply) => {
-                        replies[&run] = json!(reply.chars().take(1800).collect::<String>())
+                        replies[&run] = json!(reply.chars().take(1800).collect::<String>());
+                        originals[&run] = Value::String(reply);
                     }
                     Err(e) if e == agent::LIMIT_REACHED => limited.push(run),
                     Err(e) => failure = Some(e),
@@ -517,7 +553,7 @@ impl Host {
             for w in workers.iter().filter(|w| &w["turn"]["workspace"]["project"] == project) {
                 let run = key(&w["turn"]["run"])?;
                 let reply = &replies[run];
-                replies_for_summary.push(reply);
+                replies_for_summary.push(&originals[run]);
                 let mut inputs = Vec::new();
                 for after in w["after"].as_array().ok_or("선행 작업 누락")? {
                     let dep = key(after)?;
@@ -540,6 +576,7 @@ impl Host {
             let data = json!({"tasks":tasks,"inputs":inputs,"stat":stat.chars().take(4000).collect::<String>()});
             self.check_lane(id, p, out, lane, &data, recovering)?;
         }
+        fit_reports(&mut reports,56000usize.saturating_sub(p["goal"].to_string().len()));
         out["reports"] = json!(reports);
         self.commit_multi(id, p, out, false)
     }

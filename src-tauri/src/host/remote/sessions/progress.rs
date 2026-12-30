@@ -128,21 +128,24 @@ pub(super) fn overlay(h: &Host, remote: &Remote, rows: &mut [Value]) -> R<()> {
                      WHEN json_type(body,'$.done')='object' THEN '중단'
                      WHEN EXISTS(SELECT 1 FROM approvals WHERE run=?1 AND session=?2 AND decision IS NULL AND json_type(body,'$.question')='object') THEN '질문 대기'
                      WHEN EXISTS(SELECT 1 FROM approvals WHERE run=?1 AND session=?2 AND decision IS NULL) THEN '승인 대기'
-                     ELSE '실행 중' END FROM events
+                     ELSE '실행 중' END, json_extract(body,'$.progress.action') FROM events
                  WHERE run=?1 AND session=?2 AND seq>?3 AND NOT EXISTS(
                      SELECT 1 FROM events WHERE run=?1 AND session=?2 AND seq<=?3)
                  ORDER BY seq DESC LIMIT 1", params![run,uid,floor],
-                |q| q.get::<_,String>(0)).optional().map_err(err)?;
+                |q| Ok((q.get::<_,String>(0)?,q.get::<_,Option<String>>(1)?))).optional().map_err(err)?;
             let limit = &out["limit"][original];
             let waiting = state == "multi" && limit["run"] == run && limit["decision"] == "wait";
             if waiting && limit["reset"].is_number() {
                 row["waitsUntil"] = limit["reset"].clone();
                 row["status"] = json!("재개 대기");
-            } else if let Some(mut label) = event {
+            } else if let Some((mut label, action)) = event {
                 if phase == "interrupted" && label != "완료" {
                     label = "중단".into();
                 }
                 row["waitsUntil"] = Value::Null;
+                if label == "실행 중" {
+                    row["activityHint"] = json!(action);
+                }
                 row["status"] = json!(label);
             } else if phase == "interrupted" {
                 row["waitsUntil"] = Value::Null;

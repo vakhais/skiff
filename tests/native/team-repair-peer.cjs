@@ -9,6 +9,8 @@
 // Add --during team (one repo), multi (one writer in two) or group (both
 // repositories edited in one request) for a peer question and queued correction, or --during
 // steer for an instruction sent while a command is running.
+// --during overview uses four Lab repos and compares the same first question
+// in both WebViews. --during overview-sonnet explicitly selects Claude Sonnet.
 const {run,box,boot,clean}=require('./team-repair.cjs');
 const cp=require('node:child_process'),readline=require('node:readline'),assert=require('node:assert/strict');
 const {randomInt}=require('node:crypto');
@@ -66,6 +68,26 @@ async function role(program,send){
   },poll,close:async()=>{}}});
  }finally{input.close()}
 }
+// A matching transcript doesn't prove that both views showed the same work.
+// Ignore timing (different machine clocks), retain every transition, including
+// clears. A fast start/stop may be coalesced without losing the task itself.
+function compareOverview(host,viewer){
+ const transitions=m=>m.actions.map(([,action])=>action);
+ const categories=m=>new Set(transitions(m).filter(Boolean).map(a=>a.replace(/ · .*$/,'').replace(/ 중$/,'')));
+ const a=categories(host),b=categories(viewer);
+ for(const m of [host,viewer]){
+  assert.ok(!m.worker&&m.clear&&m.clock&&m.mark&&m.chars>0,'direct turn with provider, timer and settled state');
+  assert.ok(m.firstText!=null&&m.done>=m.firstText,'answer timing');
+  assert.equal(m.actions[0]?.[1],'프로젝트 구조와 주요 기능 파악 중','visible purpose before first tool');
+  assert.ok(m.actions[0][0]<500&&m.actions[0][0]<m.firstText,'no initial blank');
+  assert.ok(m.actions.every(([,hint])=>!hint.includes('응답 대기 중')),'no synthetic wait')
+ }
+ return {
+  sameTransitions:JSON.stringify(transitions(host))===JSON.stringify(transitions(viewer)),
+  ownerOnly:[...a].filter(x=>!b.has(x)),viewerOnly:[...b].filter(x=>!a.has(x)),
+  bothStreamed:host.stream&&viewer.stream
+ }
+}
 async function main(){
  const root=process.env.SKIFF_QA_MAC_ROOT,owner=process.argv[2];
  assert.match(root||'',/^\/[A-Za-z0-9_.\/-]+$/);
@@ -86,7 +108,7 @@ async function main(){
   flags.push('--effort',provider);
   if(process.argv.includes('--during')){
    const scenario=process.argv[process.argv.indexOf('--during')+1];
-   assert.ok(['steer','team','choice','multi','group'].includes(scenario),'unknown live interaction');
+   assert.ok(['steer','team','choice','multi','group','overview'].includes(scenario)||(scenario==='overview-sonnet'&&provider==='claude'),'unknown live interaction');
    flags.push('--during',scenario)
   }
  }
@@ -108,9 +130,11 @@ async function main(){
   return {sub,wait:new Promise(resolve=>sub.on('exit',resolve))}
  };
  const host=start('host',owner==='mac'),peer=start('observe',owner!=='mac');
+ const overview=effort&&flags.some(flag=>flag==='overview'||flag==='overview-sonnet');
  for(const [from,to] of [[host,peer],[peer,host]]){
   const rl=readline.createInterface({input:from.sub.stdout});
   rl.on('line',s=>{
+   if(overview&&s.startsWith('RESULT metrics '))from.metrics=JSON.parse(s.slice('RESULT metrics '.length));
    if(s.startsWith('@'))to.sub.stdin.write(s.slice(1)+'\n');
     else if(s.startsWith('RESULT')||s.startsWith('peer ')||s.startsWith('CHECK {"stage":'))console.log((first||effort)&&from===peer?(owner==='mac'?'windows':'mac'):owner,s);
   });
@@ -120,6 +144,11 @@ async function main(){
   else rl.on('close',()=>to.sub.stdin.end());
  }
  assert.deepEqual(await Promise.all([host.wait,peer.wait]),[0,0]);
+ if(overview){
+  const comparison=compareOverview(host.metrics,peer.metrics);
+  console.log('RESULT progress comparison',JSON.stringify(comparison));
+  assert.ok(comparison.sameTransitions,'progress changed differently on the two devices')
+ }
 }
 (process.argv[2]==='--role'?role(process.argv[3],obj=>console.log('@'+JSON.stringify(obj))):main())
  .catch(e=>{

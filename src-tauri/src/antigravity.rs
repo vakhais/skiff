@@ -723,7 +723,7 @@ pub(crate) fn exchange(
                         let done = matches!(u["status"].as_str(), Some("completed") | Some("failed"));
                         if root.is_some() && (done || !had_kind) && !logged.contains(id) {
                             let kind=if named_mcp(call).is_some(){"mcpToolCall"}else{call["kind"].as_str().unwrap_or("")};
-                            if let Some(update) = crate::agent::tool_progress(id,kind,done) {
+                            if let Some(update) = crate::agent::tool_activity(id,kind,done,&call["rawInput"]) {
                                 if !event(update) { return Err("stopped".into()); }
                             }
                         }

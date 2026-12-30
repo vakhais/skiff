@@ -726,7 +726,7 @@ pub(crate) fn exchange_with(
         {
             let item = &p["item"];
             if let (Some(id), Some(kind)) = (item["id"].as_str(), item["type"].as_str()) {
-                if let Some(update) = crate::agent::tool_progress(id, kind, v["method"] == "item/completed") {
+                if let Some(update) = crate::agent::tool_activity(id, kind, v["method"] == "item/completed", item) {
                     if !event(update) { return Err("stopped".into()); }
                 }
             }

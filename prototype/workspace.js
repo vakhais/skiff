@@ -198,7 +198,7 @@ function replySender(mark,byline,worker,time,copy){
   (time?'<time>'+esc(time)+'</time>':'')+(copy?ib(copy,'Copy','답변 복사','flatIc end copy',12):'')+'</div>'
 }
 window.setInterval(()=>{
- if(!liveRuns.size&&!remoteUI.current()?.run)return;
+ if(!liveRuns.size&&!remoteUI.current()&&!(cur()?.team&&teamBusy(cur())))return;
  for(const el of document.querySelectorAll('#history [data-turn-start]'))
   el.textContent=turnTime(Date.now()-Number(el.dataset.turnStart))
 },1000);
@@ -265,7 +265,7 @@ function message(m,j){
  const warnReply=!!m.error||(s.parent!==null&&lastFailure(s));
  return `<article class="reply${warnReply?' isWarn':m.streaming?' live':''}"><i class="turnNode"></i><div class="col">
   ${replySender(agentMark(s,m),turnSender(s,m)+recovery.count(m),'',m.time,'copyMsg:'+j)}
-  ${renderReply(m,liveRuns.get(s.uid)?.progress)}
+  ${renderReply(m,liveRuns.get(s.uid)?.waits?null:liveRuns.get(s.uid)?.activityHint)}
   ${recovery.row(s,m,j)||(s.run?.interrupted&&m.runId===s.run.id&&m.outcome==='stopped'?'<div class="traceRow gold">데몬이 종료돼 작업이 중단됐어요. 이미 실행된 명령이 있을 수 있어요.'+btn('recoverTurn:'+s.run.id,'이어서 작업할 초안 작성','softBtn end')+'</div>':'')}
   ${refs?`<div class="refList">${refs}</div>`:''}
   ${sourceButtons(m)}${agentActivity(m)}${changeSummary(m,'chat',restores.head(s,m.runId,m.workspaceChanges?.record),true)}${m.limit?handoffButtons(s,j):''}

@@ -56,7 +56,7 @@ function lab(sessions,more){
   setTimeout:(f,ms)=>ms===750?0:setTimeout(f,Math.min(ms,3)),localStorage:{getItem:()=>null,setItem:noop}};
  const remote=read('remote.js'),end=remote.lastIndexOf(' return {keeps,');
  assert.ok(end>0);
- const page=scope.page([read('scheduler.js'),read('runs.js'),read('codex.js'),read('recovery.js').split('\nfunction recoverText')[0],read('team.js'),remote.slice(0,end)+' return {incoming,adopt,keeps,'+remote.slice(end+' return {keeps,'.length)].join('\n')+
+ const page=scope.page([read('scheduler.js'),read('runs.js'),read('session-sync.js'),read('codex.js'),read('recovery.js').split('\nfunction recoverText')[0],read('team.js'),remote.slice(0,end)+' return {incoming,adopt,keeps,'+remote.slice(end+' return {keeps,'.length)].join('\n')+
   '\nreturn {remoteUI,liveRuns,running,teamBusy,teamAction,teamScope,runTeam,askMain,threadOf,modelOf,agentLabel,watchMulti,resumeTeam,canResumeTeam,workerState,teamBar,agents:list=>agentProviders=list}',given,silent);
  page.agents([{id:'codex',name:'Codex',model:'gpt',ready:true},{id:'claude',name:'Claude Code',model:'opus',ready:false}]);
  return {...page,host,saved,given}
