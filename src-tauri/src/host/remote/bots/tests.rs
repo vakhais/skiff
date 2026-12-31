@@ -26,6 +26,35 @@ fn add_turn(db: &Store, run: &str) {
 }
 
 #[test]
+fn the_executing_room_separates_its_saved_role_from_fresh_and_resumed_requests() {
+    let tmp = tempfile::tempdir().unwrap();
+    let h = host(tmp.path());
+    let mut r = h.remote.lock().unwrap();
+    r.identity(&h).unwrap();
+    r.computer = true;
+    r.devices.insert("other".into(), json!({"computer":true}));
+    let bot = item();
+    sessions::catalog(&h, &mut r, &catalog(bot.clone())).unwrap();
+    let store = h.store.lock().unwrap();
+    let turn = |room: &Value, device: &str, task: &str| {
+        let queue::Start::Turn { args, .. } = requests::plan(
+            &h, &r, &store, room, SID, device, task, Value::Null, "sample-turn",
+        ).unwrap() else { panic!("role should not trigger delegation") };
+        assert_eq!(args["display"], task);
+        assert_eq!(args["prompt"], task);
+        assert_eq!(args["botProfile"], room["instruction"]);
+        assert!(args.get("routine").is_none());
+        args["prior"].clone()
+    };
+    let room = &r.rooms[SID];
+    assert!(turn(room, "local", "Check the page").is_null());
+    add_turn(&store, "first");
+    assert_eq!(turn(room, "other", "Which page?"), "handle-first");
+    // Older catalogs only marked bot ownership with the scope prefix.
+    assert_eq!(turn(&bot, "local", "What did you see?"), "handle-first");
+}
+
+#[test]
 fn only_the_current_home_can_grant_workers_and_paired_connections_to_topics() {
     let tmp = tempfile::tempdir().unwrap();
     let h = host(tmp.path());

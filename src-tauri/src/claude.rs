@@ -408,7 +408,7 @@ fn progress_kind(name: &str) -> Option<&'static str> {
 pub(crate) fn exchange(
     model: &str,
     effort: Option<&str>,
-    prompt: String,
+    prompt: crate::agent::TurnPrompt,
     images: &[String],
     mode: Mode,
     prior: Option<String>,
@@ -436,7 +436,10 @@ pub(crate) fn exchange(
     if let Some(servers)=mode.servers() {
         start["mcpServers"]=json!(servers);
     }
-    start["prompt"] = crate::agent::prompt_content(crate::agent::ImageFormat::Claude, &prompt, images);
+    if let Value::String(rules) = &mut start["rules"] {
+        prompt.apply_policy(rules);
+    }
+    start["prompt"] = prompt.content(crate::agent::ImageFormat::Claude, images, None);
     start["cwd"] = json!(plain(&dir));
     start["claude"] = json!(claude_path()?);
     start["model"] = json!(model);
@@ -692,7 +695,7 @@ mod tests {
     #[ignore = "uses the Claude Code sign-in on a temporary fixture"]
     fn live_steer() {
         crate::agent::live_steer(|mode, prompt, event, steer| {
-            exchange("haiku", None, prompt, &[], mode, None, 0, || false, event, |_| None, steer)
+            exchange("haiku", None, prompt.into(), &[], mode, None, 0, || false, event, |_| None, steer)
         });
     }
     #[test]

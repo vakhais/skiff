@@ -547,7 +547,7 @@ pub(crate) fn exchange(
     event: impl FnMut(Value) -> bool,
     decide: impl FnMut(&str) -> Option<Value>,
 ) -> Result<String, String> {
-    exchange_with(DEFAULT_MODEL, None, prompt, &[], mode, prior, 0, cancelled, event, decide, || None)
+    exchange_with(DEFAULT_MODEL, None, prompt.into(), &[], mode, prior, 0, cancelled, event, decide, || None)
 }
 /// Starts Codex App Server over stdio in `dir`, reading its lines on a thread.
 // A new working folder may be untrusted at config/read, then accepted when
@@ -592,7 +592,7 @@ fn server(dir: &Path, extra: &[&str], cancelled: &dyn Fn() -> bool) -> Result<(P
 pub(crate) fn exchange_with(
     model: &str,
     effort: Option<&str>,
-    prompt: String,
+    prompt: crate::agent::TurnPrompt,
     images: &[String],
     mode: Mode,
     prior: Option<String>,
@@ -887,6 +887,9 @@ pub(crate) fn exchange_with(
                     None => json!({"cwd":dir,"model":model,"sandbox":"read-only","approvalPolicy":if matches!(mode, Mode::ToolChat(_)) {"untrusted"} else {"never"},"config":config,
                         "developerInstructions":if mode.scheduled() || matches!(mode, Mode::ToolChat(_)) {mode.turn_rules("", "skiff_ask_user")} else {"Text chat only. Do not use tools, access files, or execute commands.".to_owned()}}),
                 };
+                if let Value::String(rules) = &mut params["developerInstructions"] {
+                    prompt.apply_policy(rules);
+                }
                 if model == DEFAULT_MODEL {
                     params.as_object_mut().unwrap().remove("model");
                 }
@@ -914,7 +917,7 @@ pub(crate) fn exchange_with(
                 if !event(json!({"thread":thread})) {
                     return Err("stopped".into());
                 }
-                let blocks = crate::agent::prompt_content(crate::agent::ImageFormat::Codex, &prompt, images);
+                let blocks = prompt.content(crate::agent::ImageFormat::Codex, images, None);
                 let mut params = json!({"threadId":thread,"input":blocks});
                 match &mode {
                     Mode::Propose => params["outputSchema"] = crate::project::schema(),
@@ -1975,7 +1978,7 @@ rl.on('line',l=>{let m;try{m=JSON.parse(l)}catch{return}
     #[ignore = "uses ChatGPT subscription on a temporary fixture"]
     fn live_steer() {
         crate::agent::live_steer(|mode, prompt, event, steer| {
-            exchange_with(DEFAULT_MODEL, None, prompt, &[], mode, None, 0, || false, event, |_| None, steer)
+            exchange_with(DEFAULT_MODEL, None, prompt.into(), &[], mode, None, 0, || false, event, |_| None, steer)
         });
     }
     #[test]

@@ -585,7 +585,7 @@ fn session_mode(plan: bool, tier: u8) -> &'static str {
 
 pub(crate) fn exchange(
     model: &str,
-    prompt: String,
+    prompt: crate::agent::TurnPrompt,
     images: &[String],
     mode: Mode,
     prior: Option<String>,
@@ -620,13 +620,14 @@ pub(crate) fn exchange(
         return Err("이전 AGY 기본 프로필은 파일 승인 요청을 보장하지 않습니다. 기존 대화는 자동 승인 또는 전체 액세스로 이어갈 수 있습니다.".into());
     }
     let mut rules = rules;
+    prompt.apply_policy(&mut rules);
     if mode.automatic_lookup("delegate_work") {
         // AGY may see only the MCP tool name on resume. An empty discovery
         // call is not a request to start a worker.
         rules.push_str(r#" When delegating, use call_mcp_tool with {"ServerName":"skiff_connections","ToolName":"delegate_work","Arguments":{"tasks":["<complete task including the requested computer and URL>"]}}. Each assignment is one string. Never omit Arguments. Only if pending > 0 use {"ServerName":"skiff_connections","ToolName":"worker_results","Arguments":{"batch":"<returned batch id>"}}. If the user assigns a website to a worker, let that worker open it."#);
     }
     if mode.remote_browser()
-        && (prompt.contains("https://") || prompt.contains("http://")) {
+        && (prompt.text.contains("https://") || prompt.text.contains("http://")) {
         // Supply the specific MCP input contract up front. The CLI can still
         // consult the full declaration when required by its own instructions.
         rules.push_str(r#" When opening the remote browser yourself, the complete call_mcp_tool input is {"ServerName":"skiff_connections","ToolName":"browser_action","Arguments":{"connection":"remote-browser:<exact alias>","action":"open","url":"<full URL>"}}. This returns visible text and controls."#);
@@ -645,8 +646,7 @@ pub(crate) fn exchange(
     rpc.call("session/set_model", selection, 60)?;
     #[cfg(feature = "smoke")]
     event(json!({"effortProbe":{"model":selected}}));
-    let text_in = if appended { prompt } else { format!("{rules}\n\n{prompt}") };
-    let content = crate::agent::prompt_content(crate::agent::ImageFormat::Acp, &text_in, images);
+    let content = prompt.content(crate::agent::ImageFormat::Acp, images, (!appended).then_some(rules.as_str()));
     if !event(json!({"sending":true})) {
         return Err("stopped".into());
     }
@@ -989,7 +989,7 @@ mod tests {
                 };
                 let mut sid = None;
                 let mut asked = false;
-                let result = exchange("gemini-4-neon-high", prompt, &[], Mode::Agent {tools: None, root:root.clone(),plan,tier}, prior.clone(), 0,
+                let result = exchange("gemini-4-neon-high", prompt.into(), &[], Mode::Agent {tools: None, root:root.clone(),plan,tier}, prior.clone(), 0,
                     || false, |v| { asked |= v["approval"]["kind"]=="fileChange"; if let Some(id)=v["thread"].as_str(){sid=Some(id.to_owned())} true }, |_|Some(json!("decline")));
                 println!("tier={tier} plan={plan} asked={asked} auto={}",std::fs::read_to_string(&file).unwrap().trim()=="AUTO");
                 let reply=result.unwrap();

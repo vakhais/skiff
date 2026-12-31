@@ -1743,6 +1743,10 @@ impl Host {
         }
         let slot=args["slot"]==true;
         let scheduled = slot && args["routine"] == true && device == "local" && !side;
+        let turn_context = agent::TurnContext {
+            scheduled,
+            bot_profile: args["botProfile"].as_str().filter(|_| remote && !side).map(str::to_owned),
+        };
         // Decided before anything is registered, so no provider can start in
         // the original while its own folder is missing.
         let free = || if changes::taken_by(&self.store.lock().unwrap().db, &args["workspace"]) { Err(changes::refusal(queued)) } else { Ok(()) };
@@ -1883,7 +1887,7 @@ impl Host {
                         } else if remote || by!="local" || room.as_ref().is_some_and(|g|g.device!="local") {
                             mcp::Origin::Peer(room.as_ref(),false)
                         } else {mcp::Origin::Local};
-                        let said = mcp::chat(&host, request, origin, tools.as_ref(), &images, scheduled, &|mut v| {
+                        let said = mcp::chat(&host, request, origin, tools.as_ref(), &images, turn_context, &|mut v| {
                             if scheduled { approvals::scheduled_deadline(&mut v, approvals::millis()); }
                             // A lost piece of text is a gap. A lost request would
                             // leave the run waiting for nobody.

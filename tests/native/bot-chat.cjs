@@ -110,9 +110,10 @@ async function run(){
    const seen=calls();
    assert.equal(seen.length,3);
    for(const a of seen){
-    assert.match(a.prompt,/BOT_RULE_/);assert.doesNotMatch(a.prompt,/OLD_LOCAL_ONLY|PRIVATE_DRAFT/);
+    assert.doesNotMatch(a.prompt,/BOT_RULE_|BOT_MEMO_|OLD_LOCAL_ONLY|PRIVATE_DRAFT/);
+    assert.match(a.botProfile,/BOT_RULE_/);assert.doesNotMatch(a.botProfile,/OLD_LOCAL_ONLY|PRIVATE_DRAFT/);
     assert.equal(a.prior,null);assert.equal(a.tier,null);
-    assert.equal(a.prompt.includes('BOT_MEMO_'),a.provider==='claude')
+    assert.equal(a.botProfile.includes('BOT_MEMO_'),a.provider==='claude')
    }
   }
   if(pair){
@@ -145,12 +146,16 @@ async function run(){
    }
    assert.equal(records().filter(a=>a.decision==='decline').length,1);
    assert.equal(seen.length,10);
+   for(const a of seen){
+    assert.doesNotMatch(a.prompt,/BOT_RULE_|BOT_MEMO_|OLD_LOCAL_ONLY|PRIVATE_DRAFT/);
+    assert.match(a.botProfile,/BOT_RULE_/);
+    assert.equal(a.scheduled,false,'only a scheduler slot may change the turn mode')
+   }
    assert.equal(seen.filter(a=>a.prompt.includes('ROUTINE_RUN')).length,1);
    const linked=seen.filter(a=>a.tier!==null);
    assert.equal(linked.length,3);
    for(const a of linked){
     assert.equal(a.tier,2);assert.equal(fs.realpathSync.native(a.root),fs.realpathSync.native(repo));
-    assert.match(a.prompt,/BOT_RULE_/)
    }
   }
   console.log('Bot chat checks passed',live?'live':'scripted',pair?'paired':'local')

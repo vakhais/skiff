@@ -2468,7 +2468,7 @@ pub(super) fn delegate_turn(
                         let tools = super::tools::bind_shared(&host, &direct_req, room_tools.as_ref(), None);
                         let res = host.noted(&pinned_workspace, &run_id, || {
                             host.tell(&pinned_workspace, &session, &run_id, &device, &mut direct_req.prompt);
-                            super::mcp::chat(&host, direct_req, super::mcp::Origin::Peer(room_tools.as_ref(),false), tools.as_ref(), &images,false,&|v| {
+                            super::mcp::chat(&host, direct_req, super::mcp::Origin::Peer(room_tools.as_ref(),false), tools.as_ref(), &images,Default::default(),&|v| {
                                 let asks = super::approvals::asks(&v);
                                 (host.publish(&session, &run_id, v) || !asks) && !is_cancelled()
                             })
@@ -2604,7 +2604,7 @@ pub(super) fn delegate_turn(
                                 effort: if handed { None } else { spec.effort.clone() },
                             };
                             let tools = super::tools::bind_shared(&host, &w_req, room_tools.as_ref(), Some(&run_id));
-                            let w_res = host.noted(&worker_workspace, &worker_run, || super::mcp::chat(&host, w_req, super::mcp::Origin::Peer(room_tools.as_ref(),true), tools.as_ref(), &[],false,&|mut v| {
+                            let w_res = host.noted(&worker_workspace, &worker_run, || super::mcp::chat(&host, w_req, super::mcp::Origin::Peer(room_tools.as_ref(),true), tools.as_ref(), &[],Default::default(),&|mut v| {
                                 // The desktop observes the parent run. Route only requests and
                                 // their resolution to it, leaving every reply, thread id and
                                 // delta on the worker. The child still owns the decision.

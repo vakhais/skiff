@@ -132,7 +132,11 @@ async function run(){
   if(!live){
    const calls=fs.readFileSync(path.join(fake,'calls'),'utf8').trim().split('\n').map(s=>JSON.parse(s)).filter(v=>v.prompt);
    assert.equal(calls.length,3);
-   for(const v of calls)assert.ok(!v.prior&&v.prompt.includes('BOT_RULE_'));
+   for(const v of calls){
+    assert.ok(!v.prior&&v.scheduled);
+    assert.doesNotMatch(v.prompt,/BOT_RULE_|BOT_MEMO_/);
+    assert.match(v.botProfile,/BOT_RULE_/);
+   }
   }
   console.log('Closed app bot schedule checks passed',live?'live':'scripted')
  }catch(error){if(pair)pair.publish('error',true);throw error}

@@ -104,13 +104,13 @@ pub(super) fn chat(
     origin: Origin<'_>,
     builtin: Option<&tools::Binding>,
     images: &[String],
-    scheduled: bool,
+    context: agent::TurnContext,
     send: &(dyn Fn(Value) -> bool + Sync),
 ) -> R<Value> {
     let offered = builtin.filter(|b| b.offered()).map(|b| b.config());
     let role = roles::for_turn(h, &request, origin)?;
     let mut tools = prepare_for(h, &request, origin, offered, role.as_ref())?;
-    if scheduled {
+    if context.scheduled {
         tools.get_or_insert_with(Default::default).scheduled = true;
     }
     let mut guidance = role
@@ -122,7 +122,7 @@ pub(super) fn chat(
         if role.is_some() {
             skills_used = pack.names()
         }
-        let (guide, lookup) = pack.prompt(request.prompt.len() + guidance.len())?;
+        let (guide, lookup) = pack.prompt(request.prompt.len() + context.profile_bytes() + guidance.len())?;
         let kit = tools.get_or_insert_with(Default::default);
         if lookup {
             let binding = builtin.ok_or(
@@ -168,6 +168,7 @@ pub(super) fn chat(
         &h.registry,
         request,
         tools,
+        context,
         images,
         if labels.is_empty() { send } else { &reported },
     );

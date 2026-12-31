@@ -118,6 +118,7 @@ impl Worker<'_> {
             &self.dir.join("registry.json"),
             request,
             Some(kit),
+            Default::default(),
             &[],
             &check,
         );

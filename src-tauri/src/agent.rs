@@ -4,6 +4,8 @@
 //! (`thread`, `delta`, `approval`, `question`, `resolved`, `command`,
 //! `fileChange`, `mcp`, `review`, `note`, `usage`, `progress`).
 pub(crate) mod effort;
+mod input;
+pub(crate) use input::{TurnContext, TurnPrompt};
 
 /// Shared by the three project adapters. Structured or user-specified output
 /// still takes precedence over the conversational default.
@@ -1329,24 +1331,10 @@ pub(crate) fn chat_with_tools(db: &Path, request: ChatRequest, tools:Option<Valu
 
 pub(crate) enum ImageFormat { Codex, Claude, Acp }
 
-/// Build only the ephemeral payload for this turn. Keep the original text-only
-/// Claude wire format and never add base64 to histories, events or retries.
-pub(crate) fn prompt_content(format: ImageFormat, prompt: &str, images: &[String]) -> Value {
-    if matches!(format, ImageFormat::Claude) && images.is_empty() {
-        return json!(prompt);
-    }
-    let mut blocks = vec![json!({"type":"text","text":prompt})];
-    blocks.extend(images.iter().map(|data| match format {
-        ImageFormat::Codex => json!({"type":"image","url":format!("data:image/jpeg;base64,{data}")}),
-        ImageFormat::Claude => json!({"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":data}}),
-        ImageFormat::Acp => json!({"type":"image","mimeType":"image/jpeg","data":data}),
-    }));
-    Value::Array(blocks)
-}
-
 #[test]
 fn prompt_formats_keep_images_in_order() {
     use ImageFormat::*;
+    let prompt_content = |format, text: &str, images: &[String]| TurnPrompt::from(text).content(format, images, None);
     let text = json!([{"type":"text","text":"test"}]);
     assert_eq!(prompt_content(Codex, "test", &[]), text);
     assert_eq!(prompt_content(Acp, "test", &[]), text);
@@ -1361,14 +1349,14 @@ fn prompt_formats_keep_images_in_order() {
 }
 
 pub(crate) fn chat_with_images(db: &Path, request: ChatRequest, tools:Option<Value>, images:&[String], send: &(dyn Fn(Value) -> bool + Sync)) -> Result<Value, String> {
-    chat_prepared(db,request,tools.map(RunTools::native),images,send)
+    chat_prepared(db,request,tools.map(RunTools::native),Default::default(),images,send)
 }
 
-pub(crate) fn chat_prepared(db: &Path, request: ChatRequest, tools:Option<RunTools>, images:&[String], send: &(dyn Fn(Value) -> bool + Sync)) -> Result<Value, String> {
+pub(crate) fn chat_prepared(db: &Path, request: ChatRequest, tools:Option<RunTools>, turn:TurnContext, images:&[String], send: &(dyn Fn(Value) -> bool + Sync)) -> Result<Value, String> {
     let ChatRequest { provider, run, session, prompt, prior, workspace, model, effort } = request;
     let p = self::provider(&provider)?;
     let model = model.unwrap_or_else(|| p.default_model.into());
-    if !valid_model(&model) || prompt.trim().is_empty() || prompt.len() > 64000 || prior.as_deref().is_some_and(|s| !valid_session(s)) {
+    if !valid_model(&model) || prompt.trim().is_empty() || prompt.len() + turn.profile_bytes() > 64000 || prior.as_deref().is_some_and(|s| !valid_session(s)) {
         return Err("요청을 확인해 주세요. 텍스트는 최대 64KB입니다.".into());
     }
     // The executing host checks the frozen choice, including after restart or retry.
@@ -1401,11 +1389,12 @@ pub(crate) fn chat_prepared(db: &Path, request: ChatRequest, tools:Option<RunToo
     // into the checkout, edit CLI settings, or send them to text-only chats.
     let prompt = match tools.as_ref().and_then(|t|t.skill.as_deref()) {
         Some(skill) if agent.is_some() => {
-            if skill.len()+prompt.len()+2>64000 {return Err("스킬과 메시지의 합계는 최대 64KB입니다.".into())}
+            if skill.len()+prompt.len()+turn.profile_bytes()+2>64000 {return Err("스킬과 메시지의 합계는 최대 64KB입니다.".into())}
             format!("{skill}\n\n{prompt}")
         },
         _=>prompt,
     };
+    let prompt = TurnPrompt { text: prompt, context: turn };
     let mut tools = tools;
     if provider=="antigravity" {
         if let (Some((root,_)),Some(kit)) = (&agent,tools.as_mut().filter(|t|t.managed)) {
@@ -1533,7 +1522,7 @@ pub(crate) fn chat_prepared(db: &Path, request: ChatRequest, tools:Option<RunToo
         if let Some(reply) = scripted(db, p.id, (&model, effort.as_deref()), &id, &saved_session, &prompt, prior.as_deref(), images.len(), &mode, &cancelled, &event, &decide, &steer) {
             // As below, for a window that shows what an answer changed.
             #[cfg(feature = "smoke")]
-            if let Some(before) = before.filter(|_| ["[write:", "[half:"].iter().any(|t| prompt.contains(t))) { changed(before); }
+            if let Some(before) = before.filter(|_| ["[write:", "[half:"].iter().any(|t| prompt.text.contains(t))) { changed(before); }
             return reply.map(|text| (text, None));
         }
         let reply = match p.id {
@@ -1627,7 +1616,7 @@ fn held(db: &Path, hold: &str, there: &str) {
 /// started, for a check that uses them itself. Real builds do not contain it.
 #[cfg(any(test, feature = "smoke"))]
 #[allow(clippy::too_many_arguments)]
-fn scripted(db: &Path, provider: &str, choice: (&str, Option<&str>), run: &str, session: &str, prompt: &str, prior: Option<&str>, images: usize, mode: &Mode,
+fn scripted(db: &Path, provider: &str, choice: (&str, Option<&str>), run: &str, session: &str, input: &TurnPrompt, prior: Option<&str>, images: usize, mode: &Mode,
     cancelled: &dyn Fn() -> bool, event: &dyn Fn(Value) -> bool, decide: &dyn Fn(&str) -> Option<Value>, steer: &dyn Fn() -> Option<(String, String)>) -> Option<Result<String, String>> {
     use std::io::Write;
     let dir = db.with_extension("fake");
@@ -1635,7 +1624,8 @@ fn scripted(db: &Path, provider: &str, choice: (&str, Option<&str>), run: &str, 
         return None;
     }
     let (tier, plan, root) = match mode { Mode::Agent { tier, plan, root, .. } => (json!(tier), *plan, Some(root)), _ => (Value::Null, false, None) };
-    let call = json!({"provider":provider,"model":choice.0,"effort":choice.1,"run":run,"session":session,"prompt":prompt,"prior":prior,"images":images,"tier":tier,"plan":plan,"root":root});
+    let prompt = input.text.as_str();
+    let call = json!({"provider":provider,"model":choice.0,"effort":choice.1,"run":run,"session":session,"prompt":prompt,"botProfile":input.context.bot_profile,"scheduled":mode.scheduled(),"prior":prior,"images":images,"tier":tier,"plan":plan,"root":root});
     // One write each, so calls made at once stay whole lines. A call that
     // cannot be noted fails here: it must never go on to a real provider.
     let noted = std::fs::File::options().create(true).append(true).open(dir.join("calls"))
