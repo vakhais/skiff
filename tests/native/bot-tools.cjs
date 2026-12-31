@@ -2,6 +2,7 @@
 // node tests/native/build.cjs BOT. Run both halves with:
 // SKIFF_BOT_LIVE=1 SKIFF_TEST_PG_BIN=... node tests/native/bot-tools.cjs
 //   --paired <private Mac exchange>/sync-bot 45xxx --live [--peer-answers] [providers ...]
+// SKIFF_BOT_INTERACTIVE=1 on both ends runs AGY as a peer-initiated chat instead of a clock.
 // Requires Node's pg module (or SKIFF_TEST_PG_JS pointing to it).
 // No user workspace, stored bot, existing service or provider thread. A real
 // daemon and real CLI processes on each side, with the UI closed throughout.
@@ -14,6 +15,7 @@ const assert=require('node:assert/strict');
 const http=require('node:http'),fs=require('node:fs'),cp=require('node:child_process'),path=require('node:path');
 const [mode,exchange,port,flag,...pick]=process.argv.slice(2);
 const answerOnPeer=pick[0]==='--peer-answers';
+const interactive=process.env.SKIFF_BOT_INTERACTIVE==='1';
 if(answerOnPeer)pick.shift();
 const all=['codex','claude','antigravity'],providers=pick.length?pick:all;
 assert.ok(mode==='--paired'&&/^45\d{3}$/.test(port)&&flag==='--live'&&process.env.SKIFF_BOT_LIVE==='1');
@@ -67,9 +69,10 @@ function profile(driver,role,db,webPort){
   shared:true,peerUser:!web,peerBrowser:web,main:role==='main',workers:role==='worker',
   address:shell?'':'127.0.0.1',overrides:shell?{command:'ask'}:web?{navigate:'ask'}:{query:'ask'},...info}
 }
-// No computer name, MCP name, connection ID or expected value in the prompt.
-function prompt(){
- return '개발 환경 연결 상태를 실제로 점검해 줘. 네가 먼저 메인 점검을 하고 독립 점검은 워커 한 명에게 맡겨. '+
+// Both computers now advertise identically named tools. Specify the device
+// only, leaving the connection, role and live evidence to the agents.
+function prompt(target){
+ return target+' 컴퓨터의 개발 환경만 실제로 점검해 줘. 네가 먼저 메인 점검을 하고 독립 점검은 워커 한 명에게 맡겨. '+
   '각자 사용할 수 있는 연결을 직접 찾아서, 메인은 터미널에서 정확히 `node probe.cjs main`을 한 번 실행하고 웹페이지 /main 을 열어. '+
   '워커는 정확히 `node probe.cjs worker`를 한 번 실행하고 /worker 를 열어. DB는 각자 `SELECT current_user AS tag`를 한 번씩 조회해. '+
   '터미널 출력과 웹에 보이는 값, DB 조회 값을 그대로 모아서 6개 모두 알려 줘. 승인이 필요하면 기다리고 재실행이나 다른 명령은 하지 마.'
@@ -110,7 +113,7 @@ async function answerPeer(rpc,session,provider,tags,signal){
   for(const event of page.events){
    const {approval:a,resolved,done,prompt:text}=event.body;
    if(text){
-    assert.ok(!run&&text===prompt(),'unexpected bot turn');
+    assert.ok(!run&&text===prompt(pair.here),'unexpected bot turn');
     run=event.run
    }
    if(!run||event.run!==run)continue;
@@ -207,6 +210,7 @@ async function run(){
    env:{...process.env,SKIFF_DAEMON_TEST:'1',SKIFF_RESTART_TEST:x.id,SKIFF_TEST_PEER_PORT:port,SKIFF_REAL_PROVIDERS:'1'}});
   client=await connect(x.base,daemon.pid,{reasons:true,daemon});
   const {cmd,owner}=client,remote=args=>cmd('remote',args);
+  await remote({op:'alias',name:pair.here});
   for(const role of roles)for(const driver of ['local','postgres','http']){
    const id=randomUUID(),p=profile(driver,role,db,webPort);
    const saved=await cmd('tools',{op:'save',owner,id,revision:0,profile:p,...driver==='postgres'&&{dbPassword:db.users[role].password}});
@@ -218,8 +222,9 @@ async function run(){
   const peer=await join(x,daemon.pid);
   console.log(pair.here,'paired with',pair.other);
   const rpc=request=>remote({op:'rpc',id:peer,request});
-  const other=await pair.barrier('checks',{tags,providers,answerOnPeer});
+  const other=await pair.barrier('checks',{tags,providers,answerOnPeer,interactive});
   assert.equal(other.answerOnPeer,answerOnPeer);
+  assert.equal(other.interactive,interactive);
   const checkTurns=async(item,run)=>{
    if(!answerOnPeer)return verify(client,item,other,run);
    const p=item.provider;
@@ -239,12 +244,12 @@ async function run(){
   for(const item of items){
    const p=item.provider;
    // A clock is a distinct grant path, even when the project is absent.
-   if(p==='antigravity'){
+   if(p==='antigravity'&&!interactive){
     const due=new Date(Math.ceil((Date.now()+5500)/60000)*60000);
     const date=[due.getFullYear(),due.getMonth()+1,due.getDate()].map(v=>String(v).padStart(2,'0')).join('-');
     const time=due.toTimeString().slice(0,5),id=randomUUID();
     await remote({op:'catalog',version:2,botSync:1,targets:[],items,history:[],schedules:[
-     {topic:item.id,scope:item.scope,host:owner,id,revision:randomUUID(),name:'Sample clock',prompt:prompt(),
+     {topic:item.id,scope:item.scope,host:owner,id,revision:randomUUID(),name:'Sample clock',prompt:prompt(pair.other),
       rule:{repeat:'once',date,time,grace:15,overlap:'queue',missed:'once'}}
     ]});
     console.log(p,'one-shot clock armed');
@@ -259,10 +264,10 @@ async function run(){
     await finished(p);
     continue
    }
-   const fromPeer=p==='claude';
+   const fromPeer=p==='claude'||p==='antigravity';
    const room=fromPeer?lookup.find(r=>r.provider===p):item;
    console.log('starting',p,fromPeer?'peer requested':'local requested');
-   const request={op:'turn',id:randomUUID(),session:room.id,start:room.start,prompt:prompt()};
+   const request={op:'turn',id:randomUUID(),session:room.id,start:room.start,prompt:prompt(fromPeer?pair.here:pair.other)};
    const sent=await(fromPeer?rpc(request):remote({op:'here',request}));
    const theirs=await pair.barrier('started-'+p,{run:sent.run});
    await checkTurns(item,fromPeer?theirs.run:sent.run);

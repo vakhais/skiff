@@ -66,6 +66,8 @@ const peerBrowser=(()=>{
   function setLabel(name){
    const title=el('.peerPageHead .cut'),image=el('.peerImage img'),surface=el('.peerSurface');
    if(title)title.title=pageTitle(name,s.page);
+   const host=r.tabOnly&&title?.querySelector('[data-browser-host]');
+   if(host)host.textContent=name;
    if(image&&s.page)image.alt=screenTitle(name,s.page);
    if(surface&&s.page)surface.setAttribute('aria-label',screenTitle(name,s.page)+controlHint)
   }
@@ -73,7 +75,7 @@ const peerBrowser=(()=>{
   // arbitrary site as the user's development environment.
   const siteEnv=p=>p.connection==='@browser'?'':env[p.environment];
   const bar=p=>'<div class="pageBar row peerPageHead"><span class="grow cut" title="'+esc(pageTitle(r.host,p))+'">'+
-   ic('Globe',13)+' '+esc(p?[p.name,siteEnv(p)].filter(Boolean).join(' · '):'새 탭')+'</span>'+
+   ic('Globe',13)+' '+(r.tabOnly?'<span data-browser-host>'+esc(r.host)+'</span> · ':'')+esc(p?[p.name,siteEnv(p)].filter(Boolean).join(' · '):'새 탭')+'</span>'+
    (p&&p.actor!=='user'?'<small data-page-actor>'+esc(who[p.actor])+'</small>':'')+
    (p?'':icon('reload','RefreshCw','다시 확인'))+(r.local||r.borrowed?'':icon('wide',panel.classList.contains('peerWide')?'Minimize2':'Maximize2',panel.classList.contains('peerWide')?'대화와 나란히 보기':'패널 확대'))+'</div>';
   const address=p=>'<div class="row pageBar webAddressBar">'+(p?icon('back','ArrowLeft','뒤로')+icon('forward','ArrowRight','앞으로')+icon('refreshPage','RefreshCw','새로고침'):'')+
@@ -85,6 +87,10 @@ const peerBrowser=(()=>{
   function picker(note=''){
    resetMotion();
    s.page=null;controls=[];selected=null;content='';listData=[];
+   if(r.tabOnly){
+    box.innerHTML='<div class="small peerWebNote" role="status">화면 확인 중…</div>';
+    return
+   }
    box.innerHTML=bar()+address(null)+'<div class="scroll peerPages pad"></div><div class="small peerWebNote" role="status"></div>';
    message(note,!!note)
   }
@@ -138,6 +144,11 @@ const peerBrowser=(()=>{
   async function list(catalog){
    const data=catalog??await call('list');
    if(!valid()||hidden()||s.page)return;
+   if(r.tabOnly){
+    const page=data.pages.find(p=>p.page===r.tab);
+    if(!page||page.held)return r.closed();
+    s.page={...page};show();return frame()
+   }
    const entries=[...data.pages,...data.connections];
    const section=(title,items,offset)=>{
     const links=items.map((p,i)=>{
@@ -571,7 +582,7 @@ const peerBrowser=(()=>{
     return
    }
    if(key==='list'&&!p.control){
-    if(r.local)return r.closed();picker();return list()
+    if(r.local||r.tabOnly)return r.closed();picker();return list()
    }
    if(['back','forward','refreshPage','navigate'].includes(key)){
     if(!p.control||p.version==null)return;
@@ -595,7 +606,7 @@ const peerBrowser=(()=>{
      delete p.control;delete p.initial;delete p.applied;delete p.blocked;
      p.offered=false;handoff();await frame();return
     }
-    if(r.local){r.closed();return}
+    if(r.local||r.tabOnly){r.closed();return}
     big(false);picker();
     message('페이지를 닫았어요.');
     return list()
@@ -677,7 +688,7 @@ const peerBrowser=(()=>{
       await rpc({action:'list'}).catch(()=>null):null;
      if(!valid()||hidden()||old!==s.page)return;
      const gone=catalog&&!catalog.pages.some(p=>p.page===old.page);
-     if(gone&&r.local){r.closed();return}
+     if(r.tabOnly||gone&&r.local){r.closed();return}
      if(gone)big(false);
      picker(gone?'':String(e));
      await list(catalog).catch(()=>{})

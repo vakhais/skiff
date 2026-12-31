@@ -1,11 +1,23 @@
-//! Project turns use directly paired hosts. A third host checks both computers.
-//! Bot turns still call back only their requester and use registered profiles.
+//! Every turn uses directly paired hosts. A third host checks both computers.
+//! The source binds the role, viewer and mode, independently of the CLI.
 use super::*;
 use crate::host::effects::{Call, Effect, Side};
 use crate::host::remote::{agent_deliver, agent_peer, agent_request};
 use policy::Op;
 use std::sync::OnceLock;
 use std::time::Instant;
+
+// A bot running on the tool computer must see exactly what it would see
+// when accessing the same computer as a peer, for the same actor and mode.
+pub(super) fn shared_profile(c: &Connection, scope: &Scope, web: bool, direct: bool) -> bool {
+    let p = &c.profile;
+    p.shared && p.visible(scope) && if p.web() {
+        web && p.peer_browser && automation::available(c, scope)
+    } else {
+        direct && p.peer_user && (database::available(c, scope)
+            || p.decision(scope, Op::Command) != Policy::Deny)
+    }
+}
 
 struct Target {
     handles: OnceLock<Vec<Handle>>,
@@ -38,14 +50,14 @@ pub(super) struct Routes {
 }
 impl Routes {
     pub(super) fn new(h: &Host, w: &Value, enabled: bool, requester:Option<&str>, worker: bool,
-        project: Option<&super::super::remote::ProjectTools>) -> Self {
+        access: Option<&super::super::remote::DeviceTools>, bot: bool) -> Self {
         let mut routes = Self::default();
         if enabled {
             let peers=h.remote.lock().unwrap().peers.clone();
             for peer in peers.into_values().take(12) {
                 let via = requester.filter(|key| peer["pk"] != *key);
-                if via.is_some() && project.is_none() { continue; }
-                let (web, direct) = project.map_or((true, true), |p| (p.web, p.direct));
+                if via.is_some() && access.is_none() { continue; }
+                let (web, direct) = access.map_or((true, true), |p| (p.web, p.direct));
                 if !web && !direct { continue; }
                 // A distinct op prevents an older host from dropping the viewer
                 // and treating this as a two-computer request.
@@ -57,13 +69,15 @@ impl Routes {
                 };
                 let mut request=json!({"op":op,"session":format!("@computer:{}",uuid::Uuid::new_v4()),"start":0,"visit":uuid::Uuid::new_v4().to_string(),"method":"list"});
                 if let Some(viewer) = via { request["viewer"] = json!(viewer); }
-                if project.is_some() && requester.is_some() && via.is_none() {
+                if access.is_some() && requester.is_some() && via.is_none() {
                     request["viewerHere"] = json!(true);
                 }
-                if project.is_some() { request["projectMode"] = w["tier"].clone(); }
+                // Keep the existing wire name for paired hosts on 0.6.x.
+                if access.is_some() { request["projectMode"] = w["tier"].clone(); }
+                if bot && w["project"] == "" { request["botPreview"] = json!(true); }
                 routes.targets.push(Target{peer,request,repo:Value::Null,web,direct,handles:OnceLock::new()});
             }
-            if requester.is_some() || worker {return routes}
+            if bot || requester.is_some() || worker {return routes}
             for v in w["peerTools"].as_array().into_iter().flatten().take(12) {
                 let Ok(peer) = agent_peer(h, v["peer"].as_str().unwrap_or("")) else {
                     continue;
@@ -429,26 +443,11 @@ pub(in crate::host) fn serve(h: &Arc<Host>, a: &Value, device: &str) -> Result<V
 
     };
     let path = root()?;
-    let allowed = |c: &Connection| {
-        let p = &c.profile;
-        p.shared
-            && p.visible(&scope)
-            && if p.web() {
-                web.is_some() && p.peer_browser && automation::available(c, &scope)
-            } else {
-                direct.is_some()
-                    && p.peer_user
-                    && (database::available(c, &scope)
-                        || p.decision(&scope, Op::Command) != Policy::Deny)
-            }
-    };
+    let allowed = |c: &Connection| shared_profile(c, &scope, web.is_some(), direct.is_some());
     if method == "list" {
         let mut rows = list(h)?;
         if mode.is_some() {
-            if web.is_some() { rows.push(builtin::connection(&scope, builtin::BROWSER)?); }
-            if direct.is_some() && builtin::shell_available(&rows, &scope) {
-                rows.push(builtin::connection(&scope, builtin::TERMINAL)?);
-            }
+            builtin::add_defaults(&mut rows, &scope, web.is_some(), direct.is_some())?;
         }
         let items:Vec<_>=rows.iter().filter(|c|allowed(c)).map(|c|json!({"id":c.id,"revision":c.revision,"name":c.profile.name,"environment":c.profile.environment,"driver":c.profile.driver,"browserActions":c.profile.web(),"generation":if c.profile.web(){web.as_ref()}else{direct.as_ref()}.map(|g|g.generation())})).collect();
         if grant(false) != direct || grant(true) != web {
@@ -569,7 +568,15 @@ pub(in crate::host) fn serve(h: &Arc<Host>, a: &Value, device: &str) -> Result<V
                 return Err(INVALID.into());
             }
             let target = h.tools.browsers.target(&key, &c, &action)?;
-            let needs = consent(action.decision(&c, &scope))?;
+            let pool = &h.tools.browsers;
+            let decision = consent(action.decision(&c, &scope))?;
+            // Pin the fresh-page permit to this exact call. An open against
+            // an active page cannot become a preview while awaiting approval.
+            let preview = (decision && mode == Some(2) && a["botPreview"] == true
+                && c.id == builtin::BROWSER && matches!(action, automation::Action::Open { .. }))
+                .then(|| pool.agent_permit(&key, &action, valid)).transpose()?
+                .filter(|permit| action.fresh_preview(&c, &scope, permit));
+            let needs = decision && preview.is_none();
             let submits = action.submits();
             // Bound to the element the user saw, should the page change.
             let effect = record(if submits { "submit" } else { "browser" }, submits, needs, &target)?;
@@ -578,8 +585,10 @@ pub(in crate::host) fn serve(h: &Arc<Host>, a: &Value, device: &str) -> Result<V
             }
             touch(h, &key)?;
             let current = || valid() && h.tools.visits.0.lock().unwrap().contains_key(&key);
-            let pool = &h.tools.browsers;
-            let permit = pool.agent_permit(&key, &action, current)?;
+            let permit = match preview {
+                Some(permit) => permit,
+                None => pool.agent_permit(&key, &action, current)?,
+            };
             if let Some(record) = &effect {
                 record.start()?;
             }

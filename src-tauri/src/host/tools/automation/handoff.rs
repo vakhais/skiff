@@ -553,7 +553,7 @@ pub(in crate::host) fn browser_peer(h: &Arc<Host>, a: &Value, grant: ToolRoom) -
     let pool = &h.tools.browsers;
     let confirmed = a["confirmed"] == true;
     let accepts_url = || grant.project == "@computer" || !grant.local_view()
-        && h.remote.lock().unwrap().project_tools(Some(&grant)).web;
+        && h.remote.lock().unwrap().device_tools(Some(&grant)).web;
     if matches!(action, "list" | "resolve") {
         let connections: Vec<_> = list(h)?
             .into_iter()

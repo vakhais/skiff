@@ -6,6 +6,10 @@
 // for real provider turns. No real project, browser profile or existing room.
 // SKIFF_BROWSER_THREE=1 adds a second identity on Windows. Only the execution
 // host has a project. The viewer and the Mac have empty project registries.
+// With THREE and --live or with --panel, SKIFF_BROWSER_BOT=1 replaces the
+// project with a projectless bot. No host has a registered site or project.
+// SKIFF_BROWSER_BOT_WORKER=1 also sends a follow-up for one worker, which
+// must fetch its own second marker and never switch the viewer's browser.
 // SKIFF_BROWSER_UPGRADE=1 runs one extra turn on each host with a previous
 // REMOTE test build named previous-skiffd[.exe] in each disposable checkout.
 // SKIFF_BROWSER_IDLE=1 with --panel checks active and ignored tabs after 60s.
@@ -13,7 +17,6 @@ const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_pro
 const {randomUUID:uid,randomBytes}=require('node:crypto'),{once}=require('node:events');
 const {pathToFileURL}=require('node:url'),assert=require('node:assert/strict');
 const {fixture,sleep}=require('./fixture.cjs'),{connect}=require('./host-client.cjs');
-const {chromium}=require('playwright-core');
 const win=process.platform==='win32';
 const [exchange,port,flag,which]=process.argv.slice(2),live=flag==='--live';
 const panel=flag==='--panel';
@@ -23,6 +26,10 @@ const timing=process.env.SKIFF_BROWSER_TIMING==='1';
 const reopen=process.env.SKIFF_BROWSER_REOPEN==='1';
 const idle=process.env.SKIFF_BROWSER_IDLE==='1';
 const three=process.env.SKIFF_BROWSER_THREE==='1';
+const bot=process.env.SKIFF_BROWSER_BOT==='1';
+const worker=process.env.SKIFF_BROWSER_BOT_WORKER==='1';
+assert.ok(!worker||bot&&live);
+assert.ok(!bot||three&&live||panel&&!timing&&!idle&&!reopen);
 const upgrade=process.env.SKIFF_BROWSER_UPGRADE==='1';
 assert.ok(!three||!panel);
 assert.ok(!(idle||reopen||timing)||panel);
@@ -34,6 +41,14 @@ const provider=which||(win?'antigravity':'claude'),model=models[provider];
 assert.ok(Object.hasOwn(models,provider));
 let stage='start';
 const alias=win?'Desk':'Notebook',peerAlias=win?'Notebook':'Desk';
+function sampleBot(id){
+ const vm=require('node:vm'),ctx=vm.createContext({});
+ vm.runInContext(fs.readFileSync(path.resolve(__dirname,'../../prototype/bot-data.js'),'utf8'),ctx);
+ const data={botProfiles:[{model:0,name:'Sample',agentModel:model,workerLimit:worker?1:0}]};
+ ctx.botIdentities(data,uid);
+ data.botThreads[0].roomId=id;
+ return ctx.botCatalog(data,[provider],()=>null)
+}
 
 async function main(){
  const build=path.resolve(process.env.CARGO_TARGET_DIR||'src-tauri/target','debug');
@@ -46,7 +61,7 @@ async function main(){
  try{
   stage='fixture';
   const toolOnly=three&&!win;
-  if(toolOnly)x.register([]);
+  if(toolOnly||bot)x.register([]);
   else{
    fs.mkdirSync(repo);
    const git=(...args)=>cp.execFileSync('git',['-c','core.hooksPath='+at('no-hooks'),'-c','commit.gpgsign=false',
@@ -55,7 +70,7 @@ async function main(){
    x.register([repo],5)
   }
   const [root]=Object.keys(JSON.parse(fs.readFileSync(registry,'utf8')).projects);
-  assert.equal(!!root,!toolOnly);
+  assert.equal(!!root,!toolOnly&&!bot);
   const exe=win?'skiffd.exe':'skiffd';
   async function replaceDaemon(src){
    // Replace the directory entry like an updater. In-place writes to the
@@ -97,12 +112,13 @@ async function main(){
   }
   const remote=a=>host.cmd('remote',a),sid=uid(),scope='p:'+uid(),target=uid();
   await remote({op:'alias',name:alias});
-  await remote({op:'catalog',version:2,enable:true,history:[],
-   targets:toolOnly?[]:[{id:target,scope,root,name:'sample',group:'Demo',repoOrder:0,repoKey:'git/sample',repoCount:1,choices:[{provider,model}]}],
-   items:toolOnly?[]:[{id:sid,scope,target,name:'Example',mode:5,provider,model,parent:null,prior:null}]});
+  await remote({op:'catalog',version:2,enable:true,history:[],...(bot?{botSync:1}:{}),
+   targets:toolOnly||bot?[]:[{id:target,scope,root,name:'sample',group:'Demo',repoOrder:0,repoKey:'git/sample',repoCount:1,choices:[{provider,model}]}],
+   items:toolOnly?[]:bot?sampleBot(sid):[{id:sid,scope,target,name:'Example',mode:5,provider,model,parent:null,prior:null}]});
   stage='pair';
   const {token}=await remote({op:'invite'});
-  const peer=await barrier('invite',{token,live,panel,three,upgrade,idle,reopen,timing,session:sid,port:server?.address().port});
+  const peer=await barrier('invite',{token,live,panel,three,bot,worker,upgrade,idle,reopen,timing,session:sid,port:server?.address().port});
+  assert.equal(peer.bot,bot);assert.equal(peer.worker,worker);
   assert.equal(peer.idle,idle);
   assert.equal(peer.reopen,reopen);
   assert.equal(peer.timing,timing);
@@ -123,8 +139,8 @@ async function main(){
     for(const who of [here,other])fs.unlinkSync(exchange+'/'+who+'-target');
     if(live){
      await barrier('proof',{code},undefined,290);
-     assert.equal(loads,1);assert.equal(clicked,1);
-     console.log('Mac PASS received one browser navigation and one user click')
+     assert.equal(loads,worker?2:1);assert.equal(clicked,1);
+     console.log('Mac PASS received',loads,'browser navigation(s) and one user click')
     }
     await barrier('finished',true);return
    }
@@ -150,14 +166,16 @@ async function main(){
   };
   const currentRoom=async()=>(await rpc({op:'list'})).rooms.find(r=>r.id===peer.session);
   let room=await currentRoom(),from=0;
-  assert.ok(room&&room.session&&room.browserAccess&&room.composer?.rev&&room.composer.mode===5);
+  if(bot)assert.ok(room?.bot&&room.home&&!room.browserAccess&&!room.session);
+  else assert.ok(room&&room.session&&room.browserAccess&&room.composer?.rev&&room.composer.mode===5);
   console.log(here,'paired, remote room ready',room.provider);
   const turn=async prompt=>{
    const started=performance.now();
-   const command={op:'queue',action:'submit',start:room.start,session:room.id,id:uid(),prompt,
+   const command=bot?{op:'turn',start:room.start,session:room.id,id:uid(),prompt}:
+    {op:'queue',action:'submit',start:room.start,session:room.id,id:uid(),prompt,
     composerRevision:room.composer.rev,chat:room.chatRevision,age:0};
    const sent=await rpc(command);
-   assert.ok(sent.id===command.id&&sent.state!=='unknown');
+   assert.ok(bot?sent.run:sent.id===command.id&&sent.state!=='unknown');
    let hint,result,replies=0;
    for(let i=0;i<300&&!result;i++){
     const sync=await rpc({op:'sync',session:room.id,start:room.start,from});
@@ -176,7 +194,7 @@ async function main(){
     if(!result)await sleep(480)
    }
    assert.ok(result&&!result.error&&replies===1);
-   return {hint,result}
+   return {hint,result,run:sent.run}
   };
   const word=randomBytes(6).toString('hex');
   if(upgrade){
@@ -203,11 +221,11 @@ async function main(){
    console.log(here,'same paired room after daemon replacement')
   }
   stage='renderer';
-  browser=await chromium.launch({executablePath:process.env.CHROME_PATH,headless:true});
+  browser=await require('playwright-core').chromium.launch({executablePath:process.env.CHROME_PATH,headless:true});
   page=await browser.newPage({viewport:{width:1390,height:800}});
   const errors=[];
   page.on('pageerror',e=>errors.push(e.name));
-  let staged,paints=0,streamed=0,still=0,captures=0;
+  let staged,paints=0,streamed=0,still=0,captures=0,syncs=0;
   page.setDefaultTimeout(13000);
   await page.route(/^https?:/,route=>route.abort());
   await page.goto(pathToFileURL(path.resolve(__dirname,'../../prototype/index.html')).href);
@@ -232,7 +250,10 @@ async function main(){
    if(req.action==='watch'&&!v.changed&&Number.isSafeInteger(v.watchedVersion))still++;
    if(req.action==='frame'&&!req.latest)captures++;
    if(req.action==='frame'&&v.fromCast)streamed++;
-   if(staged&&req.op==='sync')v.browserPanel=staged;
+   if(req.op==='sync'){
+    if(staged)v.browserPanel=staged;
+    syncs++
+   }
    return v
   });
   await page.evaluate(async sid=>{
@@ -275,14 +296,32 @@ async function main(){
   }
   stage='preview';
   // A visible layout box is created before the very first frame is decoded.
-  await page.waitForFunction(()=>document.querySelector('[data-linked-web] .peerImage img')?.naturalWidth>0);
-  const actual=await page.evaluate(()=>({page:browserComputer.selected()?.tab,host:browserComputer.selected()?.host,
-   width:document.querySelector('.peerImage img')?.naturalWidth,tool:remoteUI.current()?.tool}));
-  assert.ok(actual.page===hint.tab&&actual.host===(panel?peerAlias:'Notebook')&&actual.width>0&&actual.tool==='browser');
-  const field=page.locator('[data-linked-web] [data-web-address]');
+  const surface=bot?'.botPreview':'[data-linked-web]';
+  await page.waitForFunction(sel=>document.querySelector(sel+' .peerImage img')?.naturalWidth>0,surface);
+  const actual=await page.evaluate(bot=>{
+   const pin=bot?remoteUI.current()?.botPage:browserComputer.selected();
+   return {page:pin?.tab,host:pin?.host,tool:bot?pin?.tool:remoteUI.current()?.tool}
+  },bot);
+  assert.ok(actual.page===hint.tab&&actual.host===(panel?peerAlias:'Notebook')&&actual.tool==='browser');
+  const field=page.locator(surface+' [data-web-address]');
   const choice=page.locator('.peerTarget[aria-label="Confirm"]');
   await choice.waitFor();
   assert.equal(await field.inputValue(),url);
+  if(bot&&panel){
+   stage='bot-layout';
+   for(const width of [1024,760,390,1390]){
+    await page.setViewportSize({width,height:800});
+    await page.waitForFunction(tab=>{
+     const panel=document.querySelector('.botPreview'),log=document.getElementById('peerLog');
+     if(!panel||!log||remoteUI.current()?.botPage?.tab!==tab)return false;
+     const rect=panel.getBoundingClientRect(),chat=log.getBoundingClientRect();
+     return panel.querySelector('img')?.naturalWidth>0&&rect.width>200&&rect.height>200&&
+      rect.left>=0&&rect.right<=innerWidth+1&&rect.bottom<=innerHeight+1&&
+      chat.height>50&&chat.width>180&&(rect.left>=chat.right-1||rect.bottom<=chat.top+1)
+    },hint.tab);
+    assert.equal(await page.locator('.botPreview [data-browser-host]').textContent(),peerAlias)
+   }
+  }
   if(idle){
    stage='idle';
    const ignored=await openSample();
@@ -300,9 +339,34 @@ async function main(){
   // Ordinary buttons must work without selecting a second action.
   assert.equal(await page.locator('.peerInput [data-web=input]').isVisible(),false);
   await page.locator('.peerTarget[aria-label="Confirmed"]').waitFor();
-  await page.locator('[data-linked-web] [data-web=close]').click();
+  if(bot&&panel){
+   stage='bot-reconnect';
+   // Interrupt only the owner's next chat sync. Never replay a click, lose
+   // the already claimed control receipt, or load the URL a second time.
+   await page.evaluate(()=>{
+    const host=localHostConnection,send=host.command;
+    host.command=async(kind,args)=>{
+     if(kind==='remote'&&args.request?.op==='sync'){
+      host.command=send;
+      throw Error('remote_offline:interrupted sample')
+     }
+     return send(kind,args)
+    }
+   });
+   await page.locator('.botPreview').waitFor({state:'detached'});
+   await page.locator('.botPreview .peerTarget[aria-label="Confirmed"]').waitFor();
+   assert.equal(await page.evaluate(()=>remoteUI.current()?.botPage?.tab),hint.tab)
+  }
+  await page.locator(surface+' [data-web=close]').click();
   await page.locator('.peerImage').waitFor({state:'detached'});
-  if(panel){
+  if(bot){
+   await page.waitForFunction(()=>!document.querySelector('.botPreview'));
+   const afterClose=syncs;
+   for(let i=0;i<60&&syncs===afterClose;i++)await sleep(100);
+   assert.ok(syncs>afterClose,'missing sync after closing the bot browser');
+   assert.equal(await page.locator('.botPreview').count(),0)
+  }
+  if(panel&&!bot){
    stage='address';
    await field.fill(url+'-manual');
    await field.press('Enter');
@@ -356,7 +420,20 @@ async function main(){
    await page.locator('[data-linked-web] [data-web=close]').click();
    await page.locator('.peerImage').waitFor({state:'detached'})
   }
+  let delegated;
+  if(worker){
+   stage='bot-worker';
+   const task=await turn('이번에는 워커 한 명에게 Notebook 브라우저로 '+url.replace(/\/one$/,'/two')+
+    ' 열어서 Check code를 읽도록 맡겨 줘. 메인이 대신 열지 말고 워커가 읽은 값만 알려 줘.');
+   const events=host.events.filter(e=>e.run===task.run&&e.session===sid).map(e=>e.body);
+   assert.deepEqual(events.flatMap(e=>e.botWorker?[e.botWorker.phase]:[]),['running','done']);
+   assert.ok(events.some(({toolLookup:t})=>t?.actor==='worker'&&t.name==='browser_action'&&t.computer==='Notebook'));
+   assert.ok(!events.some(e=>e.browserPanel));
+   assert.equal(await page.locator('.botPreview').count(),0);
+   delegated=task.result.result.text
+  }
   const proof=await barrier('proof',win&&!panel?{}:{code},undefined,290);
+  if(worker)assert.ok(delegated.includes(proof.code.two),'worker did not return the second marker');
   stage='proof';
   const expectedCode=(panel||win?proof.code:code)[win?'one':'two'];
   const answer=result.result.text;
@@ -367,7 +444,7 @@ async function main(){
    const expected=panel?1:2;
    for(let n=0;n<20&&clicked<expected;n++)await sleep(100);
    sample?.check();
-   assert.equal(clicked,expected);assert.equal(loads,expected+Number(panel)+Number(idle)+Number(reopen))
+   assert.equal(clicked,expected);assert.equal(loads,expected+Number(panel&&!bot)+Number(idle)+Number(reopen))
   }
   if(timing){
    console.log(here,{paints,streamed});

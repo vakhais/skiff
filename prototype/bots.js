@@ -470,6 +470,10 @@ function botAction(a,i){
   if(innerWidth<=1050){ui.botDrawer=!ui.botDrawer;ui.botDetails=false}else ui.botFold=!ui.botFold;
   break;
  case 'botDetails':
+  if($('.botPreview')){
+   remoteUI.dismissBotPage();
+   if(narrowPanel()?ui.botDetails:!ui.botHide)break
+  }
   if(narrowPanel()){ui.botDetails=!ui.botDetails;ui.botDrawer=false}
   else{
    ui.botHide=!ui.botHide;

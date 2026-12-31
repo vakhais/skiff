@@ -41,6 +41,20 @@ pub(super) fn shell_available(profiles: &[Connection], scope: &Scope) -> bool {
     })
 }
 
+// Use the same defaults on the execution computer and on every peer. Check
+// for an owner-managed shell before filtering out disabled or private rows.
+pub(super) fn add_defaults(
+    rows: &mut Vec<Connection>, scope: &Scope, web: bool, direct: bool,
+) -> Result<()> {
+    if web {
+        rows.push(connection(scope, BROWSER)?);
+    }
+    if direct && shell_available(rows, scope) {
+        rows.push(connection(scope, TERMINAL)?);
+    }
+    Ok(())
+}
+
 // The paired user's own shell needs no database row. A managed local
 // shell for this scope (even a disabled one) always wins over the default.
 pub(super) fn for_user(h: &Host, repo: &str, id: &str, revision: i64) -> Result<Connection> {

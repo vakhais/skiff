@@ -99,6 +99,23 @@ impl Network {
         };
         tools::bind_shared(h, &q, Some(&grant), None).unwrap()
     }
+    fn bind_bot(&self, sender: &str) -> tools::Binding {
+        let h = &self.project;
+        let grant = {
+            let mut r = h.remote.lock().unwrap();
+            r.rooms.entry("bot".into()).or_insert_with(|| json!({
+                "scope":"b:sample","start":43,"bot":true,"home":true,
+                "deviceTools":true,"workerLimit":1,"provider":"codex","name":"sample"
+            }));
+            bots::grant(&r, "bot", sender).unwrap()
+        };
+        let q = ChatRequest {
+            provider: "codex".into(), model: None, effort: None, prior: None,
+            prompt: "sample".into(), run: self.run.clone(), session: Some("bot".into()),
+            workspace: None,
+        };
+        tools::bind_shared(h, &q, Some(&grant), None).unwrap()
+    }
     fn call(&self, b: &tools::Binding, name: &str, args: Value) -> R<Value> {
         tools::call(
             &self.project,
@@ -121,6 +138,124 @@ impl Network {
         assert!(pages.next().is_none());
         row["connection"].clone()
     }
+}
+
+#[test]
+fn paired_bot_needs_no_checkout_and_uses_the_same_three_computers() {
+    let net = Network::new();
+    for sender in ["local", "Viewer-key"] {
+        let b = net.bind_bot(sender);
+        let env = b.config();
+        assert_eq!(env["env"]["SKIFF_LOOKUP_PEERS"], "1");
+        assert_eq!(env["env"]["SKIFF_LOOKUP_CONTEXT"], "0");
+        assert_eq!(env["env"]["SKIFF_LOOKUP_CHANGES"], "0");
+        for machine in ["Viewer", "Project", "Target"] {
+            assert!(net.handle(&b, machine).is_string());
+            assert!(net.rows(&b).iter().any(|v| v["computer"] == machine && v["driver"] == "local"));
+        }
+    }
+    let b = net.bind_bot("Viewer-key");
+    let target = net.handle(&b, "Target");
+    crate::agent::with_test_tool_run(&net.run, || {
+        let status = || net.call(&b,"connection_status",json!({"connection":target}));
+        assert!(status().is_ok());
+        net.target.remote.lock().unwrap().devices.get_mut("Viewer-key").unwrap()["browserAccess"] = json!(false);
+        assert!(status().is_err());
+        let limited = net.rows(&net.bind_bot("Viewer-key"));
+        assert!(!limited.iter().any(|v| v["computer"] == "Target" && v["browserActions"] == true));
+        assert!(limited.iter().any(|v| v["computer"] == "Target" && v["driver"] == "local"));
+        net.project.remote.lock().unwrap().devices.get_mut("Viewer-key").unwrap()["directTools"] = json!(false);
+        assert!(net.call(&b, "list_connections", json!({})).is_err());
+        assert!(net.rows(&net.bind_bot("Viewer-key")).iter().all(|v| v["browserActions"] == true));
+        net.project.remote.lock().unwrap().rooms.get_mut("bot").unwrap()["deviceTools"] = json!(false);
+        assert!(net.call(&b, "list_connections", json!({})).is_err());
+        let denied = net.bind_bot("Viewer-key");
+        assert_eq!(denied.config()["env"]["SKIFF_LOOKUP_LINKS"], "0");
+        assert!(net.rows(&denied).is_empty());
+    });
+}
+
+#[test]
+fn bot_tab_hint_only_returns_to_the_original_viewer_under_the_same_bot_policy() {
+    for sender in ["local", "Viewer-key"] {
+        let net = Network::new();
+        let _binding = net.bind_bot(sender);
+        let h = &net.project;
+        let mut r = h.remote.lock().unwrap();
+        let sync = |r: &Remote, by: &str| {
+            dispatch(h, r, &json!({"op":"sync","session":"bot","start":43,"from":0}), by).unwrap()
+        };
+        let grant = bots::panel_grant(&r, "bot", sender).unwrap();
+        let access = r.device_tools(Some(&grant));
+        let page = json!({"target":"Target","tab":uuid::Uuid::new_v4()});
+        h.tools.panel.put("bot", Some(&grant), Some(&access), page.clone());
+        assert_eq!(sync(&r, sender)["browserPanel"], page);
+        assert!(sync(&r, "Target-key")["browserPanel"].is_null());
+        assert!(r.browser_allowed("bot", sender).is_none());
+        r.rooms.get_mut("bot").unwrap()["deviceTools"] = json!(false);
+        assert!(sync(&r, sender)["botBrowser"].is_null());
+        assert!(sync(&r, sender)["browserPanel"].is_null());
+        let room = r.rooms.get_mut("bot").unwrap();
+        room["deviceTools"] = json!(true);
+        room["start"] = json!(44);
+        let new_grant = bots::panel_grant(&r, "bot", sender).unwrap();
+        assert!(h.tools.panel.get("bot", sender, Some(&new_grant), Some(&access)).is_none());
+    }
+}
+
+#[test]
+fn bot_database_discovery_uses_saved_computer_profiles_and_the_actual_role() {
+    let net = Network::new();
+    for h in [&net.project, &net.target] {
+        for (name, main, shared) in [("Reader",true,true), ("Child",false,true), ("Private",true,false)] {
+            tools::command(h, &uuid::Uuid::new_v4().to_string(), json!({
+                "op":"save", "owner":h.id, "id":uuid::Uuid::new_v4(), "revision":0,
+                "profile":{"name":name,"driver":"postgres","environment":"development","enabled":true,
+                    "database":"fixture","login":"fixture","port":5432,"address":"127.0.0.1",
+                    "computerWide":true,"repos":[],"shared":shared,"peerUser":true,
+                    "main":main,"workers":!main,"queries":true}
+            })).unwrap();
+        }
+    }
+    let binding = net.bind_bot("Viewer-key");
+    let rows = net.rows(&binding);
+    for host in ["Project", "Target"] {
+        let databases: Vec<_> = rows.iter().filter(|v| v["computer"] == host && v["driver"] == "postgres").collect();
+        assert_eq!(databases.len(), 1);
+        assert_eq!(databases[0]["name"], "Reader");
+    }
+    let worker = json!({"session":format!("@computer:{}",uuid::Uuid::new_v4()),
+        "op":"pairedWorkerTool","visit":uuid::Uuid::new_v4(),"start":0,
+        "projectMode":2,"viewer":"Viewer-key","method":"list"});
+    let result = tools::delegation::serve(&net.target, &worker, "Project-key").unwrap();
+    let names: Vec<_> = result["items"].as_array().unwrap().iter()
+        .filter(|v| v["driver"] == "postgres").map(|v| &v["name"]).collect();
+    assert_eq!(names, vec![&json!("Child")]);
+}
+
+#[test]
+fn bot_worker_uses_its_own_role_and_never_substitutes_a_different_host() {
+    let net = Network::new();
+    net.add_web(); // main only
+    let target = &net.target;
+    let mut a = json!({"session":format!("@computer:{}",uuid::Uuid::new_v4()),
+        "op":"pairedWorkerTool","visit":uuid::Uuid::new_v4(),"start":0,
+        "projectMode":2,"viewer":"Viewer-key","botPreview":true,"method":"list"});
+    let list = |v:&Value| tools::delegation::serve(target,v,"Project-key");
+    let items = |v:&Value| list(v).unwrap()["items"].as_array().unwrap().clone();
+    let rows = items(&a);
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|v| v["id"] == "@browser"));
+    assert!(rows.iter().any(|v| v["id"] == "@terminal"));
+    a["op"] = json!("pairedTool");
+    assert!(items(&a).iter().any(|v| v["name"] == "Test site"));
+    a["op"] = json!("pairedWorkerTool");
+    target.remote.lock().unwrap().devices.remove("Viewer-key");
+    assert!(list(&a).is_err());
+    a["viewer"] = json!("Project-key");
+    assert!(list(&a).is_err());
+    a.as_object_mut().unwrap().remove("viewer");
+    assert!(list(&a).is_err());
 }
 
 #[test]
@@ -354,8 +489,10 @@ fn builtin_browser_reads_a_real_page_on_the_selected_computer() {
         }
     });
     crate::agent::with_test_tool_run(&net.run, || {
-        for machine in ["Project", "Target", "Viewer"] {
-            let b = net.bind("Viewer-key", 5, false);
+        for (bot, machine) in [false,true].into_iter().flat_map(|bot|
+            ["Project","Target","Viewer"].map(|machine| (bot, machine))) {
+            let sid = if bot { "bot" } else { "s" };
+            let b = if bot { net.bind_bot("Viewer-key") } else { net.bind("Viewer-key", 5, false) };
             // No list call on the third-computer path.
             let handle = if machine == "Target" { json!("remote-browser:Target") }
                          else { net.handle(&b, machine) };
@@ -386,18 +523,25 @@ fn builtin_browser_reads_a_real_page_on_the_selected_computer() {
             assert!(call(json!({"action":"open","url":"https://other.invalid/"})).is_err());
             let hint = {
                 let r = net.project.remote.lock().unwrap();
-                let grant = r.browser_allowed("s", "Viewer-key").unwrap();
-                let access = r.project_tools(Some(&grant));
+                let grant = if bot {
+                    assert!(r.browser_allowed(sid, "Viewer-key").is_none());
+                    let sync = |by:&str| dispatch(&net.project, &r,
+                        &json!({"op":"sync","session":sid,"start":43,"from":0}), by).unwrap();
+                    assert!(sync("Viewer-key")["browserPanel"]["tab"].is_string());
+                    assert!(sync("Target-key")["browserPanel"].is_null());
+                    bots::panel_grant(&r, sid, "Viewer-key").unwrap()
+                } else { r.browser_allowed(sid, "Viewer-key").unwrap() };
+                let access = r.device_tools(Some(&grant));
                 assert!(net
                     .project
                     .tools
                     .panel
-                    .get("s", "local", None, None)
+                    .get(sid, "local", None, None)
                     .is_none());
                 net.project
                     .tools
                     .panel
-                    .get("s", "Viewer-key", Some(&grant), Some(&access))
+                    .get(sid, "Viewer-key", Some(&grant), Some(&access))
                     .unwrap()
             };
             assert_eq!(

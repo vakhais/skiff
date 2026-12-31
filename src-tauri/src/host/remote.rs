@@ -1189,10 +1189,10 @@ impl ToolRoom {
         self.device.is_empty() && self.peer.is_null()
     }
 }
-/// What a project turn can request through its authenticated viewer. Keep the
+/// What a conversation can request through its authenticated viewer. Keep the
 /// grants for the turn so an off/on cycle also invalidates old handles.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct ProjectTools {
+pub(super) struct DeviceTools {
     pub web: bool,
     pub direct: bool,
     stamp: Value,
@@ -1201,26 +1201,26 @@ impl Remote {
     pub(super) fn display_name(&self)->String {
         if self.alias.is_empty(){machine()}else{self.alias.clone()}
     }
-    pub(super) fn project_tools(&self, room: Option<&ToolRoom>) -> ProjectTools {
+    pub(super) fn device_tools(&self, room: Option<&ToolRoom>) -> DeviceTools {
         let Some(viewer) = room.filter(|g| g.device != "local") else {
             // A local turn needs no inbound grant to use its own computer.
             let paired = !self.peers.is_empty() || self.computer && !self.devices.is_empty();
-            return ProjectTools { web: paired, direct: paired, stamp: Value::Null };
+            return DeviceTools { web: paired, direct: paired, stamp: Value::Null };
         };
         let Some(d) = self.devices.get(&viewer.device).filter(|d| d["computer"] == true) else {
-            return ProjectTools::default();
+            return DeviceTools::default();
         };
-        ProjectTools {
+        DeviceTools {
             web: d["browserAccess"] == true,
             direct: d["directTools"] == true,
             stamp: json!([d["browserGeneration"],d["directGeneration"],d["link"]]),
         }
     }
-    pub(super) fn allows_project_tool(&self, room: &ToolRoom, web: bool) -> bool {
+    pub(super) fn allows_device_tool(&self, room: &ToolRoom, web: bool) -> bool {
         self.devices.get(&room.device).is_some_and(|d|
             d[if web { "browserAccess" } else { "directTools" }] != false)
     }
-    /// The project host is the only sender. For an instruction from a third
+    /// The execution host is the only sender. For an instruction from a third
     /// computer the target must also know and allow the original viewer.
     pub(super) fn paired_tool(&self, a: &Value, sender: &str, web: bool) -> Option<ToolRoom> {
         let viewer = a["viewer"].as_str().filter(|v| !v.is_empty() && *v != "local" && *v != sender)?;
@@ -1731,8 +1731,18 @@ fn dispatch(h: &Arc<Host>, r: &Remote, a: &Value, device: &str) -> R<Value> {
         }
         if let Some(grant) = r.browser_allowed(sid,device) {
             result["browserWaiting"]=json!(super::tools::browser_waiting(h,&grant));
-            if let Some(page) = h.tools.panel.get(sid,device,Some(&grant),Some(&r.project_tools(Some(&grant)))) {
+            if let Some(page) = h.tools.panel.get(sid,device,Some(&grant),Some(&r.device_tools(Some(&grant)))) {
                 result["browserPanel"] = page;
+            }
+        } else if room["bot"] == true {
+            // A hint for the requesting viewer only. Never turn the bot room
+            // into a project browser grant or give another reader its tab.
+            if let Some(grant) = bots::panel_grant(r, sid, device) {
+                let access = r.device_tools(Some(&grant));
+                result["botBrowser"] = json!(true);
+                if let Some(page) = h.tools.panel.get(sid, device, Some(&grant), Some(&access)) {
+                    result["browserPanel"] = page;
+                }
             }
         }
         return Ok(result);

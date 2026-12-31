@@ -171,7 +171,7 @@ const liveBots=(()=>{
   return (p.host?setChoice('실행 컴퓨터','botHost',[remoteUI.machine(),'이전 예시 · '+(hosts[p.host]||'미지정')],1):setLine('실행 컴퓨터','<span class="cut">'+here+'</span>'))+
    setChoice('에이전트','botModel',providerOrder.map(id=>providerNames[id]),p.model)+
    setLine('모델','<input name="effort" type="hidden" value="'+esc(p.effort||'')+'"><input name="agentModel" type="hidden" value="'+esc(p.agentModel||'')+'">'+modelButton(p))+
-   setChoice('다른 기기 도구','botDeviceTools',['사용 안 함','허용'],p.deviceTools===true?1:0)+
+   setChoice('기기 도구','botDeviceTools',['사용 안 함','연결된 기기 자동 사용'],botDeviceAccess(p)?1:0)+
    setChoice('워커','botWorkers',['사용 안 함',...Array.from({length:5},(_,i)=>'동시 '+(i+1)+'명')],botWorkerLimit(p))+
    projects(p)+
    '<div data-role-picker'+(p.projectLinks?.length?'':' hidden')+'>'+setLine('역할 프로필',btn('botRole','지침·모델 불러오기','setPick','프로젝트 역할의 지침 추가와 모델 적용'))+'</div>'+

@@ -136,6 +136,20 @@ Windows와 Mac의 격리 데몬을 페어링했다. 실제 Chromium에서 임시
 
 0.6.6부터 고유한 기기 이름과 전체 주소가 있으면 에이전트는 그 기기의 브라우저를 바로 요청할 수 있다. 다음 턴에 같은 연결을 쓰더라도 현재 기기의 허용 범위와 연결 정보를 확인한다. 에이전트 작업이 끝나면 화면을 유지하면서 조작 가능한 항목을 새로 읽는다. 자동 조작이 켜진 경우 일반 버튼은 한 번의 클릭으로 동작한다. 스크립트가 제출을 시도하면 차단한 뒤 대상이 같은지 확인하고 사용자가 제출을 별도로 선택할 수 있게 한다.
 
+### v0.6.12 · 봇 대화와 워커
+
+[Orca v1.4.322의 봇 호출](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/renderer/src/lib/bot-hosts.ts#L42-L94)은 봇의 실행 위치로 요청을 보낸다. [브라우저 네트워크 경로](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/browser/network/execution-routes/browser-network-execution-route-dispatch.ts)와 [탭 동작](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/docs/site/content/docs/browser/overview.mdx#L47-L59)도 별도로 확인했다. Skiff에서는 봇의 실행 위치와 도구의 실행 위치를 분리하는 원칙을 적용했다.
+
+1. A에서 B의 봇에게 C의 브라우저로 확인을 요청하면 대화와 모델은 B에 유지한다. B가 직접 연결한 C에 요청할 때 A의 신원도 전달한다. C는 두 기기의 기존 연결과 현재 허용 범위를 확인한다. 진입점은 [일반 대화와 같은 도구 목록](../src-tauri/src/host/tools/bridge.rs)이다.
+2. 에이전트가 사용한 브라우저는 C에서 실행한다. A는 봇 대화 동기화로 받은 한 탭만 C에서 직접 이어 본다. 이때 다른 탭 목록과 주소 선택기를 열지 않는다. 사용자가 직접 새로 연 네이티브 탭의 네트워크 경유와 구별한다.
+3. 워커는 맡은 지시와 워커용 도구만 받는다. 워커가 확인한 값은 원래 대화로 돌아오며 자동으로 보고 있던 탭을 바꾸지 않는다. [봇 정책과 한도](06-bot-routine.md#v060--4단계-다른-기기-도구와-봇-워커)를 따른다.
+4. 도구를 쓰는 봇과 워커는 세 제공자 모두 [마지막 응답 이후 경과 시간](../src-tauri/src/agent.rs)으로 중단 여부를 정한다. 도구를 사용하며 진행 중인 대화가 시작 후 180초를 넘겨도 워커 결과를 받을 수 있다. 제공자 응답이 180초 넘게 없을 때의 중단과 사용자 취소는 유지한다. 텍스트 전용 대화와 프로젝트 작업의 제한은 그대로다.
+
+양쪽에서 `node tests/native/build.cjs REMOTE`로 검사용 빌드를 만든다. [페어링 검사](../tests/native/paired-browser.cjs)에는 별도 교환 폴더와 같은 45xxx 포트, `playwright-core`와 `CHROME_PATH`가 필요하다. 환경 변수는 검사 프로세스에만 전달한다.
+
+- `SKIFF_BROWSER_BOT=1`로 `node tests/native/paired-browser.cjs <교환 폴더> <포트> --panel`을 실행한다. 실제 기기 양방향으로 테스트 페이지를 열고, 탭 안내와 일시적인 대화 동기화 오류를 주입한다. 4개 창 폭에서 동일한 탭의 표시·복구·클릭·닫기와 다음 동기화를 확인한다.
+- 양쪽에 `SKIFF_BROWSER_BOT=1`, `SKIFF_BROWSER_THREE=1`, `SKIFF_BROWSER_LIVE=1`, `SKIFF_BROWSER_BOT_WORKER=1`을 지정하고 마지막 인수를 `--live codex`, `--live claude`, `--live antigravity` 중 하나로 바꾼다. 구독을 사용하는 검사다. Windows의 독립 프로필 두 개가 A와 B를 맡고 Mac이 C를 맡는다. 메인과 워커가 서로 다른 페이지에서 읽은 값을 Mac에서만 생성한 값과 대조한다. 실제 컴퓨터 세 대를 사용한 검증과 구분한다.
+
 ## 현재 화면을 대화에 첨부하기
 
 1. 로컬 또는 연결한 컴퓨터의 대화에서 **브라우저**를 연다. 열려 있는 사용자·메인·워커 탭을 선택하거나 등록한 웹 연결을 연다.

@@ -33,7 +33,14 @@ test('only a bot home can grant device tools and a bounded worker limit',()=>{
  const s=saved();init(s);bind(s);
  const p=s.botProfiles[0],scope='b:'+p.shareId;
  const home=()=>catalog(s).find(x=>x.scope===scope&&x.home);
- assert.equal(home().deviceTools,false);assert.equal(home().workerLimit,0);
+ assert.equal(home().deviceTools,true);assert.equal(home().workerLimit,0);
+ assert.ok(!Object.hasOwn(p,'deviceTools'));
+ p.deviceTools=false;
+ assert.equal(home().deviceTools,false);
+ for(const invalid of [1,null,'true',{}]){
+  p.deviceTools=invalid;assert.equal(home().deviceTools,false)
+ }
+ assert.equal(catalog(s).find(x=>x.home&&x.scope!==scope).deviceTools,true);
  p.deviceTools=true;p.workerLimit=3;
  assert.equal(home().deviceTools,true);assert.equal(home().workerLimit,3);
  s.botThreads.push({botId:p.shareId,bot:0,uid:id(),live:true,name:'Run',workerLimit:5,deviceTools:true});

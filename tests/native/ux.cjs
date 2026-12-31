@@ -620,11 +620,11 @@ async function bots({page,resize,capture,widths}){
  await click('botAdd');await has('#bot_name');
  await get('#bot_name').fill('업무 정리');
  await get('#bot_prompt').fill('업무 목록과 진행 상황을 정리해 주세요.');
- for(const [name,count] of [['botDeviceTools',1],['botWorkers',2]]){
+ for(const [name,initial,count] of [['botDeviceTools',1,0],['botDeviceTools',0,1],['botWorkers',0,2]]){
   const control=get('#botProfile [data-select="'+name+'"]');
-  assert.equal(await control.inputValue(),'0');
+  assert.equal(await control.inputValue(),String(initial));
   await control.click();await has('.selectMenu');
-  for(let i=0;i<count;i++)await page.keyboard.press('ArrowDown');
+  for(let i=0;i<Math.abs(count-initial);i++)await page.keyboard.press(count>initial?'ArrowDown':'ArrowUp');
   await page.keyboard.press('Enter');await gone('.selectMenu');
   assert.equal(await control.inputValue(),String(count))
  }

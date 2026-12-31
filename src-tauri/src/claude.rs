@@ -477,12 +477,7 @@ pub(crate) fn exchange(
             }
             return stop(&mut input, &rx);
         }
-        let idle = match &root {
-            None if mode.scheduled() => pending.is_empty() && last.elapsed() > Duration::from_secs(180),
-            Some(_) => pending.is_empty() && last.elapsed() > Duration::from_secs(600),
-            None => begun.elapsed() > Duration::from_secs(180),
-        };
-        if idle {
+        if mode.turn_timed_out(begun.elapsed(), last.elapsed(), !pending.is_empty()) {
             let _ = stop(&mut input, &rx);
             return Err("Claude 응답 제한 시간 초과".into());
         }

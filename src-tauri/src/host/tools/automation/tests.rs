@@ -55,6 +55,31 @@ fn typed_actions_reject_other_origins_and_extra_capabilities() {
 }
 
 #[test]
+fn fresh_bot_preview_only_applies_to_a_new_unmanaged_page() {
+    for actor in [Actor::Main, Actor::Worker] {
+        let mut scope = Scope { actor, repo: String::new(), tier: 2, plan: false };
+        let mut c = builtin::connection(&scope, builtin::BROWSER).unwrap();
+        let open = Action::parse(&json!({"action":"open"})).unwrap();
+        let fresh = Permit::Agent(None);
+        assert_eq!(open.decision(&c, &scope), Policy::Ask);
+        assert!(open.fresh_preview(&c, &scope, &fresh));
+        for action in [Action::Click { r#ref: "e1".into() }, Action::Submit { r#ref: "e2".into() }] {
+            assert!(!action.fresh_preview(&c, &scope, &fresh));
+        }
+        scope.plan = true;
+        assert!(!open.fresh_preview(&c, &scope, &fresh));
+        scope.plan = false;
+        c.revision = 1;
+        assert!(!open.fresh_preview(&c, &scope, &fresh));
+        c.revision = 0;
+        for explicit in [Policy::Ask, Policy::Deny] {
+            c.profile.overrides.insert(Op::Navigate, explicit);
+            assert!(!open.fresh_preview(&c, &scope, &fresh));
+        }
+    }
+}
+
+#[test]
 fn browser_policies_preserve_metadata_only_and_require_each_operation() {
     let (_dir, h, mut c) = fixture(5179);
     let mut scope = Scope {

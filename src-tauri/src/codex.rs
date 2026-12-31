@@ -676,12 +676,7 @@ pub(crate) fn exchange_with(
         if cancelled() {
             return stopped(&mut input, &pending, &thread, &turn);
         }
-        let idle = match agent {
-            None if mode.scheduled() => pending.is_empty() && last.elapsed() > Duration::from_secs(180),
-            Some(_) => pending.is_empty() && last.elapsed() > Duration::from_secs(600),
-            None => start.elapsed() > Duration::from_secs(180),
-        };
-        if idle {
+        if mode.turn_timed_out(start.elapsed(), last.elapsed(), !pending.is_empty()) {
             return Err("Codex 응답 제한 시간 초과".into());
         }
         let ready: Vec<(String, Value)> = pending

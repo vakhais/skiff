@@ -109,6 +109,21 @@ test('handoff request is an authorized live hint, never transcript data',async()
  await syncSession(other,read);
  assert.equal(other.browserWaiting,undefined)
 });
+test('bot tab hints require the current owner grant and never enable project tools',async()=>{
+ const room={id:'bot',bot:true,start:7},browserPanel={target:'other',tab:'example'};
+ const read=botBrowser=>async()=>({start:7,events:[],browserPanel,botBrowser});
+ await syncSession(room,read(true));
+ assert.deepEqual(room.browserPanel,browserPanel);
+ assert.equal(room.browserAccess,undefined);
+ await syncSession(room,read(false));
+ assert.equal(room.browserPanel,null);
+ await syncSession(room,read(undefined));
+ assert.equal(room.botBrowser,false);
+ assert.equal(room.browserPanel,null);
+ const plain=session();
+ await syncSession(plain,async()=>({...await read(true)(),start:plain.start}));
+ assert.equal(plain.browserPanel,null)
+});
 test('a paired viewer learns that an outcome is open, and when it no longer is',()=>{
  const r=session(),seen=()=>[...(r.rows[0].unsure||[])];
  projectSessionRows(r,[],[event(1,{prompt:'p'}),event(2,{effect:{id:'e',kind:'command',state:'unknown'}}),event(3,{done:{result:{text:'x'}}})]);

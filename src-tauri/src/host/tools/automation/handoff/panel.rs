@@ -1,14 +1,14 @@
-//! A project turn can show the actual browser page to the computer that
-//! sent the message. The project host only forwards a short-lived hint.
+//! A conversation can show the actual browser page to the computer that
+//! sent the message. The execution host only forwards a short-lived hint.
 //! All frames and input go directly between the viewer and the target.
 use super::*;
-use crate::host::remote::ProjectTools;
+use crate::host::remote::DeviceTools;
 
 const GRACE: Duration = Duration::from_secs(60);
 
 struct Hint {
     room: Option<ToolRoom>,
-    access: Option<ProjectTools>,
+    access: Option<DeviceTools>,
     page: Value,
     at: Instant,
 }
@@ -21,17 +21,20 @@ impl Hints {
         &self,
         sid: &str,
         room: Option<&ToolRoom>,
-        access: Option<&ProjectTools>,
+        access: Option<&DeviceTools>,
         page: Value,
     ) {
         let viewer = room.map_or("local", |g| &g.device);
+        // Local bot chats, unlike local project chats, have a revocable
+        // owner policy. Keep it even when the viewer is on this computer.
+        let scoped = viewer != "local" || room.is_some_and(|g| g.bot_policy.device_tools);
         let mut hints = self.0.lock().unwrap();
         hints.retain(|_, v| v.at.elapsed() < GRACE);
         hints.insert(
             (sid.to_owned(), viewer.to_owned()),
             Hint {
-                room: room.filter(|_| viewer != "local").cloned(),
-                access: access.filter(|_| viewer != "local").cloned(),
+                room: room.filter(|_| scoped).cloned(),
+                access: access.filter(|_| scoped).cloned(),
                 page,
                 at: Instant::now(),
             },
@@ -43,7 +46,7 @@ impl Hints {
         sid: &str,
         viewer: &str,
         room: Option<&ToolRoom>,
-        access: Option<&ProjectTools>,
+        access: Option<&DeviceTools>,
     ) -> Option<Value> {
         let hints = self.0.lock().unwrap();
         let v = hints.get(&(sid.to_owned(), viewer.to_owned()))?;

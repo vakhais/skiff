@@ -620,11 +620,16 @@ pub(crate) fn exchange(
         return Err("이전 AGY 기본 프로필은 파일 승인 요청을 보장하지 않습니다. 기존 대화는 자동 승인 또는 전체 액세스로 이어갈 수 있습니다.".into());
     }
     let mut rules = rules;
+    if mode.automatic_lookup("delegate_work") {
+        // AGY may see only the MCP tool name on resume. An empty discovery
+        // call is not a request to start a worker.
+        rules.push_str(r#" When delegating, use call_mcp_tool with {"ServerName":"skiff_connections","ToolName":"delegate_work","Arguments":{"tasks":["<complete task including the requested computer and URL>"]}}. Each assignment is one string. Never omit Arguments. Only if pending > 0 use {"ServerName":"skiff_connections","ToolName":"worker_results","Arguments":{"batch":"<returned batch id>"}}. If the user assigns a website to a worker, let that worker open it."#);
+    }
     if mode.remote_browser()
         && (prompt.contains("https://") || prompt.contains("http://")) {
         // Supply the specific MCP input contract up front. The CLI can still
         // consult the full declaration when required by its own instructions.
-        rules.push_str(r#" For an explicit remote browser open, the complete call_mcp_tool input is {"ServerName":"skiff_connections","ToolName":"browser_action","Arguments":{"connection":"remote-browser:<exact alias>","action":"open","url":"<full URL>"}}. This returns visible text and controls."#);
+        rules.push_str(r#" When opening the remote browser yourself, the complete call_mcp_tool input is {"ServerName":"skiff_connections","ToolName":"browser_action","Arguments":{"connection":"remote-browser:<exact alias>","action":"open","url":"<full URL>"}}. This returns visible text and controls."#);
     }
     let mut rpc = crate::agent::start_provider(startup_retries, &cancelled, &mut event, || Rpc::start(&dir, &cancelled, !legacy))?;
     let (sid, appended) = rpc.open(&dir, prior.as_deref(), &rules, mode.servers())?;
@@ -680,12 +685,7 @@ pub(crate) fn exchange(
             }
             return stop(&mut rpc, &mut pending);
         }
-        let idle = match &root {
-            None if mode.scheduled() => pending.is_empty() && last.elapsed() > Duration::from_secs(180),
-            Some(_) => pending.is_empty() && last.elapsed() > Duration::from_secs(600),
-            None => begun.elapsed() > Duration::from_secs(180),
-        };
-        if idle {
+        if mode.turn_timed_out(begun.elapsed(), last.elapsed(), !pending.is_empty()) {
             let _ = stop(&mut rpc, &mut pending);
             return Err("Antigravity 응답 제한 시간 초과".into());
         }

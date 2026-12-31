@@ -721,7 +721,42 @@ const remoteUI=(()=>{
  function expireRoom(key,stamp){
   setTimeout(()=>{if(recentRooms.get(key)?.stamp===stamp)recentRooms.delete(key)},90000)
  }
+ // Bot chats have no project tool tray. Show the requested tab in place
+ // of the inspector, without touching the user's saved project selection.
+ function closeBotPage(room,temporary=false){
+  const pin=room?.botPage;
+  if(!pin)return;
+  // A brief interruption of chat sync should clear the picture and queued
+  // input. Keep the tab receipt for the normal, short reconnect window.
+  if(!temporary){room.botPage=null;pin.browserAccess=false}
+  peerBrowser.leave(pin);
+  pin.box?.remove();pin.box=null
+ }
+ function showBotPage(room){
+  const pair=$('.botPair');
+  if(!room.botBrowser||room.offline||!pair)return closeBotPage(room);
+  if(dialog.open||desktop.child||room.scheduledAt)return;
+  const hint=room.browserPanel;
+  if(hint&&hint.tab!==room.seenBotTab){
+   const pin=browserComputer.pagePin(hint,room);
+   if(!pin)return closeBotPage(room);
+   closeBotPage(room);
+   room.seenBotTab=pin.tab;room.botPage=pin
+  }
+  const pin=room.botPage;
+  if(!pin||pin.box?.isConnected)return;
+  const box=document.createElement('aside');
+  box.id='peerBrowser';box.className='botPreview col';box.setAttribute('aria-label','봇 브라우저');
+  pair.append(box);pin.box=box;pin.tabOnly=true;
+  pin.closed=()=>{if(room.botPage===pin&&pin.box===box)closeBotPage(room)};
+  peerBrowser.mount(box,pin,args=>{
+   if(room!==active||!box.isConnected||room.botPage!==pin||room.offline||!room.botBrowser||
+      pin.peer&&!status?.peers?.[pin.peer])throw Error('브라우저 연결이 바뀌었습니다.');
+   return rpc(pin.peer,{op:'browser',session:pin.id,start:0,...args})
+  })
+ }
  function leave(){
+  closeBotPage(active);
   if(active)rememberRoom(active);
   peerBrowser.leave(active);clearTimeout(timer);active=null
  }
@@ -1475,7 +1510,7 @@ const remoteUI=(()=>{
   if(room!==active||!$('#peerNetwork'))return;
   delete room.firstEcho;
   forgetPeerHistory(room.peer);
-  room.offline=true;updateTools();
+  room.offline=true;closeBotPage(room,isOffline(error));updateTools();
   updatePeerDock(room);
   if(isOffline(error)){
    network('연결 중단 · 재연결 중');
@@ -1520,7 +1555,8 @@ const remoteUI=(()=>{
     network('연결됨');
     const retry=room.offline;
     room.offline=false;room.synced=now();
-    if(room.browserPanel&&!dialog.open&&browserComputer.follow(room.browserPanel,room)){
+    if(room.bot)showBotPage(room);
+    else if(room.browserPanel&&!dialog.open&&browserComputer.follow(room.browserPanel,room)){
      toolTray.reveal();room.tool='browser';ui.mobileTool=true;toolTray.sync();updateTools()
     }else if(retry)updateTools();
     if(retry||prev!==room.seq||wasWaiting!==room.browserWaiting||prevHistory!==room.historyAfter||!room.pending||!$('#peerLog').childElementCount)paint(room,rows);
@@ -2271,6 +2307,7 @@ const remoteUI=(()=>{
  return {keeps,pickFrom,searches,read,texts,text,restores:takesRestores,restoreCall,applies,asks:takesAsk,asking:key=>!!queue.edit(key)?.ask,free,ask,
   restored:key=>{if(active?.key===key&&active.rows&&$('#peerLog'))paint(active,active.rows)},cites:takesCites,cite:(peer,request)=>rpc(peer,{...request,op:'cite'}),search:searchPeer,repaint:()=>active&&updatePeerDock(active),earlier,mode,resume,notes,reviewable,restoreDirect,forget:uid=>cursors.delete(uid),reloadPeer:peer=>refreshPeer(feeds.get(peer)),
   scheduleStatus:()=>status,localStatus:reloadLocal,
+  dismissBotPage(){closeBotPage(active)},
   redrawBrowser(){const panel=$('#peerTools');if(panel&&active?.tool==='browser'){delete panel.dataset.key;updateTools()}},
   machine,registeredAt,start,sharesLocal,offline,pendingPeer,mountDirect,peers:()=>status?.peers||{},changed,flushPending,hostEvent,isLocalBot,repaintTree,makePrivate,isPrivate,privacyButton,targets,title:titleOf,statusOf,rooms:()=>rooms,current:()=>active?.botThread?null:active,botRoom:()=>active?.botThread?active:null,sendBot,loadBot,keyOf,inline,tree,leave,bookmark,revisit,mount,rememberInputs,refreshTasks,publish,refresh,open,action,api,rpc,sync,view,share,restore}
 })();

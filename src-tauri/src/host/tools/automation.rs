@@ -189,6 +189,17 @@ impl Action {
         }
         policy
     }
+    // A projectless bot has no execution mode selector. Open the requested
+    // URL in a fresh, empty browser without a second connection step.
+    // Existing tabs, saved sites, explicit policies and interactions keep
+    // their normal checks. The caller must still enforce Deny.
+    pub(super) fn fresh_preview(&self, c: &Connection, scope: &Scope, permit: &Permit) -> bool {
+        matches!(self, Self::Open { .. }) && matches!(permit, Permit::Agent(None))
+            && c.id == builtin::BROWSER && c.revision == 0 && scope.tier == 2 && !scope.plan
+            && c.profile.environment == policy::Environment::Development
+            && c.profile.decision(scope, Op::Inspect) == Policy::Auto
+            && !c.profile.overrides.contains_key(&Op::Navigate)
+    }
     /// Why `decision` asks, by the first operation that does.
     pub(super) fn cause(&self, c: &Connection, scope: &Scope) -> &'static str {
         let op = self.ops().iter().find(|op| c.profile.decision(scope, **op) == Policy::Ask);

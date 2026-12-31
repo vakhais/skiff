@@ -143,8 +143,8 @@ fn policy(r: &Remote, room: &Value, sid: &str) -> BotPolicy {
     }
 }
 
-/// A projectless bot can only obtain its own worker/paired-tool binding.
-/// An empty project never identifies a repository or a local connection.
+/// A projectless bot can only obtain its own worker/device-tool binding.
+/// An empty project never identifies a repository.
 pub(super) fn grant(r: &Remote, sid: &str, device: &str) -> Option<ToolRoom> {
     let room = r.rooms.get(sid)?;
     let ws = &room["workspace"];
@@ -185,6 +185,11 @@ pub(super) fn grant(r: &Remote, sid: &str, device: &str) -> Option<ToolRoom> {
         peer,
         worker: false,
     })
+}
+
+pub(super) fn panel_grant(r: &Remote, sid: &str, device: &str) -> Option<ToolRoom> {
+    let grant = grant(r, sid, device)?;
+    (grant.bot_policy.device_tools && r.device_tools(Some(&grant)).web).then_some(grant)
 }
 
 /// Annotate only authorized rows. A conversation can need an answer while

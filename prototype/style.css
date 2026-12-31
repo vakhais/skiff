@@ -1902,6 +1902,12 @@ dialog.palette::backdrop{background:none;backdrop-filter:none}
 .appbar>.tabAdd{margin-left:6px}
 .botToggle.open{color:var(--fg)}
 .botPair{flex:1;min-height:0;display:flex}
+.botPair:has(>.botPreview)>.botInfo{display:none}
+.botPair>#peerBrowser.botPreview{flex:0 0 52%;min-width:0;border-left:1px solid var(--border);background:var(--work-glass)}
+@media(max-width:760px){
+ .botPair:has(>.botPreview){flex-direction:column}
+ .botPair>#peerBrowser.botPreview{order:-1;flex-basis:45%;border-left:0;border-bottom:1px solid var(--border)}
+}
 .botDesk .historyInner{padding-top:32px}
 .sender>:is(.pixelBot,.botI){align-self:center}
 .botWelcome{display:grid;justify-items:center;gap:12px}

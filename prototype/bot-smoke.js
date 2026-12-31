@@ -46,16 +46,17 @@
   // including automatic save, instead of writing serialized profiles.
   botAction('botEdit');
   const p=profiles[ui.bot];
-  for(const [name,on] of [['botDeviceTools',1],['botWorkers',2]]){
+  const others=profiles.filter(other=>other!==p).map(other=>[other.deviceTools,other.workerLimit]);
+  for(const [name,initial,on] of [['botDeviceTools',1,0],['botWorkers',0,2]]){
    const field=$('#botProfile [data-select="'+name+'"]');
-   check(field&&field.selectedIndex===(first?0:on),'saved bot setting '+name);
-   field.selectedIndex=first?on:0;
+   check(field&&field.selectedIndex===(first?initial:on),'saved bot setting '+name);
+   field.selectedIndex=first?on:initial;
    field.dispatchEvent(new Event('change',{bubbles:true}));
   }
-  check(p.deviceTools===first&&p.workerLimit===(first?2:0),'applied bot settings');
-  check(profiles.filter(other=>other!==p).every(other=>!other.deviceTools&&!other.workerLimit),'other bot changed');
+  check(p.deviceTools===!first&&p.workerLimit===(first?2:0),'applied bot settings');
+  check(JSON.stringify(profiles.filter(other=>other!==p).map(other=>[other.deviceTools,other.workerLimit]))===JSON.stringify(others),'other bot changed');
   await flush();
-  await progress(first?'owner bot settings saved':'bot grants restored and disabled');
+  await progress(first?'owner bot settings saved':'bot settings restored to defaults');
   botAction('botPanel',0)
  }
  function make(provider,model,project=false,alert=''){

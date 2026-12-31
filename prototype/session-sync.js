@@ -239,13 +239,14 @@ function projectSessionRows(room,history,events,repaint){
 // cannot consume part of a turn twice. A short page can also be byte-limited.
 async function syncSession(room,read,repaint){
  const events=[],history=[],version=room.version;
- let seq=room.seq||0,rev=room.historyAfter||0,before=room.historyBefore||0,browserWaiting=false,browserPanel,changes;
+ let seq=room.seq||0,rev=room.historyAfter||0,before=room.historyBefore||0,browserWaiting=false,browserPanel,botBrowser=false,changes;
  for(let page=0;page<40;page++){
   const recent=room.session&&rev===0&&seq===0&&page===0;
   const data=await read({op:'sync',session:room.id,start:room.start,from:seq,...(room.session?{historyAfter:rev,recent}:{})});
   if(room.version!==version)throw Error('공유 권한을 다시 확인하세요.');
   if(data.start!==room.start)throw Error('공유 범위가 바뀌었어요. 다시 열어 주세요.');
   browserWaiting=data.browserWaiting===true;browserPanel=data.browserPanel;changes=data.changes;
+  botBrowser=data.botBrowser===true;
   const prev=seq,old=rev;
   history.push(...(data.history||[]));
   if(recent)before=data.historyBefore||0;
@@ -258,7 +259,8 @@ async function syncSession(room,read,repaint){
  room.seq=seq;room.historyAfter=rev;
  if(room.historyBefore==null)room.historyBefore=before;
  if(room.browserAccess)room.browserWaiting=browserWaiting;
- room.browserPanel=room.browserAccess?browserPanel:null;
+ if(room.bot)room.botBrowser=botBrowser;
+ room.browserPanel=(room.bot?botBrowser:room.browserAccess)?browserPanel:null;
  // Restores (restore.js) are read again when this differs.
  room.changes=changes;
  return rows

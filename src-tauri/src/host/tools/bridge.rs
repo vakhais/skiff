@@ -3,7 +3,7 @@
 //! desktop endpoint file or accepts a host, repo, role, or command as a grant from a model.
 use super::*;
 use crate::host::effects::{Call, Effect, Side};
-use crate::host::remote::{material, ProjectTools, ToolRoom};
+use crate::host::remote::{material, DeviceTools, ToolRoom};
 use crate::host::skills;
 use std::io::{BufRead, Read, Write};
 mod git;
@@ -17,7 +17,7 @@ pub(super) struct Lease {
     workspace: Value,
     run: String,
     routes: Arc<delegation::Routes>,
-    access: Option<ProjectTools>,
+    access: Option<DeviceTools>,
     profiles: Vec<(String, i64)>,
     room: Option<ToolRoom>,
     parent: Option<String>,
@@ -70,7 +70,7 @@ impl Lease {
             id: uuid::Uuid::new_v4().to_string(),
             side: Side::Local,
             session: &self.session,
-            run: &self.run,
+            run: self.event_run(),
             root: self.parent.as_ref().unwrap_or(&self.run),
             device: "",
             kind,
@@ -100,7 +100,7 @@ impl Lease {
         }
     }
     fn tools_current(&self, h: &Host) -> bool {
-        self.access.as_ref().is_none_or(|a| h.remote.lock().unwrap().project_tools(self.room.as_ref()) == *a)
+        self.access.as_ref().is_none_or(|a| h.remote.lock().unwrap().device_tools(self.room.as_ref()) == *a)
     }
     fn page_owner(&self, h: &Host, c: &Connection) -> Option<ToolRoom> {
         match self.room.as_ref() {
@@ -285,22 +285,29 @@ fn attach(
     } else {
         Scope::from_workspace(w).ok()?
     };
-    let paired = !bot && !scope.plan && matches!(scope.tier, 2 | 4 | 5);
-    let access = paired.then(|| h.remote.lock().unwrap().project_tools(room));
-    let linked = !bot && (room.is_none() || scope.tier == 2 || paired);
+    let options = room.map(|r| r.bot_policy).unwrap_or_default();
+    let paired = !scope.plan && matches!(scope.tier, 2 | 4 | 5)
+        && (!bot || options.device_tools);
+    let access = paired.then(|| h.remote.lock().unwrap().device_tools(room));
+    let linked = paired || !bot && (room.is_none() || scope.tier == 2);
+    // A bot uses computer-wide resources only. Its project (if any) never
+    // becomes the working directory or the connection catalog of a bot worker.
     let mut has_browser = false;
     let mut rows = list(h).ok()?;
     if let Some(a) = &access {
-        if a.web { rows.push(builtin::connection(&scope, builtin::BROWSER).ok()?); }
-        if a.direct && builtin::shell_available(&rows, &scope) {
-            rows.push(builtin::connection(&scope, builtin::TERMINAL).ok()?);
-        }
+        builtin::add_defaults(&mut rows, &scope, a.web, a.direct).ok()?;
     }
     let profiles: Vec<_> = rows
         .into_iter()
-        .filter(|c| linked && (room.is_none() || c.profile.shared))
-        .filter(|c| room.is_none_or(|g| g.device == "local"
-            || h.remote.lock().unwrap().allows_project_tool(g, c.profile.web())))
+        .filter(|c| {
+            if bot {
+                c.profile.computer_wide && access.as_ref().is_some_and(|a|
+                    delegation::shared_profile(c, &scope, a.web, a.direct))
+            } else {
+                linked && room.is_none_or(|g| c.profile.shared && (g.device == "local"
+                    || h.remote.lock().unwrap().allows_device_tool(g, c.profile.web())))
+            }
+        })
         .filter(|c| {
             (c.profile.web() && c.profile.visible(&scope))
                 || c.profile
@@ -315,18 +322,18 @@ fn attach(
         })
         .collect();
     let worker = scope.actor == Actor::Worker;
-    let options = room.map(|r| r.bot_policy).unwrap_or_default();
     let team = (bot && !worker && !scope.plan && options.workers > 0)
         .then(|| Arc::new(workers::Team::new(request)));
     let workers = team.is_some();
     let from = room.map(|r|r.device.as_str()).filter(|d| *d != "local");
     let routes = Arc::new(delegation::Routes::new(
         h,
-        if bot { &Value::Null } else { w },
-        !scope.plan && (linked || bot && options.device_tools),
+        w,
+        !scope.plan && linked,
         from,
         worker,
         access.as_ref(),
+        bot,
     ));
     let has_routes=routes.enabled();
     let has_links = !profiles.is_empty() || has_routes;
@@ -655,7 +662,7 @@ fn browser_action(
             && crate::agent::tool_active(&lease.run)
             && h.tools.leases.lock().unwrap().contains_key(key)
             && lease.tools_current(h) && builtin::current(h, c)
-            && check_repo(h, &scope.repo, scope.tier).is_ok()
+            && lease.check_root(h).is_ok()
     };
     if !valid() {
         return Err(STALE.into());
@@ -704,7 +711,9 @@ fn browser_action(
     // changed the current document while this agent was waiting.
     let target = pages.target(key, c, &action)?;
     let name = action.label();
-    let asks = !attach && decision == Policy::Ask;
+    let preview = lease.room.as_ref().is_some_and(|r| r.bot() && r.project.is_empty())
+        && action.fresh_preview(c, scope, &permit);
+    let asks = !attach && !preview && decision == Policy::Ask;
     let submits = action.submits();
     let mut request = args.clone();
     // Only a number within this turn. The record names the connection.
@@ -780,7 +789,8 @@ fn browser_action(
         }
         *captures += 1;
     }
-    h.publish(&lease.session, &lease.run, event);
+    if lease.bot_child() { h.tools.bot_workers.returned(&lease.run, "browser_action"); }
+    h.publish(&lease.session, lease.event_run(), event);
     data["action"] = args["action"].clone();
     Ok(data)
 }
@@ -807,7 +817,7 @@ fn operate(
         lease.valid(h)
             && tool_active(run)
             && h.tools.leases.lock().unwrap().contains_key(key)
-            && check_repo(h, &scope.repo, scope.tier).is_ok()
+            && lease.check_root(h).is_ok()
     };
     let ticket = if use_pane {
         if lease.room.is_some() {
@@ -886,7 +896,11 @@ fn operate(
     }
     if let Some(cmd) = line {
         let effect = effect.ok_or(INVALID)?;
-        let (root, _) = crate::project::agent_root(&h.registry, &lease.workspace)?;
+        let root = if lease.room.as_ref().is_some_and(ToolRoom::bot) {
+            peer::tool_root(h, &json!({"project":"@computer"}))?
+        } else {
+            crate::project::agent_root(&h.registry, &lease.workspace)?.0
+        };
         if let Some(ticket) = ticket {
             if !permitted() {
                 return Err(STALE.into());
@@ -1124,8 +1138,11 @@ pub(in crate::host) fn call(h: &Arc<Host>, req: &Value) -> Result<Value> {
         }
         _ => return Err(INVALID.into()),
     };
-    if !lease.valid(h) || !h.tools.leases.lock().unwrap().contains_key(key) {
+    if !lease.valid(h) || !lease.tools_current(h) || !h.tools.leases.lock().unwrap().contains_key(key) {
         return Err(STALE.into());
+    }
+    if lease.bot_child() && matches!(op, "run_command" | "query_database" | "database_schema" | "connection_status") {
+        h.tools.bot_workers.returned(run, op);
     }
     h.publish(
         session,
@@ -1208,8 +1225,8 @@ impl Listed {
     fn has(self, name: &str) -> bool {
         match name {
             workers::SUBMIT | workers::RESULTS => self.workers,
-            // A bot has no local handles to probe. The two driver-neutral
-            // SQL tools cover its paired database profiles.
+            // Bots use only the driver-neutral SQL tools and do not probe
+            // saved profiles outside the conversation's normal operations.
             "check_connection" | "postgres_schema" | "query_postgres" if self.bot => false,
             material::SEARCH | material::READ => self.material,
             skills::READ => self.skills,
@@ -1309,7 +1326,11 @@ fn response(
                 return error(-32602, "Unknown tool");
             }
             let mut image = None;
-            let (text, failed) = match query(args) {
+            let result = match workers::input_error(args["name"].as_str()?, &args["arguments"]) {
+                Some(hint) => Err(hint.into()),
+                None => query(args),
+            };
+            let (text, failed) = match result {
                 Ok(mut result) if args["name"] == "browser_action" => {
                     if let Some(message) = result["browserError"].as_str() {
                         (message.into(), true)
@@ -1402,6 +1423,21 @@ mod tests {
         assert_eq!(parent(json!({"session":"w2","shareWith":"main"})).as_deref(), Some("main"));
         assert_eq!(parent(json!({"session":"w2","shareWith":"w1","lead":true})), None);
         assert_eq!(parent(json!({"session":"w2"})), None);
+    }
+    #[test]
+    fn an_empty_worker_call_explains_the_input_without_asking_for_access_or_starting_a_batch() {
+        let flags = Listed { bot:true, workers:true, ..ALL };
+        for (name, key) in [(workers::SUBMIT,"tasks"), (workers::RESULTS,"batch")] {
+            for args in [json!({}), Value::Null, json!({"tasks":["sensitive"],"role":"main"})] {
+                let msg=json!({"id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+                let out=response(&msg,flags,|_|unreachable!()).unwrap();
+                let text=out["result"]["content"][0]["text"].as_str().unwrap();
+                assert_eq!(out["result"]["isError"],true);
+                assert!(text.contains(key)&&!text.contains("sensitive"));
+                let child=Listed{workers:false,..flags};
+                assert_eq!(response(&msg,child,|_|unreachable!()).unwrap()["error"]["code"],-32602);
+            }
+        }
     }
     #[test]
     fn bot_workers_are_independent_from_links_and_child_catalogs_never_offer_recursion() {

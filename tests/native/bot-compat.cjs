@@ -37,7 +37,12 @@ function verify(){
   check(list.filter(r=>r.home).length===expectedProfiles,'bot home count');
   check(new Set(list.map(r=>r.id)).size===list.length,'duplicate bot room');
   for(const {id,scope} of rooms)check(list.some(r=>r.id===id&&r.scope===scope),'missing existing room');
-  check(!list.some(r=>r.workerLimit||r.deviceTools),'unexpected grant on older profile');
+  check(!list.some(r=>r.workerLimit),'worker limit changed on older profile');
+  for(const room of list){
+   const profile=data.botProfiles.find(p=>'b:'+p.shareId===room.scope);
+   const enabled=profile&&(!Object.hasOwn(profile,'deviceTools')||profile.deviceTools===true);
+   check(room.home?room.deviceTools===enabled:!Object.hasOwn(room,'deviceTools'),'bot tool policy mismatch')
+  }
   for(const r of data.routines)check(r.scheduleState!=='active','old routine armed');
   check(!clock.catalog(data,'sample').length,'unexpected clock');
  };
@@ -53,7 +58,8 @@ function verify(){
  check(JSON.stringify(data)===first,'non-idempotent migration');
  console.log('v0.5 profile check passed',JSON.stringify({profiles:data.botProfiles.length,threads:data.botThreads.length,
   localMessages:data.botThreads.reduce((n,t)=>n+t.messages.length,0),routines:data.routines.length,rooms:rooms.length,
-  additionalSchedules:0,additionalGrants:0}))
+  additionalSchedules:0,additionalWorkers:0,
+  pairedByDefault:before.botProfiles.filter(p=>!Object.hasOwn(p,'deviceTools')).length}))
 }
 try{verify()}catch(e){
  console.error('Profile check failed',e instanceof CheckFailed?e.message:'Could not inspect an existing local profile');
